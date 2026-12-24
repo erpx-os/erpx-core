@@ -2,9 +2,10 @@ use super::*;
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_identity_access_server::public::work_context::WorkScopeKind;
 use erpx_crm_server::public::pipeline::{
-    CrmPipelineActor, CrmPipelineCustomerDirectory, CrmPipelineEntitlement,
-    CrmPipelineEntitlementPort, CrmPipelineFuture, CrmPipelinePeopleDirectory, CrmPipelineQuery,
-    CrmPipelineRepository, CrmPipelineRow, PgCrmPipelineRead, crm_pipeline,
+    CrmForecastSourceRow, CrmPipelineActor, CrmPipelineCustomerDirectory, CrmPipelineCursor,
+    CrmPipelineEntitlement, CrmPipelineEntitlementPort, CrmPipelineFuture,
+    CrmPipelinePeopleDirectory, CrmPipelineQuery, CrmPipelineRepository, CrmPipelineRow,
+    PgCrmPipelineRead, crm_pipeline,
 };
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseInspection,
@@ -12,8 +13,8 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_platform_shared_server::public::{CompanyId, HoldingId, RecordId, TimestampMillis};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 pub const SEARCH_FIELD: &str = "search";
 pub const STAGE_FIELD: &str = "stage";
@@ -42,6 +43,23 @@ const FIELDS: [&str; 20] = [
     "updated_at",
 ];
 
+const PEOPLE_SQL: &str = "SELECT user_id,legal_name FROM public.hr_people WHERE company_id=$1 \
+     AND user_id = ANY($2::text[]) AND user_id IS NOT NULL AND legal_name IS NOT NULL \
+     AND btrim(legal_name)<>'' AND status='active' AND merged_into_id IS NULL ORDER BY user_id";
+
+const CUSTOMERS_SQL: &str = "SELECT id,name FROM public.finance_parties WHERE company_id=$1 \
+     AND id = ANY($2::text[]) AND kind='customer' AND name IS NOT NULL \
+     AND btrim(name)<>'' ORDER BY id";
+
+fn directory_names(
+    rows: Vec<(String, String)>,
+    requested: &[String],
+) -> BTreeMap<String, String> {
+    rows.into_iter()
+        .filter(|(id, _)| requested.contains(id))
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrmAuthority {
     pub user_id: String,
@@ -49,6 +67,9 @@ pub struct CrmAuthority {
     pub company_id: String,
     pub branch_id: Option<String>,
     pub department_id: Option<String>,
+    pub org_wide: bool,
+    pub session_id: String,
+    pub roles: Vec<String>,
     pub permissions: Vec<String>,
     pub modules: Vec<String>,
     pub expires_at: i64,
@@ -65,11 +86,13 @@ pub trait CrmPorts: Send + Sync {
         &'a self,
         connection: &'a mut PgConnection,
         company_id: &'a str,
+        user_ids: &'a [String],
     ) -> Fut<'a, BTreeMap<String, String>>;
     fn customers<'a>(
         &'a self,
         connection: &'a mut PgConnection,
         company_id: &'a str,
+        customer_ids: &'a [String],
     ) -> Fut<'a, BTreeMap<String, String>>;
     fn entitlement<'a>(
         &'a self,
@@ -82,6 +105,7 @@ pub trait CrmPorts: Send + Sync {
 
 pub struct PgCrmPorts {
     authority: Option<CrmAuthority>,
+    denied: Option<BusinessError>,
 }
 
 fn crm_authority(
@@ -97,6 +121,9 @@ fn crm_authority(
         company_id: trusted.company_id.clone(),
         branch_id: trusted.branch_id.clone(),
         department_id: trusted.department_id.clone(),
+        org_wide: trusted.org_wide,
+        session_id: trusted.session_id.clone(),
+        roles: trusted.roles.iter().cloned().collect(),
         permissions: trusted.permissions.iter().cloned().collect(),
         modules: modules.to_vec(),
         expires_at: trusted.expires_at,
@@ -110,39 +137,66 @@ fn crm_authority(
 
 impl PgCrmPorts {
     pub fn new() -> Self {
-        Self { authority: None }
+        Self {
+            authority: None,
+            denied: None,
+        }
+    }
+
+    fn from_trusted(trusted: &TrustedActor, modules: &[String]) -> Self {
+        if !trusted.permissions.contains("commerce.read") {
+            return Self {
+                authority: None,
+                denied: Some(record_denied()),
+            };
+        }
+        match crm_authority(trusted, modules) {
+            Ok(authority) => Self {
+                authority: Some(authority),
+                denied: None,
+            },
+            Err(error) => Self {
+                authority: None,
+                denied: Some(error),
+            },
+        }
     }
 
     pub fn from_context(current: &AuthorizedWorkContext) -> Result<Self, BusinessError> {
         let trusted = TrustedActor::from_context(current)?;
-        Ok(Self {
-            authority: Some(crm_authority(&trusted, current.modules())?),
-        })
+        Ok(Self::from_trusted(&trusted, current.modules()))
     }
 }
 
 impl CrmPorts for PgCrmPorts {
     fn authority<'a>(&'a self, _admitted: &'a Admitted) -> Fut<'a, CrmAuthority> {
         let authority = self.authority.clone();
-        Box::pin(async move { authority.ok_or_else(|| owner_down()) })
+        let denied = self.denied.clone();
+        Box::pin(async move {
+            if let Some(error) = denied {
+                return Err(error);
+            }
+            authority.ok_or_else(|| owner_down())
+        })
     }
 
     fn people<'a>(
         &'a self,
         connection: &'a mut PgConnection,
         company_id: &'a str,
+        user_ids: &'a [String],
     ) -> Fut<'a, BTreeMap<String, String>> {
         Box::pin(async move {
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT user_id,legal_name FROM public.hr_people WHERE company_id=$1 \
-                 AND user_id IS NOT NULL AND legal_name IS NOT NULL AND btrim(legal_name)<>'' \
-                 AND status='active' AND merged_into_id IS NULL ORDER BY user_id LIMIT 2000",
-            )
-            .bind(company_id)
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(|_| owner_down())?;
-            Ok(rows.into_iter().collect())
+            if user_ids.is_empty() {
+                return Ok(BTreeMap::new());
+            }
+            let rows: Vec<(String, String)> = sqlx::query_as(PEOPLE_SQL)
+                .bind(company_id)
+                .bind(user_ids)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|_| owner_down())?;
+            Ok(directory_names(rows, user_ids))
         })
     }
 
@@ -150,17 +204,19 @@ impl CrmPorts for PgCrmPorts {
         &'a self,
         connection: &'a mut PgConnection,
         company_id: &'a str,
+        customer_ids: &'a [String],
     ) -> Fut<'a, BTreeMap<String, String>> {
         Box::pin(async move {
-            let rows: Vec<(String, String)> = sqlx::query_as(
-                "SELECT id,name FROM public.finance_parties WHERE company_id=$1 \
-                 AND name IS NOT NULL AND btrim(name)<>'' ORDER BY id LIMIT 2000",
-            )
-            .bind(company_id)
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(|_| owner_down())?;
-            Ok(rows.into_iter().collect())
+            if customer_ids.is_empty() {
+                return Ok(BTreeMap::new());
+            }
+            let rows: Vec<(String, String)> = sqlx::query_as(CUSTOMERS_SQL)
+                .bind(company_id)
+                .bind(customer_ids)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|_| owner_down())?;
+            Ok(directory_names(rows, customer_ids))
         })
     }
 
@@ -227,6 +283,7 @@ struct Plan {
     search: String,
     stage: Option<String>,
     fields: Vec<FieldPlan>,
+    offset: u32,
 }
 
 fn plan(admitted: &Admitted, authority: &CrmAuthority) -> Result<Plan, BusinessError> {
@@ -236,10 +293,16 @@ fn plan(admitted: &Admitted, authority: &CrmAuthority) -> Result<Plan, BusinessE
     }
     if admitted.prepared_at <= 0
         || admitted.limit == 0
-        || admitted.offset != 0
-        || !admitted.sorts.is_empty()
+        || admitted.limit > MAX_LIMIT
+        || admitted.offset > MAX_OFFSET
+        || admitted.sorts.len() > 1
+        || admitted
+            .sorts
+            .iter()
+            .any(|sort| sort.field != "updated_at" || !sort.descending)
         || admitted.agg.is_some()
         || admitted.fields.is_empty()
+        || admitted.fields.len() > MAX_FIELDS
         || admitted
             .fields
             .iter()
@@ -247,11 +310,26 @@ fn plan(admitted: &Admitted, authority: &CrmAuthority) -> Result<Plan, BusinessE
     {
         return Err(owner_down());
     }
+    let projected: BTreeSet<&str> = admitted
+        .fields
+        .iter()
+        .map(|field| field.field.as_str())
+        .collect();
+    if projected.len() != admitted.fields.len() {
+        return Err(owner_down());
+    }
+    let admitted_roles: BTreeSet<&str> = admitted.roles.iter().map(String::as_str).collect();
+    let authority_roles: BTreeSet<&str> = authority.roles.iter().map(String::as_str).collect();
     if authority.user_id != admitted.user_id
         || authority.holding_id != admitted.holding_id
         || authority.company_id != admitted.company_id
         || authority.branch_id != admitted.branch_id
         || authority.department_id != admitted.department_id
+        || authority.org_wide != admitted.org_wide
+        || authority.session_id != admitted.session_id
+        || admitted_roles != authority_roles
+        || admitted_roles.len() != admitted.roles.len()
+        || authority_roles.len() != authority.roles.len()
         || authority.identity_version != admitted.identity_version
         || authority.assignment_id != admitted.assignment_id
         || authority.assignment_version != admitted.assignment_version
@@ -306,7 +384,10 @@ fn plan(admitted: &Admitted, authority: &CrmAuthority) -> Result<Plan, BusinessE
                 search = value.clone();
             }
             "stage" | "status" => {
-                if stage.is_some() {
+                if value.is_empty() {
+                    continue;
+                }
+                if stage.as_deref().is_some_and(|existing| existing != value.as_str()) {
                     return Err(owner_down());
                 }
                 stage = Some(value.clone());
@@ -319,14 +400,6 @@ fn plan(admitted: &Admitted, authority: &CrmAuthority) -> Result<Plan, BusinessE
         stage: stage.clone(),
         cursor: None,
     };
-    if stage.is_some()
-        && probe
-            .normalized_stage()
-            .map_err(|_| owner_down())?
-            .is_none()
-    {
-        return Err(owner_down());
-    }
     probe.validate().map_err(|_| owner_down())?;
     Ok(Plan {
         actor: CrmPipelineActor {
@@ -341,6 +414,7 @@ fn plan(admitted: &Admitted, authority: &CrmAuthority) -> Result<Plan, BusinessE
         search,
         stage,
         fields: admitted.fields.clone(),
+        offset: admitted.offset,
     })
 }
 
@@ -374,9 +448,156 @@ fn project(row: &CrmPipelineRow, fields: &[FieldPlan]) -> Result<BTreeMap<String
             "updated_at" => Val::Int(row.updated_at),
             _ => return Err(owner_down()),
         };
+        if !plan.masked && !value.valid() {
+            return Err(owner_down());
+        }
         out.insert(plan.field.clone(), value);
     }
     Ok(out)
+}
+
+struct ForecastCache<'a, R> {
+    inner: &'a mut R,
+    forecast: Option<(String, Option<String>, Option<String>, Vec<CrmForecastSourceRow>)>,
+}
+
+impl<'a, R> CrmPipelineRepository for ForecastCache<'a, R>
+where
+    R: CrmPipelineRepository,
+{
+    type Error = R::Error;
+
+    fn page<'b>(
+        &'b mut self,
+        company: &'b CompanyId,
+        branch_id: Option<&'b str>,
+        department_id: Option<&'b str>,
+        search: &'b str,
+        stage: Option<&'b str>,
+        cursor: Option<&'b CrmPipelineCursor>,
+        limit: usize,
+    ) -> CrmPipelineFuture<'b, Vec<CrmPipelineRow>, Self::Error> {
+        self.inner
+            .page(company, branch_id, department_id, search, stage, cursor, limit)
+    }
+
+    fn forecast<'b>(
+        &'b mut self,
+        company: &'b CompanyId,
+        branch_id: Option<&'b str>,
+        department_id: Option<&'b str>,
+    ) -> CrmPipelineFuture<'b, Vec<CrmForecastSourceRow>, Self::Error> {
+        Box::pin(async move {
+            let key = (
+                company.as_str().to_owned(),
+                branch_id.map(str::to_owned),
+                department_id.map(str::to_owned),
+            );
+            let hit = self.forecast.as_ref().and_then(|(company_id, branch, department, rows)| {
+                if *company_id == key.0 && *branch == key.1 && *department == key.2 {
+                    Some(rows.clone())
+                } else {
+                    None
+                }
+            });
+            if let Some(rows) = hit {
+                return Ok(rows);
+            }
+            let rows = self.inner.forecast(company, branch_id, department_id).await?;
+            self.forecast = Some((key.0, key.1, key.2, rows.clone()));
+            Ok(rows)
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn collect_paged<R, P, C, E>(
+    actor: &CrmPipelineActor,
+    search: &str,
+    stage: Option<&str>,
+    fields: &[FieldPlan],
+    limit: u32,
+    offset: u32,
+    repository: &mut R,
+    people: &mut P,
+    customers: &mut C,
+    entitlement: &mut E,
+    now: TimestampMillis,
+) -> Result<Vec<BTreeMap<String, Val>>, R::Error>
+where
+    R: CrmPipelineRepository,
+    P: CrmPipelinePeopleDirectory,
+    C: CrmPipelineCustomerDirectory,
+    E: CrmPipelineEntitlementPort,
+    R::Error: From<P::Error> + From<C::Error> + From<E::Error>,
+{
+    let fetch = offset.saturating_add(limit);
+    let mut cached = ForecastCache {
+        inner: repository,
+        forecast: None,
+    };
+    let mut rows: Vec<BTreeMap<String, Val>> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
+    let mut previous: Option<(i64, String)> = None;
+    while (rows.len() as u32) < fetch {
+        let query = CrmPipelineQuery {
+            search: search.to_owned(),
+            stage: stage.map(str::to_owned),
+            cursor: cursor.clone(),
+        };
+        let page = crm_pipeline(
+            actor,
+            &query,
+            &mut cached,
+            people,
+            customers,
+            entitlement,
+            now,
+        )
+        .await?;
+        if page.has_more && page.items.is_empty() {
+            return Err(owner_down().into());
+        }
+        for row in &page.items {
+            if row.company_id != actor.company_id.as_str() {
+                return Err(owner_down().into());
+            }
+            if actor
+                .branch_id
+                .as_ref()
+                .is_some_and(|branch| row.branch_id.as_deref() != Some(branch.as_str()))
+                || actor.department_id.as_ref().is_some_and(|department| {
+                    row.department_id.as_deref() != Some(department.as_str())
+                })
+            {
+                return Err(record_denied().into());
+            }
+            let key = (row.updated_at, row.id.clone());
+            if previous.as_ref().is_some_and(|prev| &key >= prev)
+                || !seen_ids.insert(row.id.clone())
+            {
+                return Err(owner_down().into());
+            }
+            previous = Some(key);
+            rows.push(project(row, fields)?);
+        }
+        if !page.has_more {
+            break;
+        }
+        let Some(next) = page.next_cursor else {
+            return Err(owner_down().into());
+        };
+        if !seen_cursors.insert(next.clone()) {
+            return Err(owner_down().into());
+        }
+        cursor = Some(next);
+    }
+    rows.truncate(fetch as usize);
+    let skip = (offset as usize).min(rows.len());
+    rows.drain(..skip);
+    Ok(rows)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -399,103 +620,161 @@ where
     E: CrmPipelineEntitlementPort,
     R::Error: From<P::Error> + From<C::Error> + From<E::Error>,
 {
-    let mut rows: Vec<BTreeMap<String, Val>> = Vec::new();
-    let mut cursor: Option<String> = None;
-    while (rows.len() as u32) < limit {
-        let query = CrmPipelineQuery {
-            search: search.to_owned(),
-            stage: stage.map(str::to_owned),
-            cursor: cursor.clone(),
-        };
-        let page = crm_pipeline(
-            actor,
-            &query,
-            repository,
-            people,
-            customers,
-            entitlement,
-            now,
-        )
-        .await?;
-        for row in &page.items {
-            if row.company_id != actor.company_id.as_str() {
-                return Err(owner_down().into());
-            }
-            if actor
-                .branch_id
-                .as_ref()
-                .is_some_and(|branch| row.branch_id.as_deref() != Some(branch.as_str()))
-                || actor.department_id.as_ref().is_some_and(|department| {
-                    row.department_id.as_deref() != Some(department.as_str())
-                })
-            {
-                return Err(record_denied().into());
-            }
-            rows.push(project(row, fields)?);
-        }
-        if !page.has_more {
-            break;
-        }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            return Err(owner_down().into());
-        }
-    }
-    rows.truncate(limit as usize);
-    Ok(rows)
+    collect_paged(
+        actor, search, stage, fields, limit, 0, repository, people, customers, entitlement, now,
+    )
+    .await
 }
 
-struct PeopleDir(BTreeMap<String, String>);
+struct ConnSlot<'c>(Mutex<Option<&'c mut PgConnection>>);
 
-impl CrmPipelinePeopleDirectory for PeopleDir {
+impl<'c> ConnSlot<'c> {
+    fn take(&self) -> Option<&'c mut PgConnection> {
+        self.0.lock().expect("crm connection").take()
+    }
+
+    fn put_back(&self, connection: &'c mut PgConnection) {
+        *self.0.lock().expect("crm connection") = Some(connection);
+    }
+}
+
+struct PgRepo<'s, 'c> {
+    slot: &'s ConnSlot<'c>,
+}
+
+impl<'s, 'c> CrmPipelineRepository for PgRepo<'s, 'c> {
+    type Error = PgTransactionError<BusinessError>;
+
+    fn page<'b>(
+        &'b mut self,
+        company: &'b CompanyId,
+        branch_id: Option<&'b str>,
+        department_id: Option<&'b str>,
+        search: &'b str,
+        stage: Option<&'b str>,
+        cursor: Option<&'b CrmPipelineCursor>,
+        limit: usize,
+    ) -> CrmPipelineFuture<'b, Vec<CrmPipelineRow>, Self::Error> {
+        let slot = self.slot;
+        Box::pin(async move {
+            let Some(connection) = slot.take() else {
+                return Err(owner_down().into());
+            };
+            let result = {
+                let mut read = PgCrmPipelineRead::new(&mut *connection);
+                read.page(company, branch_id, department_id, search, stage, cursor, limit)
+                    .await
+            };
+            slot.put_back(connection);
+            result
+        })
+    }
+
+    fn forecast<'b>(
+        &'b mut self,
+        company: &'b CompanyId,
+        branch_id: Option<&'b str>,
+        department_id: Option<&'b str>,
+    ) -> CrmPipelineFuture<'b, Vec<CrmForecastSourceRow>, Self::Error> {
+        let slot = self.slot;
+        Box::pin(async move {
+            let Some(connection) = slot.take() else {
+                return Err(owner_down().into());
+            };
+            let result = {
+                let mut read = PgCrmPipelineRead::new(&mut *connection);
+                read.forecast(company, branch_id, department_id).await
+            };
+            slot.put_back(connection);
+            result
+        })
+    }
+}
+
+struct PgPeople<'s, 'c> {
+    slot: &'s ConnSlot<'c>,
+    company: String,
+    ports: Arc<dyn CrmPorts>,
+}
+
+impl<'s, 'c> CrmPipelinePeopleDirectory for PgPeople<'s, 'c> {
     type Error = BusinessError;
 
     fn names<'a>(
         &'a mut self,
-        _company_id: &'a str,
+        company_id: &'a str,
         user_ids: &'a [String],
     ) -> CrmPipelineFuture<'a, BTreeMap<String, String>, Self::Error> {
-        let names = self.0.clone();
+        let slot = self.slot;
+        let company = self.company.clone();
+        let ports = self.ports.clone();
+        let requested = company_id.to_owned();
+        let ids = user_ids.to_vec();
         Box::pin(async move {
-            Ok(user_ids
-                .iter()
-                .filter_map(|id| names.get(id).map(|name| (id.clone(), name.clone())))
-                .collect())
+            if requested != company {
+                return Err(owner_down());
+            }
+            let Some(connection) = slot.take() else {
+                return Err(owner_down());
+            };
+            let result = ports.people(&mut *connection, &company, &ids).await;
+            slot.put_back(connection);
+            result
         })
     }
 }
 
-struct CustomersDir(BTreeMap<String, String>);
+struct PgCustomers<'s, 'c> {
+    slot: &'s ConnSlot<'c>,
+    company: String,
+    ports: Arc<dyn CrmPorts>,
+}
 
-impl CrmPipelineCustomerDirectory for CustomersDir {
+impl<'s, 'c> CrmPipelineCustomerDirectory for PgCustomers<'s, 'c> {
     type Error = BusinessError;
 
     fn names<'a>(
         &'a mut self,
-        _company_id: &'a str,
+        company_id: &'a str,
         customer_ids: &'a [String],
     ) -> CrmPipelineFuture<'a, BTreeMap<String, String>, Self::Error> {
-        let names = self.0.clone();
+        let slot = self.slot;
+        let company = self.company.clone();
+        let ports = self.ports.clone();
+        let requested = company_id.to_owned();
+        let ids = customer_ids.to_vec();
         Box::pin(async move {
-            Ok(customer_ids
-                .iter()
-                .filter_map(|id| names.get(id).map(|name| (id.clone(), name.clone())))
-                .collect())
+            if requested != company {
+                return Err(owner_down());
+            }
+            let Some(connection) = slot.take() else {
+                return Err(owner_down());
+            };
+            let result = ports.customers(&mut *connection, &company, &ids).await;
+            slot.put_back(connection);
+            result
         })
     }
 }
 
-struct EntitlementDir(CrmPipelineEntitlement);
+struct EntitlementDir(String, CrmPipelineEntitlement);
 
 impl CrmPipelineEntitlementPort for EntitlementDir {
     type Error = BusinessError;
 
     fn entitlement<'a>(
         &'a mut self,
-        _company_id: &'a str,
+        company_id: &'a str,
     ) -> CrmPipelineFuture<'a, CrmPipelineEntitlement, Self::Error> {
-        let entitlement = self.0.clone();
-        Box::pin(async move { Ok(entitlement) })
+        let company = self.0.clone();
+        let entitlement = self.1.clone();
+        let requested = company_id.to_owned();
+        Box::pin(async move {
+            if requested != company {
+                return Err(owner_down());
+            }
+            Ok(entitlement)
+        })
     }
 }
 
@@ -554,14 +833,11 @@ impl OwnerQuery for CrmOwnerQuery {
                             search: plan.search.clone(),
                             stage: plan.stage.clone(),
                             fields: plan.fields.clone(),
+                            offset: plan.offset,
                         };
                         let holding_id = holding_id.clone();
                         let company_id = company_id.clone();
                         Box::pin(async move {
-                            let people_names =
-                                ports.people(&mut *connection, &company_id).await?;
-                            let customer_names =
-                                ports.customers(&mut *connection, &company_id).await?;
                             let entitlement = ports
                                 .entitlement(
                                     &mut *connection,
@@ -570,16 +846,26 @@ impl OwnerQuery for CrmOwnerQuery {
                                     now,
                                 )
                                 .await?;
-                            let mut repository = PgCrmPipelineRead::new(&mut *connection);
-                            let mut people = PeopleDir(people_names);
-                            let mut customers = CustomersDir(customer_names);
-                            let mut entitlement = EntitlementDir(entitlement);
-                            let rows = collect(
+                            let slot = ConnSlot(Mutex::new(Some(connection)));
+                            let mut repository = PgRepo { slot: &slot };
+                            let mut people = PgPeople {
+                                slot: &slot,
+                                company: company_id.clone(),
+                                ports: ports.clone(),
+                            };
+                            let mut customers = PgCustomers {
+                                slot: &slot,
+                                company: company_id.clone(),
+                                ports: ports.clone(),
+                            };
+                            let mut entitlement = EntitlementDir(company_id, entitlement);
+                            let rows = collect_paged(
                                 &plan.actor,
                                 &plan.search,
                                 plan.stage.as_deref(),
                                 &plan.fields,
                                 limit,
+                                plan.offset,
                                 &mut repository,
                                 &mut people,
                                 &mut customers,
@@ -607,7 +893,6 @@ impl OwnerQuery for CrmOwnerQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_crm_server::public::pipeline::{CrmForecastSourceRow, CrmPipelineCursor};
     use erpx_platform_runtime_server::public::postgres::{
         DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
     };
@@ -671,6 +956,9 @@ mod tests {
             company_id: "c1".into(),
             branch_id: None,
             department_id: None,
+            org_wide: true,
+            session_id: "s1".into(),
+            roles: vec!["owner".into()],
             permissions: vec!["commerce.read".into()],
             modules: vec!["crm".into()],
             expires_at: 1000,
@@ -750,11 +1038,17 @@ mod tests {
         }];
         assert_eq!(plan(&sorted, &authority()).unwrap_err().code, down());
         let mut offset = admitted();
-        offset.offset = 1;
+        offset.offset = MAX_OFFSET + 1;
         assert_eq!(plan(&offset, &authority()).unwrap_err().code, down());
         let mut limit = admitted();
         limit.limit = 0;
         assert_eq!(plan(&limit, &authority()).unwrap_err().code, down());
+        let mut oversized_limit = admitted();
+        oversized_limit.limit = MAX_LIMIT + 1;
+        assert_eq!(
+            plan(&oversized_limit, &authority()).unwrap_err().code,
+            down()
+        );
     }
 
     #[test]
@@ -801,7 +1095,6 @@ mod tests {
     #[test]
     fn plan_rejects_invalid_stage_and_search_before_lookup() {
         for (field, value) in [
-            ("stage", ""),
             ("stage", "bogus"),
             ("status", "bogus"),
             ("search", "a\nb"),
@@ -821,6 +1114,126 @@ mod tests {
             values: vec![text(&"x".repeat(201))],
         }];
         assert_eq!(plan(&long_search, &authority()).unwrap_err().code, down());
+    }
+
+    #[test]
+    fn plan_treats_empty_stage_and_status_filters_as_unfiltered() {
+        for field in ["stage", "status"] {
+            let mut filtered = admitted();
+            filtered.filters = vec![Filter {
+                field: field.into(),
+                op: Op::Eq,
+                values: vec![text("")],
+            }];
+            assert_eq!(plan(&filtered, &authority()).unwrap().stage, None);
+        }
+        let mut empty_stage_open_status = admitted();
+        empty_stage_open_status.filters = vec![
+            Filter {
+                field: "stage".into(),
+                op: Op::Eq,
+                values: vec![text("")],
+            },
+            Filter {
+                field: "status".into(),
+                op: Op::Eq,
+                values: vec![text("open")],
+            },
+        ];
+        assert_eq!(
+            plan(&empty_stage_open_status, &authority()).unwrap().stage.as_deref(),
+            Some("open")
+        );
+        let mut discovery_empty_status = admitted();
+        discovery_empty_status.filters = vec![
+            Filter {
+                field: "status".into(),
+                op: Op::Eq,
+                values: vec![text("")],
+            },
+            Filter {
+                field: "stage".into(),
+                op: Op::Eq,
+                values: vec![text("discovery")],
+            },
+        ];
+        assert_eq!(
+            plan(&discovery_empty_status, &authority()).unwrap().stage.as_deref(),
+            Some("discovery")
+        );
+    }
+
+    #[test]
+    fn plan_collapses_equal_stage_and_status_alias_filters() {
+        let mut filtered = admitted();
+        filtered.filters = vec![
+            Filter {
+                field: "stage".into(),
+                op: Op::Eq,
+                values: vec![text("open")],
+            },
+            Filter {
+                field: "status".into(),
+                op: Op::Eq,
+                values: vec![text("open")],
+            },
+        ];
+        assert_eq!(
+            plan(&filtered, &authority()).unwrap().stage.as_deref(),
+            Some("open")
+        );
+        let mut filtered = admitted();
+        filtered.filters = vec![
+            Filter {
+                field: "status".into(),
+                op: Op::Eq,
+                values: vec![text("discovery")],
+            },
+            Filter {
+                field: "stage".into(),
+                op: Op::Eq,
+                values: vec![text("discovery")],
+            },
+        ];
+        assert_eq!(
+            plan(&filtered, &authority()).unwrap().stage.as_deref(),
+            Some("discovery")
+        );
+    }
+
+    #[test]
+    fn plan_rejects_role_session_and_org_wide_drift() {
+        let denied = "WORKSPACE_QUERY_RECORD_DENIED";
+        assert!(plan(&admitted(), &authority()).is_ok());
+        let mut changed_role = admitted();
+        changed_role.roles = vec!["viewer".into()];
+        assert_eq!(plan(&changed_role, &authority()).unwrap_err().code, denied);
+        let mut revoked_role = admitted();
+        revoked_role.roles = Vec::new();
+        assert_eq!(plan(&revoked_role, &authority()).unwrap_err().code, denied);
+        let mut extra_role = admitted();
+        extra_role.roles = vec!["owner".into(), "payroll".into()];
+        assert_eq!(plan(&extra_role, &authority()).unwrap_err().code, denied);
+        let mut duplicate_role = admitted();
+        duplicate_role.roles = vec!["owner".into(), "owner".into()];
+        let mut two_role_authority = authority();
+        two_role_authority.roles = vec!["owner".into(), "viewer".into()];
+        assert_eq!(
+            plan(&duplicate_role, &two_role_authority).unwrap_err().code,
+            denied
+        );
+        let mut no_authority_roles = authority();
+        no_authority_roles.roles = Vec::new();
+        assert_eq!(
+            plan(&admitted(), &no_authority_roles).unwrap_err().code,
+            denied
+        );
+        let mut other_session = admitted();
+        other_session.session_id = "s2".into();
+        assert_eq!(plan(&other_session, &authority()).unwrap_err().code, denied);
+        let mut not_org_wide = authority();
+        not_org_wide.org_wide = false;
+        assert_eq!(plan(&admitted(), &not_org_wide).unwrap_err().code, denied);
     }
 
     #[test]
@@ -1033,6 +1446,119 @@ mod tests {
         }
     }
 
+    struct CountingForecast {
+        inner: FakeRepo,
+        calls: usize,
+    }
+
+    impl CrmPipelineRepository for CountingForecast {
+        type Error = BusinessError;
+
+        fn page<'a>(
+            &'a mut self,
+            company: &'a CompanyId,
+            branch_id: Option<&'a str>,
+            department_id: Option<&'a str>,
+            search: &'a str,
+            stage: Option<&'a str>,
+            cursor: Option<&'a CrmPipelineCursor>,
+            limit: usize,
+        ) -> CrmPipelineFuture<'a, Vec<CrmPipelineRow>, Self::Error> {
+            self.inner
+                .page(company, branch_id, department_id, search, stage, cursor, limit)
+        }
+
+        fn forecast<'a>(
+            &'a mut self,
+            company: &'a CompanyId,
+            branch_id: Option<&'a str>,
+            department_id: Option<&'a str>,
+        ) -> CrmPipelineFuture<'a, Vec<CrmForecastSourceRow>, Self::Error> {
+            self.calls += 1;
+            self.inner.forecast(company, branch_id, department_id)
+        }
+    }
+
+    struct PeopleDir(String, BTreeMap<String, String>);
+
+    impl CrmPipelinePeopleDirectory for PeopleDir {
+        type Error = BusinessError;
+
+        fn names<'a>(
+            &'a mut self,
+            company_id: &'a str,
+            user_ids: &'a [String],
+        ) -> CrmPipelineFuture<'a, BTreeMap<String, String>, Self::Error> {
+            let company = self.0.clone();
+            let names = self.1.clone();
+            let requested = company_id.to_owned();
+            Box::pin(async move {
+                if requested != company {
+                    return Err(owner_down());
+                }
+                Ok(user_ids
+                    .iter()
+                    .filter_map(|id| names.get(id).map(|name| (id.clone(), name.clone())))
+                    .collect())
+            })
+        }
+    }
+
+    struct CustomersDir(String, BTreeMap<String, String>);
+
+    impl CrmPipelineCustomerDirectory for CustomersDir {
+        type Error = BusinessError;
+
+        fn names<'a>(
+            &'a mut self,
+            company_id: &'a str,
+            customer_ids: &'a [String],
+        ) -> CrmPipelineFuture<'a, BTreeMap<String, String>, Self::Error> {
+            let company = self.0.clone();
+            let names = self.1.clone();
+            let requested = company_id.to_owned();
+            Box::pin(async move {
+                if requested != company {
+                    return Err(owner_down());
+                }
+                Ok(customer_ids
+                    .iter()
+                    .filter_map(|id| names.get(id).map(|name| (id.clone(), name.clone())))
+                    .collect())
+            })
+        }
+    }
+
+    #[test]
+    fn collect_runs_forecast_once_across_stitched_pages() {
+        let planned = plan(&admitted(), &authority()).unwrap();
+        let rows: Vec<CrmPipelineRow> = (0..65)
+            .map(|index| row(&format!("row-{index:02}"), 1000 - index))
+            .collect();
+        let mut counting = CountingForecast {
+            inner: FakeRepo { rows },
+            calls: 0,
+        };
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir("c1".into(), BTreeMap::new());
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
+        let collected = block_on(collect(
+            &planned.actor,
+            &planned.search,
+            planned.stage.as_deref(),
+            &planned.fields,
+            100,
+            &mut counting,
+            &mut people,
+            &mut customers,
+            &mut entitlement,
+            TimestampMillis::new(100),
+        ))
+        .unwrap();
+        assert_eq!(collected.len(), 65);
+        assert_eq!(counting.calls, 1);
+    }
+
     fn entitlement() -> CrmPipelineEntitlement {
         CrmPipelineEntitlement {
             enforced: true,
@@ -1049,9 +1575,9 @@ mod tests {
     ) -> Result<Vec<BTreeMap<String, Val>>, BusinessError> {
         let planned = plan(&admitted(), &authority()).unwrap();
         let mut repository = FakeRepo { rows };
-        let mut people = PeopleDir(BTreeMap::new());
-        let mut customers = CustomersDir(BTreeMap::new());
-        let mut entitlement = EntitlementDir(entitlement());
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir("c1".into(), BTreeMap::new());
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
         block_on(collect(
             &planned.actor,
             &planned.search,
@@ -1084,10 +1610,186 @@ mod tests {
     }
 
     #[test]
+    fn plan_accepts_broker_offset_and_natural_sort() {
+        let mut paged = admitted();
+        paged.offset = 30;
+        paged.sorts = vec![Sort {
+            field: "updated_at".into(),
+            descending: true,
+        }];
+        let planned = plan(&paged, &authority()).unwrap();
+        assert_eq!(planned.offset, 30);
+        let mut ascending = admitted();
+        ascending.sorts = vec![Sort {
+            field: "updated_at".into(),
+            descending: false,
+        }];
+        assert_eq!(plan(&ascending, &authority()).unwrap_err().code, down());
+        let mut two_sorts = admitted();
+        two_sorts.sorts = vec![
+            Sort {
+                field: "updated_at".into(),
+                descending: true,
+            },
+            Sort {
+                field: "updated_at".into(),
+                descending: true,
+            },
+        ];
+        assert_eq!(plan(&two_sorts, &authority()).unwrap_err().code, down());
+    }
+
+    #[test]
+    fn collect_paged_returns_requested_offset_page() {
+        let planned = plan(&admitted(), &authority()).unwrap();
+        let rows: Vec<CrmPipelineRow> = (0..10)
+            .map(|index| row(&format!("row-{index:02}"), 1000 - index))
+            .collect();
+        let mut repository = FakeRepo { rows };
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir("c1".into(), BTreeMap::new());
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
+        let collected = block_on(collect_paged(
+            &planned.actor,
+            &planned.search,
+            planned.stage.as_deref(),
+            &planned.fields,
+            3,
+            4,
+            &mut repository,
+            &mut people,
+            &mut customers,
+            &mut entitlement,
+            TimestampMillis::new(100),
+        ))
+        .unwrap();
+        assert_eq!(collected.len(), 3);
+        assert_eq!(collected[0].get("id"), Some(&text("row-04")));
+        assert_eq!(collected[2].get("id"), Some(&text("row-06")));
+        let mut repository = FakeRepo {
+            rows: (0..5)
+                .map(|index| row(&format!("row-{index:02}"), 1000 - index))
+                .collect(),
+        };
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir("c1".into(), BTreeMap::new());
+        let mut entitlement = EntitlementDir("c1".into(), self::entitlement());
+        let collected = block_on(collect_paged(
+            &planned.actor,
+            &planned.search,
+            planned.stage.as_deref(),
+            &planned.fields,
+            10,
+            30,
+            &mut repository,
+            &mut people,
+            &mut customers,
+            &mut entitlement,
+            TimestampMillis::new(100),
+        ))
+        .unwrap();
+        assert!(collected.is_empty());
+    }
+
+    #[test]
     fn collect_rejects_wrong_company_row() {
         let mut foreign = row("row-00", 1000);
         foreign.company_id = "c2".into();
         assert!(run_collect(vec![foreign], 10).is_err());
+    }
+
+    #[test]
+    fn plan_rejects_duplicate_fields() {
+        let mut dup = admitted();
+        dup.fields = vec![field_plan("id"), field_plan("id")];
+        assert_eq!(plan(&dup, &authority()).unwrap_err().code, down());
+    }
+
+    #[test]
+    fn directory_names_keeps_requested_ids_beyond_former_directory_cap() {
+        let rows: Vec<(String, String)> = (0..2500)
+            .map(|index| (format!("id-{index}"), "Name".to_string()))
+            .collect();
+        let requested = vec!["id-2499".to_string(), "id-0".to_string()];
+        let names = directory_names(rows, &requested);
+        assert_eq!(names.len(), 2);
+        assert_eq!(names.get("id-2499"), Some(&"Name".to_string()));
+        assert_eq!(names.get("id-0"), Some(&"Name".to_string()));
+        assert!(directory_names(
+            vec![("id-0".to_string(), "Name".to_string())],
+            &[]
+        )
+        .is_empty());
+        assert!(PEOPLE_SQL.contains("user_id = ANY($2::text[])"));
+        assert!(PEOPLE_SQL.contains("company_id=$1"));
+        assert!(PEOPLE_SQL.contains("status='active'"));
+        assert!(PEOPLE_SQL.contains("merged_into_id IS NULL"));
+        assert!(!PEOPLE_SQL.contains("LIMIT"));
+        assert!(CUSTOMERS_SQL.contains("id = ANY($2::text[])"));
+        assert!(CUSTOMERS_SQL.contains("company_id=$1"));
+        assert!(CUSTOMERS_SQL.contains("kind='customer'"));
+        assert!(!CUSTOMERS_SQL.contains("LIMIT"));
+    }
+
+    struct DupRepo {
+        calls: usize,
+    }
+
+    impl CrmPipelineRepository for DupRepo {
+        type Error = BusinessError;
+
+        fn page<'a>(
+            &'a mut self,
+            _company: &'a CompanyId,
+            _branch_id: Option<&'a str>,
+            _department_id: Option<&'a str>,
+            _search: &'a str,
+            _stage: Option<&'a str>,
+            _cursor: Option<&'a CrmPipelineCursor>,
+            _limit: usize,
+        ) -> CrmPipelineFuture<'a, Vec<CrmPipelineRow>, Self::Error> {
+            self.calls += 1;
+            let rows = if self.calls == 1 {
+                (0..31)
+                    .map(|index| row(&format!("row-{index:02}"), 1000 - index))
+                    .collect()
+            } else {
+                vec![row("row-00", 100)]
+            };
+            Box::pin(async move { Ok(rows) })
+        }
+
+        fn forecast<'a>(
+            &'a mut self,
+            _company: &'a CompanyId,
+            _branch_id: Option<&'a str>,
+            _department_id: Option<&'a str>,
+        ) -> CrmPipelineFuture<'a, Vec<CrmForecastSourceRow>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    #[test]
+    fn collect_rejects_duplicate_row_across_pages() {
+        let planned = plan(&admitted(), &authority()).unwrap();
+        let mut repository = DupRepo { calls: 0 };
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir("c1".into(), BTreeMap::new());
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
+        let error = block_on(collect(
+            &planned.actor,
+            &planned.search,
+            planned.stage.as_deref(),
+            &planned.fields,
+            100,
+            &mut repository,
+            &mut people,
+            &mut customers,
+            &mut entitlement,
+            TimestampMillis::new(100),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, down());
     }
 
     #[test]
@@ -1135,9 +1837,9 @@ mod tests {
         let mut foreign = row("row-00", 1000);
         foreign.branch_id = Some("b2".into());
         let mut repository = FakeRepo { rows: vec![foreign] };
-        let mut people = PeopleDir(BTreeMap::new());
-        let mut customers = CustomersDir(BTreeMap::new());
-        let mut entitlement = EntitlementDir(entitlement());
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir("c1".into(), BTreeMap::new());
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
         let error = block_on(collect(
             &planned.actor,
             &planned.search,
@@ -1154,6 +1856,152 @@ mod tests {
         assert_eq!(error.code, "CRM_PIPELINE_SOURCE_INVALID");
     }
 
+    #[test]
+    fn collect_rejects_null_department_row_for_department_scope() {
+        let mut planned = plan(&admitted(), &authority()).unwrap();
+        planned.actor.department_id = Some(RecordId::new("d1").unwrap());
+        let mut foreign = row("row-00", 1000);
+        foreign.department_id = None;
+        let mut repository = FakeRepo { rows: vec![foreign] };
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir("c1".into(), BTreeMap::new());
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
+        let error = block_on(collect(
+            &planned.actor,
+            &planned.search,
+            planned.stage.as_deref(),
+            &planned.fields,
+            10,
+            &mut repository,
+            &mut people,
+            &mut customers,
+            &mut entitlement,
+            TimestampMillis::new(100),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "CRM_PIPELINE_SOURCE_INVALID");
+    }
+
+    fn opportunity(customer_id: &str) -> CrmPipelineRow {
+        let mut row = row("lead-1", 42);
+        row.status = "qualified".into();
+        row.stage = Some("discovery".into());
+        row.opportunity_id = Some("opp-1".into());
+        row.expected_minor = Some(10_000);
+        row.currency = Some("THB".into());
+        row.close_date = Some("2026-11-30".into());
+        row.customer_id = Some(customer_id.into());
+        row.opportunity_version = Some(1);
+        row
+    }
+
+    #[test]
+    fn directories_resolve_only_their_scoped_company() {
+        let party_ids = vec!["party-1".to_string()];
+        let mut customers = CustomersDir(
+            "c1".into(),
+            BTreeMap::from([("party-1".to_string(), "Scoped Co".to_string())]),
+        );
+        let resolved = block_on(customers.names("c1", &party_ids)).unwrap();
+        assert_eq!(resolved.get("party-1"), Some(&"Scoped Co".to_string()));
+        assert_eq!(
+            block_on(customers.names("c2", &party_ids)).unwrap_err().code,
+            down()
+        );
+        let user_ids = vec!["u1".to_string()];
+        let mut people = PeopleDir(
+            "c1".into(),
+            BTreeMap::from([("u1".to_string(), "Owner One".to_string())]),
+        );
+        assert!(block_on(people.names("c1", &user_ids)).is_ok());
+        assert_eq!(
+            block_on(people.names("c2", &user_ids)).unwrap_err().code,
+            down()
+        );
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
+        assert!(block_on(entitlement.entitlement("c1")).is_ok());
+        assert_eq!(
+            block_on(entitlement.entitlement("c2")).unwrap_err().code,
+            down()
+        );
+        assert!(CUSTOMERS_SQL.contains("company_id=$1"));
+        assert!(CUSTOMERS_SQL.contains("kind='customer'"));
+    }
+
+    #[test]
+    fn collect_binds_customer_directory_to_actor_company() {
+        let mut planned = plan(&admitted(), &authority()).unwrap();
+        planned.fields = vec![field_plan("customer_id"), field_plan("customer_name")];
+        let mut repository = FakeRepo {
+            rows: vec![opportunity("party-1")],
+        };
+        let mut people = PeopleDir("c1".into(), BTreeMap::new());
+        let mut customers = CustomersDir(
+            "c1".into(),
+            BTreeMap::from([("party-1".to_string(), "Scoped Co".to_string())]),
+        );
+        let mut entitlement = EntitlementDir("c1".into(), entitlement());
+        let collected = block_on(collect(
+            &planned.actor,
+            &planned.search,
+            planned.stage.as_deref(),
+            &planned.fields,
+            10,
+            &mut repository,
+            &mut people,
+            &mut customers,
+            &mut entitlement,
+            TimestampMillis::new(100),
+        ))
+        .unwrap();
+        assert_eq!(collected[0].get("customer_name"), Some(&text("Scoped Co")));
+        let mut customers = CustomersDir(
+            "c2".into(),
+            BTreeMap::from([("party-1".to_string(), "Foreign Co".to_string())]),
+        );
+        let error = block_on(collect(
+            &planned.actor,
+            &planned.search,
+            planned.stage.as_deref(),
+            &planned.fields,
+            10,
+            &mut repository,
+            &mut people,
+            &mut customers,
+            &mut entitlement,
+            TimestampMillis::new(100),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, down());
+    }
+
+    #[test]
+    fn plan_rejects_org_wide_authority_department() {
+        let denied = "WORKSPACE_QUERY_RECORD_DENIED";
+        let mut department_authority = authority();
+        department_authority.department_id = Some("d1".into());
+        assert_eq!(
+            plan(&admitted(), &department_authority).unwrap_err().code,
+            denied
+        );
+    }
+
+    #[test]
+    fn project_rejects_oversized_unmasked_text_masked_passes() {
+        let mut long = row("lead-1", 42);
+        long.title = "x".repeat(MAX_TEXT_LEN + 1);
+        let unmasked = vec![FieldPlan {
+            field: "title".to_string(),
+            masked: false,
+        }];
+        assert_eq!(project(&long, &unmasked).unwrap_err().code, down());
+        let masked = vec![FieldPlan {
+            field: "title".to_string(),
+            masked: true,
+        }];
+        assert!(project(&long, &masked).is_ok());
+    }
+
     struct CountingPorts {
         calls: Arc<AtomicUsize>,
     }
@@ -1168,6 +2016,7 @@ mod tests {
             &'a self,
             _connection: &'a mut PgConnection,
             _company_id: &'a str,
+            _user_ids: &'a [String],
         ) -> Fut<'a, BTreeMap<String, String>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             panic!("people directory must not be read for a malformed assignment")
@@ -1177,6 +2026,7 @@ mod tests {
             &'a self,
             _connection: &'a mut PgConnection,
             _company_id: &'a str,
+            _customer_ids: &'a [String],
         ) -> Fut<'a, BTreeMap<String, String>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             panic!("customer directory must not be read for a malformed assignment")
@@ -1297,6 +2147,7 @@ mod tests {
         assert_eq!(planned.actor.permissions, vec!["commerce.read".to_string()]);
         let ports = PgCrmPorts {
             authority: Some(derived),
+            denied: None,
         };
         assert_eq!(
             block_on(ports.authority(&admitted())).unwrap(),
@@ -1316,5 +2167,19 @@ mod tests {
         stale_assignment.assignment_version = 2;
         let derived = crm_authority(&stale_assignment, &modules).unwrap();
         assert_eq!(plan(&admitted(), &derived).unwrap_err().code, denied);
+    }
+
+    #[test]
+    fn missing_commerce_read_registers_denied_ports() {
+        let modules = vec!["crm".to_string()];
+        let mut no_read = trusted();
+        no_read.permissions.clear();
+        let ports = PgCrmPorts::from_trusted(&no_read, &modules);
+        assert_eq!(
+            block_on(ports.authority(&admitted())).unwrap_err().code,
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        let ports = PgCrmPorts::from_trusted(&trusted(), &modules);
+        assert_eq!(block_on(ports.authority(&admitted())).unwrap(), authority());
     }
 }
