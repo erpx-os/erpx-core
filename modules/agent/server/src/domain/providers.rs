@@ -300,6 +300,7 @@ pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
         || rest.contains('?')
         || rest.contains('#')
         || rest.contains(' ')
+        || rest.contains('\\')
         || rest.chars().any(char::is_control)
         || credential_shaped(value)
     {
@@ -311,6 +312,7 @@ pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     if authority.is_empty()
         || authority.contains(':')
+        || authority.contains('%')
         || !authority.contains('.')
         || authority.ends_with('.')
         || authority
@@ -343,6 +345,16 @@ pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
         ));
     }
     let path = path.trim_end_matches('/');
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+        || path.to_ascii_lowercase().contains("%2e")
+    {
+        return Err(validation(
+            "AI_URL_INVALID",
+            "Use a public HTTPS hostname without credentials, a query, or a fragment.",
+        ));
+    }
     for suffix in ["chat/completions", "responses", "messages", "models"] {
         if path == suffix || path.ends_with(&format!("/{suffix}")) {
             return Err(validation(
@@ -351,7 +363,11 @@ pub fn ai_base_url(value: &str) -> Result<String, BusinessError> {
             ));
         }
     }
-    Ok(value.trim_end_matches('/').to_owned())
+    if path.is_empty() {
+        Ok(format!("https://{host}"))
+    } else {
+        Ok(format!("https://{host}/{path}"))
+    }
 }
 
 pub fn local_base_url(value: &str) -> Result<String, BusinessError> {
@@ -427,7 +443,12 @@ pub fn local_base_url(value: &str) -> Result<String, BusinessError> {
             ));
         }
     }
-    Ok(value.trim_end_matches('/').to_owned())
+    let authority = authority.to_ascii_lowercase();
+    if path.is_empty() {
+        Ok(format!("http://{authority}"))
+    } else {
+        Ok(format!("http://{authority}/{path}"))
+    }
 }
 
 /// The retained model/protocol decision surface. The full model catalogue is a
@@ -741,8 +762,16 @@ impl AiSelectionInput {
         let optional = |key: &str| -> Result<Option<String>, BusinessError> {
             match root.get(key) {
                 None | Some(Value::Null) => Ok(None),
-                Some(Value::String(value)) if !value.is_empty() && !credential_shaped(value) => {
-                    Ok(Some(value.clone()))
+                Some(Value::String(value)) => {
+                    let value = value.trim();
+                    if value.is_empty() || credential_shaped(value) {
+                        Err(validation(
+                            "AI_REQUEST_INVALID",
+                            "Choose an active AI connection.",
+                        ))
+                    } else {
+                        Ok(Some(value.to_owned()))
+                    }
                 }
                 _ => Err(validation(
                     "AI_REQUEST_INVALID",
@@ -786,6 +815,18 @@ impl AiSelectionInput {
                 ));
             }
         };
+        if mode == SelectionMode::Custom && text_connection_id.is_none() {
+            return Err(validation(
+                "AI_REQUEST_INVALID",
+                "Choose an active AI connection.",
+            ));
+        }
+        if image_mode == ImageMode::Custom && image_connection_id.is_none() {
+            return Err(validation(
+                "AI_REQUEST_INVALID",
+                "Choose an active AI connection.",
+            ));
+        }
         Ok(Self {
             expected_version,
             mode,
@@ -1002,7 +1043,7 @@ mod tests {
             ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1"),
             ("http://127.0.0.1:11434/v1/", "http://127.0.0.1:11434/v1"),
             ("http://localhost:1234/v1", "http://localhost:1234/v1"),
-            ("http://LOCALHOST:1234/v1", "http://LOCALHOST:1234/v1"),
+            ("http://LOCALHOST:1234/v1", "http://localhost:1234/v1"),
             ("http://[::1]:11434", "http://[::1]:11434"),
             ("http://[::1]:8080/v1/", "http://[::1]:8080/v1"),
             ("  http://127.0.0.1:11434/v1  ", "http://127.0.0.1:11434/v1"),
@@ -1279,6 +1320,97 @@ mod tests {
             "mode": "custom",
             "textConnectionId": "ai-1",
             "homeAiName": "Password reset help",
+        }))
+        .is_ok());
+    }
+
+    #[test]
+    fn canonical_endpoint_form_binds_credential_reuse_to_same_endpoint() {
+        assert_eq!(
+            ai_base_url("https://API.Provider.COM/v1/").unwrap(),
+            ai_base_url("https://api.provider.com/v1").unwrap()
+        );
+        assert_ne!(
+            ai_base_url("https://api.provider.com/v2").unwrap(),
+            ai_base_url("https://api.provider.com/v1").unwrap()
+        );
+        assert_eq!(
+            local_base_url("http://LOCALHOST:11434/v1").unwrap(),
+            local_base_url("http://localhost:11434/v1").unwrap()
+        );
+        assert_ne!(
+            local_base_url("http://localhost:11435/v1").unwrap(),
+            local_base_url("http://localhost:11434/v1").unwrap()
+        );
+        for input in [
+            "https://api.provider.com/v1/../v2",
+            "https://api.provider.com/%2e%2e/v1",
+            "https://api.provider.com\\v1",
+            "https://api%2eprovider.com/v1",
+        ] {
+            assert_eq!(code(ai_base_url(input)), "AI_URL_INVALID", "{input}");
+        }
+    }
+
+    #[test]
+    fn selection_requires_approved_connection_ids() {
+        assert_eq!(
+            code(AiSelectionInput::parse(&json!({
+                "expectedVersion": 1,
+                "mode": "custom",
+            }))),
+            "AI_REQUEST_INVALID"
+        );
+        assert_eq!(
+            code(AiSelectionInput::parse(&json!({
+                "expectedVersion": 1,
+                "mode": "custom",
+                "textConnectionId": "   ",
+            }))),
+            "AI_REQUEST_INVALID"
+        );
+        assert_eq!(
+            code(AiSelectionInput::parse(&json!({
+                "expectedVersion": 1,
+                "mode": "deployment",
+                "imageMode": "custom",
+            }))),
+            "AI_REQUEST_INVALID"
+        );
+        assert_eq!(
+            code(AiSelectionInput::parse(&json!({
+                "expectedVersion": 1,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+                "imageMode": "custom",
+                "imageConnectionId": "",
+            }))),
+            "AI_REQUEST_INVALID"
+        );
+        let trimmed = AiSelectionInput::parse(&json!({
+            "expectedVersion": 1,
+            "mode": "custom",
+            "textConnectionId": " ai-1 ",
+        }))
+        .unwrap();
+        assert_eq!(trimmed.text_connection_id.as_deref(), Some("ai-1"));
+        assert!(AiSelectionInput::parse(&json!({
+            "expectedVersion": 1,
+            "mode": "custom",
+            "textConnectionId": "ai-1",
+            "imageMode": "default",
+        }))
+        .is_ok());
+        assert!(AiSelectionInput::parse(&json!({
+            "expectedVersion": 1,
+            "mode": "disabled",
+        }))
+        .is_ok());
+        assert!(AiSelectionInput::parse(&json!({
+            "expectedVersion": 1,
+            "mode": "deployment",
+            "imageMode": "custom",
+            "imageConnectionId": "ai-2",
         }))
         .is_ok());
     }

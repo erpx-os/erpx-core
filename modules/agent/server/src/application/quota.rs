@@ -1,9 +1,11 @@
 //! Per-Company AI quota reservation/finish. The port owns the Company advisory
 //! lock and ledger; this layer only validates facts and maps decisions.
 use crate::domain::quota::{
-    QuotaFinish, QuotaOutcome, QuotaReservation, quota_exhausted, reservation_unavailable,
+    FundingSource, QuotaFinish, QuotaOutcome, QuotaReservation, quota_exhausted,
+    reservation_unavailable,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use crate::domain::transport::loopback_literal_of;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -28,11 +30,27 @@ pub trait CompanyQuotaPorts {
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
 
+fn provider_admitted(reservation: &QuotaReservation) -> bool {
+    matches!(reservation.funding_source, FundingSource::Local)
+        == loopback_literal_of(&reservation.provider.to_ascii_lowercase()).is_some()
+}
+
+fn gateway_blocked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "AI_GATEWAY_BLOCKED",
+        "This AI request provider does not match its funding source.",
+    )
+}
+
 pub async fn reserve_company_quota<P: CompanyQuotaPorts>(
     ports: &mut P,
     reservation: &QuotaReservation,
 ) -> Result<Value, P::Error> {
     reservation.validate()?;
+    if !provider_admitted(reservation) {
+        return Err(gateway_blocked().into());
+    }
     if !ports.reserve(reservation).await? {
         return Err(quota_exhausted().into());
     }
@@ -90,13 +108,15 @@ mod tests {
 
     struct Fake {
         accepted: bool,
+        reserves: Vec<QuotaReservation>,
         finishes: Vec<QuotaFinish>,
     }
 
     impl CompanyQuotaPorts for Fake {
         type Error = BusinessError;
 
-        async fn reserve(&mut self, _reservation: &QuotaReservation) -> Result<bool, Self::Error> {
+        async fn reserve(&mut self, reservation: &QuotaReservation) -> Result<bool, Self::Error> {
+            self.reserves.push(reservation.clone());
             Ok(self.accepted)
         }
 
@@ -109,6 +129,9 @@ mod tests {
     struct Row {
         reservation: QuotaReservation,
         status: &'static str,
+        input_tokens: i64,
+        output_tokens: i64,
+        units: BTreeMap<String, i64>,
     }
 
     struct Ledger {
@@ -151,6 +174,9 @@ mod tests {
             self.rows.push(Row {
                 reservation: reservation.clone(),
                 status: "reserved",
+                input_tokens: 0,
+                output_tokens: 0,
+                units: BTreeMap::new(),
             });
             Ok(true)
         }
@@ -159,11 +185,16 @@ mod tests {
             let Some(row) = self.rows.iter_mut().find(|row| {
                 row.reservation.request_id == finish.request_id
                     && row.reservation.company_id == finish.company_id
-                    && row.status == "reserved"
             }) else {
                 return Ok(false);
             };
+            if row.status != "reserved" {
+                return Ok(false);
+            }
             row.status = finish.outcome.as_str();
+            row.input_tokens = finish.input_tokens;
+            row.output_tokens = finish.output_tokens;
+            row.units = finish.units.clone();
             Ok(true)
         }
     }
@@ -185,6 +216,9 @@ mod tests {
         .unwrap();
         reservation.funding_source = funding_source;
         reservation.reservation_satang = 500;
+        if funding_source == FundingSource::Local {
+            reservation.provider = "127.0.0.1:11434".into();
+        }
         reservation
     }
 
@@ -192,6 +226,7 @@ mod tests {
     async fn reserve_response_uses_effective_chargeable_reservation() {
         let mut ports = Fake {
             accepted: true,
+            reserves: Vec::new(),
             finishes: Vec::new(),
         };
         for (funding, expected) in [
@@ -211,6 +246,7 @@ mod tests {
     async fn reserve_response_rejects_exhausted_quota_for_every_funding() {
         let mut ports = Fake {
             accepted: false,
+            reserves: Vec::new(),
             finishes: Vec::new(),
         };
         for funding in [
@@ -223,6 +259,44 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.code, "AI_QUOTA_EXHAUSTED");
         }
+    }
+
+    #[tokio::test]
+    async fn reserve_blocks_provider_funding_mismatch_before_port_call() {
+        let mut ports = Fake {
+            accepted: true,
+            reserves: Vec::new(),
+            finishes: Vec::new(),
+        };
+        for (funding, provider) in [
+            (FundingSource::Erpx, "127.0.0.1:11434"),
+            (FundingSource::Byok, "localhost:11434"),
+            (FundingSource::Local, "api.provider.example"),
+            (FundingSource::Local, "localhost.evil.example:11434"),
+        ] {
+            let mut blocked = reservation(funding);
+            blocked.provider = provider.into();
+            let err = reserve_company_quota(&mut ports, &blocked)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "AI_GATEWAY_BLOCKED");
+        }
+        assert!(ports.reserves.is_empty());
+
+        for (funding, provider, expected) in [
+            (FundingSource::Erpx, "api.provider.example", 500),
+            (FundingSource::Byok, "api.provider.example", 0),
+            (FundingSource::Local, "127.0.0.1:11434", 0),
+            (FundingSource::Local, "LOCALHOST:11434", 0),
+        ] {
+            let mut admitted = reservation(funding);
+            admitted.provider = provider.into();
+            let value = reserve_company_quota(&mut ports, &admitted)
+                .await
+                .unwrap();
+            assert_eq!(value["reservationSatang"], expected);
+        }
+        assert_eq!(ports.reserves.len(), 4);
     }
 
     fn finish(outcome: QuotaOutcome, input_tokens: i64, output_tokens: i64) -> QuotaFinish {
@@ -241,6 +315,7 @@ mod tests {
     async fn failed_finish_records_no_provider_consumption() {
         let mut ports = Fake {
             accepted: true,
+            reserves: Vec::new(),
             finishes: Vec::new(),
         };
         let value = finish_company_quota(
@@ -272,6 +347,7 @@ mod tests {
     async fn finish_rejects_consumption_above_safe_integer() {
         let mut ports = Fake {
             accepted: true,
+            reserves: Vec::new(),
             finishes: Vec::new(),
         };
         for mut value_finish in [
@@ -357,5 +433,93 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "AI_QUOTA_REQUEST_CONFLICT");
         assert_eq!(ports.rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn duplicate_finish_and_cross_tenant_attempts_never_settle_twice() {
+        let mut ports = Ledger { rows: Vec::new() };
+        let mut first = reservation(FundingSource::Erpx);
+        first.reservation_satang = MAX_SAFE_INTEGER;
+        let value = reserve_company_quota(&mut ports, &first).await.unwrap();
+        assert_eq!(
+            value["reservationSatang"].as_i64(),
+            Some(MAX_SAFE_INTEGER)
+        );
+
+        let mut foreign = first.clone();
+        foreign.company_id = "company-2".into();
+        let err = reserve_company_quota(&mut ports, &foreign)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "AI_QUOTA_REQUEST_CONFLICT");
+        assert_eq!(ports.rows.len(), 1);
+        assert_eq!(ports.rows[0].reservation.company_id, "company-1");
+
+        let mut foreign_finish = finish(QuotaOutcome::Succeeded, 100, 50);
+        foreign_finish.company_id = "company-2".into();
+        let err = finish_company_quota(&mut ports, &foreign_finish)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "AI_QUOTA_RESERVATION_UNAVAILABLE");
+        assert_eq!(ports.rows[0].status, "reserved");
+
+        let settled = finish_company_quota(
+            &mut ports,
+            &finish(QuotaOutcome::Succeeded, 100, 50),
+        )
+        .await
+        .unwrap();
+        assert_eq!(settled["status"], "succeeded");
+        assert_eq!(ports.rows[0].input_tokens, 100);
+        assert_eq!(ports.rows[0].output_tokens, 50);
+
+        let err = finish_company_quota(
+            &mut ports,
+            &finish(QuotaOutcome::Succeeded, 100, 50),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "AI_QUOTA_RESERVATION_UNAVAILABLE");
+        assert_eq!(ports.rows[0].status, "succeeded");
+        assert_eq!(ports.rows[0].input_tokens, 100);
+        assert_eq!(ports.rows[0].output_tokens, 50);
+        assert_eq!(ports.rows[0].units, BTreeMap::from([("image".into(), 1)]));
+
+        let mut differing_units = finish(QuotaOutcome::Succeeded, 100, 50);
+        differing_units.units.insert("image".into(), 2);
+        for retry in [
+            finish(QuotaOutcome::Succeeded, 999, 999),
+            finish(QuotaOutcome::Failed, 100, 50),
+            differing_units,
+        ] {
+            let err = finish_company_quota(&mut ports, &retry).await.unwrap_err();
+            assert_eq!(err.code, "AI_QUOTA_RESERVATION_UNAVAILABLE");
+            assert_eq!(ports.rows[0].status, "succeeded");
+            assert_eq!(ports.rows[0].input_tokens, 100);
+            assert_eq!(ports.rows[0].output_tokens, 50);
+            assert_eq!(ports.rows[0].units, BTreeMap::from([("image".into(), 1)]));
+        }
+        assert_eq!(ports.rows.len(), 1);
+
+        let mut ports = Ledger { rows: Vec::new() };
+        reserve_company_quota(&mut ports, &first).await.unwrap();
+        let failed = finish_company_quota(
+            &mut ports,
+            &finish(QuotaOutcome::Failed, 100, 50),
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed["status"], "failed");
+        let err = finish_company_quota(
+            &mut ports,
+            &finish(QuotaOutcome::Failed, 100, 50),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "AI_QUOTA_RESERVATION_UNAVAILABLE");
+        assert_eq!(ports.rows[0].status, "failed");
+        assert_eq!(ports.rows[0].input_tokens, 0);
+        assert_eq!(ports.rows[0].output_tokens, 0);
+        assert!(ports.rows[0].units.is_empty());
     }
 }

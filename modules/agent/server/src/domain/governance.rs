@@ -66,7 +66,14 @@ fn optional_text(
 ) -> Result<Option<String>, BusinessError> {
     match value {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.is_empty() => Ok(Some(value.clone())),
+        Some(Value::String(value)) => {
+            let value = value.trim();
+            if value.is_empty() {
+                Err(validation(message))
+            } else {
+                Ok(Some(value.to_owned()))
+            }
+        }
         _ => Err(validation(message)),
     }
 }
@@ -85,7 +92,7 @@ pub fn parse_reason(value: Option<&Value>, message: &'static str) -> Result<Stri
 /// through the workspace projection; this owner keeps only the canonical
 /// absolute-path fact it stores, rejecting query strings for assignment scope.
 fn parse_source_path(value: Option<&Value>, allow_query: bool) -> Result<String, BusinessError> {
-    let value = text(value, "Choose an available assistant source path.")?;
+    let value = text(value, "Choose an available assistant source path.")?.trim();
     let units = js_len(value);
     if units == 0
         || units > MAX_SOURCE_PATH_UNITS
@@ -143,7 +150,7 @@ pub struct AgentVersionInput {
 impl AgentVersionInput {
     pub fn parse(value: &Value) -> Result<Self, BusinessError> {
         let root = object(value, "Provide an Agent version.")?;
-        let agent_id = text(root.get("agentId"), "Choose an Agent.")?;
+        let agent_id = text(root.get("agentId"), "Choose an Agent.")?.trim();
         if agent_id.is_empty() {
             return Err(validation("Choose an Agent."));
         }
@@ -191,7 +198,7 @@ impl AgentPoolInput {
         }
         let mut user_ids = Vec::new();
         for value in values {
-            let id = text(Some(value), "Choose an eligible pool member.")?;
+            let id = text(Some(value), "Choose an eligible pool member.")?.trim();
             if id.is_empty() {
                 return Err(validation("Choose an eligible pool member."));
             }
@@ -220,7 +227,8 @@ impl AgentAssignmentInput {
         let agent_version_id = text(
             root.get("agentVersionId"),
             "Choose an approved Agent version.",
-        )?;
+        )?
+        .trim();
         if agent_version_id.is_empty() {
             return Err(validation("Choose an approved Agent version."));
         }
@@ -328,7 +336,7 @@ impl AgentPoolChange {
                 return Err(validation("Choose 1 to 100 eligible pool members."));
             }
             for value in values {
-                let id = text(Some(value), "Choose an eligible pool member.")?;
+                let id = text(Some(value), "Choose an eligible pool member.")?.trim();
                 if id.is_empty() {
                     return Err(validation("Choose an eligible pool member."));
                 }
@@ -663,4 +671,68 @@ pub fn pool_member_id(key: &str, user_id: &str) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("agent-pool-member-{key}-{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn ids_and_paths_are_trimmed_before_bounds() {
+        let version = AgentVersionInput::parse(&json!({
+            "agentId": "  agent-1  ",
+            "prompt": "Prompt text",
+            "allowedSources": ["  /finance  "],
+        }))
+        .unwrap();
+        assert_eq!(version.agent_id, "agent-1");
+        assert_eq!(version.allowed_sources, vec!["/finance".to_owned()]);
+        let assignment = AgentAssignmentInput::parse(&json!({
+            "agentVersionId": "  version-1  ",
+            "userId": "  user-1  ",
+            "scopePath": "  /finance  ",
+        }))
+        .unwrap();
+        assert_eq!(assignment.agent_version_id, "version-1");
+        assert_eq!(assignment.user_id.as_deref(), Some("user-1"));
+        assert_eq!(assignment.scope_path, "/finance");
+        let pool = AgentPoolInput::parse(&json!({
+            "name": "Finance routing",
+            "userIds": ["  user-1  "],
+        }))
+        .unwrap();
+        assert_eq!(pool.user_ids, vec!["user-1".to_owned()]);
+        for invalid in [
+            AgentVersionInput::parse(&json!({
+                "agentId": "   ",
+                "prompt": "Prompt text",
+                "allowedSources": ["/"],
+            }))
+            .unwrap_err()
+            .code,
+            AgentVersionInput::parse(&json!({
+                "agentId": "agent-1",
+                "prompt": "Prompt text",
+                "allowedSources": ["   "],
+            }))
+            .unwrap_err()
+            .code,
+            AgentAssignmentInput::parse(&json!({
+                "agentVersionId": "version-1",
+                "poolId": "  ",
+                "scopePath": "/finance",
+            }))
+            .unwrap_err()
+            .code,
+            AgentPoolInput::parse(&json!({
+                "name": "Finance routing",
+                "userIds": ["  "],
+            }))
+            .unwrap_err()
+            .code,
+        ] {
+            assert_eq!(invalid, "VALIDATION_FAILED");
+        }
+    }
 }

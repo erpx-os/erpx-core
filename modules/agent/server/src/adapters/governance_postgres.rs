@@ -20,8 +20,8 @@ pub(crate) const POLICY_CANDIDATES_SQL: &str =
      v.version version_revision,v.prompt,v.allowed_sources_json,v.status version_status,\
      c.version catalog_version,c.status catalog_status,p.version pool_version,p.status pool_status \
      FROM agent_assignments x JOIN agent_versions v ON v.id=x.agent_version_id \
-     JOIN agent_catalog c ON c.id=v.agent_id LEFT JOIN agent_pools p ON p.id=x.pool_id \
-     WHERE x.company_id=$1 AND c.company_id=x.company_id AND x.status='active' \
+     JOIN agent_catalog c ON c.id=v.agent_id LEFT JOIN agent_pools p ON p.id=x.pool_id AND p.company_id=x.company_id \
+     WHERE x.company_id=$1 AND c.company_id=x.company_id AND (x.pool_id IS NULL OR p.id IS NOT NULL) AND x.status='active' \
      AND (x.user_id=$2 OR EXISTS(SELECT 1 FROM agent_pool_members m WHERE m.pool_id=x.pool_id AND m.user_id=$2 AND m.revoked_at IS NULL)) \
      ORDER BY length(x.scope_path) DESC,x.created_at DESC,x.id";
 
@@ -39,6 +39,11 @@ pub(crate) const ACTIVE_PRIVATE_SESSION_SQL: &str =
      WHERE s.id=$1 AND s.company_id=$2 AND s.user_id=$3 \
      AND s.assignment_id IS NOT DISTINCT FROM $4 AND c.status='active' \
      AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+
+pub(crate) const REPLAY_SQL: &str =
+    "SELECT operation,request_hash,result_json FROM command_receipts \
+     WHERE command_id=$1 AND actor_id=$2 \
+     AND (CASE WHEN authority_json IS JSON OBJECT THEN authority_json::jsonb->>'companyId' END)=$3";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PrivateSessionRow {
@@ -387,12 +392,12 @@ impl AgentGovernancePorts for PgAgentGovernance<'_> {
         record_id: &str,
         input: &CommandJson,
     ) -> Result<Option<Value>, Self::Error> {
-        let row = sqlx::query(
-            "SELECT operation,request_hash,result_json FROM command_receipts WHERE command_id=$1",
-        )
-        .bind(key)
-        .fetch_optional(&mut *self.connection)
-        .await?;
+        let row = sqlx::query(REPLAY_SQL)
+            .bind(key)
+            .bind(self.actor.user_id())
+            .bind(self.actor.company_id())
+            .fetch_optional(&mut *self.connection)
+            .await?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -1038,4 +1043,25 @@ async fn insert_audit_and_outbox(
     .await
     .map_err(statement_error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidates_scope_pool_to_assignment_company() {
+        assert!(POLICY_CANDIDATES_SQL.contains(
+            "LEFT JOIN agent_pools p ON p.id=x.pool_id AND p.company_id=x.company_id"
+        ));
+        assert!(POLICY_CANDIDATES_SQL.contains("(x.pool_id IS NULL OR p.id IS NOT NULL)"));
+        assert!(POLICY_CANDIDATES_SQL.contains("c.company_id=x.company_id"));
+    }
+
+    #[test]
+    fn replay_scopes_receipt_to_actor_company() {
+        assert!(REPLAY_SQL.contains("FROM command_receipts WHERE command_id=$1 AND actor_id=$2"));
+        assert!(REPLAY_SQL.contains("authority_json::jsonb->>'companyId'"));
+        assert!(REPLAY_SQL.contains("=$3"));
+    }
 }

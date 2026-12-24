@@ -10,7 +10,8 @@ use crate::application::providers::{
 };
 use crate::domain::providers::{
     AiConnection, AiGeneration, AiProtocol, AiRevision, AiSelection, AuthMode, ImageMode,
-    ProviderPreset, SelectionMode, credential_unavailable, transport_unavailable,
+    ProviderPreset, SelectionMode, ai_base_url, credential_unavailable, local_base_url,
+    transport_unavailable,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -70,6 +71,15 @@ fn parse_auth(value: &str) -> AuthMode {
 
 fn parse_preset(value: &str) -> ProviderPreset {
     ProviderPreset::parse(value).unwrap_or(ProviderPreset::Custom)
+}
+
+fn canonical_base_url(preset: ProviderPreset, value: &str) -> String {
+    let result = if preset == ProviderPreset::Local {
+        local_base_url(value)
+    } else {
+        ai_base_url(value)
+    };
+    result.unwrap_or_else(|_| value.to_owned())
 }
 
 fn parse_protocol(value: &str) -> AiProtocol {
@@ -331,26 +341,35 @@ impl AiProviderPorts for PgAiProvider<'_> {
         .fetch_optional(&mut *self.connection)
         .await?;
         match row {
-            Some(row) => Ok(Some(AiRevision {
-                connection_id: row.try_get("connection_id")?,
-                revision: row.try_get("revision")?,
-                base_url: row.try_get("base_url")?,
-                auth_mode: parse_auth(row.try_get::<String, _>("auth_mode")?.as_str()),
-                provider_preset: parse_preset(
+            Some(row) => {
+                let provider_preset = parse_preset(
                     row.try_get::<String, _>("provider_preset")?.as_str(),
-                ),
-                text_protocol: parse_protocol(row.try_get::<String, _>("text_protocol")?.as_str()),
-                image_protocol: parse_protocol(
-                    row.try_get::<String, _>("image_protocol")?.as_str(),
-                ),
-                text_model: row.try_get("text_model")?,
-                image_model: row.try_get("image_model")?,
-                text_verified: row.try_get::<i64, _>("text_verified")? != 0,
-                image_verified: row.try_get::<i64, _>("image_verified")? != 0,
-                tested_at: row.try_get("tested_at")?,
-                test_error: row.try_get("test_error")?,
-                has_credential: row.try_get("has_credential")?,
-            })),
+                );
+                let base_url = canonical_base_url(
+                    provider_preset,
+                    &row.try_get::<String, _>("base_url")?,
+                );
+                Ok(Some(AiRevision {
+                    connection_id: row.try_get("connection_id")?,
+                    revision: row.try_get("revision")?,
+                    base_url,
+                    auth_mode: parse_auth(row.try_get::<String, _>("auth_mode")?.as_str()),
+                    provider_preset,
+                    text_protocol: parse_protocol(
+                        row.try_get::<String, _>("text_protocol")?.as_str(),
+                    ),
+                    image_protocol: parse_protocol(
+                        row.try_get::<String, _>("image_protocol")?.as_str(),
+                    ),
+                    text_model: row.try_get("text_model")?,
+                    image_model: row.try_get("image_model")?,
+                    text_verified: row.try_get::<i64, _>("text_verified")? != 0,
+                    image_verified: row.try_get::<i64, _>("image_verified")? != 0,
+                    tested_at: row.try_get("tested_at")?,
+                    test_error: row.try_get("test_error")?,
+                    has_credential: row.try_get("has_credential")?,
+                }))
+            }
             None => Ok(None),
         }
     }
@@ -810,7 +829,9 @@ pub async fn social_ai_display_name(
 mod tests {
     use super::{
         KEEP_CREDENTIAL_SQL, OPEN_KEY_SQL, OWNED_CONNECTION_SQL, REVISION_SQL, TEST_REVISION_SQL,
+        canonical_base_url,
     };
+    use crate::domain::providers::{ProviderPreset, ai_base_url, local_base_url};
 
     #[test]
     fn revision_lookup_is_scoped_to_actor_company() {
@@ -844,4 +865,40 @@ mod tests {
         assert!(OWNED_CONNECTION_SQL.contains("disabled=0"));
     }
 
+    #[test]
+    fn stored_base_url_matches_canonical_input_for_credential_reuse() {
+        assert_eq!(
+            canonical_base_url(ProviderPreset::Custom, "https://API.Provider.COM/v1/"),
+            ai_base_url("https://api.provider.com/v1").unwrap()
+        );
+        assert_eq!(
+            canonical_base_url(ProviderPreset::Local, "http://LOCALHOST:11434/v1"),
+            local_base_url("http://localhost:11434/v1").unwrap()
+        );
+        assert_ne!(
+            canonical_base_url(ProviderPreset::Custom, "https://API.Provider.COM/v2"),
+            ai_base_url("https://api.provider.com/v1").unwrap()
+        );
+        assert_ne!(
+            canonical_base_url(ProviderPreset::Local, "http://LOCALHOST:11435/v1"),
+            local_base_url("http://localhost:11434/v1").unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_stored_base_url_falls_back_raw() {
+        for stored in [
+            "https://api.provider.com/v1/../v2",
+            "https://api.provider.com/%2e%2e/v1",
+            "https://api.provider.com\\v1",
+            "https://api%2eprovider.com/v1",
+        ] {
+            assert_eq!(canonical_base_url(ProviderPreset::Custom, stored), stored);
+            assert!(ai_base_url(stored).is_err(), "{stored}");
+        }
+        assert_eq!(
+            canonical_base_url(ProviderPreset::Local, "http://LOCALHOST:11434/../v1"),
+            "http://LOCALHOST:11434/../v1"
+        );
+    }
 }

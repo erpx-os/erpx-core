@@ -139,35 +139,83 @@ fn normalized_key(name: &str) -> String {
 }
 fn credential_key(name: &str) -> bool {
     let normalized = normalized_key(name);
-    normalized == "token"
-        || normalized == "key"
+    normalized == "auth"
+        || normalized == "dsn"
         || [
-            "apikey",
-            "apitoken",
-            "accesstoken",
-            "accesskey",
-            "authtoken",
-            "refreshtoken",
-            "bearertoken",
-            "idtoken",
-            "secret",
-            "password",
-            "passwd",
-            "credential",
-            "privatekey",
-            "authorization",
-            "cookie",
-        ]
-        .iter()
-        .any(|key| normalized.contains(key))
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "passphrase",
+        "pwd",
+        "credential",
+        "bearer",
+        "authorization",
+        "cookie",
+    ]
+    .iter()
+    .any(|key| normalized.contains(key))
 }
-fn credential_shaped(value: &str) -> bool {
+fn bearer_run(lower: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("bearer") {
+        let start = from + at;
+        let rest = &lower[start + 6..];
+        if rest.starts_with([' ', '\t', '\n', '\r']) {
+            let token = rest.trim_start_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r'));
+            let count = token
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .filter(|c| c.is_ascii_alphanumeric())
+                .count();
+            if count >= 12 {
+                return true;
+            }
+        }
+        from = start + 6;
+    }
+    false
+}
+fn secret_token(message: &str) -> bool {
+    message.split_whitespace().any(|word| {
+        let token = word.trim_end_matches(|c: char| matches!(c, ',' | ';' | '.'));
+        if token.len() >= 20 && token.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return token.bytes().any(|byte| byte.is_ascii_digit())
+                && token.bytes().any(|byte| byte.is_ascii_alphabetic());
+        }
+        if token.len() < 12 || !token.contains(|c: char| matches!(c, '-' | '_')) {
+            return false;
+        }
+        let lower = token.to_lowercase();
+        token.bytes().any(|byte| byte.is_ascii_digit())
+            || lower.split(|c: char| matches!(c, '-' | '_')).any(|part| {
+                [
+                    "apikey",
+                    "bearer",
+                    "credential",
+                    "credentials",
+                    "passwd",
+                    "passphrase",
+                    "password",
+                    "secret",
+                    "token",
+                ]
+                .contains(&part)
+            })
+    })
+}
+fn shaped(value: &str, bare_bearer: bool) -> bool {
     let lower = value.to_lowercase();
-    if lower.contains("bearer ")
-        || lower.contains("bearer\t")
-        || lower.contains("bearer\n")
-        || lower.contains("bearer\r")
-        || lower.contains("-----begin")
+    let bearer = if bare_bearer {
+        lower.contains("bearer ")
+            || lower.contains("bearer\t")
+            || lower.contains("bearer\n")
+            || lower.contains("bearer\r")
+    } else {
+        bearer_run(&lower)
+    };
+    if bearer || lower.contains("-----begin")
         || [
             "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-",
             "xoxr-",
@@ -246,6 +294,12 @@ fn credential_shaped(value: &str) -> bool {
         false
     })
 }
+fn credential_shaped(value: &str) -> bool {
+    shaped(value, true)
+}
+fn message_shaped(value: &str) -> bool {
+    shaped(value, false) || secret_token(value)
+}
 fn strip_userinfo(text: &str) -> String {
     let mut out = text.to_owned();
     let mut from = 0;
@@ -266,6 +320,9 @@ fn strip_userinfo(text: &str) -> String {
     out
 }
 fn scrub_text(text: &str, secrets: &[String]) -> String {
+    scrub_mode(text, secrets, true)
+}
+fn scrub_mode(text: &str, secrets: &[String], bare_bearer: bool) -> String {
     let mut out = text.to_owned();
     let mut ordered: Vec<&String> = secrets
         .iter()
@@ -278,25 +335,99 @@ fn scrub_text(text: &str, secrets: &[String]) -> String {
         }
     }
     let out = strip_userinfo(&out);
-    if credential_shaped(&out) {
+    let flagged = if bare_bearer {
+        credential_shaped(&out)
+    } else {
+        shaped(&out, false)
+    };
+    if flagged {
         "[REDACTED]".to_owned()
     } else {
         out
     }
 }
+fn generic_error(kind: FailureKind) -> (&'static str, &'static str) {
+    match kind {
+        FailureKind::InvalidInput => (
+            "AI_REQUEST_INVALID",
+            "Use one bounded AI provider request.",
+        ),
+        FailureKind::Unauthenticated => ("UNAUTHENTICATED", "Sign in required."),
+        FailureKind::Forbidden => ("ORIGIN_FORBIDDEN", "Use the application origin."),
+        FailureKind::NotFound => ("NOT_FOUND", "Not found."),
+        FailureKind::Conflict => ("CONFLICT", "The record changed."),
+        FailureKind::Unavailable => (
+            "AI_PROVIDERS_UNAVAILABLE",
+            "The AI provider service is unavailable.",
+        ),
+    }
+}
+fn valid_code(code: &str) -> bool {
+    (2..=64).contains(&code.chars().count())
+        && code
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        && code
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+fn valid_message(message: &str, secrets: &[String]) -> bool {
+    (1..=200).contains(&message.chars().count())
+        && message
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        && message.ends_with('.')
+        && message
+            .chars()
+            .all(|c| (' '..='~').contains(&c))
+        && !message_shaped(message)
+        && !secrets
+            .iter()
+            .filter(|secret| secret.chars().count() >= 8)
+            .any(|secret| message.contains(secret.as_str()))
+}
 fn error_response(error: BusinessError, secrets: &[String]) -> Response {
+    let (fallback_code, fallback_message) = generic_error(error.kind);
+    let code = if valid_code(error.code)
+        && !secrets.iter().any(|secret| {
+            secret.eq_ignore_ascii_case(error.code)
+                || (secret.chars().count() >= 8
+                    && error
+                        .code
+                        .to_lowercase()
+                        .contains(&secret.to_lowercase()))
+        })
+    {
+        error.code
+    } else {
+        fallback_code
+    };
+    let message = if valid_message(error.message, secrets) {
+        scrub_mode(error.message, secrets, false)
+    } else {
+        fallback_message.to_owned()
+    };
     let mut response = (
         status(error.kind),
         Json(serde_json::json!({
             "error": {
-                "code": scrub_text(error.code, secrets),
-                "message": scrub_text(error.message, secrets),
+                "code": code,
+                "message": message,
             }
         })),
     )
         .into_response();
     no_store(&mut response);
     response
+}
+fn debug_key(name: &str) -> bool {
+    let normalized = normalized_key(name);
+    normalized.contains("debug")
+        || normalized == "stack"
+        || normalized == "stacktrace"
+        || normalized == "traceback"
 }
 fn no_store(response: &mut Response) {
     for (name, value) in [
@@ -315,11 +446,12 @@ fn redact(value: &mut serde_json::Value, secrets: &[String]) {
             let drop: Vec<String> = map
                 .iter()
                 .filter(|(name, entry)| {
-                    credential_key(name)
-                        && !matches!(
-                            entry,
-                            serde_json::Value::Bool(_) | serde_json::Value::Number(_)
-                        )
+                    debug_key(name)
+                        || (credential_key(name)
+                            && !matches!(
+                                entry,
+                                serde_json::Value::Bool(_) | serde_json::Value::Number(_)
+                            ))
                 })
                 .map(|(name, _)| name.clone())
                 .collect();
@@ -409,7 +541,9 @@ fn respond(
 ) -> Response {
     match result {
         Ok(mut data) => {
-            redact(&mut data, secrets);
+            let mut all = secrets.to_vec();
+            collect_secrets(&data, &mut all);
+            redact(&mut data, &all);
             bounded(serde_json::json!({"data": data}), created)
         }
         Err(error) => error_response(error, secrets),
@@ -708,6 +842,168 @@ mod tests {
         assert_eq!(scrub_text("model-1", &[]), "model-1");
     }
 
+    #[test]
+    fn drops_broader_credential_field_names() {
+        let mut value = serde_json::json!({
+            "passwd": "passwd-value-1",
+            "passphrase": "passphrase-value-1",
+            "byokKey": "byok-value-12345",
+            "sessionKey": "session-value-1",
+            "csrfToken": "csrf-value-12345",
+            "bearer": "bearer-value-123",
+            "keys": ["array-key-value-1"],
+            "name": "model-1",
+            "hasKey": true,
+            "tokenCount": 3
+        });
+        redact(&mut value, &[]);
+        for dropped in [
+            "passwd",
+            "passphrase",
+            "byokKey",
+            "sessionKey",
+            "csrfToken",
+            "bearer",
+            "keys",
+        ] {
+            assert!(value.get(dropped).is_none(), "{dropped}");
+        }
+        assert_eq!(value["name"], "model-1");
+        assert_eq!(value["hasKey"], true);
+        assert_eq!(value["tokenCount"], 3);
+    }
+
+    #[test]
+    fn collects_broader_credential_names() {
+        let body = serde_json::json!({
+            "passwd": "passwd-value-1",
+            "byokKey": "byok-value-12345",
+            "name": "model-1"
+        });
+        let mut found = Vec::new();
+        collect_secrets(&body, &mut found);
+        assert!(found.contains(&"passwd-value-1".to_owned()));
+        assert!(found.contains(&"byok-value-12345".to_owned()));
+        assert!(!found.contains(&"model-1".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn respond_scrubs_echo_of_dropped_response_credential() {
+        let data = serde_json::json!({
+            "apiKey": "stored-secret-999",
+            "test_error": "failed for stored-secret-999",
+            "name": "model-1"
+        });
+        let response = respond(Ok(data), false, &[]);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(body["data"].get("apiKey").is_none());
+        assert_eq!(body["data"]["test_error"], "failed for [REDACTED]");
+        assert_eq!(body["data"]["name"], "model-1");
+    }
+
+    #[tokio::test]
+    async fn error_response_rejects_non_schema_leakage() {
+        let secret = "byok-stored-secret-999";
+        let code: &'static str =
+            Box::leak(format!("provider failed for {secret}").into_boxed_str());
+        let message: &'static str =
+            Box::leak(format!("Upstream said {secret} for holding erpx\nsecond line.").into_boxed_str());
+        let response = error_response(
+            BusinessError::new(FailureKind::Unavailable, code, message),
+            &[],
+        );
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "AI_PROVIDERS_UNAVAILABLE");
+        assert_eq!(
+            body["error"]["message"],
+            "The AI provider service is unavailable."
+        );
+        assert!(!text.contains(secret));
+        assert!(!text.contains("erpx"));
+        assert!(!text.contains("second line"));
+    }
+
+    #[test]
+    fn error_response_keeps_schema_valid_static_error() {
+        assert!(valid_code("AI_PROVIDER_TRANSPORT_UNAVAILABLE"));
+        assert!(valid_code("NOT_FOUND"));
+        assert!(!valid_code("provider failed"));
+        assert!(!valid_code("x"));
+        assert!(valid_message(
+            "Native AI provider transport is unavailable until the A1 provider runtime is enabled.",
+            &[]
+        ));
+        assert!(valid_message("Not found.", &[]));
+        assert!(!valid_message("failed for byok-stored-secret-999.", &[]));
+        assert!(!valid_message("Failed for byok-stored-secret-999", &[]));
+        assert!(!valid_message(
+            "Failed for byok-stored-secret-999.",
+            &["byok-stored-secret-999".to_owned()]
+        ));
+        assert!(!valid_message("Line one.\nLine two.", &[]));
+        assert!(valid_message(
+            "Enter an API key before testing this Bearer connection.",
+            &[]
+        ));
+        assert!(valid_message("Idempotency-Key is required.", &[]));
+        assert!(valid_message(
+            "Enter the base URL, such as http://127.0.0.1:11434/v1, without /chat/completions or /models.",
+            &[]
+        ));
+        assert!(!valid_message(
+            "Failed with Bearer token-value-123456.",
+            &[]
+        ));
+        assert!(!valid_message(
+            "Failed for stored-secret-value.",
+            &[]
+        ));
+        assert!(!valid_message(
+            "Failed for abcdefghijklmnopqrst1234.",
+            &[]
+        ));
+    }
+
+    #[tokio::test]
+    async fn error_response_keeps_static_bearer_guidance() {
+        let response = error_response(
+            BusinessError::invalid(
+                "AI_KEY_REQUIRED",
+                "Enter an API key before testing this Bearer connection.",
+            ),
+            &[],
+        );
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "AI_KEY_REQUIRED");
+        assert_eq!(
+            body["error"]["message"],
+            "Enter an API key before testing this Bearer connection."
+        );
+    }
+
+    #[test]
+    fn drops_debug_output_fields() {
+        let mut value = serde_json::json!({
+            "debug": {"upstream": "raw provider body"},
+            "stacktrace": "at provider_http.rs for byok-stored-secret-999",
+            "test_error": "The image model did not pass the synthetic image test.",
+            "name": "model-1"
+        });
+        redact(&mut value, &[]);
+        assert!(value.get("debug").is_none());
+        assert!(value.get("stacktrace").is_none());
+        assert_eq!(
+            value["test_error"],
+            "The image model did not pass the synthetic image test."
+        );
+        assert_eq!(value["name"], "model-1");
+    }
 
     #[test]
     fn scope_assertions_must_match_path_holding() {
@@ -870,7 +1166,51 @@ mod tests {
         assert!(found.iter().any(|value| value == "token-value-123"));
         assert!(found
             .iter()
-            .any(|value| value == "Bearer token-value-123"));
+            .any(|value| value == "Bearer [REDACTED]"));
+    }
+
+    #[test]
+    fn drops_auth_and_dsn_credential_fields() {
+        let mut value = serde_json::json!({
+            "auth": "bearer-token-value-1",
+            "dsn": "provider://user:pass-value-1@api.example.com/v1",
+            "authMode": "bearer",
+            "name": "model-1"
+        });
+        redact(&mut value, &[]);
+        assert!(value.get("auth").is_none());
+        assert!(value.get("dsn").is_none());
+        assert_eq!(value["authMode"], "bearer");
+        assert_eq!(value["name"], "model-1");
+        let mut found = Vec::new();
+        collect_secrets(
+            &serde_json::json!({"auth": "bearer-token-value-1", "authMode": "bearer"}),
+            &mut found,
+        );
+        assert!(found.contains(&"bearer-token-value-1".to_owned()));
+        assert!(!found.contains(&"bearer".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn error_response_rejects_code_containing_secret() {
+        let secret = "byoksecret999999";
+        let code: &'static str =
+            Box::leak("XBYOKSECRET999999X".to_owned().into_boxed_str());
+        let response = error_response(
+            BusinessError::invalid(code, "Use exact distinct registered Holding targets."),
+            &[secret.to_owned()],
+        );
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_lowercase();
+        let body: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        assert_eq!(body["error"]["code"], "AI_REQUEST_INVALID");
+        assert_eq!(
+            body["error"]["message"],
+            "Use exact distinct registered Holding targets."
+        );
+        assert!(!text.contains(secret));
     }
 
     #[tokio::test]

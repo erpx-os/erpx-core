@@ -178,9 +178,12 @@ fn target<'a>(
 fn require_origin(
     target: &AgentGovernanceHttpTarget,
     headers: &HeaderMap,
+    mutation: bool,
 ) -> Result<(), BusinessError> {
     let origin = unique_header(headers, header::ORIGIN)?;
-    if origin.is_some_and(|value| value != target.origin) {
+    if mutation && origin != Some(target.origin.as_str())
+        || origin.is_some_and(|value| value != target.origin)
+    {
         return Err(origin_forbidden());
     }
     Ok(())
@@ -194,7 +197,7 @@ async fn read(
     let headers = request.headers().clone();
     let result: Result<serde_json::Value, BusinessError> = async move {
         let target = target(&state, &headers, &slug)?;
-        require_origin(target, &headers)?;
+        require_origin(target, &headers, false)?;
         target
             .backend
             .read(AgentGovernanceHttpReadRequest {
@@ -220,7 +223,7 @@ async fn command(
     };
     let result: Result<serde_json::Value, BusinessError> = async move {
         let target = target(&state, &headers, &slug)?;
-        require_origin(target, &headers)?;
+        require_origin(target, &headers, true)?;
         let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
             .ok_or_else(key_required)?;
         if key.chars().count() < 8 || key.chars().count() > KEY_LIMIT || key.chars().any(char::is_control) {
@@ -280,6 +283,9 @@ fn governance_state(
         {
             return Err(configuration_invalid());
         }
+    }
+    if map.is_empty() {
+        return Err(configuration_invalid());
     }
     Ok(AgentGovernanceHttpState { targets: map })
 }
@@ -423,6 +429,11 @@ mod tests {
         }])
         .unwrap_err();
         assert_eq!(bad_origin.code, "AGENT_CONFIGURATION_INVALID");
+        let empty = agent_governance_http_router(vec![]).unwrap_err();
+        assert_eq!(empty.code, "AGENT_CONFIGURATION_INVALID");
+        assert_eq!(empty.message, "Use exact distinct registered Holding targets.");
+        let empty_command = agent_governance_command_http_router(vec![]).unwrap_err();
+        assert_eq!(empty_command.code, "AGENT_CONFIGURATION_INVALID");
     }
 
     #[tokio::test]
@@ -619,8 +630,11 @@ mod tests {
             post(path, "acme.example.test", None, Some("agent-key-3"), payload),
         )
         .await;
-        assert_eq!(status, 200);
-        assert_eq!(body, serde_json::to_string(&expected).unwrap());
+        assert_eq!(status, 403);
+        assert_eq!(
+            body,
+            serde_json::to_string(&exact_error("ORIGIN_FORBIDDEN", "Use the application origin.")).unwrap()
+        );
 
         let bare_body = r#"{"entity":"agent"}"#;
         let (status, _, body) = http(
@@ -638,7 +652,6 @@ mod tests {
             commands.lock().unwrap().as_slice(),
             &[
                 ("agent-key-1".to_owned(), "agent".to_owned()),
-                ("agent-key-3".to_owned(), "agent".to_owned()),
                 ("agent-key-4".to_owned(), "agent".to_owned()),
             ]
         );

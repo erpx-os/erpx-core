@@ -224,7 +224,8 @@ pub async fn record_verified_ai_cost<P: AiGatewayPorts>(
         .fx_evidence_ref
         .as_deref()
         .is_none_or(|value| value.trim().is_empty());
-    if !currency_valid(&input.currency)
+    if !fields_required(&input.request_id)
+        || !currency_valid(&input.currency)
         || !fields_required(&input.provider_statement_id)
         || !fields_required(&input.verified_by)
         || (input.currency != "THB" && fx_required)
@@ -288,8 +289,8 @@ fn gateway_blocked() -> BusinessError {
 }
 
 fn provider_admitted(scope: &AiGatewayScope, provider: &str) -> bool {
-    scope.funding_source != FundingSource::Local
-        || loopback_literal_of(&provider.to_ascii_lowercase()).is_some()
+    let loopback = loopback_literal_of(&provider.to_ascii_lowercase()).is_some();
+    matches!(scope.funding_source, FundingSource::Local) == loopback
 }
 
 pub async fn reserve_ai_gateway_request<P: AiGatewayReservationPorts>(
@@ -337,7 +338,11 @@ pub async fn reserve_ai_gateway_request<P: AiGatewayReservationPorts>(
             start,
             end,
             policy.monthly_request_limit,
-            policy.reservation_satang,
+            if scope.funding_source.is_erpx_funded() {
+                policy.reservation_satang
+            } else {
+                0
+            },
         )
         .await?
     {
@@ -357,6 +362,7 @@ mod tests {
         reserve_result: bool,
         calls: Vec<&'static str>,
         reserved: Option<(String, String)>,
+        reserved_satang: Option<i64>,
     }
 
     impl AiGatewayPorts for Fake {
@@ -407,6 +413,7 @@ mod tests {
             _: &AiVerifiedCost,
             _: i64,
         ) -> Result<bool, BusinessError> {
+            self.calls.push("insert_cost_evidence");
             Ok(true)
         }
 
@@ -458,10 +465,11 @@ mod tests {
             _: i64,
             _: i64,
             _: i64,
-            _: i64,
+            reservation_satang: i64,
         ) -> Result<bool, BusinessError> {
             self.calls.push("reserve");
             self.reserved = Some((provider.to_owned(), model.to_owned()));
+            self.reserved_satang = Some(reservation_satang);
             Ok(self.reserve_result)
         }
     }
@@ -627,5 +635,103 @@ mod tests {
         .await;
         assert_eq!(result.unwrap_err().code, "AI_GATEWAY_SCOPE");
         assert!(fake.calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn erpx_scope_blocks_loopback_provider_before_any_port_call() {
+        let mut fake = Fake {
+            policy: Some(policy(true)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        let result = reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Erpx),
+            "localhost:11434",
+            "local-model",
+        )
+        .await;
+        assert_eq!(result.unwrap_err().code, "AI_GATEWAY_BLOCKED");
+        assert!(fake.calls.is_empty());
+        assert!(fake.reserved.is_none());
+        assert_eq!(fake.reserved_satang, None);
+    }
+
+    #[tokio::test]
+    async fn byok_scope_blocks_loopback_provider_before_any_port_call() {
+        let mut fake = Fake {
+            policy: Some(policy(true)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        let result = reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Byok),
+            "127.0.0.1:11434",
+            "local-model",
+        )
+        .await;
+        assert_eq!(result.unwrap_err().code, "AI_GATEWAY_BLOCKED");
+        assert!(fake.calls.is_empty());
+        assert!(fake.reserved.is_none());
+        assert_eq!(fake.reserved_satang, None);
+    }
+
+    #[tokio::test]
+    async fn non_erpx_reservations_carry_zero_satang() {
+        for (funding, provider) in [
+            (FundingSource::Local, "localhost:11434"),
+            (FundingSource::Byok, "api.provider.example"),
+        ] {
+            let mut fake = Fake {
+                policy: Some(policy(true)),
+                scope_valid: true,
+                reserve_result: true,
+                ..Fake::default()
+            };
+            reserve_ai_gateway_request(&mut fake, 0, &scope(funding), provider, "model-1")
+                .await
+                .expect("non-erpx reserve");
+            assert_eq!(fake.reserved_satang, Some(0));
+        }
+        let mut fake = Fake {
+            policy: Some(policy(true)),
+            scope_valid: true,
+            reserve_result: true,
+            ..Fake::default()
+        };
+        reserve_ai_gateway_request(
+            &mut fake,
+            0,
+            &scope(FundingSource::Erpx),
+            "api.provider.example",
+            "model-1",
+        )
+        .await
+        .expect("erpx reserve");
+        assert_eq!(fake.reserved_satang, Some(10));
+    }
+
+    #[tokio::test]
+    async fn empty_request_id_is_invalid_cost_evidence_not_conflict() {
+        for request_id in ["", "   "] {
+            let mut fake = Fake::default();
+            let input = AiVerifiedCost {
+                request_id: request_id.to_owned(),
+                provider_statement_id: "statement-1".into(),
+                currency: "THB".into(),
+                amount_minor: 100,
+                thb_satang: 350,
+                fx_evidence_ref: None,
+                verified_by: "admin-1".into(),
+            };
+            let result = record_verified_ai_cost(&mut fake, 0, &input).await;
+            assert_eq!(result.unwrap_err().code, "AI_COST_EVIDENCE_INVALID");
+            assert!(fake.calls.is_empty());
+        }
     }
 }

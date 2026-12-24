@@ -273,9 +273,10 @@ impl QuotaReservation {
         {
             return Err(validation("Provide bounded AI quota scope facts."));
         }
-        if self.monthly_request_limit < 1
+        if !(1..=MAX_SAFE_SATANG).contains(&self.monthly_request_limit)
             || !(0..=MAX_SAFE_SATANG).contains(&self.reservation_satang)
             || self.window_start < 0
+            || self.now < 0
             || self.window_end <= self.window_start
         {
             return Err(validation("Provide a valid AI quota window and limit."));
@@ -324,17 +325,14 @@ pub struct QuotaFinish {
 
 impl QuotaFinish {
     pub fn validate(&self) -> Result<(), BusinessError> {
-        if self.request_id.trim().is_empty()
-            || self.request_id.chars().count() > 180
-            || self.company_id.trim().is_empty()
-            || self.company_id.chars().count() > 180
-            || self.input_tokens < 0
-            || self.output_tokens < 0
+        if !bounded_id(&self.request_id, 180)
+            || !bounded_id(&self.company_id, 180)
+            || !(0..=MAX_SAFE_SATANG).contains(&self.input_tokens)
+            || !(0..=MAX_SAFE_SATANG).contains(&self.output_tokens)
             || self.now < 0
-            || self
-                .units
-                .iter()
-                .any(|(key, value)| key.is_empty() || key.chars().count() > 80 || *value < 0)
+            || self.units.iter().any(|(key, value)| {
+                !bounded_id(key, 80) || !(0..=MAX_SAFE_SATANG).contains(value)
+            })
         {
             return Err(validation("Provide valid AI quota completion facts."));
         }
@@ -755,6 +753,128 @@ mod tests {
         reservation.reservation_satang = MAX_SAFE_SATANG + 1;
         assert_eq!(
             reservation.validate().unwrap_err().code,
+            "AI_QUOTA_INPUT_INVALID"
+        );
+    }
+
+    fn finish() -> QuotaFinish {
+        QuotaFinish {
+            request_id: "request-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            outcome: QuotaOutcome::Succeeded,
+            input_tokens: 10,
+            output_tokens: 20,
+            units: BTreeMap::from([("chars".to_owned(), 30)]),
+            now: 500,
+        }
+    }
+
+    #[test]
+    fn finish_rejects_padded_or_control_tenant_scope() {
+        assert!(finish().validate().is_ok());
+        for invalid in [
+            QuotaFinish {
+                request_id: " request-1".to_owned(),
+                ..finish()
+            },
+            QuotaFinish {
+                request_id: "request-1 ".to_owned(),
+                ..finish()
+            },
+            QuotaFinish {
+                company_id: " company-1".to_owned(),
+                ..finish()
+            },
+            QuotaFinish {
+                company_id: "company-1 ".to_owned(),
+                ..finish()
+            },
+            QuotaFinish {
+                request_id: "request-\u{7}1".to_owned(),
+                ..finish()
+            },
+            QuotaFinish {
+                units: BTreeMap::from([(" chars".to_owned(), 1)]),
+                ..finish()
+            },
+            QuotaFinish {
+                units: BTreeMap::from([(" ".to_owned(), 1)]),
+                ..finish()
+            },
+        ] {
+            assert_eq!(
+                invalid.validate().unwrap_err().code,
+                "AI_QUOTA_INPUT_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn finish_rejects_amounts_above_safe_range() {
+        let at_max = QuotaFinish {
+            input_tokens: MAX_SAFE_SATANG,
+            output_tokens: MAX_SAFE_SATANG,
+            units: BTreeMap::from([("chars".to_owned(), MAX_SAFE_SATANG)]),
+            ..finish()
+        };
+        assert!(at_max.validate().is_ok());
+        for invalid in [
+            QuotaFinish {
+                input_tokens: MAX_SAFE_SATANG + 1,
+                ..finish()
+            },
+            QuotaFinish {
+                output_tokens: MAX_SAFE_SATANG + 1,
+                ..finish()
+            },
+            QuotaFinish {
+                units: BTreeMap::from([("chars".to_owned(), MAX_SAFE_SATANG + 1)]),
+                ..finish()
+            },
+        ] {
+            assert_eq!(
+                invalid.validate().unwrap_err().code,
+                "AI_QUOTA_INPUT_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn reservation_rejects_unsafe_monthly_limit_and_negative_now() {
+        assert_eq!(
+            QuotaReservation::new(
+                "request-1",
+                "usage-1",
+                "holding-1",
+                "company-1",
+                "openai",
+                "model-1",
+                "feature-1",
+                MAX_SAFE_SATANG + 1,
+                0,
+                1_000,
+                500,
+            )
+            .unwrap_err()
+            .code,
+            "AI_QUOTA_INPUT_INVALID"
+        );
+        assert_eq!(
+            QuotaReservation::new(
+                "request-1",
+                "usage-1",
+                "holding-1",
+                "company-1",
+                "openai",
+                "model-1",
+                "feature-1",
+                10,
+                0,
+                1_000,
+                -1,
+            )
+            .unwrap_err()
+            .code,
             "AI_QUOTA_INPUT_INVALID"
         );
     }

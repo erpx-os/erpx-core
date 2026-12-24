@@ -211,6 +211,14 @@ fn rule(kind: FailureKind, code: &'static str, message: &'static str) -> Busines
     BusinessError::new(kind, code, message)
 }
 
+fn key_digest(key: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, key.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn version_conflict() -> BusinessError {
     rule(
         FailureKind::Conflict,
@@ -271,7 +279,11 @@ pub async fn save_ai_connection<P: AiProviderPorts>(
     let input = AiConnectionInput::parse(raw)?;
     let record_id = id.map(str::to_owned).unwrap_or_else(|| format!("ai-{key}"));
     let operation = "ai.connection.save";
-    let canonical = input_json(&input)?;
+    let mut recorded = input.clone();
+    if let Some(api_key) = &recorded.api_key {
+        recorded.api_key = Some(key_digest(api_key));
+    }
+    let canonical = input_json(&recorded)?;
     if let Some(prior) = ports.replay(key, operation, &record_id, &canonical).await? {
         return Ok(prior);
     }
@@ -321,6 +333,8 @@ pub async fn save_ai_connection<P: AiProviderPorts>(
     } else {
         SealedCredential::Keep
     };
+    let mut stored = input;
+    stored.api_key = None;
     let version = existing.as_ref().map_or(1, |row| row.version + 1);
     let result = json!({"id": record_id, "version": version});
     ports
@@ -335,7 +349,7 @@ pub async fn save_ai_connection<P: AiProviderPorts>(
                     now: ports.now(),
                 },
                 action: AiProviderMutationAction::Save {
-                    input,
+                    input: stored,
                     previous,
                     existing,
                     sealed_credential,
@@ -658,13 +672,15 @@ pub async fn select_ai_providers<P: AiProviderPorts>(
     key: &str,
 ) -> Result<Value, P::Error> {
     ports.authorize(false).await?;
-    let input = AiSelectionInput::parse(raw)?;
+    let mut input = AiSelectionInput::parse(raw)?;
+    if input.mode != SelectionMode::Custom {
+        input.text_connection_id = None;
+    }
+    if input.image_mode != ImageMode::Custom {
+        input.image_connection_id = None;
+    }
     let operation = "ai.settings.save";
     let company = ports.actor().company_id().to_owned();
-    let canonical = input_json(&input)?;
-    if let Some(prior) = ports.replay(key, operation, &company, &canonical).await? {
-        return Ok(prior);
-    }
     let current_name = own_selection(ports)
         .await?
         .map(|selection| selection.home_ai_name)
@@ -676,6 +692,10 @@ pub async fn select_ai_providers<P: AiProviderPorts>(
     if home_ai_name != current_name {
         ports.actor().require_owner()?;
     }
+    let canonical = input_json(&input)?;
+    if let Some(prior) = ports.replay(key, operation, &company, &canonical).await? {
+        return Ok(prior);
+    }
     if input.mode == SelectionMode::Custom {
         let id = input.text_connection_id.as_deref().ok_or_else(|| {
             rule(
@@ -686,10 +706,7 @@ pub async fn select_ai_providers<P: AiProviderPorts>(
         })?;
         let row = connection(ports, id).await?;
         let active = revision(ports, &row, true).await?;
-        if row.disabled
-            || !active.text_verified
-            || (input.image_mode == ImageMode::Custom && !active.image_verified)
-        {
+        if row.disabled || !active.text_verified {
             return Err(rule(
                 FailureKind::InvalidInput,
                 "AI_CAPABILITY_REQUIRED",
@@ -708,7 +725,7 @@ pub async fn select_ai_providers<P: AiProviderPorts>(
         })?;
         let row = connection(ports, id).await?;
         let active = revision(ports, &row, true).await?;
-        if row.disabled || !active.image_verified {
+        if row.disabled || !active.text_verified || !active.image_verified {
             return Err(rule(
                 FailureKind::InvalidInput,
                 "AI_CAPABILITY_REQUIRED",
@@ -956,8 +973,15 @@ mod tests {
         actor: AiActor,
         connection: Option<AiConnection>,
         revision: Option<AiRevision>,
+        image_connection: Option<AiConnection>,
+        image_revision: Option<AiRevision>,
         stamp: Option<i64>,
         commits: Vec<String>,
+        recorded: Vec<String>,
+        saved_keys: Vec<Option<String>>,
+        selections: Vec<AiSelectionInput>,
+        selection: Option<AiSelection>,
+        prior: Option<Value>,
         leak_seal_error: bool,
         leak_request_error: bool,
         leak_open_error: bool,
@@ -970,8 +994,15 @@ mod tests {
                 actor: actor(),
                 connection,
                 revision: Some(rev()),
+                image_connection: None,
+                image_revision: None,
                 stamp: None,
                 commits: Vec::new(),
+                recorded: Vec::new(),
+                saved_keys: Vec::new(),
+                selections: Vec::new(),
+                selection: None,
+                prior: None,
                 leak_seal_error: false,
                 leak_request_error: false,
                 leak_open_error: false,
@@ -1006,7 +1037,7 @@ mod tests {
             _record_id: &str,
             _input: &CommandJson,
         ) -> Result<Option<Value>, Self::Error> {
-            Ok(None)
+            Ok(self.prior.clone())
         }
 
         async fn commit(
@@ -1014,6 +1045,13 @@ mod tests {
             mutation: &AiProviderMutation,
             _result: &Value,
         ) -> Result<(), Self::Error> {
+            self.recorded.push(mutation.common.input.as_str().to_owned());
+            if let AiProviderMutationAction::Save { input, .. } = &mutation.action {
+                self.saved_keys.push(input.api_key.clone());
+            }
+            if let AiProviderMutationAction::Select { input, .. } = &mutation.action {
+                self.selections.push(input.clone());
+            }
             self.commits.push(mutation.common.operation.to_owned());
             Ok(())
         }
@@ -1022,7 +1060,12 @@ mod tests {
             Ok(self.connection.clone().into_iter().collect())
         }
 
-        async fn connection(&mut self, _id: &str) -> Result<Option<AiConnection>, Self::Error> {
+        async fn connection(&mut self, id: &str) -> Result<Option<AiConnection>, Self::Error> {
+            if let Some(value) = &self.image_connection
+                && value.id.as_str() == id
+            {
+                return Ok(Some(value.clone()));
+            }
             Ok(self.connection.clone())
         }
 
@@ -1031,7 +1074,16 @@ mod tests {
             connection: &AiConnection,
             active: bool,
         ) -> Result<Option<AiRevision>, Self::Error> {
-            let Some(mut value) = self.revision.clone() else {
+            let base = if self
+                .image_connection
+                .as_ref()
+                .is_some_and(|value| value.id == connection.id)
+            {
+                self.image_revision.clone()
+            } else {
+                self.revision.clone()
+            };
+            let Some(mut value) = base else {
                 return Ok(None);
             };
             value.revision = self.stamp.unwrap_or_else(|| {
@@ -1045,7 +1097,7 @@ mod tests {
         }
 
         async fn selection(&mut self) -> Result<Option<AiSelection>, Self::Error> {
-            Ok(None)
+            Ok(self.selection.clone())
         }
 
         async fn usage(&mut self, _since: i64) -> Result<Vec<AiUsage>, Self::Error> {
@@ -1342,6 +1394,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn select_custom_image_uses_distinct_image_connection() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.revision.as_mut().unwrap().image_verified = false;
+        let mut image = conn("company");
+        image.id = "ai-2".into();
+        ports.image_connection = Some(image);
+        let mut image_revision = rev();
+        image_revision.connection_id = "ai-2".into();
+        image_revision.text_verified = false;
+        image_revision.image_verified = true;
+        ports.image_revision = Some(image_revision);
+        let error = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+                "imageMode": "custom",
+                "imageConnectionId": "ai-2",
+            }),
+            "select-key-distinct-image-untested",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_CAPABILITY_REQUIRED");
+        assert!(ports.commits.is_empty());
+        ports.image_revision.as_mut().unwrap().text_verified = true;
+        let result = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+                "imageMode": "custom",
+                "imageConnectionId": "ai-2",
+            }),
+            "select-key-distinct-image",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.get("version").and_then(Value::as_i64), Some(1));
+        assert_eq!(ports.commits, vec!["ai.settings.save".to_owned()]);
+        assert_eq!(ports.selections[0].text_connection_id.as_deref(), Some("ai-1"));
+        assert_eq!(ports.selections[0].image_connection_id.as_deref(), Some("ai-2"));
+    }
+
+    #[tokio::test]
+    async fn select_default_image_allows_text_only_connection() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.revision.as_mut().unwrap().image_verified = false;
+        let result = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+                "imageMode": "default",
+            }),
+            "select-key-default-image",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.get("version").and_then(Value::as_i64), Some(1));
+        let result = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+                "imageMode": "disabled",
+            }),
+            "select-key-disabled-image",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.get("version").and_then(Value::as_i64), Some(1));
+        assert_eq!(
+            ports.commits,
+            vec![
+                "ai.settings.save".to_owned(),
+                "ai.settings.save".to_owned()
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn overview_returns_draft_and_active() {
         let mut ports = Fake::new(Some(conn("company")));
         ports.revision.as_mut().unwrap().revision = 3;
@@ -1358,5 +1496,126 @@ mod tests {
             overview["connections"][0]["active"]["text_model"],
             "model-1"
         );
+    }
+
+    #[tokio::test]
+    async fn save_rotation_keeps_key_out_of_recorded_input() {
+        let mut ports = Fake::new(None);
+        for (secret, key) in [
+            ("byok-rotated-old-1", "rotate-key-1"),
+            ("byok-rotated-new-2", "rotate-key-2"),
+        ] {
+            save_ai_connection(
+                &mut ports,
+                None,
+                &json!({
+                    "name": "Primary provider",
+                    "baseUrl": "https://api.provider.com/v1",
+                    "textModel": "model-1",
+                    "apiKey": secret,
+                }),
+                key,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(ports.commits.len(), 2);
+        assert_eq!(ports.saved_keys, vec![None, None]);
+        assert!(!ports.recorded[0].contains("byok-rotated-old-1"));
+        assert!(!ports.recorded[1].contains("byok-rotated-new-2"));
+        assert_ne!(ports.recorded[0], ports.recorded[1]);
+    }
+
+    #[tokio::test]
+    async fn select_replay_rejects_rename_after_owner_loss() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.prior = Some(json!({"version": 9}));
+        ports.actor.roles = vec!["it_admin".to_owned()];
+        let error = select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "deployment",
+                "homeAiName": "Nova",
+            }),
+            "select-key-owner-loss",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_OWNER_REQUIRED");
+        assert!(ports.commits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn select_clears_non_effective_connection_ids() {
+        let mut ports = Fake::new(Some(conn("other-company")));
+        select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "deployment",
+                "textConnectionId": "ai-1",
+                "imageMode": "default",
+                "imageConnectionId": "ai-1",
+            }),
+            "select-key-clear-deployment",
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.selections.len(), 1);
+        assert_eq!(ports.selections[0].text_connection_id, None);
+        assert_eq!(ports.selections[0].image_connection_id, None);
+        let mut ports = Fake::new(Some(conn("company")));
+        select_ai_providers(
+            &mut ports,
+            &json!({
+                "expectedVersion": 0,
+                "mode": "custom",
+                "textConnectionId": "ai-1",
+                "imageMode": "default",
+                "imageConnectionId": "ai-1",
+            }),
+            "select-key-clear-image",
+        )
+        .await
+        .unwrap();
+        assert_eq!(ports.selections.len(), 1);
+        assert_eq!(ports.selections[0].text_connection_id.as_deref(), Some("ai-1"));
+        assert_eq!(ports.selections[0].image_connection_id, None);
+    }
+
+    #[tokio::test]
+    async fn disable_rejects_only_custom_image_use() {
+        let mut ports = Fake::new(Some(conn("company")));
+        ports.selection = Some(AiSelection {
+            company_id: "company".into(),
+            version: 1,
+            mode: SelectionMode::Deployment,
+            text_connection_id: None,
+            image_connection_id: Some("ai-1".into()),
+            image_mode: ImageMode::Custom,
+            home_ai_name: DEFAULT_AI_NAME.to_owned(),
+        });
+        let result = disable_ai_connection(
+            &mut ports,
+            "ai-1",
+            &json!({"expectedVersion": 2}),
+            "disable-key-inert-image",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.get("version").and_then(Value::as_i64), Some(3));
+        assert_eq!(ports.commits, vec!["ai.connection.disable".to_owned()]);
+        ports.selection.as_mut().unwrap().mode = SelectionMode::Custom;
+        let error = disable_ai_connection(
+            &mut ports,
+            "ai-1",
+            &json!({"expectedVersion": 2}),
+            "disable-key-image-use",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "AI_CONNECTION_IN_USE");
+        assert_eq!(ports.commits.len(), 1);
     }
 }

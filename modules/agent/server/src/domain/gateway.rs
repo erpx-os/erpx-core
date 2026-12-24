@@ -312,6 +312,16 @@ pub struct AiGatewayRow {
     pub reconciled_at: Option<i64>,
 }
 
+fn spend_fits(policy: &AiPolicyFacts) -> bool {
+    positive_integer(policy.monthly_reserved_or_verified_satang).is_ok()
+        && positive_integer(policy.reservation_satang).is_ok()
+        && positive_integer(policy.monthly_spend_cap_satang).is_ok()
+        && policy
+            .monthly_reserved_or_verified_satang
+            .checked_add(policy.reservation_satang)
+            .is_some_and(|total| total <= policy.monthly_spend_cap_satang)
+}
+
 /// The retained reservation eligibility predicate. The retained TypeScript
 /// reservation still consumes this decision until `ai-transport` moves.
 pub fn reservation_allowed(
@@ -327,9 +337,7 @@ pub fn reservation_allowed(
         && !already_reserved
         && (policy.platform_enabled || funding != "erpx")
         && policy.monthly_requests < policy.monthly_request_limit
-        && (funding != "erpx"
-            || policy.monthly_reserved_or_verified_satang + policy.reservation_satang
-                <= policy.monthly_spend_cap_satang)
+        && (funding != "erpx" || spend_fits(policy))
 }
 
 #[cfg(test)]
@@ -426,5 +434,70 @@ mod tests {
         };
         assert!(reservation_allowed(Some(&below), "local", true, false));
         assert!(reservation_allowed(Some(&below), "byok", true, false));
+    }
+
+    #[test]
+    fn spend_check_rejects_negative_unsafe_and_overflowing_inputs() {
+        let base = AiPolicyFacts {
+            platform_enabled: true,
+            monthly_request_limit: 10,
+            monthly_spend_cap_satang: 100,
+            reservation_satang: 10,
+            updated_by: "owner".into(),
+            updated_at: 42,
+            monthly_requests: 1,
+            monthly_reserved_or_verified_satang: 90,
+            pending_platform_cost_requests: 0,
+        };
+        assert!(reservation_allowed(Some(&base), "erpx", true, false));
+        for invalid in [
+            AiPolicyFacts {
+                reservation_satang: -1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: -1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_spend_cap_satang: -1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                reservation_satang: MAX_SAFE_INTEGER + 1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: MAX_SAFE_INTEGER + 1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_spend_cap_satang: MAX_SAFE_INTEGER + 1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: MAX_SAFE_INTEGER,
+                reservation_satang: MAX_SAFE_INTEGER,
+                monthly_spend_cap_satang: MAX_SAFE_INTEGER,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: i64::MAX,
+                reservation_satang: 1,
+                monthly_spend_cap_satang: i64::MAX,
+                ..base.clone()
+            },
+        ] {
+            assert!(!reservation_allowed(Some(&invalid), "erpx", true, false));
+        }
+        assert!(reservation_allowed(
+            Some(&AiPolicyFacts {
+                reservation_satang: -1,
+                ..base
+            }),
+            "byok",
+            true,
+            false
+        ));
     }
 }

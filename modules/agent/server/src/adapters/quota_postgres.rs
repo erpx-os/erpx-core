@@ -2,12 +2,18 @@
 //! transaction advisory lock to serialize every AI reservation for a Company;
 //! this adapter keeps the same lock key and the bounded request facts.
 use crate::application::quota::CompanyQuotaPorts;
-use crate::domain::quota::{QuotaFinish, QuotaReservation, reservation_unavailable};
+use crate::domain::quota::{
+    QuotaFinish, QuotaOutcome, QuotaReservation, reservation_unavailable,
+};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::{Connection, PgConnection, Row};
 
 pub type QuotaError = PgTransactionError<BusinessError>;
+
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+const FINISH_SQL: &str = "UPDATE ai_gateway_requests SET status=$1,input_tokens=$2,output_tokens=$3,units_json=$4::jsonb,completed_at=$5 WHERE id=$6 AND company_id=$7 AND status='reserved'";
 
 pub struct PgCompanyQuota<'c> {
     connection: &'c mut PgConnection,
@@ -16,6 +22,28 @@ pub struct PgCompanyQuota<'c> {
 impl<'c> PgCompanyQuota<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
         Self { connection }
+    }
+
+    fn settled(finish: &QuotaFinish) -> Result<(i64, i64, String), QuotaError> {
+        if finish.outcome == QuotaOutcome::Failed {
+            return Ok((0, 0, "{}".to_owned()));
+        }
+        if !(0..=MAX_SAFE_INTEGER).contains(&finish.input_tokens)
+            || !(0..=MAX_SAFE_INTEGER).contains(&finish.output_tokens)
+            || finish
+                .units
+                .values()
+                .any(|value| !(0..=MAX_SAFE_INTEGER).contains(value))
+        {
+            return Err(
+                BusinessError::invalid("AI_QUOTA_INPUT_INVALID", "Provide valid AI quota units.")
+                    .into(),
+            );
+        }
+        let units = serde_json::to_string(&finish.units).map_err(|_| {
+            BusinessError::invalid("AI_QUOTA_INPUT_INVALID", "Provide valid AI quota units.")
+        })?;
+        Ok((finish.input_tokens, finish.output_tokens, units))
     }
 
     async fn require_transaction(connection: &mut PgConnection) -> Result<(), QuotaError> {
@@ -146,23 +174,94 @@ impl CompanyQuotaPorts for PgCompanyQuota<'_> {
             .bind(request_key)
             .execute(&mut *self.connection)
             .await?;
-        let units_json = serde_json::to_string(&finish.units).map_err(|_| {
-            BusinessError::invalid("AI_QUOTA_INPUT_INVALID", "Provide valid AI quota units.")
-        })?;
-        let changed = sqlx::query(
-            "UPDATE ai_gateway_requests SET status=$1,input_tokens=$2,output_tokens=$3,units_json=$4::jsonb,completed_at=$5 \
-             WHERE id=$6 AND company_id=$7 AND status='reserved'",
-        )
-        .bind(finish.outcome.as_str())
-        .bind(finish.input_tokens)
-        .bind(finish.output_tokens)
-        .bind(units_json)
-        .bind(finish.now)
-        .bind(&finish.request_id)
-        .bind(&finish.company_id)
-        .execute(&mut *self.connection)
-        .await
-        .map_err(|error| PgTransactionError::Persistence(PersistenceError::from(error)))?;
+        let settled = Self::settled(finish)?;
+        let changed = sqlx::query(FINISH_SQL)
+            .bind(finish.outcome.as_str())
+            .bind(settled.0)
+            .bind(settled.1)
+            .bind(&settled.2)
+            .bind(finish.now)
+            .bind(&finish.request_id)
+            .bind(&finish.company_id)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(|error| PgTransactionError::Persistence(PersistenceError::from(error)))?;
         Ok(changed.rows_affected() == 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn finish(outcome: QuotaOutcome) -> QuotaFinish {
+        QuotaFinish {
+            request_id: "request-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            outcome,
+            input_tokens: 100,
+            output_tokens: 50,
+            units: BTreeMap::from([("image".to_owned(), 1)]),
+            now: 600,
+        }
+    }
+
+    #[test]
+    fn denied_settlement_records_no_consumption() {
+        let (input, output, units) =
+            PgCompanyQuota::settled(&finish(QuotaOutcome::Failed)).unwrap();
+        assert_eq!((input, output), (0, 0));
+        assert_eq!(units, "{}");
+        let (input, output, units) =
+            PgCompanyQuota::settled(&finish(QuotaOutcome::Succeeded)).unwrap();
+        assert_eq!((input, output), (100, 50));
+        assert_eq!(units, "{\"image\":1}");
+    }
+
+    #[test]
+    fn finish_updates_only_an_active_reservation() {
+        assert!(FINISH_SQL.contains("status='reserved'"));
+        assert!(FINISH_SQL.contains("company_id=$7"));
+    }
+
+    #[test]
+    fn finish_retry_cannot_replay_settled_reservation() {
+        assert!(FINISH_SQL.contains("AND status='reserved'"));
+        assert!(!FINISH_SQL.contains("status='succeeded'"));
+        assert!(!FINISH_SQL.contains("status='failed'"));
+    }
+
+    fn assert_invalid(value_finish: &QuotaFinish) {
+        let PgTransactionError::Business(error) =
+            PgCompanyQuota::settled(value_finish).unwrap_err()
+        else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.code, "AI_QUOTA_INPUT_INVALID");
+    }
+
+    #[test]
+    fn settled_rejects_negative_or_unsafe_consumption() {
+        let mut invalid = finish(QuotaOutcome::Succeeded);
+        invalid.input_tokens = -1;
+        assert_invalid(&invalid);
+        let mut invalid = finish(QuotaOutcome::Succeeded);
+        invalid.output_tokens = MAX_SAFE_INTEGER + 1;
+        assert_invalid(&invalid);
+        let mut invalid = finish(QuotaOutcome::Succeeded);
+        invalid.units.insert("image".to_owned(), -1);
+        assert_invalid(&invalid);
+        let mut invalid = finish(QuotaOutcome::Succeeded);
+        invalid.units.insert("image".to_owned(), MAX_SAFE_INTEGER + 1);
+        assert_invalid(&invalid);
+
+        let mut exact = finish(QuotaOutcome::Succeeded);
+        exact.input_tokens = MAX_SAFE_INTEGER;
+        exact.output_tokens = MAX_SAFE_INTEGER;
+        exact.units.insert("image".to_owned(), MAX_SAFE_INTEGER);
+        let (input, output, units) = PgCompanyQuota::settled(&exact).unwrap();
+        assert_eq!((input, output), (MAX_SAFE_INTEGER, MAX_SAFE_INTEGER));
+        assert_eq!(units, "{\"image\":9007199254740991}");
     }
 }
