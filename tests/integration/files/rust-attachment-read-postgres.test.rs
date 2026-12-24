@@ -667,6 +667,7 @@ async fn migrate(pool: &DatabasePool) {
 #[derive(Default)]
 struct AuthorityInner {
     deny: bool,
+    scope_company: Option<String>,
     calls: AtomicUsize,
     seen: std::sync::Mutex<Vec<String>>,
 }
@@ -679,6 +680,12 @@ impl Authority {
     fn denied() -> Self {
         Self(Arc::new(AuthorityInner {
             deny: true,
+            ..AuthorityInner::default()
+        }))
+    }
+    fn foreign() -> Self {
+        Self(Arc::new(AuthorityInner {
+            scope_company: Some("foreign".into()),
             ..AuthorityInner::default()
         }))
     }
@@ -710,7 +717,11 @@ impl AttachmentTargetAuthority for Authority {
                 )
                 .into());
             }
-            AttachmentTargetScope::new(reader.company_id().clone(), Some("branch".into()), None, 3)
+            let company = match &self.0.scope_company {
+                Some(value) => CompanyId::new(value.clone()).unwrap(),
+                None => reader.company_id().clone(),
+            };
+            AttachmentTargetScope::new(company, Some("branch".into()), None, 3)
                 .map_err(Into::into)
         })
     }
@@ -1096,6 +1107,41 @@ async fn authority_denial_aborts_the_whole_read_without_access_audit() {
         .await
         .unwrap_err();
         assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "ATTACHMENT_FORBIDDEN"));
+        let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(audit, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn foreign_company_authority_scope_is_rejected_for_list_and_status_without_audit() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        seed(&pool, "draft", "company", "asset-1", "specification", "draft", "draft", "actor", "available", 2_000).await;
+        let authority = Authority::foreign();
+        let ports = PostgresAttachmentRead::new(authority.clone());
+        let reader = reader_for("company");
+        let filter = AttachmentListFilter::new("asset", "asset-1", None, None, None).unwrap();
+        let error = run(&pool, move |c| {
+            Box::pin(async move { list_attachment_sets(c, &ports, &reader, &filter, false, 90_000).await })
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "ATTACHMENT_CROSS_COMPANY"));
+        let reader = reader_for("company");
+        let ports = PostgresAttachmentRead::new(authority.clone());
+        let error = run(&pool, move |c| {
+            Box::pin(async move {
+                attachment_link_status(c, &ports, &reader, "link-draft", false, 90_000).await
+            })
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "ATTACHMENT_CROSS_COMPANY"));
+        assert_eq!(authority.calls(), 2);
         let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events")
             .fetch_one(pool.raw())
             .await
@@ -1788,6 +1834,150 @@ async fn canonical_attachment_content_orders_candidates_and_audits_the_actual_re
                 ),
             ]
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn content_reads_reject_wrong_company_and_foreign_source_rows() {
+    use erpx_files_server::public::attachment_content::{
+        AttachmentContentAuthority, AttachmentContentPorts, ContentFacts, ContentVariant,
+        PgContentPorts, ReadCanonical, ReadContent, read_attachment_content,
+        read_canonical_attachment_content,
+    };
+    use erpx_files_server::public::canonical_original::OriginalByteStore;
+
+    struct AllowAll(Arc<AtomicUsize>);
+    impl AttachmentContentAuthority for AllowAll {
+        fn authorize<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a ContentFacts,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    struct CountingStore(Arc<AtomicUsize>);
+    impl OriginalByteStore for CountingStore {
+        async fn read_verified(
+            &self,
+            _: &str,
+            size: usize,
+            _: &str,
+            _: usize,
+        ) -> Result<Vec<u8>, BusinessError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0; size])
+        }
+    }
+
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        seed(&pool, "content-isolation", "company", "asset-1", "manual", "bound", "bound", "actor", "available", 1_000).await;
+        seed(&pool, "content-foreign-source", "company", "asset-1", "manual", "bound", "bound", "actor", "available", 1_100).await;
+        sqlx::query("UPDATE attachments SET company_id='foreign' WHERE id='source-content-foreign-source'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let authority_calls = Arc::new(AtomicUsize::new(0));
+        let store_calls = Arc::new(AtomicUsize::new(0));
+        let ports = PgContentPorts::new(AllowAll(authority_calls.clone()));
+        let store = CountingStore(store_calls.clone());
+        let mut tx = pool.raw().begin().await.unwrap();
+        assert_eq!(
+            ports
+                .canonical_links(&mut tx, "company", "source-content-isolation")
+                .await
+                .unwrap(),
+            ["link-content-isolation"]
+        );
+        assert!(ports
+            .load(&mut *tx, "company", "link-content-isolation")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(ports
+            .load(&mut *tx, "foreign", "link-content-isolation")
+            .await
+            .unwrap()
+            .is_none());
+        let error = read_canonical_attachment_content(
+            &mut *tx,
+            &ports,
+            &store,
+            ReadCanonical {
+                company_id: "foreign",
+                user_id: "foreign-reader",
+                attachment_id: "source-content-isolation",
+                variant: ContentVariant::Original,
+                now: 2_000,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "NOT_FOUND"));
+        let error = read_attachment_content(
+            &mut *tx,
+            &ports,
+            &store,
+            ReadContent {
+                company_id: "foreign",
+                user_id: "foreign-reader",
+                link_id: "link-content-isolation",
+                variant: ContentVariant::Original,
+                now: 2_000,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "ATTACHMENT_LINK_NOT_FOUND"));
+        assert!(ports
+            .canonical_links(&mut tx, "company", "source-content-foreign-source")
+            .await
+            .unwrap()
+            .is_empty());
+        let error = read_canonical_attachment_content(
+            &mut *tx,
+            &ports,
+            &store,
+            ReadCanonical {
+                company_id: "company",
+                user_id: "current-reader",
+                attachment_id: "source-content-foreign-source",
+                variant: ContentVariant::Original,
+                now: 2_000,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "NOT_FOUND"));
+        let error = read_attachment_content(
+            &mut *tx,
+            &ports,
+            &store,
+            ReadContent {
+                company_id: "company",
+                user_id: "current-reader",
+                link_id: "link-content-foreign-source",
+                variant: ContentVariant::Original,
+                now: 2_000,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "ATTACHMENT_LINK_NOT_FOUND"));
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store_calls.load(Ordering::SeqCst), 0);
+        let audit: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM attachment_access_events WHERE attachment_id IN ('source-content-isolation','source-content-foreign-source')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(audit, 0);
+        tx.rollback().await.unwrap();
     })
     .await;
 }

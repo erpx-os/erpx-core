@@ -23,7 +23,7 @@ use erpx_platform_composition::media_publication_manage::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::FailureKind;
+use erpx_platform_shared_server::public::{FailureKind, HoldingId};
 use std::sync::{Arc, Mutex};
 
 #[path = "../../support/rust-postgres.rs"]
@@ -105,7 +105,7 @@ fn manage(
     DispatcherPublicationManagePort::new(
         pool,
         "holding-1".into(),
-        PublicationActorEnrichment,
+        PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap()),
         StaffAttachmentDispatcherPorts::new(),
         permission_ids().clone(),
         environment,
@@ -234,7 +234,9 @@ async fn enrichment_resolves_seeded_identity_and_refuses_missing() {
         seed_all(&pool).await;
 
         let mut tx = pool.raw().begin().await.unwrap();
-        let actor = PublicationActorEnrichment
+        let enrichment =
+            PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+        let actor = enrichment
             .dispatch_actor(&mut tx, &publisher(), NOW)
             .await
             .unwrap();
@@ -272,7 +274,9 @@ async fn enrichment_resolves_seeded_identity_and_refuses_missing() {
             (publisher(), 9_007_199_254_740_992),
         ] {
             let mut tx = pool.raw().begin().await.unwrap();
-            let err = PublicationActorEnrichment
+            let enrichment =
+                PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+            let err = enrichment
                 .dispatch_actor(&mut tx, &ghost, now)
                 .await
                 .unwrap_err();
@@ -284,6 +288,23 @@ async fn enrichment_resolves_seeded_identity_and_refuses_missing() {
             );
             tx.rollback().await.unwrap();
         }
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        let foreign = PublicationActor {
+            holding_id: "holding-2".into(),
+            ..publisher()
+        };
+        let err = enrichment
+            .dispatch_actor(&mut tx, &foreign, NOW)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PgTransactionError::Business(ref e)
+                if e.code == "MEDIA_PUBLICATION_ACTOR_ENRICHMENT_UNAVAILABLE"
+                    && e.kind == FailureKind::Unavailable),
+            "{err:?}"
+        );
+        tx.rollback().await.unwrap();
     })
     .await;
 }
@@ -330,7 +351,9 @@ async fn dispatcher_scopes_carry_exact_owner_versions() {
         migrate(&pool).await;
         seed_all(&pool).await;
         let mut tx = pool.raw().begin().await.unwrap();
-        let actor = PublicationActorEnrichment
+        let enrichment =
+            PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+        let actor = enrichment
             .dispatch_actor(&mut tx, &publisher(), NOW)
             .await
             .unwrap();

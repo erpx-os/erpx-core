@@ -5,18 +5,17 @@
 mod fixture;
 
 use erpx_files_server::public::project_attachment::{
-    PgProjectAttachmentFiles, bind_project_attachment_with_current_facts,
-    project_attachment_bound_manifest, project_attachment_link_ids, project_attachment_set_facts,
+    bind_project_attachment_with_current_facts, project_attachment_bound_manifest,
+    project_attachment_link_ids, project_attachment_set_facts, validate_project_attachment_binding,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use erpx_projects_server::public::project_attachment::{
-    ProjectAttachmentActor, ProjectAttachmentBindingCommand, ProjectAttachmentFactsRepository,
-    ProjectAttachmentFilesPort, ProjectAttachmentFuture, ProjectAttachmentGrant,
+    ProjectAttachmentActor, ProjectAttachmentBindingCommand, ProjectAttachmentGrant,
     ProjectAttachmentPurpose, ProjectAttachmentTargetFacts, ProjectAttachmentTargetType,
-    bind_project_attachment, witness,
+    advance_project_attachment_target_with_connection, witness,
 };
 use sqlx::PgConnection;
 
@@ -87,24 +86,6 @@ fn grant(version: i64) -> ProjectAttachmentGrant {
     }
 }
 
-struct Repo {
-    facts: Option<ProjectAttachmentTargetFacts>,
-}
-
-impl ProjectAttachmentFactsRepository for Repo {
-    type Error = PgTransactionError<BusinessError>;
-
-    fn target<'a>(
-        &'a mut self,
-        _: &'a CompanyId,
-        _: &'a str,
-        _: &'a str,
-        _: &'a str,
-    ) -> ProjectAttachmentFuture<'a, Option<ProjectAttachmentTargetFacts>, Self::Error> {
-        Box::pin(async move { Ok(self.facts.clone()) })
-    }
-}
-
 async fn setup(pool: &DatabasePool) {
     let files = load_migrations(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres"),
@@ -128,12 +109,10 @@ async fn setup(pool: &DatabasePool) {
          ('attachment-2','upload-2','project','project-1','project_document','original-2',1,'pending.pdf','application/pdf',10,repeat('b',64),'owner',0,'company','application/pdf','quarantined',NULL,NULL);\
          INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
          VALUES('set-1','company',NULL,NULL,'project','project-1','record',NULL,'project_document',3,1,'internal','[]',0,50,'draft','owner',0,0),\
-         ('set-pending','company',NULL,NULL,'project','project-1','record',NULL,'project_document',3,1,'internal','[]',0,50,'draft','pending-fixture',0,0),\
-         ('set-stale','company',NULL,NULL,'project','project-1','record',NULL,'deliverable',2,1,'internal','[]',0,50,'draft','stale-fixture',0,0);\
+         ('set-pending','company',NULL,NULL,'project','project-1','record',NULL,'project_document',3,1,'internal','[]',0,50,'draft','pending-fixture',0,0);\
          INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) \
          VALUES('link-1','set-1','attachment-1','draft','owner',0,4102444800000),\
-         ('link-pending','set-pending','attachment-2','draft','owner',0,4102444800000),\
-         ('link-stale','set-stale','attachment-1','draft','owner',0,4102444800000);",
+         ('link-pending','set-pending','attachment-2','draft','owner',0,4102444800000);",
     )
     .execute(pool.raw())
     .await
@@ -145,6 +124,21 @@ async fn serial(connection: &mut PgConnection) {
         .execute(connection)
         .await
         .unwrap();
+}
+
+async fn assert_unchanged(connection: &mut PgConnection, set_id: &str, link_id: &str) {
+    let state: (i64, String, String, Option<String>, i64) = sqlx::query_as(
+        "SELECT p.version,s.state,l.state,l.binding_id,\
+         (SELECT count(*) FROM attachment_events e WHERE e.set_id=$1) \
+         FROM staff_projects p JOIN attachment_sets s ON s.id=$1 \
+         JOIN attachment_links l ON l.set_id=s.id AND l.id=$2 WHERE p.id='project-1'",
+    )
+    .bind(set_id)
+    .bind(link_id)
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(state, (3, "draft".into(), "draft".into(), None, 0));
 }
 
 #[tokio::test]
@@ -216,14 +210,9 @@ async fn binds_current_owner_links_and_advances_the_project_version() {
         setup(&pool).await;
         let mut tx = pool.raw().begin().await.unwrap();
         serial(&mut tx).await;
-        let mut repo = Repo {
-            facts: Some(facts()),
-        };
-        let mut files = PgProjectAttachmentFiles::new(&mut tx);
-        let receipt = bind_project_attachment(
+        let receipt = bind_project_attachment_with_current_facts(
+            &mut tx,
             &actor(),
-            &mut repo,
-            &mut files,
             &command(3, "link-1"),
             TimestampMillis::new(NOW),
         )
@@ -268,47 +257,15 @@ async fn binds_current_owner_links_and_advances_the_project_version() {
 }
 
 #[tokio::test]
-async fn composition_facade_reads_current_facts_and_binds_in_one_unit() {
-    fixture::with_database(2, |pool| async move {
-        setup(&pool).await;
-        let mut tx = pool.raw().begin().await.unwrap();
-        serial(&mut tx).await;
-        let receipt = bind_project_attachment_with_current_facts(
-            &mut tx,
-            &actor(),
-            &command(3, "link-1"),
-            TimestampMillis::new(NOW),
-        )
-        .await
-        .unwrap();
-        assert_eq!(receipt.set_id, "set-1");
-        assert_eq!(receipt.target_version, 4);
-        let version: i64 =
-            sqlx::query_scalar("SELECT version FROM staff_projects WHERE id='project-1'")
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap();
-        assert_eq!(version, 4);
-        tx.rollback().await.unwrap();
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn quarantined_project_files_fail_closed() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         let mut tx = pool.raw().begin().await.unwrap();
         serial(&mut tx).await;
-        let mut repo = Repo {
-            facts: Some(facts()),
-        };
-        let mut files = PgProjectAttachmentFiles::new(&mut tx);
         let error = business(
-            bind_project_attachment(
+            bind_project_attachment_with_current_facts(
+                &mut tx,
                 &actor(),
-                &mut repo,
-                &mut files,
                 &command(3, "link-pending"),
                 TimestampMillis::new(NOW),
             )
@@ -316,6 +273,7 @@ async fn quarantined_project_files_fail_closed() {
             .unwrap_err(),
         );
         assert_eq!(error.code, "PROJECT_ATTACHMENT_CHANGED");
+        assert_unchanged(&mut tx, "set-pending", "link-pending").await;
         tx.rollback().await.unwrap();
     })
     .await;
@@ -325,24 +283,74 @@ async fn quarantined_project_files_fail_closed() {
 async fn unsupported_targets_and_stale_version_steps_fail_closed() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
-        let mut tx = pool.raw().begin().await.unwrap();
-        serial(&mut tx).await;
-        let mut files = PgProjectAttachmentFiles::new(&mut tx);
         let mut unsupported = command(3, "link-1");
         unsupported.target_type = "commerce_order".into();
-        let error = business(files.bind(grant(3), &unsupported, NOW).await.unwrap_err());
+        let error = validate_project_attachment_binding(&grant(3), &unsupported).unwrap_err();
         assert_eq!(error.code, "ATTACHMENT_TARGET_UNSUPPORTED");
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        let error = business(
+            advance_project_attachment_target_with_connection(&mut tx, &grant(2), NOW)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "PROJECT_ATTACHMENT_CHANGED");
+        assert_unchanged(&mut tx, "set-1", "link-1").await;
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cross_company_ids_and_stale_proof_leave_writes_unchanged() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        let mut foreign_actor = actor();
+        foreign_actor.company_id = CompanyId::new("other-company").unwrap();
+        let error = business(
+            bind_project_attachment_with_current_facts(
+                &mut tx,
+                &foreign_actor,
+                &command(3, "link-1"),
+                TimestampMillis::new(NOW),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "ATTACHMENT_TARGET_NOT_FOUND");
+        assert_unchanged(&mut tx, "set-1", "link-1").await;
         tx.rollback().await.unwrap();
 
         let mut tx = pool.raw().begin().await.unwrap();
         serial(&mut tx).await;
-        let mut files = PgProjectAttachmentFiles::new(&mut tx);
-        files
-            .bind(grant(2), &command(2, "link-stale"), NOW)
-            .await
-            .unwrap();
-        let error = business(files.advance_target(&grant(2), NOW).await.unwrap_err());
+        let mut stale = grant(3);
+        stale.witness = witness(&ProjectAttachmentTargetFacts {
+            version: 2,
+            ..facts()
+        });
+        let error = business(
+            advance_project_attachment_target_with_connection(&mut tx, &stale, NOW)
+                .await
+                .unwrap_err(),
+        );
         assert_eq!(error.code, "PROJECT_ATTACHMENT_CHANGED");
+        assert_unchanged(&mut tx, "set-1", "link-1").await;
+        let mut foreign = grant(3);
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        foreign.witness = witness(&ProjectAttachmentTargetFacts {
+            company_id: "other-company".into(),
+            ..facts()
+        });
+        let error = business(
+            advance_project_attachment_target_with_connection(&mut tx, &foreign, NOW)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "PROJECT_ATTACHMENT_CHANGED");
+        assert_unchanged(&mut tx, "set-1", "link-1").await;
         tx.rollback().await.unwrap();
     })
     .await;

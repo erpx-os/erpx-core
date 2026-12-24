@@ -61,6 +61,13 @@ fn actor(user: &str) -> ProjectAttachmentActor {
     }
 }
 
+fn actor_in(user: &str, company: &str) -> ProjectAttachmentActor {
+    ProjectAttachmentActor {
+        company_id: CompanyId::new(company).unwrap(),
+        ..actor(user)
+    }
+}
+
 fn set_request(version: i64) -> ProjectAttachmentSetRequest {
     ProjectAttachmentSetRequest {
         target_type: "project".into(),
@@ -573,6 +580,192 @@ async fn replays_set_reservation_and_completion_without_duplicate_effects() {
             .code,
             "UPLOAD_CONFLICT"
         );
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cross_company_proof_cannot_authorize_independent_upload() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let writer = LocalFieldQuarantineWriter::open(directory.path(), 2).unwrap();
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        let foreign = actor_in("owner", "company-b");
+
+        let created = create_project_attachment_set(
+            &mut tx,
+            &foreign,
+            &set_request(3),
+            "project-intake-cross-company-0001",
+            availability(),
+            NOW,
+        )
+        .await;
+        assert_eq!(
+            business(created.unwrap_err()).code,
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+
+        let (set_id, upload_id, _) =
+            create_and_reserve(&mut tx, "project-intake-cross-company-0002").await;
+
+        let reserved = reserve_project_attachment_file(
+            &mut tx,
+            &foreign,
+            &file_request(PDF.len() as i64),
+            ReserveProject {
+                holding_id: HOLDING,
+                set_id: &set_id,
+                key: "project-intake-cross-company-0003",
+                availability: availability(),
+                storage_limit: None,
+                now: NOW,
+            },
+        )
+        .await;
+        assert_eq!(
+            business(reserved.unwrap_err()).code,
+            "ATTACHMENT_SET_NOT_FOUND"
+        );
+
+        let completed = complete_project_attachment_upload(
+            &mut tx,
+            &writer,
+            &foreign,
+            CompleteProject {
+                upload_id: &upload_id,
+                content_type: "application/pdf",
+                bytes: PDF.to_vec(),
+                availability: availability(),
+                now: NOW,
+            },
+        )
+        .await;
+        assert_eq!(business(completed.unwrap_err()).code, "UPLOAD_NOT_FOUND");
+
+        let status =
+            project_attachment_upload_status(&mut tx, &foreign, &upload_id, NOW).await;
+        assert_eq!(business(status.unwrap_err()).code, "UPLOAD_NOT_FOUND");
+
+        let own = project_attachment_upload_status(&mut tx, &actor("owner"), &upload_id, NOW)
+            .await
+            .unwrap();
+        assert_eq!(own.status, "reserved");
+        assert!(!own.bindable);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stale_project_version_cannot_reserve_or_complete_independent_upload() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let writer = LocalFieldQuarantineWriter::open(directory.path(), 2).unwrap();
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+
+        let set = create_project_attachment_set(
+            &mut tx,
+            &actor("owner"),
+            &set_request(3),
+            "project-intake-stale-proof-0001",
+            availability(),
+            NOW,
+        )
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "UPDATE staff_projects SET version=4 WHERE id='project-1' AND company_id='company'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let stale_reserve = reserve_project_attachment_file(
+            &mut tx,
+            &actor("owner"),
+            &file_request(PDF.len() as i64),
+            ReserveProject {
+                holding_id: HOLDING,
+                set_id: &set.id,
+                key: "project-intake-stale-proof-0002",
+                availability: availability(),
+                storage_limit: None,
+                now: NOW,
+            },
+        )
+        .await;
+        assert_eq!(
+            business(stale_reserve.unwrap_err()).code,
+            "ATTACHMENT_TARGET_CHANGED"
+        );
+
+        sqlx::query(
+            "UPDATE staff_projects SET version=3 WHERE id='project-1' AND company_id='company'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let reserved = reserve_project_attachment_file(
+            &mut tx,
+            &actor("owner"),
+            &file_request(PDF.len() as i64),
+            ReserveProject {
+                holding_id: HOLDING,
+                set_id: &set.id,
+                key: "project-intake-stale-proof-0003",
+                availability: availability(),
+                storage_limit: None,
+                now: NOW,
+            },
+        )
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "UPDATE staff_projects SET version=4 WHERE id='project-1' AND company_id='company'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let stale_complete = complete_project_attachment_upload(
+            &mut tx,
+            &writer,
+            &actor("owner"),
+            CompleteProject {
+                upload_id: &reserved.upload_intent_id,
+                content_type: "application/pdf",
+                bytes: PDF.to_vec(),
+                availability: availability(),
+                now: NOW,
+            },
+        )
+        .await;
+        assert_eq!(
+            business(stale_complete.unwrap_err()).code,
+            "ATTACHMENT_TARGET_CHANGED"
+        );
+
+        let sources: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM attachments WHERE upload_id=$1")
+                .bind(&reserved.upload_intent_id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(sources, 0);
         tx.rollback().await.unwrap();
     })
     .await;

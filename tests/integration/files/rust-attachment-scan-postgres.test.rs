@@ -1051,3 +1051,143 @@ async fn actual_legacy_upload_entry_refuses_field_before_any_object_write() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn independent_field_and_non_field_scanners_settle_only_claimed_attachments() {
+    fixture::with_database(2, |pool| async move {
+        facts::migrate(&pool).await;
+        let other = facts::seed_managed(&pool, "iso-other").await;
+        let field = facts::seed_source(
+            &pool,
+            "iso-target",
+            facts::TestOrigin::ManagedField,
+            "text/csv",
+            facts::bytes(),
+        )
+        .await;
+        let clock = facts::TestClock::new(1000);
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let claim =
+            claim_field_attachment_scan(&mut tx, &facts::scope(), None, &clock, &mut facts::Ids)
+                .await
+                .unwrap()
+                .expect("unfiltered field claim must skip the unrelated non-Field job");
+        assert_eq!(claim.source_id(), field.as_str());
+        let prepared_field =
+            Arc::new(prepare_current_attachment_scan(&mut tx, claim, &clock).await.unwrap());
+        tx.commit().await.unwrap();
+        assert_eq!(prepared_field.claim().attempt(), 1);
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(
+            claim_non_field_attachment_scan(
+                &mut tx,
+                &facts::scope(),
+                Some(&field),
+                &clock,
+                &mut facts::Ids,
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        let claim = claim_non_field_attachment_scan(&mut tx, &facts::scope(), None, &clock, &mut facts::Ids)
+            .await
+            .unwrap()
+            .expect("non-Field claim must take its own pending attachment");
+        assert_eq!(claim.source_id(), other.as_str());
+        let prepared_other =
+            Arc::new(prepare_current_attachment_scan(&mut tx, claim, &clock).await.unwrap());
+        tx.commit().await.unwrap();
+
+        let p = prepared_other.clone();
+        let now = clock.clone();
+        let outcome = PgUnitOfWork::new(pool.clone())
+            .run::<AttachmentScanSettlement, BusinessError, _>(
+                TransactionOptions::default(),
+                move |c| {
+                    let p = p.clone();
+                    let now = now.clone();
+                    Box::pin(async move { fail(c, &p, &now).await })
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            AttachmentScanSettlement::Error { next_attempt: Some(2) }
+        );
+
+        let state: (String, String, String, i64, i64) = sqlx::query_as(
+            "SELECT a.source_state,u.status,j.state,(SELECT count(*) FROM attachment_events e WHERE e.attachment_id=a.id AND e.action LIKE 'scan.%'),(SELECT count(*) FROM attachment_scan_attempts WHERE attachment_id=a.id) FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN attachment_scan_attempts j ON j.attachment_id=a.id AND j.attempt=1 WHERE a.id=$1",
+        )
+        .bind(field.as_str())
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(state, ("scanning".into(), "uploaded".into(), "running".into(), 0, 1));
+
+        let p = prepared_field.clone();
+        let now = clock.clone();
+        PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), move |c| {
+                let p = p.clone();
+                let now = now.clone();
+                Box::pin(async move {
+                    assert_eq!(retain(c, &p, &now).await?, AttachmentScanSettlement::Available);
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+
+        let field_state: (String, String, String, i64, i64) = sqlx::query_as(
+            "SELECT a.source_state,u.status,j.state,(SELECT count(*) FROM attachment_events e WHERE e.attachment_id=a.id AND e.action LIKE 'scan.%'),(SELECT count(*) FROM attachment_scan_attempts WHERE attachment_id=a.id) FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN attachment_scan_attempts j ON j.attachment_id=a.id AND j.attempt=1 WHERE a.id=$1",
+        )
+        .bind(field.as_str())
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            field_state,
+            ("available".into(), "ready".into(), "clean".into(), 1, 1)
+        );
+        let other_state: (String, String, String, i64, i64) = sqlx::query_as(
+            "SELECT a.source_state,u.status,j.state,(SELECT count(*) FROM attachment_events e WHERE e.attachment_id=a.id AND e.action LIKE 'scan.%'),(SELECT count(*) FROM attachment_scan_attempts WHERE attachment_id=a.id) FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN attachment_scan_attempts j ON j.attachment_id=a.id AND j.attempt=1 WHERE a.id=$1",
+        )
+        .bind(other.as_str())
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            other_state,
+            ("scan_error".into(), "uploaded".into(), "error".into(), 1, 2)
+        );
+        let field_actions: Vec<(String,)> = sqlx::query_as(
+            "SELECT action FROM attachment_events WHERE attachment_id=$1 AND action LIKE 'scan.%' ORDER BY action",
+        )
+        .bind(field.as_str())
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(field_actions, vec![("scan.available".to_owned(),)]);
+        let other_actions: Vec<(String,)> = sqlx::query_as(
+            "SELECT action FROM attachment_events WHERE attachment_id=$1 AND action LIKE 'scan.%' ORDER BY action",
+        )
+        .bind(other.as_str())
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(other_actions, vec![("scan.error".to_owned(),)]);
+    })
+    .await;
+}

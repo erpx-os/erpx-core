@@ -141,6 +141,79 @@ async fn stale_reclaimed_token_and_cross_company_prepared_data_never_settle_any_
     .await;
 }
 #[tokio::test]
+async fn cross_company_spoofed_rows_and_stale_prepared_proof_settle_nothing() {
+    fixture::account::with_system(|s| async move {
+        let id = facts::seed_managed(&s.holdings[0], "spoof").await;
+        let worker = assemble_development_files_scan(config(&s, "company-owned").await, clock())
+            .await
+            .unwrap();
+        let foreign =
+            assemble_development_files_scan(config(&s, "other-company").await, clock())
+                .await
+                .unwrap();
+        sqlx::query("UPDATE upload_intents SET company_id='other-company' WHERE id='upload-spoof'")
+            .execute(s.holdings[0].raw())
+            .await
+            .unwrap();
+        assert!(worker.claim_and_prepare(Some(id.as_str())).await.is_err());
+        assert!(matches!(
+            foreign.claim_and_prepare(Some(id.as_str())).await,
+            Ok(None)
+        ));
+        assert_eq!(
+            state(&s, id.as_str()).await,
+            ("quarantined".into(), "pending".into(), 1, 0)
+        );
+        sqlx::query("UPDATE upload_intents SET company_id='company-owned' WHERE id='upload-spoof'")
+            .execute(s.holdings[0].raw())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE attachment_sets SET company_id='other-company' WHERE id='set-spoof'")
+            .execute(s.holdings[0].raw())
+            .await
+            .unwrap();
+        assert!(worker.claim_and_prepare(Some(id.as_str())).await.is_err());
+        assert_eq!(
+            state(&s, id.as_str()).await,
+            ("quarantined".into(), "pending".into(), 1, 0)
+        );
+        sqlx::query("UPDATE attachment_sets SET company_id='company-owned' WHERE id='set-spoof'")
+            .execute(s.holdings[0].raw())
+            .await
+            .unwrap();
+        let prepared = worker
+            .claim_and_prepare(Some(id.as_str()))
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE upload_intents SET original_name='stale-proof' WHERE id='upload-spoof'")
+            .execute(s.holdings[0].raw())
+            .await
+            .unwrap();
+        assert!(worker.fail_current(prepared, missing()).await.is_err());
+        assert_eq!(
+            state(&s, id.as_str()).await,
+            ("scanning".into(), "running".into(), 1, 0)
+        );
+        let ledger: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM attachment_storage_ledger WHERE attachment_id=$1")
+                .bind(id.as_str())
+                .fetch_one(s.holdings[0].raw())
+                .await
+                .unwrap();
+        assert_eq!(ledger, 1);
+        let expiry: i64 =
+            sqlx::query_scalar("SELECT expires_at FROM attachment_links WHERE id='link-spoof'")
+                .fetch_one(s.holdings[0].raw())
+                .await
+                .unwrap();
+        assert_eq!(expiry, 1);
+        foreign.close().await;
+        worker.close().await;
+    })
+    .await;
+}
+#[tokio::test]
 async fn actual_retention_40001_retries_whole_holding_phase_without_duplicate_events_or_attempts() {
     fixture::account::with_system(|s|async move{
   let id=facts::seed_managed(&s.holdings[0],"retry-whole").await;let worker=assemble_development_files_scan(config(&s,"company-owned").await,clock()).await.unwrap();let p=worker.claim_and_prepare(Some(id.as_str())).await.unwrap().unwrap();

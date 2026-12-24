@@ -19,8 +19,8 @@ use erpx_files_server::public::canonical_original::OriginalByteStore;
 use erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter;
 use erpx_files_server::public::messaging_files::{
     messaging_upload_ids, LocalMessagingQuarantineWriter, MessagingFilesActor,
-    MessagingFilesAudience, MessagingFilesFuture, MessagingMalwareScanner, MessagingScanOutcome,
-    PgMessagingFiles,
+    MessagingFilesAudience, MessagingFilesFuture, MessagingMalwareScanner,
+    MessagingRoomAuthority, MessagingScanOutcome, PgMessagingFiles,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
@@ -98,6 +98,103 @@ impl MessagingFilesAudience for Audience {
                 )
             })?;
             if !member {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "MESSAGING_FILE_NOT_FOUND",
+                    "The conversation file is unavailable.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn room_authority<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        lock: bool,
+    ) -> MessagingFilesFuture<'a, MessagingRoomAuthority> {
+        Box::pin(async move {
+            let room: Option<(String, i64)> = if lock {
+                sqlx::query_as(
+                    "SELECT company_id,version FROM messaging_rooms \
+                     WHERE id=$1 AND company_id=$2 FOR UPDATE",
+                )
+                .bind(room_id)
+                .bind(actor.company_id.as_str())
+                .fetch_optional(&mut *connection)
+                .await
+            } else {
+                sqlx::query_as(
+                    "SELECT company_id,version FROM messaging_rooms WHERE id=$1 AND company_id=$2",
+                )
+                .bind(room_id)
+                .bind(actor.company_id.as_str())
+                .fetch_optional(&mut *connection)
+                .await
+            }
+            .map_err(|_| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "MESSAGING_FILES_UNAVAILABLE",
+                    "The conversation file is unavailable.",
+                )
+            })?;
+            let (company, version) = room.ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "MESSAGING_FILE_NOT_FOUND",
+                    "The conversation file is unavailable.",
+                )
+            })?;
+            if company != actor.company_id.as_str() {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "MESSAGING_FILE_NOT_FOUND",
+                    "The conversation file is unavailable.",
+                ));
+            }
+            Ok(MessagingRoomAuthority {
+                company_id: CompanyId::new(company).map_err(|_| {
+                    BusinessError::new(
+                        FailureKind::NotFound,
+                        "MESSAGING_FILE_NOT_FOUND",
+                        "The conversation file is unavailable.",
+                    )
+                })?,
+                room_id: room_id.to_owned(),
+                version,
+            })
+        })
+    }
+
+    fn require_message<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        message_id: &'a str,
+    ) -> MessagingFilesFuture<'a, ()> {
+        Box::pin(async move {
+            let present: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM messaging_messages m \
+                 JOIN messaging_rooms r ON r.id=m.room_id AND r.company_id=$3 \
+                 WHERE m.id=$1 AND m.room_id=$2)",
+            )
+            .bind(message_id)
+            .bind(room_id)
+            .bind(actor.company_id.as_str())
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "MESSAGING_FILES_UNAVAILABLE",
+                    "The conversation file is unavailable.",
+                )
+            })?;
+            if !present {
                 return Err(BusinessError::new(
                     FailureKind::NotFound,
                     "MESSAGING_FILE_NOT_FOUND",
@@ -883,6 +980,83 @@ async fn upload_fails_closed_without_ports_for_nonmembers_and_when_infected() {
             .await
             .unwrap_err();
         assert_eq!(error.code, "FILE_TYPE");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn independent_room_authority_revoked_after_snapshot_cannot_authorize_another_room() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO messaging_rooms(id,company_id,kind,name,owner_id,version,last_seq,created_at) \
+             VALUES('room-2','company','group','Other','owner',7,0,0);\
+             INSERT INTO messaging_room_members(room_id,user_id) VALUES('room-2','owner');\
+             INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-2','company',NULL,NULL,'messaging_room','room-2','message','file-2','message_attachment',7,1,'confidential','[]',0,10,'draft','owner',0,0);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let audience = Audience { member: true };
+        let actor = MessagingFilesActor {
+            company_id: company(),
+            user_id: "owner".into(),
+        };
+        let snapshot = {
+            let mut pooled = pool.raw().acquire().await.unwrap();
+            audience
+                .room_authority(&mut *pooled, &actor, "room-2", false)
+                .await
+                .unwrap()
+        };
+        assert_eq!(snapshot.company_id, company());
+        assert_eq!(snapshot.room_id, "room-2");
+        assert_eq!(snapshot.version, 7);
+
+        sqlx::query(
+            "DELETE FROM messaging_room_members WHERE room_id='room-2' AND user_id='owner'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        let headers = HeaderMap::new();
+        let files = port(&pool, true);
+        let ids = vec!["set-2".to_owned()];
+        let error = files
+            .bind(MessagingFilesBindRequest {
+                host: HOST,
+                holding_slug: SLUG,
+                headers: &headers,
+                room_id: "room-2",
+                attachment_set_ids: &ids,
+                message_id: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MESSAGING_FILE_NOT_FOUND");
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM attachment_sets WHERE id='set-2'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(state, "draft");
+
+        let ids = vec!["set-1".to_owned()];
+        let binding = files
+            .bind(MessagingFilesBindRequest {
+                host: HOST,
+                holding_slug: SLUG,
+                headers: &headers,
+                room_id: "room-1",
+                attachment_set_ids: &ids,
+                message_id: Some("message-1"),
+            })
+            .await
+            .unwrap();
+        assert_eq!(binding.status, "bound");
+        assert_eq!(binding.version, 5);
     })
     .await;
 }
