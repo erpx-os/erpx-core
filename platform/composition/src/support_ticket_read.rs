@@ -620,6 +620,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
         let holding = self.holding.clone();
         let company = self.company.clone();
         let expected_company = company.clone();
+        let catalogue = self.catalogue.clone();
+        let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -635,6 +637,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                 move |c, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let catalogue = catalogue.clone();
+                    let clock = clock.clone();
                     let id = id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -643,6 +647,32 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                             return Err(scope_required().into());
                         }
                         current.require_permission("support.read")?;
+                        history_selector(&id, "SUPPORT_TICKET_HISTORY_ID_INVALID")?;
+                        let read_scope = support_scope(current);
+                        require_purchase(
+                            c,
+                            current,
+                            &catalogue,
+                            clock.as_ref(),
+                            "support.tickets",
+                            CapabilityPurpose::History,
+                        )
+                        .await?;
+                        let Some(row) = read_ticket_detail(c, &read_scope, &id).await? else {
+                            return Err(not_found().into());
+                        };
+                        if !source_visible(
+                            c,
+                            current,
+                            &company,
+                            &catalogue,
+                            clock.as_ref(),
+                            row["source_record_json"].as_str(),
+                        )
+                        .await?
+                        {
+                            return Err(not_found().into());
+                        }
                         let scope = erpx_support_server::public::support_event_history::SupportEventHistoryScope {
                             company_id: company.as_str().to_owned(),
                             user_id: current.user_id().as_str().to_owned(),
@@ -671,6 +701,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
         let holding = self.holding.clone();
         let company = self.company.clone();
         let expected_company = company.clone();
+        let catalogue = self.catalogue.clone();
+        let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -686,6 +718,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                 move |c, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let catalogue = catalogue.clone();
+                    let clock = clock.clone();
                     let id = id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -694,6 +728,20 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                             return Err(scope_required().into());
                         }
                         current.require_permission("support.read")?;
+                        history_selector(&id, "SUPPORT_INCIDENT_HISTORY_ID_INVALID")?;
+                        let read_scope = support_scope(current);
+                        require_purchase(
+                            c,
+                            current,
+                            &catalogue,
+                            clock.as_ref(),
+                            "support.incidents",
+                            CapabilityPurpose::History,
+                        )
+                        .await?;
+                        if read_incident_detail(c, &read_scope, &id).await?.is_none() {
+                            return Err(incident_not_found().into());
+                        }
                         let scope = erpx_support_server::public::support_event_history::SupportEventHistoryScope {
                             company_id: company.as_str().to_owned(),
                             user_id: current.user_id().as_str().to_owned(),
@@ -1701,6 +1749,16 @@ pub fn order_selector(
     }
 }
 
+fn history_selector(id: &str, code: &'static str) -> Result<(), BusinessError> {
+    if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
+        return Err(BusinessError::invalid(
+            code,
+            "Use the current Support event selector.",
+        ));
+    }
+    Ok(())
+}
+
 fn selector_invalid() -> BusinessError {
     BusinessError::invalid(
         "SUPPORT_READ_SELECTOR_INVALID",
@@ -1808,6 +1866,19 @@ mod tests {
             Some("order-9".into())
         );
         assert_eq!(order_selector(Some(String::new()), None).unwrap(), None);
+    }
+
+    #[test]
+    fn history_selector_bounds_typed_identifiers() {
+        assert!(history_selector("ticket-1", "SUPPORT_TICKET_HISTORY_ID_INVALID").is_ok());
+        assert!(history_selector(&"ก".repeat(200), "SUPPORT_TICKET_HISTORY_ID_INVALID").is_ok());
+        for value in ["", &"a".repeat(201), "ticket\u{1}"] {
+            let error = history_selector(value, "SUPPORT_TICKET_HISTORY_ID_INVALID").unwrap_err();
+            assert_eq!(error.code, "SUPPORT_TICKET_HISTORY_ID_INVALID");
+            let error =
+                history_selector(value, "SUPPORT_INCIDENT_HISTORY_ID_INVALID").unwrap_err();
+            assert_eq!(error.code, "SUPPORT_INCIDENT_HISTORY_ID_INVALID");
+        }
     }
 
     #[test]
