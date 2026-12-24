@@ -931,7 +931,7 @@ async fn verify_awaiting_pos_command(
         PairVerifyPrepare::Done(outcome) => return Ok(outcome),
         PairVerifyPrepare::Ready(prepared) => prepared,
     };
-    transport.remember_verified_intent(&prepared.intent.command_id, prepared.intent.pair_id.as_str())?;
+    transport.remember_verified_intent_record(&prepared.intent, verify_now)?;
     let lookup = lookup_prepared_pair_verify(transport, &prepared).await;
     let finalize_now = now_millis();
     PgUnitOfWork::new(pool.clone())
@@ -1096,7 +1096,7 @@ pub async fn submit_pos_room_charge(
         PairCommandPrepare::Ready { intent, envelope } => (intent, envelope),
     };
     let reply = if resumed_unsent {
-        transport.remember_verified_intent(&intent.command_id, intent.pair_id.as_str())?;
+        transport.remember_verified_intent_record(&intent, now_millis())?;
         match reconcile_lost_ack(transport, &intent).await {
             TransportReply::Receipt(receipt) => TransportReply::Receipt(receipt),
             TransportReply::Unknown => send_reply(transport, &envelope, &intent).await,
@@ -2003,11 +2003,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unclassified_shareable_policy_sends_and_confirms() {
+    async fn unclassified_policy_denied_before_send() {
         let mut repo = cmd_repo();
         repo.policies[0].field_class = None;
         let mut transport = FakeTransport::new(FakeMode::Confirm);
-        let outcome = submit_pos_room_charge_first_send(
+        let error = submit_pos_room_charge_first_send(
             &mut repo,
             &mut transport,
             &authority(),
@@ -2015,12 +2015,11 @@ mod tests {
             NOW,
         )
         .await
-        .unwrap();
-        assert_eq!(outcome.status, CommandStatus::Confirmed);
-        assert_eq!(transport.sends, 1);
-        assert_eq!(repo.intents.len(), 1);
-        assert_eq!(repo.intents[0].sent_at, Some(NOW));
-        assert_eq!(repo.receipts.len(), 1);
+        .unwrap_err();
+        assert_eq!(error.code, "FIELD_SHARING_NOT_SHAREABLE");
+        assert_eq!(transport.sends, 0);
+        assert!(repo.intents.is_empty());
+        assert!(repo.receipts.is_empty());
     }
 
     #[tokio::test]
@@ -3876,7 +3875,7 @@ mod tests {
             PairCommandLookup::NotFound
         );
         transport
-            .remember_verified_intent(&prepared.intent.command_id, prepared.intent.pair_id.as_str())
+            .remember_verified_intent_record(&prepared.intent, NOW)
             .unwrap();
         let lookup = lookup_prepared_pair_verify(&mut transport, &prepared).await;
         assert_eq!(lookup, PairCommandLookup::Unavailable);

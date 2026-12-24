@@ -1325,7 +1325,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verify_unclassified_shareable_field_is_not_held() {
+    async fn verify_unclassified_field_is_held_not_shareable() {
         let mut repo = repo();
         repo.policies[0].field_class = None;
         let mut transport = FakeTransport {
@@ -1343,11 +1343,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(status.status, CommandStatus::Confirmed);
-        assert_eq!(status.held, None);
+        assert_eq!(
+            status.held.as_deref(),
+            Some("FIELD_SHARING_NOT_SHAREABLE")
+        );
         assert_eq!(repo.receipts.len(), 1);
         assert!(transport.sent.is_empty());
         assert_eq!(transport.lookups, vec!["cmd-0001".to_owned()]);
-        assert!(status_json(&status)["held"].is_null());
+        assert_eq!(
+            status_json(&status)["held"],
+            "FIELD_SHARING_NOT_SHAREABLE"
+        );
     }
 
     #[tokio::test]
