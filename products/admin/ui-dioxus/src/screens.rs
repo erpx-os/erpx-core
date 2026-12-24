@@ -12,10 +12,14 @@ use crate::port::{
     AUTOMATION_CROSS_COMPANY_MANAGE, AUTOMATION_MANAGE_MODULE, Access, AccountInvitation,
     AdminError, AdminPort, Agent, AgentAction, AgentChange,
     AgentVersion, Assignment, AssignmentChange, BILLING_REASON_LIMIT, BRAND_REASON_LIMIT,
-    BillingChange, BillingCost, BillingCostDraft, BillingInvoice, BillingPeriod,
+    BillingChange, BillingCost, BillingCostDraft, BillingInvoice, BillingLine, BillingPeriod,
+    BillingPlan, BillingSource,
     BillingWorkspace, BrandCategory, BrandChange, BrandDraft, BrandIdentity, BrandLock,
-    BrandLockChange, BrandRollbackChange, BrandVersion, BrandWorkspace, EvidenceWorkspace,
+    BrandLockChange, BrandRollbackChange, BrandVersion, BrandWorkspace, CompanyRecord,
+    CommercialCompanies, CommercialCompany, CompanySection, DirectoryWork, DirectoryWorkJob,
+    EvidenceWorkspace,
     ExecutiveUsage, FieldSyncChange, FieldSyncDirection, FieldSyncDraft, FieldSyncPreview,
+    OrganizationIndexRecord, UsageGroup,
     FieldSyncReceipt, GovernanceWorkspace, IAM_REASON_LIMIT, IAM_ROLE_ID_LIMIT,
     IAM_ROLE_NAME_LIMIT, IAM_ROLE_PERMISSION_LIMIT, IAM_VERSION_LIMIT, INVITE_ROLES,
     IamAssignment, IamChange, IamReviewDecision, IamReviewDraft, IamReviewReceipt, IamRole,
@@ -26,13 +30,16 @@ use crate::port::{
     ReadinessRelease, ReadinessReviewDraft, ReadinessReviewReceipt,
     ReadinessReviewState,
     ReadinessRevokeDraft, ReadinessRevokeReceipt, ReadinessScope, ReadinessSubmitDraft,
-    ReadinessSubmitReceipt, ReadinessWorkspace, RecordKind, Session, SessionAction, SessionChange,
-    MIGRATION_TRACK, OrganizationIndexRecord, OperationsWorkspace, PlatformDeadLetterRow, PlatformHoldingOp,
+    ReadinessSubmitReceipt, ReadinessWorkspace, RecordDetail, RecordKind, Session, SessionAction,
+    SessionChange,
+    MIGRATION_TRACK, OperationsWorkspace, PlatformDeadLetterRow, PlatformHoldingOp,
     PlatformProvisionRow, PlatformSlot, ProvisionHoldingDraft, ProvisionHoldingResult,
     RecoverDeadLetterDraft, RecoverDeadLetterResult, RunMigrationDraft, RunMigrationResult,
     TECH_ID_LIMIT, TECH_REASON_LIMIT, TechnologyApplication, TechnologyOperation,
-    TechnologyOrganizationPosition, TechnologyOrganizationWorkspace, TechnologyWorkspace,
-    VersionAction, VersionChange, invite_date_ok, ops_holding_id_ok,
+    TechnologyOrganizationLevel, TechnologyOrganizationNode, TechnologyOrganizationPerson,
+    TechnologyOrganizationPosition, TechnologyOrganizationWorkspace,
+    TechnologyWorkspace,
+    VersionAction, VersionChange, company_record, invite_date_ok, ops_holding_id_ok,
     organization_index_record,
     ops_slug_ok, readiness_criterion_permission,
 };
@@ -221,6 +228,216 @@ pub fn invitation_change_line(receipt: &InvitationReceipt) -> String {
     format!("Invitation {} {}.", receipt.invitation_id, receipt.status)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminWorkRoleTarget {
+    pub company_id: String,
+    pub target: String,
+    pub slug: String,
+    pub management: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminWorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminWorkRoleChoices {
+    pub company_name: String,
+    pub options: Vec<AdminWorkRoleOption>,
+    pub revision: i64,
+    pub current_target: bool,
+}
+
+pub enum AdminWorkRoleStep<'a> {
+    SignIn,
+    Denied,
+    Fail(&'a AdminError),
+    Launch(String),
+    Choices(&'a AdminWorkRoleChoices),
+}
+
+fn work_role_pct_decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let part = segment.get(index + 1..index + 3)?;
+            let byte = u8::from_str_radix(part, 16).ok()?;
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn work_role_query_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'*' => {
+                encoded.push(byte as char)
+            }
+            b' ' => encoded.push('+'),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+pub fn admin_work_role_target(
+    company_id: Option<&str>,
+    next: Option<&str>,
+) -> Option<AdminWorkRoleTarget> {
+    let company_id = company_id?;
+    if company_id.is_empty()
+        || company_id.encode_utf16().count() > 128
+        || company_id
+            .chars()
+            .any(|ch| (ch as u32) <= 0x20 || ch == '\u{7f}')
+    {
+        return None;
+    }
+    let next = next?;
+    if next.encode_utf16().count() > 2000
+        || next.chars().any(|ch| (ch as u32) <= 0x20)
+        || (!next.starts_with("/holdings/") && !next.starts_with("/platform/"))
+    {
+        return None;
+    }
+    let path = next.split(['?', '#']).next().unwrap_or_default();
+    let lower = path.to_ascii_lowercase();
+    if path.contains('\\')
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || (0..32).any(|byte| lower.contains(&format!("%{byte:02x}")))
+    {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for raw in path.split('/').filter(|part| !part.is_empty()) {
+        let decoded = work_role_pct_decode(raw)?;
+        if decoded == "."
+            || decoded == ".."
+            || decoded
+                .chars()
+                .any(|ch| matches!(ch, '/' | '\\') || (ch as u32) <= 0x1f || ch == '\u{7f}')
+        {
+            return None;
+        }
+        segments.push(decoded);
+    }
+    if segments.first().map(String::as_str) != Some("holdings") {
+        return None;
+    }
+    let slug = segments.get(1)?.clone();
+    let rest = &segments[2..];
+    let (scoped, destination_parts): (bool, &[String]) = match rest {
+        [head, ..] if head == "branches" && rest.len() >= 2 => {
+            if rest.len() >= 4 && rest[2] == "departments" {
+                (true, &rest[4..])
+            } else {
+                (true, &rest[2..])
+            }
+        }
+        [head, ..] if head == "departments" && rest.len() >= 2 => (true, &rest[2..]),
+        _ => (false, rest),
+    };
+    let destination = destination_parts.join("/");
+    let management =
+        destination == "erpx-management" || destination.starts_with("erpx-management/");
+    if management {
+        if slug != "erpx" || scoped {
+            return None;
+        }
+    } else if destination != "administration" && !destination.starts_with("administration/") {
+        return None;
+    }
+    Some(AdminWorkRoleTarget {
+        company_id: company_id.to_owned(),
+        target: next.to_owned(),
+        slug,
+        management,
+    })
+}
+
+pub fn admin_launch_path(target: &AdminWorkRoleTarget) -> String {
+    format!(
+        "/admin/launch?companyId={}&next={}",
+        work_role_query_encode(&target.company_id),
+        work_role_query_encode(&target.target)
+    )
+}
+
+pub fn admin_work_role_path(target: &AdminWorkRoleTarget, access_changed: bool) -> String {
+    let notice = if access_changed { "&notice=access-changed" } else { "" };
+    format!(
+        "/admin/choose-work-role?companyId={}&next={}{notice}",
+        work_role_query_encode(&target.company_id),
+        work_role_query_encode(&target.target)
+    )
+}
+
+pub fn admin_work_role_step<'a>(
+    target: &AdminWorkRoleTarget,
+    result: &'a Result<AdminWorkRoleChoices, AdminError>,
+    access_changed: bool,
+) -> AdminWorkRoleStep<'a> {
+    match result {
+        Err(AdminError::Unauthorized) => AdminWorkRoleStep::SignIn,
+        Err(AdminError::Forbidden | AdminError::NotFound) => AdminWorkRoleStep::Denied,
+        Err(error) => AdminWorkRoleStep::Fail(error),
+        Ok(choices) => {
+            if choices.options.is_empty() {
+                return AdminWorkRoleStep::Denied;
+            }
+            if choices.current_target && !access_changed {
+                return AdminWorkRoleStep::Launch(admin_launch_path(target));
+            }
+            AdminWorkRoleStep::Choices(choices)
+        }
+    }
+}
+
+pub fn admin_work_role_choice_ok(
+    choices: &AdminWorkRoleChoices,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    assignment_version >= 1
+        && choices.revision == revision
+        && choices
+            .options
+            .iter()
+            .any(|option| {
+                option.assignment_id == assignment_id
+                    && option.assignment_version == assignment_version
+            })
+}
+
+pub fn admin_work_role_kind_label(target: &AdminWorkRoleTarget) -> &'static str {
+    if target.management {
+        "ERPX Management"
+    } else {
+        "Company Admin"
+    }
+}
+
+pub fn admin_work_role_denied_note() -> &'static str {
+    "No current role can open this page. Return to Apps to choose a workspace."
+}
+
+pub fn admin_work_role_changed_note() -> &'static str {
+    "Your access or selected role changed. Review the current choices."
+}
+
 pub fn section_detail(
     kind: Option<RecordKind>,
     id: Option<String>,
@@ -250,6 +467,50 @@ pub fn governance_detail(kind: RecordKind, id: &str) -> Option<(RecordKind, Stri
 
 pub fn assignment_record_section_ok(section: &str) -> bool {
     section.is_empty() || section == "overview"
+}
+
+pub fn billing_cost_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn billing_statement_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn billing_line_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn billing_source_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn iam_assignment_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn iam_group_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn agent_pool_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn agent_version_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn agent_invocation_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn brand_draft_record_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn brand_version_record_section_ok(section: &str) -> bool {
+    section == "overview"
 }
 
 pub fn assignment_overlay(
@@ -351,6 +612,10 @@ pub fn session_load_clears(error: &AdminError) -> bool {
             | AdminError::Conflict(_)
             | AdminError::Unavailable(_)
     )
+}
+
+pub fn detail_index_fallback(error: &AdminError) -> bool {
+    matches!(error, AdminError::Forbidden)
 }
 
 pub fn workspace_rows(workspace: &EvidenceWorkspace) -> (Vec<Row>, Vec<Row>) {
@@ -659,6 +924,34 @@ pub fn iam_rows(workspace: &IamWorkspace) -> (Vec<Row>, Vec<Row>) {
         workspace.assignments.iter().map(iam_assignment_row).collect(),
         workspace.roles.iter().map(iam_role_row).collect(),
     )
+}
+
+pub fn iam_group_id_parts(id: &str) -> Option<(&str, &str)> {
+    let (connection_id, external_id) = id.split_once(':')?;
+    if connection_id.is_empty()
+        || external_id.is_empty()
+        || connection_id.chars().count() > 200
+        || external_id.chars().count() > 200
+        || id.chars().any(|ch| (ch as u32) < 0x20 || ch == '\u{7f}')
+    {
+        return None;
+    }
+    Some((connection_id, external_id))
+}
+
+pub fn iam_group_read_note(access: &Access) -> Option<String> {
+    let directory_scope = !matches!(
+        access.scope_kind.as_deref(),
+        Some("branch" | "department")
+    );
+    if access.can_iam_manage() || (access.directory_manage && directory_scope) {
+        None
+    } else {
+        Some(
+            "Your role cannot view IAM groups. Viewing IAM groups needs the iam.manage or iam.directory.manage permission."
+                .to_owned(),
+        )
+    }
 }
 
 pub fn iam_revoke_note(access: &Access, row: &IamAssignment) -> Option<String> {
@@ -1278,6 +1571,171 @@ pub fn organization_position<'a>(
     workspace.positions.iter().find(|row| row.id == id)
 }
 
+pub fn organization_team<'a>(
+    workspace: &'a TechnologyOrganizationWorkspace,
+    id: &str,
+) -> Option<&'a TechnologyOrganizationNode> {
+    workspace
+        .nodes
+        .iter()
+        .find(|row| row.id == id && row.kind == "team")
+}
+
+pub fn organization_branch<'a>(
+    workspace: &'a TechnologyOrganizationWorkspace,
+    id: &str,
+) -> Option<&'a TechnologyOrganizationNode> {
+    workspace
+        .nodes
+        .iter()
+        .find(|row| row.id == id && row.kind == "branch")
+}
+
+pub fn branch_people(workspace: &TechnologyOrganizationWorkspace, branch_id: &str) -> Vec<Row> {
+    workspace
+        .people
+        .iter()
+        .filter(|person| person.branch_id.as_deref() == Some(branch_id))
+        .map(|person| Row {
+            id: person.engagement_id.clone(),
+            title: person.legal_name.clone(),
+            sub: join_bits(&[&person.status, &person.job_title]),
+            amount: person.level_name.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub fn branch_record_section(section: &str) -> Option<&'static str> {
+    CompanySection::parse(section).map(|section| section.screen_section())
+}
+
+pub fn branch_directory_note(access: &Access, section: &str) -> Option<String> {
+    if section == "directory" && !access.iam_read {
+        Some(
+            "Your role can open this branch but cannot open its directory. The directory needs the iam.read permission."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn directory_people_note(access: &Access) -> Option<String> {
+    if access.iam_read {
+        None
+    } else {
+        Some("The people list needs the iam.read permission.".to_owned())
+    }
+}
+
+pub fn organization_level<'a>(
+    workspace: &'a TechnologyOrganizationWorkspace,
+    id: &str,
+) -> Option<&'a TechnologyOrganizationLevel> {
+    workspace.levels.iter().find(|row| row.id == id)
+}
+
+pub fn level_people(workspace: &TechnologyOrganizationWorkspace, level_id: &str) -> Vec<Row> {
+    workspace
+        .people
+        .iter()
+        .filter(|person| person.level_id.as_deref() == Some(level_id))
+        .map(|person| Row {
+            id: person.engagement_id.clone(),
+            title: person.legal_name.clone(),
+            sub: join_bits(&[&person.status, &person.job_title]),
+            amount: person.level_name.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub fn level_record_section(section: &str) -> Option<&'static str> {
+    CompanySection::parse(section).map(|section| section.screen_section())
+}
+
+pub fn level_directory_note(access: &Access, section: &str) -> Option<String> {
+    if section == "directory" && !access.iam_read {
+        Some(
+            "Your role can open this level but cannot open its directory. The directory needs the iam.read permission."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn organization_person<'a>(
+    workspace: &'a TechnologyOrganizationWorkspace,
+    id: &str,
+) -> Result<Option<&'a TechnologyOrganizationPerson>, AdminError> {
+    let mut rows = workspace
+        .people
+        .iter()
+        .filter(|row| row.person_id == id);
+    match (rows.next(), rows.next()) {
+        (None, _) => Ok(None),
+        (Some(row), None) => Ok(Some(row)),
+        _ => Err(AdminError::Unavailable(
+            "multiple engagements for person".into(),
+        )),
+    }
+}
+
+pub fn person_record_section(section: &str) -> Option<&'static str> {
+    CompanySection::parse(section).map(|section| section.screen_section())
+}
+
+pub fn person_directory_note(access: &Access, section: &str) -> Option<String> {
+    if section == "directory" && !access.iam_read {
+        Some(
+            "Your role can open this person but cannot open its directory. The directory needs the iam.read permission."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn team_members(workspace: &TechnologyOrganizationWorkspace, team_id: &str) -> Vec<Row> {
+    workspace
+        .people
+        .iter()
+        .filter(|person| person.department_id.as_deref() == Some(team_id))
+        .map(|person| Row {
+            id: person.engagement_id.clone(),
+            title: person.legal_name.clone(),
+            sub: join_bits(&[&person.status, &person.job_title]),
+            amount: person.level_name.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub fn team_record_section(section: &str) -> Option<&'static str> {
+    CompanySection::parse(section).map(|section| section.screen_section())
+}
+
+pub fn team_directory_note(access: &Access, section: &str) -> Option<String> {
+    if section == "directory" && !access.iam_read {
+        Some(
+            "Your role can open this team but cannot open its directory. The directory needs the iam.read permission."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn team_manage_note(can_manage: bool) -> Option<String> {
+    if can_manage {
+        None
+    } else {
+        Some(
+            "Your role can view this team but cannot change it in this workspace."
+                .to_owned(),
+        )
+    }
+}
+
 pub fn position_holders(
     workspace: &TechnologyOrganizationWorkspace,
     position_id: &str,
@@ -1476,6 +1934,189 @@ pub fn dir_objects_manage_note(access: &Access) -> Option<String> {
     }
 }
 
+pub fn directory_work_read_note(access: &Access) -> Option<String> {
+    if !access.iam_read {
+        return Some(
+            "Your role cannot view directory work. Viewing directory work needs the iam.read permission."
+                .to_owned(),
+        );
+    }
+    if access.scope_kind.as_deref() != Some("holding") {
+        return Some(
+            "Directory work is available only from a holding workspace. Open this holding again, then try again."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn directory_work_apply_note(work: &DirectoryWork) -> Option<String> {
+    if work.can_apply {
+        None
+    } else {
+        Some(
+            "Your role can view directory work but cannot apply it. Applying directory changes needs the iam.directory.apply permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn directory_work_manage_note(work: &DirectoryWork) -> Option<String> {
+    if work.can_manage {
+        None
+    } else {
+        Some(
+            "Your role can view directory work but cannot cancel it before execution. Cancelling directory changes needs the iam.directory.manage permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn directory_work_review_note(work: &DirectoryWork) -> Option<String> {
+    if work.can_review {
+        None
+    } else {
+        Some(
+            "Your role can view directory work but cannot review it. Reviewing directory changes needs the iam.review permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn directory_work_row(job: &DirectoryWorkJob) -> Row {
+    let status = job.status.replace('_', " ");
+    let last_error = job.last_error.as_deref().unwrap_or("");
+    let review = job
+        .review_id
+        .as_deref()
+        .map(|id| format!("review {id}"))
+        .unwrap_or_default();
+    let steps = job
+        .steps
+        .iter()
+        .map(|step| step.status.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Row {
+        id: job.id.clone(),
+        title: job.action_kind.clone(),
+        sub: join_bits(&[&status, &job.connection_id, &job.reason, last_error, &review, &steps]),
+        amount: match job.steps.len() {
+            0 => String::new(),
+            1 => "1 step".to_owned(),
+            count => format!("{count} steps"),
+        },
+    }
+}
+
+pub fn directory_work_rows(work: &DirectoryWork, connection_id: Option<&str>) -> Vec<Row> {
+    work.jobs
+        .iter()
+        .filter(|job| connection_id.is_none_or(|want| job.connection_id == want))
+        .map(directory_work_row)
+        .collect()
+}
+
+pub fn settings_read_note(access: &Access) -> Option<String> {
+    if access.iam_read {
+        None
+    } else {
+        Some(
+            "Your role cannot view access settings. Viewing access settings needs the iam.read permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn settings_link_rows(access: &Access) -> Vec<Row> {
+    if settings_read_note(access).is_some() {
+        return Vec::new();
+    }
+    [
+        ("attributes", "Custom attributes"),
+        ("roles", "Roles & permissions"),
+        ("matrix", "Access matrix"),
+        ("groups", "Group mappings"),
+        ("reviews", "Reviews & audit"),
+    ]
+    .into_iter()
+    .map(|(child, title)| Row {
+        id: format!("administration/technology/settings/{child}"),
+        title: title.to_owned(),
+        sub: String::new(),
+        amount: String::new(),
+    })
+    .collect()
+}
+
+pub fn approvals_templates_read_note(access: &Access) -> Option<String> {
+    if access.scope_kind.as_deref() == Some("holding") {
+        None
+    } else {
+        Some(
+            "Your role cannot view approval routing templates in this workspace. Approval routing templates need the holding workspace."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn approvals_read_note(access: &Access) -> Option<String> {
+    if approvals_templates_read_note(access).is_none() {
+        None
+    } else {
+        Some(
+            "Your role cannot view approval routing in this workspace. Approval routing needs the holding workspace."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn approvals_link_rows(access: &Access) -> Vec<Row> {
+    if approvals_read_note(access).is_some() {
+        return Vec::new();
+    }
+    [
+        ("templates", "Routes"),
+        ("issues", "Routing issues"),
+        ("history", "Routing history"),
+    ]
+    .into_iter()
+    .map(|(child, title)| Row {
+        id: format!("administration/approvals/{child}"),
+        title: title.to_owned(),
+        sub: String::new(),
+        amount: String::new(),
+    })
+    .collect()
+}
+
+pub fn access_policies_read_note(access: &Access) -> Option<String> {
+    if access.iam_read {
+        None
+    } else {
+        Some(
+            "Your role cannot view access policies. Viewing access policies needs the iam.read permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn access_policy_rows(access: &Access, workspace: &IamWorkspace) -> Vec<Row> {
+    if access_policies_read_note(access).is_some() {
+        return Vec::new();
+    }
+    workspace
+        .roles
+        .iter()
+        .map(|role| Row {
+            id: role.id.clone(),
+            title: role.name.clone(),
+            sub: join_bits(&[&role.status, &role.id]),
+            amount: format!("revision {}", role.revision),
+        })
+        .collect()
+}
+
 pub fn brand_reason_ready(reason: &str) -> bool {
     (3..=BRAND_REASON_LIMIT).contains(&reason.trim().chars().count())
 }
@@ -1543,6 +2184,27 @@ pub fn brand_media_row(row: &crate::port::BrandMedia) -> Row {
         title: row.id.clone(),
         sub: row.name.as_deref().unwrap_or("").to_owned(),
         amount: String::new(),
+    }
+}
+
+pub fn brand_media_note(can_manage: bool, holding_owner: bool) -> Option<String> {
+    if !can_manage && !holding_owner {
+        return Some(
+            "Your role can view the Brand identity but cannot open brand media. Brand media needs the organization.manage permission."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn brand_logo_options(
+    workspace: &BrandWorkspace,
+    holding_owner: bool,
+) -> Vec<crate::port::BrandMedia> {
+    if workspace.can_manage || holding_owner {
+        workspace.media.clone()
+    } else {
+        Vec::new()
     }
 }
 
@@ -1726,6 +2388,19 @@ pub fn billing_period_row(row: &BillingPeriod) -> Row {
         id: row.id.clone(),
         title: row.month.clone(),
         sub: join_bits(&[&row.plan_id, &row.id, state]),
+        amount: billing_money(row.support_satang),
+    }
+}
+
+pub fn billing_plan_row(row: &BillingPlan) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: row.name.clone(),
+        sub: join_bits(&[
+            &row.id,
+            &format!("revision {}", row.revision),
+            &row.effective_month,
+        ]),
         amount: billing_money(row.support_satang),
     }
 }
@@ -1969,6 +2644,35 @@ pub fn usage_selected(row: &ExecutiveUsage, id: &str) -> Option<ExecutiveUsage> 
     }
 }
 
+pub fn usage_group_month(id: &str) -> Option<(String, String)> {
+    let month = usage_month_of(id)?;
+    let (group, _) = id.rsplit_once(':')?;
+    if group.trim().is_empty() {
+        return None;
+    }
+    Some((group.to_owned(), month.to_owned()))
+}
+
+pub fn usage_group_scope(group: &UsageGroup) -> &'static str {
+    if group.unassigned {
+        "Company-wide / unassigned Branch"
+    } else if group.branch_id.is_some() {
+        "Branch"
+    } else if group.company_id.is_some() {
+        "Company"
+    } else {
+        "Holding"
+    }
+}
+
+pub fn notifications_unavailable_note() -> &'static str {
+    "Browser notification settings are not available in this workspace."
+}
+
+pub fn pilot_features_unavailable_note() -> &'static str {
+    "Pilot features are not available in this workspace. This page needs the organization.manage permission."
+}
+
 pub fn pkg_read_note(access: &Access) -> Option<String> {
     if access.can_operations_read() {
         None
@@ -2122,6 +2826,27 @@ pub fn pkg_key(
     )
 }
 
+pub fn pkg_company_row(row: &CommercialCompany) -> Row {
+    Row {
+        id: format!("{}:{}", row.holding_id, row.id),
+        title: row.name.clone(),
+        sub: join_bits(&[&row.holding, &row.slug]),
+        amount: row.slug.clone(),
+    }
+}
+
+pub fn pkg_company_rows(list: &CommercialCompanies) -> Vec<Row> {
+    list.companies.iter().map(pkg_company_row).collect()
+}
+
+pub fn pkg_can_apply_note(can_apply: bool) -> Option<String> {
+    if can_apply {
+        None
+    } else {
+        pkg_apply_note(false, true, true)
+    }
+}
+
 pub fn ops_read_note(role: &str) -> Option<String> {
     if matches!(role, "platform_admin" | "platform_auditor") {
         None
@@ -2189,18 +2914,32 @@ pub fn ops_provision_ready(
     ops_provision_draft(slots, slot_id, slug, display_name, reason).is_some()
 }
 
-pub fn ops_recover_draft(
+pub fn ops_recover_row<'a>(
+    holdings: &'a [PlatformHoldingOp],
     holding_id: &str,
     event_id: &str,
-    attempts: &str,
-    last_error: &str,
-    reason: &str,
-) -> Option<RecoverDeadLetterDraft> {
-    let holding = holding_id.trim();
-    let event = event_id.trim();
-    if !ops_holding_id_ok(holding) {
+) -> Option<(String, &'a PlatformDeadLetterRow)> {
+    let holding = holdings
+        .iter()
+        .find(|row| row.id == holding_id.trim())?;
+    if !ops_holding_id_ok(&holding.id) {
         return None;
     }
+    let dead = holding
+        .dead_letters
+        .iter()
+        .find(|row| row.id == event_id.trim())?;
+    Some((holding.id.clone(), dead))
+}
+
+pub fn ops_recover_draft(
+    holdings: &[PlatformHoldingOp],
+    holding_id: &str,
+    event_id: &str,
+    reason: &str,
+) -> Option<RecoverDeadLetterDraft> {
+    let (holding_id, dead) = ops_recover_row(holdings, holding_id, event_id)?;
+    let event = dead.id.as_str();
     let event_ok = (2..=181).contains(&event.chars().count())
         && event
             .bytes()
@@ -2211,37 +2950,38 @@ pub fn ops_recover_draft(
                 || byte.is_ascii_digit()
                 || matches!(byte, b'.' | b'_' | b':' | b'-')
         });
-    if !event_ok {
+    if !event_ok || dead.attempts < 1 {
         return None;
     }
-    let attempts: i64 = attempts.trim().parse().ok()?;
-    if attempts < 1 {
-        return None;
-    }
-    let last_error = last_error.trim();
-    if last_error.chars().count() > 64 {
+    if dead
+        .last_error
+        .as_ref()
+        .is_some_and(|error| error.chars().count() > 64)
+    {
         return None;
     }
     if reason.chars().count() > 1000 || !ops_reason_ready(reason, 3) {
         return None;
     }
     Some(RecoverDeadLetterDraft {
-        holding_id: holding.to_owned(),
-        event_id: event.to_owned(),
-        expected_attempts: attempts,
-        expected_last_error: (!last_error.is_empty()).then(|| last_error.to_owned()),
+        holding_id,
+        event_id: dead.id.clone(),
+        expected_attempts: dead.attempts,
+        expected_last_error: dead
+            .last_error
+            .clone()
+            .filter(|error| !error.trim().is_empty()),
         reason: reason.trim().to_owned(),
     })
 }
 
 pub fn ops_recover_ready(
+    holdings: &[PlatformHoldingOp],
     holding_id: &str,
     event_id: &str,
-    attempts: &str,
-    last_error: &str,
     reason: &str,
 ) -> bool {
-    ops_recover_draft(holding_id, event_id, attempts, last_error, reason).is_some()
+    ops_recover_draft(holdings, holding_id, event_id, reason).is_some()
 }
 
 pub fn ops_migration_draft(
@@ -3203,6 +3943,22 @@ pub fn scope_key(holding_slug: &str, port: &Arc<dyn AdminPort>) -> String {
 }
 
 #[allow(non_snake_case)]
+pub fn InvocationRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !agent_invocation_record_section_ok(&section) {
+        return not_found_page("Agent invocation not found", &holding_slug);
+    }
+    match evidence_detail(RecordKind::AgentInvocation, &id) {
+        Some((_, id)) => InvocationRecord(port, holding_slug, id),
+        None => not_found_page("Agent invocation not found", &holding_slug),
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn InvocationRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let scope = format!(
         "{}\u{1f}invocation\u{1f}{id}",
@@ -3232,6 +3988,14 @@ fn invocation_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: St
         let mut r = record;
         r.restart();
     });
+    let index = match (*got).as_ref() {
+        Some(Ok(None)) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return EvidenceWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -3436,6 +4200,14 @@ fn session_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: Strin
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return EvidenceWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -3596,6 +4368,22 @@ struct PoolDraft {
     user_ids: Vec<String>,
     reason: String,
     key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn PoolRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !agent_pool_record_section_ok(&section) {
+        return not_found_page("Agent pool not found", &holding_slug);
+    }
+    match governance_detail(RecordKind::AgentPool, &id) {
+        Some((_, id)) => PoolRecord(port, holding_slug, id),
+        None => not_found_page("Agent pool not found", &holding_slug),
+    }
 }
 
 #[allow(non_snake_case)]
@@ -3774,6 +4562,14 @@ fn pool_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) 
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return GovernanceWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -4025,6 +4821,14 @@ fn assignment_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: St
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return GovernanceWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -4105,6 +4909,22 @@ struct VersionDraft {
     expected_version: i64,
     reason: String,
     key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn VersionRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !agent_version_record_section_ok(&section) {
+        return not_found_page("Agent version not found", &holding_slug);
+    }
+    match governance_detail(RecordKind::AgentVersion, &id) {
+        Some((_, id)) => VersionRecord(port, holding_slug, id),
+        None => not_found_page("Agent version not found", &holding_slug),
+    }
 }
 
 #[allow(non_snake_case)]
@@ -4266,6 +5086,14 @@ fn version_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: Strin
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return GovernanceWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -4513,6 +5341,14 @@ fn agent_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return GovernanceWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -5085,6 +5921,19 @@ struct IamAssignmentDraft {
 }
 
 #[allow(non_snake_case)]
+pub fn IamAssignmentRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !iam_assignment_record_section_ok(&section) {
+        return not_found_page("IAM assignment not found", &holding_slug);
+    }
+    IamAssignmentRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
 pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let scope = format!(
         "{}\u{1f}iam-assignment\u{1f}{id}",
@@ -5241,6 +6090,14 @@ fn iam_assignment_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return IamWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -5292,6 +6149,98 @@ fn iam_assignment_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id
                         }
                     },
                     View::Ready((None, _)) => not_found("IAM assignment not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn IamGroupRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !iam_group_record_section_ok(&section) {
+        return not_found_page("IAM group not found", &holding_slug);
+    }
+    IamGroupRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn IamGroupRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}iam-group\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        IamGroupRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn IamGroupRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    iam_group_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn iam_group_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if iam_group_id_parts(&want).is_none() {
+                return Ok((None, Access::none()));
+            }
+            let detail = p.get_record(RecordKind::IamGroup, &want).await?;
+            let access = p.access().await?;
+            Ok((detail, access))
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => iam_group_id_parts(&id).is_some(),
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return IamWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("IAM group", &holding_slug)}
+            section { class: "ad-card", aria_label: "IAM group record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((Some(RecordDetail::IamGroup(row)), access))
+                        if row.id == id.as_str()
+                            && iam_group_id_parts(&row.id).is_some_and(|(connection_id, external_id)| {
+                                connection_id == row.connection_id.as_str()
+                                    && external_id == row.external_id.as_str()
+                            }) =>
+                    {
+                        match iam_group_read_note(access) {
+                            Some(note) => rsx! { p { class: "ad-muted", role: "alert", "{note}" } },
+                            None => rsx! {
+                                dl { class: "ad-fields",
+                                    {field("Group", &row.id)}
+                                    {field("Name", &row.name)}
+                                    {field("Connection", &row.connection_id)}
+                                    {field("External ID", &row.external_id)}
+                                }
+                            },
+                        }
+                    },
+                    View::Ready(_) => not_found("IAM group not found"),
                 }
             }
         }
@@ -7564,7 +8513,7 @@ fn brand_identity_view(identity: &BrandIdentity) -> Element {
     }
 }
 
-fn brand_workspace_view(workspace: &BrandWorkspace) -> Element {
+fn brand_workspace_view(workspace: &BrandWorkspace, holding_owner: bool) -> Element {
     let drafts: Vec<Row> = workspace.drafts.iter().map(brand_draft_row).collect();
     let versions: Vec<Row> = workspace.versions.iter().map(brand_version_row).collect();
     let locks: Vec<Row> = workspace.locks.iter().map(brand_lock_row).collect();
@@ -7611,7 +8560,9 @@ fn brand_workspace_view(workspace: &BrandWorkspace) -> Element {
                 {row_list(&history)}
             }
             h2 { class: "ad-h2", "Approved logos" }
-            if media.is_empty() {
+            if let Some(note) = brand_media_note(workspace.can_manage, holding_owner) {
+                p { class: "ad-muted", "{note}" }
+            } else if media.is_empty() {
                 p { class: "ad-muted", "No approved Brand logos in this workspace." }
             } else {
                 {row_list(&media)}
@@ -7622,6 +8573,7 @@ fn brand_workspace_view(workspace: &BrandWorkspace) -> Element {
 
 fn billing_workspace_view(workspace: &BillingWorkspace) -> Element {
     let (periods, costs, invoices, audit) = billing_rows(workspace);
+    let plans: Vec<Row> = workspace.plans.iter().map(billing_plan_row).collect();
     let jobs: Vec<Row> = workspace
         .jobs
         .iter()
@@ -7658,6 +8610,12 @@ fn billing_workspace_view(workspace: &BillingWorkspace) -> Element {
                 None => rsx! {
                     p { class: "ad-muted", "No active Billing enrollment in this workspace." }
                 },
+            }
+            h2 { class: "ad-h2", "Plans" }
+            if plans.is_empty() {
+                p { class: "ad-muted", "No billing plans in this workspace." }
+            } else {
+                {row_list(&plans)}
             }
             h2 { class: "ad-h2", "Periods" }
             if periods.is_empty() {
@@ -7743,6 +8701,45 @@ fn billing_statement_view(row: &BillingInvoice) -> Element {
     }
 }
 
+fn billing_source_view(row: &BillingSource) -> Element {
+    let amount = row.amount_satang.map(billing_money).unwrap_or_default();
+    let verified = row
+        .verified_provider_cost_satang
+        .map(billing_money)
+        .unwrap_or_default();
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Kind", row.kind.as_deref().unwrap_or(""))}
+            {field("Description", row.description.as_deref().unwrap_or(""))}
+            {field("Provider", row.provider.as_deref().unwrap_or(""))}
+            {field("Funding source", row.funding_source.as_deref().unwrap_or(""))}
+            {field("Request status", row.request_status.as_deref().unwrap_or(""))}
+            {field("Gateway status", row.gateway_status.as_deref().unwrap_or(""))}
+            {field("Measured quantity", row.measured_quantity.as_deref().unwrap_or(""))}
+            {field("Amount", &amount)}
+            {field("Verified provider cost", &verified)}
+            {field("Reconciliation status", row.reconciliation_status.as_deref().unwrap_or(""))}
+            {field("Statement", row.statement_id.as_deref().unwrap_or(""))}
+            {field("Evidence", row.evidence_id.as_deref().unwrap_or(""))}
+        }
+    }
+}
+
+fn billing_line_view(row: &BillingLine) -> Element {
+    let cost = row.cost_id.as_deref().unwrap_or("");
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Invoice", &row.invoice_id)}
+            {field("Description", &row.description)}
+            {field("Amount", &billing_money(row.amount_satang))}
+            {field("Service start", &row.service_start.to_string())}
+            {field("Service end", &row.service_end.to_string())}
+            {field("Cost", cost)}
+            {field("Simulated", if row.simulated { "Yes" } else { "No" })}
+        }
+    }
+}
+
 fn brand_draft_view(row: &BrandDraft) -> Element {
     rsx! {
         dl { class: "ad-fields",
@@ -7781,6 +8778,330 @@ struct BrandSaveDraft {
 }
 
 #[allow(non_snake_case)]
+pub fn AccessSettingsScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}access-settings", scope_key(&holding_slug, &port));
+    rsx! {
+        AccessSettingsBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn AccessSettingsBodyView(port: AdmPort, holding_slug: String) -> Element {
+    access_settings_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn access_settings_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_r = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _ = p.get_iam_workspace().await;
+            p.access().await
+        }
+    });
+    let got = access_r.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Access & security", &holding_slug)}
+            section { class: "ad-card", aria_label: "Access settings workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => {
+                        let note = settings_read_note(access);
+                        let links = settings_link_rows(access);
+                        rsx! {
+                            if let Some(note) = &note {
+                                p { class: "ad-muted", role: "alert", "{note}" }
+                            }
+                            if links.is_empty() && note.is_none() {
+                                p { class: "ad-muted", "No pages are available for your selected work role." }
+                            }
+                            ul { class: "ad-list",
+                                for link in &links {
+                                    li { class: "ad-row",
+                                        a { href: "/holdings/{holding_slug}/{link.id}", "{link.title}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ApprovalsTemplatesScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}approvals-templates",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        ApprovalsTemplatesBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ApprovalsTemplatesBodyView(port: AdmPort, holding_slug: String) -> Element {
+    approvals_templates_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn approvals_templates_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_r = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _ = p.get_iam_workspace().await;
+            p.access().await
+        }
+    });
+    let got = access_r.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Approval routing templates", &holding_slug)}
+            section { class: "ad-card", aria_label: "Approval routing templates workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => {
+                        let note = approvals_templates_read_note(access);
+                        rsx! {
+                            if let Some(note) = &note {
+                                p { class: "ad-muted", role: "alert", "{note}" }
+                            }
+                            if note.is_none() {
+                                p { class: "ad-muted", role: "alert", "The native approval routing service is unavailable." }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ApprovalsScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}approvals",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        ApprovalsBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ApprovalsBodyView(port: AdmPort, holding_slug: String) -> Element {
+    approvals_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn approvals_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_r = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _ = p.get_iam_workspace().await;
+            p.access().await
+        }
+    });
+    let got = access_r.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Approval routing", &holding_slug)}
+            section { class: "ad-card", aria_label: "Approval routing workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => {
+                        let note = approvals_read_note(access);
+                        let links = approvals_link_rows(access);
+                        rsx! {
+                            if let Some(note) = &note {
+                                p { class: "ad-muted", role: "alert", "{note}" }
+                            }
+                            if links.is_empty() && note.is_none() {
+                                p { class: "ad-muted", "No pages are available for your selected work role." }
+                            }
+                            ul { class: "ad-list",
+                                for link in &links {
+                                    li { class: "ad-row",
+                                        a { href: "/holdings/{holding_slug}/{link.id}", "{link.title}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn NotificationsScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}notifications", scope_key(&holding_slug, &port));
+    rsx! {
+        NotificationsBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn NotificationsBodyView(port: AdmPort, holding_slug: String) -> Element {
+    notifications_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn notifications_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_r = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_r.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Notification settings", &holding_slug)}
+            section { class: "ad-card", aria_label: "Notification settings workspace",
+                p { class: "ad-muted", "Choose when this browser should show work alerts." }
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_access) => rsx! {
+                        p { class: "ad-muted", role: "alert", "{notifications_unavailable_note()}" }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PilotFeaturesScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}pilot-features", scope_key(&holding_slug, &port));
+    rsx! {
+        PilotFeaturesBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn PilotFeaturesBodyView(port: AdmPort, holding_slug: String) -> Element {
+    pilot_features_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn pilot_features_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_r = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_r.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Pilot features", &holding_slug)}
+            section { class: "ad-card", aria_label: "Pilot features workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_access) => rsx! {
+                        p { class: "ad-muted", role: "alert", "{pilot_features_unavailable_note()}" }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AccessPoliciesScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}access-policies", scope_key(&holding_slug, &port));
+    rsx! {
+        AccessPoliciesBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn AccessPoliciesBodyView(port: AdmPort, holding_slug: String) -> Element {
+    access_policies_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn access_policies_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let page = p.get_iam_workspace().await?;
+            let access = p.access().await?;
+            Ok((page, access))
+        }
+    });
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Access policies", &holding_slug)}
+            section { class: "ad-card", aria_label: "Access policies workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((page, access)) => {
+                        let note = access_policies_read_note(access);
+                        let rows = access_policy_rows(access, page);
+                        rsx! {
+                            if let Some(note) = &note {
+                                p { class: "ad-muted", role: "alert", "{note}" }
+                            }
+                            if rows.is_empty() && note.is_none() {
+                                p { class: "ad-muted", "No access policies in this workspace." }
+                            }
+                            if !rows.is_empty() {
+                                {row_list(&rows)}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn DirectoryObjectsScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let scope = format!("{}\u{1f}directory-objects", scope_key(&holding_slug, &port));
     rsx! {
@@ -7798,7 +9119,10 @@ fn directory_objects_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
     let first = port.clone();
     let access_r = use_resource(move || {
         let p = first.clone();
-        async move { p.access().await }
+        async move {
+            let _ = p.get_iam_workspace().await;
+            p.access().await
+        }
     });
     let got = access_r.read();
     let retry = Callback::new(move |_: ()| {
@@ -7838,6 +9162,96 @@ fn directory_objects_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
     }
 }
 
+#[allow(non_snake_case)]
+pub fn DirectoryWorkScreen(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    connection_id: Option<String>,
+) -> Element {
+    let scope = format!("{}\u{1f}directory-work", scope_key(&holding_slug, &port));
+    rsx! {
+        DirectoryWorkBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, connection_id: connection_id }
+    }
+}
+
+#[component]
+fn DirectoryWorkBodyView(
+    port: AdmPort,
+    holding_slug: String,
+    connection_id: Option<String>,
+) -> Element {
+    directory_work_body(port.0, holding_slug, connection_id)
+}
+
+#[allow(non_snake_case)]
+fn directory_work_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    connection_id: Option<String>,
+) -> Element {
+    let first = port.clone();
+    let work_r = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _ = p.get_iam_workspace().await;
+            let access = p.access().await?;
+            if directory_work_read_note(&access).is_some() {
+                return Ok((None, access));
+            }
+            let page = p.get_directory_work().await?;
+            Ok((Some(page), access))
+        }
+    });
+    let got = work_r.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = work_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Directory work", &holding_slug)}
+            section { class: "ad-card", aria_label: "Directory work workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((work, access)) => {
+                        let read_note = directory_work_read_note(access);
+                        let rows = if read_note.is_none() {
+                            work.as_ref().map(|w| directory_work_rows(w, connection_id.as_deref())).unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        rsx! {
+                            if let Some(note) = &read_note {
+                                p { class: "ad-muted", role: "alert", "{note}" }
+                            }
+                            if read_note.is_none() {
+                                if let Some(work) = work {
+                                    if let Some(note) = directory_work_apply_note(work) {
+                                        p { class: "ad-muted", "{note}" }
+                                    }
+                                    if let Some(note) = directory_work_manage_note(work) {
+                                        p { class: "ad-muted", "{note}" }
+                                    }
+                                    if let Some(note) = directory_work_review_note(work) {
+                                        p { class: "ad-muted", "{note}" }
+                                    }
+                                }
+                                if rows.is_empty() {
+                                    p { class: "ad-muted", "No directory work is available in this workspace yet." }
+                                } else {
+                                    {row_list(&rows)}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct BrandLockDraft {
     category: BrandCategory,
@@ -7867,6 +9281,14 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
     let workspace = use_resource(move || {
         let p = first.clone();
         async move { p.get_brand_workspace().await }
+    });
+    let access_port = port.clone();
+    let access_r = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            let _ = p.get_brand_workspace().await;
+            p.access().await
+        }
     });
     let short_name = use_signal(String::new);
     let tagline = use_signal(String::new);
@@ -8139,6 +9561,9 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
     };
     let on_identity_lock = submit_lock(BrandCategory::Identity);
     let on_visual_lock = submit_lock(BrandCategory::Visual);
+    let access_got = access_r.read();
+    let holding_owner =
+        matches!((*access_got).as_ref(), Some(Ok(access)) if access.is_holding_owner());
     let got = workspace.read();
     let retry = Callback::new(move |_: ()| {
         let mut w = workspace;
@@ -8207,6 +9632,7 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
                         } else {
                             "Lock visual category"
                         };
+                        let logo_options = brand_logo_options(page, holding_owner);
                         let lock_receipt_line = lock_receipt_now.as_ref().map(|change| {
                             format!(
                                 "Category {} {} — version {}.",
@@ -8216,7 +9642,7 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
                             )
                         });
                         rsx! {
-                            {brand_workspace_view(page)}
+                            {brand_workspace_view(page, holding_owner)}
                             div { class: "ad-actions",
                                 h2 { class: "ad-h2", "New Brand draft" }
                                 label { class: "ad-label", for: "ad-brand-short-name", "Short name" }
@@ -8262,7 +9688,7 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
                                         value.set(event.value());
                                     },
                                     option { value: "", "Use name without a logo" }
-                                    for item in &page.media {
+                                    for item in &logo_options {
                                         option {
                                             value: "{item.id}",
                                             selected: logo_now == item.id,
@@ -8372,6 +9798,19 @@ struct BrandDecisionDraft {
 }
 
 #[allow(non_snake_case)]
+pub fn BrandDraftRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !brand_draft_record_section_ok(&section) {
+        return not_found_page("Brand draft not found", &holding_slug);
+    }
+    BrandDraftRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
 pub fn BrandDraftRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let scope = format!(
         "{}\u{1f}brand-draft\u{1f}{id}",
@@ -8396,8 +9835,20 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
         let want = want.clone();
         async move {
             let page = p.get_brand_workspace().await?;
-            let row = page.drafts.iter().find(|row| row.id == want).cloned();
+            let row = if want.is_empty() {
+                None
+            } else {
+                page.drafts.iter().find(|row| row.id == want).cloned()
+            };
             Ok((row, page))
+        }
+    });
+    let access_port = port.clone();
+    let access_r = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            let _ = p.get_brand_workspace().await;
+            p.access().await
         }
     });
     let short_name = use_signal(String::new);
@@ -8680,6 +10131,9 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
     };
     let on_publish = submit_decision(true);
     let on_cancel = submit_decision(false);
+    let access_got = access_r.read();
+    let holding_owner =
+        matches!((*access_got).as_ref(), Some(Ok(access)) if access.is_holding_owner());
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -8708,6 +10162,14 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
     let decision_receipt_now = decision_receipt.read().clone();
     let failed_edit_now = failed_edit.read().clone();
     let failed_decision_now = failed_decision.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return BrandWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -8723,6 +10185,7 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
                         let edit_note = brand_save_note(page.can_manage);
                         let publish_note = brand_publish_note(page.can_manage, &page.actor_id, row);
                         let cancel_note = brand_cancel_note(page.can_manage, row);
+                        let logo_options = brand_logo_options(page, holding_owner);
                         rsx! {
                             {brand_draft_view(row)}
                             div { class: "ad-actions",
@@ -8770,7 +10233,7 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
                                         value.set(event.value());
                                     },
                                     option { value: "", "Use name without a logo" }
-                                    for item in &page.media {
+                                    for item in &logo_options {
                                         option {
                                             value: "{item.id}",
                                             selected: logo_now == item.id,
@@ -8880,6 +10343,19 @@ struct BrandRollbackDraft {
 }
 
 #[allow(non_snake_case)]
+pub fn BrandVersionRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !brand_version_record_section_ok(&section) {
+        return not_found_page("Brand version not found", &holding_slug);
+    }
+    BrandVersionRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
 pub fn BrandVersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let scope = format!(
         "{}\u{1f}brand-version\u{1f}{id}",
@@ -8904,7 +10380,11 @@ fn brand_version_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id:
         let want = want.clone();
         async move {
             let page = p.get_brand_workspace().await?;
-            let row = page.versions.iter().find(|row| row.id == want).cloned();
+            let row = if want.is_empty() {
+                None
+            } else {
+                page.versions.iter().find(|row| row.id == want).cloned()
+            };
             Ok((row, page))
         }
     });
@@ -9039,6 +10519,14 @@ fn brand_version_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id:
     let busy = draft.read().is_some();
     let receipt_now = receipt.read().clone();
     let failed_now = failed.read().clone();
+    let index = match (*got).as_ref() {
+        Some(Ok((None, _))) => true,
+        Some(Err(error)) => detail_index_fallback(error),
+        _ => false,
+    };
+    if index {
+        return BrandWorkspaceScreen(port.clone(), holding_slug.clone());
+    }
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -9718,6 +11206,19 @@ fn billing_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
 }
 
 #[allow(non_snake_case)]
+pub fn BillingCostRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !billing_cost_record_section_ok(&section) {
+        return not_found_page("Billing cost not found", &holding_slug);
+    }
+    BillingCostRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
 pub fn BillingCostRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let scope = format!(
         "{}\u{1f}billing-cost\u{1f}{id}",
@@ -9915,11 +11416,30 @@ fn billing_cost_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: 
                             }
                         }
                     },
-                    View::Ready((None, _)) => not_found("Billing cost not found"),
+                    View::Ready((None, _)) => {
+                        if receipt_now.is_some() {
+                            rsx! { p { class: "ad-muted", role: "status", "Billing cost removed." } }
+                        } else {
+                            not_found("Billing cost not found")
+                        }
+                    },
                 }
             }
         }
     }
+}
+
+#[allow(non_snake_case)]
+pub fn BillingStatementRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !billing_statement_record_section_ok(&section) {
+        return not_found_page("Billing statement not found", &holding_slug);
+    }
+    BillingStatementRecord(port, holding_slug, id)
 }
 
 #[allow(non_snake_case)]
@@ -9945,10 +11465,7 @@ fn billing_statement_record_body(port: Arc<dyn AdminPort>, holding_slug: String,
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move {
-            let page = p.get_billing_workspace().await?;
-            Ok(page.invoices.iter().find(|row| row.id == want).cloned())
-        }
+        async move { p.get_billing_statement(&want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -9967,6 +11484,128 @@ fn billing_statement_record_body(port: Arc<dyn AdminPort>, holding_slug: String,
                         {billing_statement_view(row)}
                     },
                     View::Ready(None) => not_found("Billing statement not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BillingLineRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !billing_line_record_section_ok(&section) {
+        return not_found_page("Billing line not found", &holding_slug);
+    }
+    BillingLineRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn BillingLineRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}billing-line\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        BillingLineRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn BillingLineRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    billing_line_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn billing_line_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_billing_line(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Billing line", &holding_slug)}
+            section { class: "ad-card", aria_label: "Billing line record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(row)) => rsx! {
+                        {billing_line_view(row)}
+                    },
+                    View::Ready(None) => not_found("Billing line not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BillingSourceRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !billing_source_record_section_ok(&section) {
+        return not_found_page("Billing source not found", &holding_slug);
+    }
+    BillingSourceRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn BillingSourceRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}billing-source\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        BillingSourceRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn BillingSourceRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    billing_source_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn billing_source_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_billing_source(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Billing source", &holding_slug)}
+            section { class: "ad-card", aria_label: "Billing source record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(row)) => rsx! {
+                        {billing_source_view(row)}
+                    },
+                    View::Ready(None) => not_found("Billing source not found"),
                 }
             }
         }
@@ -10807,6 +12446,7 @@ fn usage_view(
 
 fn position_view(
     workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
     row: &TechnologyOrganizationPosition,
 ) -> Element {
     let status = if row.active { "Active" } else { "Inactive" };
@@ -10835,11 +12475,148 @@ fn position_view(
             if let Some(note) = position_manage_note(workspace.can_manage) {
                 p { class: "ad-muted", "{note}" }
             }
-            h2 { class: "ad-h2", "People in this position" }
-            if holders.is_empty() {
-                p { class: "ad-muted", "No people hold this position yet." }
+            if let Some(note) = directory_people_note(access) {
+                p { class: "ad-muted", "{note}" }
             } else {
-                {row_list(&holders)}
+                h2 { class: "ad-h2", "People in this position" }
+                if holders.is_empty() {
+                    p { class: "ad-muted", "No people hold this position yet." }
+                } else {
+                    {row_list(&holders)}
+                }
+            }
+        }
+    }
+}
+
+fn team_view(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    row: &TechnologyOrganizationNode,
+) -> Element {
+    let branch = organization_node_name(workspace, row.branch_id.as_deref());
+    let members = team_members(workspace, &row.id);
+    rsx! {
+        div {
+            dl { class: "ad-fields",
+                {field("Name", &row.display_name)}
+                {field("Slug", &row.slug)}
+                {field("Status", &row.status)}
+                {field("Branch", &branch)}
+                {field("Hierarchy revision", &row.hierarchy_revision.to_string())}
+            }
+            if let Some(note) = team_manage_note(workspace.can_manage) {
+                p { class: "ad-muted", "{note}" }
+            }
+            if let Some(note) = directory_people_note(access) {
+                p { class: "ad-muted", "{note}" }
+            } else {
+                h2 { class: "ad-h2", "People in this team" }
+                if members.is_empty() {
+                    p { class: "ad-muted", "No people are in this team yet." }
+                } else {
+                    {row_list(&members)}
+                }
+            }
+        }
+    }
+}
+
+fn branch_view(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    row: &TechnologyOrganizationNode,
+) -> Element {
+    let people = branch_people(workspace, &row.id);
+    rsx! {
+        div {
+            dl { class: "ad-fields",
+                {field("Name", &row.display_name)}
+                {field("Slug", &row.slug)}
+                {field("Status", &row.status)}
+                {field("Hierarchy revision", &row.hierarchy_revision.to_string())}
+            }
+            if let Some(note) = directory_people_note(access) {
+                p { class: "ad-muted", "{note}" }
+            } else {
+                h2 { class: "ad-h2", "People in this branch" }
+                if people.is_empty() {
+                    p { class: "ad-muted", "No people are in this branch yet." }
+                } else {
+                    {row_list(&people)}
+                }
+            }
+        }
+    }
+}
+
+fn level_view(
+    workspace: &TechnologyOrganizationWorkspace,
+    access: &Access,
+    row: &TechnologyOrganizationLevel,
+) -> Element {
+    let people = level_people(workspace, &row.id);
+    rsx! {
+        div {
+            dl { class: "ad-fields",
+                {field("Name", &row.name)}
+                {field("Level number", &row.level_number.to_string())}
+            }
+            if let Some(note) = directory_people_note(access) {
+                p { class: "ad-muted", "{note}" }
+            } else {
+                h2 { class: "ad-h2", "People at this level" }
+                if people.is_empty() {
+                    p { class: "ad-muted", "No people are at this level yet." }
+                } else {
+                    {row_list(&people)}
+                }
+            }
+        }
+    }
+}
+
+fn person_view(
+    workspace: &TechnologyOrganizationWorkspace,
+    row: &TechnologyOrganizationPerson,
+) -> Element {
+    let company = organization_node_name(workspace, Some(&row.company_id));
+    let branch = organization_node_name(workspace, row.branch_id.as_deref());
+    let department = organization_node_name(workspace, row.department_id.as_deref());
+    let position = match row.position_id.as_deref() {
+        Some(id) => organization_position(workspace, id).map_or_else(
+            || id.to_owned(),
+            |position| position.title.clone(),
+        ),
+        None => String::new(),
+    };
+    let level = row
+        .level_name
+        .clone()
+        .or_else(|| row.level_id.clone())
+        .unwrap_or_default();
+    let issues = row.issues.join("; ");
+    rsx! {
+        div {
+            dl { class: "ad-fields",
+                {field("Legal name", &row.legal_name)}
+                {field("Email", row.email.as_deref().unwrap_or(""))}
+                {field("Job title", &row.job_title)}
+                {field("Status", &row.status)}
+                {field("Person status", &row.person_status)}
+                {field("Company", &company)}
+                {field("Branch", &branch)}
+                {field("Department", &department)}
+                {field("Position", &position)}
+                {field("Level", &level)}
+                {field("Start date", &row.start_date)}
+                {field("End date", row.end_date.as_deref().unwrap_or(""))}
+                {field("Engagement", &row.engagement_id)}
+                {field("Person version", &row.person_version.to_string())}
+                {field("Engagement version", &row.engagement_version.to_string())}
+            }
+            if !issues.is_empty() {
+                p { class: "ad-muted", role: "alert", "{issues}" }
             }
         }
     }
@@ -10851,6 +12628,19 @@ fn usage_record_view(row: &ExecutiveUsage) -> Element {
             {field("Company", &row.company_id)}
             {field("Month", &row.month)}
             {field("Generation jobs", &row.generation_jobs.to_string())}
+        }
+    }
+}
+
+fn usage_group_view(group: &UsageGroup) -> Element {
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Name", &group.name)}
+            {field("Period", &group.period)}
+            {field("Scope", usage_group_scope(group))}
+            {field("Holding", &group.holding_id)}
+            {field("Company", group.company_id.as_deref().unwrap_or(""))}
+            {field("Branch", group.branch_id.as_deref().unwrap_or(""))}
         }
     }
 }
@@ -10873,7 +12663,10 @@ fn usage_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
     let first = port.clone();
     let access = use_resource(move || {
         let p = first.clone();
-        async move { p.access().await }
+        async move {
+            let _ = p.get_governance_workspace().await;
+            p.access().await
+        }
     });
     let mut month = use_signal(String::new);
     let mut asked = use_signal(|| None::<String>);
@@ -11022,31 +12815,47 @@ fn CommercialPackagesBodyView(port: AdmPort, holding_slug: String) -> Element {
 #[allow(non_snake_case)]
 fn commercial_packages_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
-    let access = use_resource(move || {
+    let packages = use_resource(move || {
         let p = first.clone();
-        async move { p.access().await }
+        async move {
+            let _ = p.get_governance_workspace().await;
+            let access = p.access().await?;
+            if pkg_read_note(&access).is_some() {
+                return Ok((access, None));
+            }
+            let list = p.get_commercial_companies().await?;
+            Ok((access, Some(list)))
+        }
     });
-    let got_access = access.read();
-    let access_retry = Callback::new(move |_: ()| {
-        let mut a = access;
-        a.restart();
+    let got_packages = packages.read();
+    let packages_retry = Callback::new(move |_: ()| {
+        let mut p = packages;
+        p.restart();
     });
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
             {head("Manage Company packages", &holding_slug)}
             section { class: "ad-card", aria_label: "Company packages workspace",
-                match view((*got_access).as_ref()) {
+                match view((*got_packages).as_ref()) {
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
-                    View::Fail(error) => fail_block(error, access_retry),
-                    View::Ready(access) => {
-                        let note = pkg_read_note(access);
-                        rsx! {
-                            if let Some(note) = &note {
-                                p { class: "ad-muted", role: "alert", "{note}" }
-                            }
-                            if note.is_none() {
-                                p { class: "ad-muted", role: "alert", "The native Commercial package service is unavailable." }
+                    View::Fail(error) => fail_block(error, packages_retry),
+                    View::Ready((access, list)) => {
+                        match list {
+                            None => rsx! {
+                                p { class: "ad-muted", role: "alert", "{pkg_read_note(access).unwrap_or_default()}" }
+                            },
+                            Some(list) => {
+                                let rows = pkg_company_rows(list);
+                                rsx! {
+                                    if let Some(note) = pkg_can_apply_note(list.can_apply) {
+                                        p { class: "ad-muted", role: "alert", "{note}" }
+                                    }
+                                    if rows.is_empty() {
+                                        p { class: "ad-muted", "No companies are available for review." }
+                                    }
+                                    {row_list(&rows)}
+                                }
                             }
                         }
                     },
@@ -11077,7 +12886,11 @@ fn position_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
     let first = port.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        async move { p.get_technology_organization().await }
+        async move {
+            let workspace = p.get_technology_organization().await?;
+            let access = p.access().await?;
+            Ok((workspace, access))
+        }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -11087,8 +12900,8 @@ fn position_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
     let body = match view((*got).as_ref()) {
         View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
         View::Fail(error) => fail_block(error, retry),
-        View::Ready(workspace) => match organization_position(workspace, &id) {
-            Some(row) => position_view(workspace, row),
+        View::Ready((workspace, access)) => match organization_position(workspace, &id) {
+            Some(row) => position_view(workspace, access, row),
             None => not_found("Position"),
         },
     };
@@ -11097,6 +12910,440 @@ fn position_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
             style { "{CSS}" }
             {head("Position", &holding_slug)}
             section { class: "ad-card", aria_label: "Position record",
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TeamRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let Some(mapped) = team_record_section(&section) else {
+        return not_found_page("Team not found", &holding_slug);
+    };
+    team_record_with_section(port, holding_slug, id, mapped.to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn TeamRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    team_record_with_section(port, holding_slug, id, "policies".to_owned())
+}
+
+#[allow(non_snake_case)]
+fn team_record_with_section(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}technology-team\u{1f}{id}\u{1f}{section}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        TeamRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id, section: section }
+    }
+}
+
+#[component]
+fn TeamRecordBodyView(port: AdmPort, holding_slug: String, id: String, section: String) -> Element {
+    team_record_body(port.0, holding_slug, id, section)
+}
+
+#[allow(non_snake_case)]
+fn team_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let workspace = p.get_technology_organization().await?;
+            let access = p.access().await?;
+            Ok((workspace, access))
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready((workspace, access)) => {
+            if let Some(note) = team_directory_note(access, &section) {
+                rsx! { p { class: "ad-muted", role: "alert", "{note}" } }
+            } else {
+                match organization_team(workspace, &id) {
+                    Some(row) => team_view(workspace, access, row),
+                    None => not_found("Team"),
+                }
+            }
+        }
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Team", &holding_slug)}
+            section { class: "ad-card", aria_label: "Team record",
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PersonRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let Some(mapped) = person_record_section(&section) else {
+        return not_found_page("Person not found", &holding_slug);
+    };
+    person_record_with_section(port, holding_slug, id, mapped.to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn PersonRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    person_record_with_section(port, holding_slug, id, "policies".to_owned())
+}
+
+#[allow(non_snake_case)]
+fn person_record_with_section(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}technology-person\u{1f}{id}\u{1f}{section}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        PersonRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id, section: section }
+    }
+}
+
+#[component]
+fn PersonRecordBodyView(port: AdmPort, holding_slug: String, id: String, section: String) -> Element {
+    person_record_body(port.0, holding_slug, id, section)
+}
+
+#[allow(non_snake_case)]
+fn person_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let workspace = p.get_technology_organization().await?;
+            let access = p.access().await?;
+            Ok((workspace, access))
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready((workspace, access)) => {
+            if let Some(note) = person_directory_note(access, &section) {
+                rsx! { p { class: "ad-muted", role: "alert", "{note}" } }
+            } else {
+                match organization_person(workspace, &id) {
+                    Ok(Some(row)) => person_view(workspace, row),
+                    Ok(None) => not_found("Person"),
+                    Err(error) => fail_block(&error, retry),
+                }
+            }
+        }
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Person", &holding_slug)}
+            section { class: "ad-card", aria_label: "Person record",
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BranchRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let Some(mapped) = branch_record_section(&section) else {
+        return not_found_page("Branch not found", &holding_slug);
+    };
+    branch_record_with_section(port, holding_slug, id, mapped.to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn BranchRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    branch_record_with_section(port, holding_slug, id, "policies".to_owned())
+}
+
+#[allow(non_snake_case)]
+fn branch_record_with_section(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}technology-branch\u{1f}{id}\u{1f}{section}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        BranchRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id, section: section }
+    }
+}
+
+#[component]
+fn BranchRecordBodyView(port: AdmPort, holding_slug: String, id: String, section: String) -> Element {
+    branch_record_body(port.0, holding_slug, id, section)
+}
+
+#[allow(non_snake_case)]
+fn branch_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let workspace = p.get_technology_organization().await?;
+            let access = p.access().await?;
+            Ok((workspace, access))
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready((workspace, access)) => {
+            if let Some(note) = branch_directory_note(access, &section) {
+                rsx! { p { class: "ad-muted", role: "alert", "{note}" } }
+            } else {
+                match organization_branch(workspace, &id) {
+                    Some(row) => branch_view(workspace, access, row),
+                    None => not_found("Branch"),
+                }
+            }
+        }
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Branch", &holding_slug)}
+            section { class: "ad-card", aria_label: "Branch record",
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn LevelRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let Some(mapped) = level_record_section(&section) else {
+        return not_found_page("Level not found", &holding_slug);
+    };
+    level_record_with_section(port, holding_slug, id, mapped.to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn LevelRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    level_record_with_section(port, holding_slug, id, "policies".to_owned())
+}
+
+#[allow(non_snake_case)]
+fn level_record_with_section(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}technology-level\u{1f}{id}\u{1f}{section}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        LevelRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id, section: section }
+    }
+}
+
+#[component]
+fn LevelRecordBodyView(port: AdmPort, holding_slug: String, id: String, section: String) -> Element {
+    level_record_body(port.0, holding_slug, id, section)
+}
+
+#[allow(non_snake_case)]
+fn level_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let workspace = p.get_technology_organization().await?;
+            let access = p.access().await?;
+            Ok((workspace, access))
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready((workspace, access)) => {
+            if let Some(note) = level_directory_note(access, &section) {
+                rsx! { p { class: "ad-muted", role: "alert", "{note}" } }
+            } else {
+                match organization_level(workspace, &id) {
+                    Some(row) => level_view(workspace, access, row),
+                    None => not_found("Level"),
+                }
+            }
+        }
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Level", &holding_slug)}
+            section { class: "ad-card", aria_label: "Level record",
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn CompanyRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if CompanySection::parse(&section).is_none() {
+        return not_found_page("Company not found", &holding_slug);
+    }
+    company_record_with_section(port, holding_slug, id, section)
+}
+
+#[allow(non_snake_case)]
+pub fn CompanyRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    company_record_with_section(port, holding_slug, id, "policies".to_owned())
+}
+
+#[allow(non_snake_case)]
+fn company_record_with_section(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}technology-company\u{1f}{id}\u{1f}{section}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        CompanyRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id, section: section }
+    }
+}
+
+#[component]
+fn CompanyRecordBodyView(port: AdmPort, holding_slug: String, id: String, section: String) -> Element {
+    company_record_body(port.0, holding_slug, id, section)
+}
+
+fn company_view(row: &CompanyRecord) -> Element {
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Name", &row.display_name)}
+            {field("Slug", &row.slug)}
+            {field("Status", &row.status)}
+            {field("Hierarchy revision", &row.hierarchy_revision.to_string())}
+            {field("Section", row.section.screen_section())}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn company_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let workspace = p.get_technology_organization().await?;
+            let access = p.access().await?;
+            Ok((workspace, access))
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready((workspace, access)) => match company_record(workspace, access, &id, Some(&section)) {
+            Ok(row) => company_view(&row),
+            Err(AdminError::Forbidden) => rsx! { p { class: "ad-muted", role: "alert", "Your role can open this company but cannot open its directory. The directory needs the iam.read permission." } },
+            Err(AdminError::NotFound) => not_found("Company"),
+            Err(error) => fail_block(&error, retry),
+        },
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Company", &holding_slug)}
+            section { class: "ad-card", aria_label: "Company record",
                 {body}
             }
         }
@@ -11289,7 +13536,7 @@ pub fn UsageGroupRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
 
 #[component]
 fn UsageGroupRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
-    usage_record_body(port.0, holding_slug, id, "Company usage")
+    usage_group_record_body(port.0, holding_slug, id)
 }
 
 #[allow(non_snake_case)]
@@ -11306,6 +13553,75 @@ pub fn UsageItemRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Strin
 #[component]
 fn UsageItemRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
     usage_record_body(port.0, holding_slug, id, "Usage")
+}
+
+#[allow(non_snake_case)]
+fn usage_group_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scoped = usage_group_month(&id);
+    let first = port.clone();
+    let access = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _ = p.get_governance_workspace().await;
+            p.access().await
+        }
+    });
+    let second = port.clone();
+    let want = scoped.clone();
+    let group = use_resource(move || {
+        let p = second.clone();
+        let want = want.clone();
+        async move {
+            match want {
+                Some((group_id, month)) => p.get_usage_group(&month, &group_id).await,
+                None => Ok(None),
+            }
+        }
+    });
+    let got_access = access.read();
+    let got_group = group.read();
+    let access_retry = Callback::new(move |_: ()| {
+        let mut a = access;
+        a.restart();
+    });
+    let group_retry = Callback::new(move |_: ()| {
+        let mut g = group;
+        g.restart();
+    });
+    let body = match view((*got_access).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, access_retry),
+        View::Ready(access) => match usage_note(access) {
+            Some(note) => rsx! { p { class: "ad-muted", role: "alert", "{note}" } },
+            None => match &scoped {
+                None => rsx! {
+                    div { class: "ad-empty",
+                        p { class: "ad-empty-title", "Company usage" }
+                        p { class: "ad-muted", "This usage group link does not carry its month, so the scoped record cannot be loaded. Open Platform usage, load the month, then open the group again." }
+                    }
+                },
+                Some((group_id, month)) => match view((*got_group).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, group_retry),
+                    View::Ready(Some(row)) if row.id == *group_id && row.period == *month => usage_group_view(row),
+                    View::Ready(_) => not_found("Company usage"),
+                },
+            },
+        },
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Company usage", &holding_slug)}
+            section { class: "ad-card", aria_label: "Usage group record",
+                {body}
+            }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -11411,6 +13727,75 @@ fn ops_detail_view(workspace: &OperationsWorkspace) -> Element {
     }
 }
 
+fn ops_provision_view(row: &PlatformProvisionRow) -> Element {
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Holding", &row.display_name)}
+            {field("Slug", &row.slug)}
+            {field("Status", &row.status)}
+            {field("Holding ID", &row.holding_id)}
+            {field("Version", &format!("v{}", row.version))}
+            if let Some(error) = &row.error {
+                {field("Error", error)}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PlatformProvisionRecord(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = format!(
+        "{}\u{1f}platform-provision\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        PlatformProvisionRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn PlatformProvisionRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    platform_provision_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn platform_provision_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_platform_provision(&want).await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Platform provision", &holding_slug)}
+            section { class: "ad-card", aria_label: "Platform provision record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(row)) if row.id == id => rsx! { {ops_provision_view(row)} },
+                    View::Ready(_) => not_found("Platform provision"),
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn OperationsWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let scope = format!("{}\u{1f}operations", scope_key(&holding_slug, &port));
@@ -11437,8 +13822,6 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
     let provision_reason = use_signal(String::new);
     let recover_holding = use_signal(String::new);
     let recover_event = use_signal(String::new);
-    let recover_attempts = use_signal(String::new);
-    let recover_error = use_signal(String::new);
     let recover_reason = use_signal(String::new);
     let migrate_holding = use_signal(String::new);
     let migrate_reason = use_signal(String::new);
@@ -11459,8 +13842,6 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
         let mut slot_text = slot_text;
         let mut recover_holding = recover_holding;
         let mut recover_event = recover_event;
-        let mut recover_attempts = recover_attempts;
-        let mut recover_error = recover_error;
         let mut migrate_holding = migrate_holding;
         let mut seeded = seeded;
         if *seeded.read() {
@@ -11478,8 +13859,6 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                 if let Some(dead) = holding.dead_letters.first() {
                     recover_holding.set(holding.id.clone());
                     recover_event.set(dead.id.clone());
-                    recover_attempts.set(dead.attempts.to_string());
-                    recover_error.set(dead.last_error.clone().unwrap_or_default());
                     break;
                 }
             }
@@ -11712,10 +14091,9 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                 return;
             }
             let Some(draft) = ops_recover_draft(
+                &page.holdings,
                 &recover_holding.read().clone(),
                 &recover_event.read().clone(),
-                &recover_attempts.read().clone(),
-                &recover_error.read().clone(),
                 &recover_reason.read().clone(),
             ) else {
                 return;
@@ -11795,8 +14173,6 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
     let provision_reason_now = provision_reason.read().clone();
     let recover_holding_now = recover_holding.read().clone();
     let recover_event_now = recover_event.read().clone();
-    let recover_attempts_now = recover_attempts.read().clone();
-    let recover_error_now = recover_error.read().clone();
     let recover_reason_now = recover_reason.read().clone();
     let migrate_holding_now = migrate_holding.read().clone();
     let migrate_reason_now = migrate_reason.read().clone();
@@ -11818,10 +14194,16 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(page) => {
+                        let read_note = ops_read_note(&page.actor_role);
+                        if let Some(note) = &read_note {
+                            rsx! { p { class: "ad-muted", role: "alert", "{note}" } }
+                        } else {
                         let manage_note = ops_manage_note(&page.actor_role);
                         let denied = manage_note.is_some();
                         let provision_ok = ops_provision_ready(&page.slots, &slot_now, &slug_now, &display_now, &provision_reason_now);
-                        let recover_ok = ops_recover_ready(&recover_holding_now, &recover_event_now, &recover_attempts_now, &recover_error_now, &recover_reason_now);
+                        let recover_ok = ops_recover_ready(&page.holdings, &recover_holding_now, &recover_event_now, &recover_reason_now);
+                        let recover_dead = ops_recover_row(&page.holdings, &recover_holding_now, &recover_event_now).map(|(_, dead)| dead.clone());
+                        let recover_has_dead = page.holdings.iter().any(|holding| !holding.dead_letters.is_empty());
                         let migration_ok = ops_migration_ready(&page.holdings, &migrate_holding_now, &migrate_reason_now);
                         rsx! {
                             {ops_detail_view(page)}
@@ -11891,49 +14273,54 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                             }
                             div { class: "ad-actions",
                                 h2 { class: "ad-h2", "Recover a failed job" }
-                                label { class: "ad-label", r#for: "ad-ops-recover-holding", "Holding ID" }
-                                input {
+                                label { class: "ad-label", r#for: "ad-ops-recover-holding", "Holding" }
+                                select {
                                     id: "ad-ops-recover-holding",
                                     class: "ad-input",
-                                    value: "{recover_holding_now}",
                                     disabled: busy || denied,
-                                    oninput: move |event| {
+                                    onchange: move |event| {
                                         let mut value = recover_holding;
                                         value.set(event.value());
+                                        let mut selected = recover_event;
+                                        selected.set(String::new());
                                     },
+                                option { value: "", selected: recover_holding_now.is_empty(), "Choose a holding" }
+                                    for holding in page.holdings.iter().filter(|holding| !holding.dead_letters.is_empty()) {
+                                        option {
+                                            value: "{holding.id}",
+                                            selected: recover_holding_now == holding.id,
+                                            "{holding.display_name} · {holding.id.clone()}"
+                                        }
+                                    }
                                 }
-                                label { class: "ad-label", r#for: "ad-ops-recover-event", "Failed job ID" }
-                                input {
+                                label { class: "ad-label", r#for: "ad-ops-recover-event", "Failed job" }
+                                select {
                                     id: "ad-ops-recover-event",
                                     class: "ad-input",
-                                    value: "{recover_event_now}",
-                                    disabled: busy || denied,
-                                    oninput: move |event| {
+                                    disabled: busy || denied || recover_holding_now.is_empty(),
+                                    onchange: move |event| {
                                         let mut value = recover_event;
                                         value.set(event.value());
                                     },
+                                option { value: "", selected: recover_event_now.is_empty(), "Choose a failed job" }
+                                    for holding in &page.holdings {
+                                        if holding.id == recover_holding_now {
+                                            for dead in &holding.dead_letters {
+                                                option {
+                                                    value: "{dead.id}",
+                                                    selected: recover_event_now == dead.id,
+                                                    "{dead.event_type} · {dead.id.clone()} · {dead.attempts} attempts"
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                label { class: "ad-label", r#for: "ad-ops-recover-attempts", "Expected attempts" }
-                                input {
-                                    id: "ad-ops-recover-attempts",
-                                    class: "ad-input",
-                                    value: "{recover_attempts_now}",
-                                    disabled: busy || denied,
-                                    oninput: move |event| {
-                                        let mut value = recover_attempts;
-                                        value.set(event.value());
-                                    },
-                                }
-                                label { class: "ad-label", r#for: "ad-ops-recover-error", "Expected last error (optional)" }
-                                input {
-                                    id: "ad-ops-recover-error",
-                                    class: "ad-input",
-                                    value: "{recover_error_now}",
-                                    disabled: busy || denied,
-                                    oninput: move |event| {
-                                        let mut value = recover_error;
-                                        value.set(event.value());
-                                    },
+                                if let Some(dead) = &recover_dead {
+                                    p { class: "ad-muted", "{dead.attempts} attempts · {dead.last_error.clone().unwrap_or_else(|| \"no error recorded\".to_owned())}" }
+                                } else if recover_has_dead {
+                                    p { class: "ad-muted", role: "status", "Choose a current failed job to recover." }
+                                } else {
+                                    p { class: "ad-muted", "No failed jobs are waiting to recover." }
                                 }
                                 label { class: "ad-label", r#for: "ad-ops-recover-reason", "Reason" }
                                 input {
@@ -12002,6 +14389,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                                 }
                             }
                         }
+                        }
                     },
                 }
             }
@@ -12017,7 +14405,9 @@ pub fn EvidenceSection(
 ) -> Element {
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
-            RecordKind::AgentInvocation => InvocationRecord(port, holding_slug, id),
+            RecordKind::AgentInvocation => {
+                InvocationRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             RecordKind::AgentSession => SessionRecord(port, holding_slug, id),
             _ => not_found_page("Agent evidence record not found", &holding_slug),
         };
@@ -12037,11 +14427,15 @@ pub fn GovernanceSection(
 ) -> Element {
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
-            RecordKind::AgentPool => PoolRecord(port, holding_slug, id),
+            RecordKind::AgentPool => {
+                PoolRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             RecordKind::AgentAssignment => {
                 AssignmentRecordSection(port, holding_slug, id, "overview".to_owned())
             }
-            RecordKind::AgentVersion => VersionRecord(port, holding_slug, id),
+            RecordKind::AgentVersion => {
+                VersionRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             _ => not_found_page("Agent record not found", &holding_slug),
         };
     }
@@ -12060,7 +14454,12 @@ pub fn IamSection(
 ) -> Element {
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
-            RecordKind::IamAssignment => IamAssignmentRecord(port, holding_slug, id),
+            RecordKind::IamAssignment => {
+                IamAssignmentRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::IamGroup => {
+                IamGroupRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             _ => not_found_page("IAM assignment not found", &holding_slug),
         };
     }
@@ -12079,8 +14478,12 @@ pub fn BrandSection(
 ) -> Element {
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
-            RecordKind::BrandDraft => BrandDraftRecord(port, holding_slug, id),
-            RecordKind::BrandVersion => BrandVersionRecord(port, holding_slug, id),
+            RecordKind::BrandDraft => {
+                BrandDraftRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BrandVersion => {
+                BrandVersionRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             _ => not_found_page("Brand record not found", &holding_slug),
         };
     }
@@ -12099,8 +14502,18 @@ pub fn BillingSection(
 ) -> Element {
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
-            RecordKind::BillingCost => BillingCostRecord(port, holding_slug, id),
-            RecordKind::BillingStatement => BillingStatementRecord(port, holding_slug, id),
+            RecordKind::BillingCost => {
+                BillingCostRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BillingStatement => {
+                BillingStatementRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BillingLine => {
+                BillingLineRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BillingSource => {
+                BillingSourceRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             _ => not_found_page("Billing record not found", &holding_slug),
         };
     }
@@ -12119,7 +14532,20 @@ pub fn TechnologySection(
 ) -> Element {
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
+            RecordKind::Person => PersonRecord(port, holding_slug, id),
             RecordKind::Position => PositionRecord(port, holding_slug, id),
+            RecordKind::Team => {
+                TeamRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
+            RecordKind::Branch => {
+                BranchRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
+            RecordKind::Company => {
+                CompanyRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
+            RecordKind::Level => {
+                LevelRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
             _ => not_found_page("Technology record not found", &holding_slug),
         };
     }
@@ -12127,6 +14553,43 @@ pub fn TechnologySection(
         return not_found_page("Technology record not found", &holding_slug);
     }
     TechnologyWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn SettingsSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::IamAssignment => {
+                IamAssignmentRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::IamGroup => {
+                IamGroupRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            _ => not_found_page("Access settings record not found", &holding_slug),
+        };
+    }
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Access settings record not found", &holding_slug);
+    }
+    AccessSettingsScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn PoliciesSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Access policy record not found", &holding_slug);
+    }
+    AccessPoliciesScreen(port, holding_slug)
 }
 
 #[allow(non_snake_case)]
@@ -12140,6 +14603,20 @@ pub fn DirectoryObjectsSection(
         return not_found_page("Directory object not found", &holding_slug);
     }
     DirectoryObjectsScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn DirectoryWorkSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+    connection_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Directory work not found", &holding_slug);
+    }
+    DirectoryWorkScreen(port, holding_slug, connection_id)
 }
 
 #[allow(non_snake_case)]
@@ -12176,6 +14653,32 @@ pub fn ReadinessSection(
 }
 
 #[allow(non_snake_case)]
+pub fn NotificationsSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Notification settings record not found", &holding_slug);
+    }
+    NotificationsScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn PilotFeaturesSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Pilot feature record not found", &holding_slug);
+    }
+    PilotFeaturesScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
 #[allow(non_snake_case)]
 pub fn OperationsSection(
     port: Arc<dyn AdminPort>,
@@ -12183,6 +14686,12 @@ pub fn OperationsSection(
     detail_kind: Option<RecordKind>,
     detail_id: Option<String>,
 ) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        if kind == RecordKind::PlatformProvision {
+            return PlatformProvisionRecord(port, holding_slug, id);
+        }
+        return not_found_page("Platform operations record not found", &holding_slug);
+    }
     if detail_kind.is_some() || detail_id.is_some() {
         return not_found_page("Platform operations record not found", &holding_slug);
     }
@@ -12201,6 +14710,32 @@ pub fn CommercialPackagesSection(
     CommercialPackagesScreen(port, holding_slug)
 }
 
+#[allow(non_snake_case)]
+pub fn ApprovalsSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Approval routing not found", &holding_slug);
+    }
+    ApprovalsScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn ApprovalsTemplatesSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Approval routing template not found", &holding_slug);
+    }
+    ApprovalsTemplatesScreen(port, holding_slug)
+}
+
 pub fn AdminSection(
     port: Arc<dyn AdminPort>,
     holding_slug: String,
@@ -12209,21 +14744,60 @@ pub fn AdminSection(
 ) -> Element {
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
-            RecordKind::AgentInvocation => InvocationRecord(port, holding_slug, id),
+            RecordKind::AgentInvocation => {
+                InvocationRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             RecordKind::AgentSession => SessionRecord(port, holding_slug, id),
-            RecordKind::AgentPool => PoolRecord(port, holding_slug, id),
+            RecordKind::AgentPool => {
+                PoolRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             RecordKind::AgentAssignment => {
                 AssignmentRecordSection(port, holding_slug, id, "overview".to_owned())
             }
-            RecordKind::AgentVersion => VersionRecord(port, holding_slug, id),
-            RecordKind::IamAssignment => IamAssignmentRecord(port, holding_slug, id),
-            RecordKind::BrandDraft => BrandDraftRecord(port, holding_slug, id),
-            RecordKind::BrandVersion => BrandVersionRecord(port, holding_slug, id),
-            RecordKind::BillingCost => BillingCostRecord(port, holding_slug, id),
-            RecordKind::BillingStatement => BillingStatementRecord(port, holding_slug, id),
+            RecordKind::AgentVersion => {
+                VersionRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::IamAssignment => {
+                IamAssignmentRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::IamGroup => {
+                IamGroupRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BrandDraft => {
+                BrandDraftRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BrandVersion => {
+                BrandVersionRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BillingCost => {
+                BillingCostRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BillingStatement => {
+                BillingStatementRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BillingLine => {
+                BillingLineRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
+            RecordKind::BillingSource => {
+                BillingSourceRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             RecordKind::UsageGroup => UsageGroupRecord(port, holding_slug, id),
             RecordKind::UsageItem => UsageItemRecord(port, holding_slug, id),
+            RecordKind::Person => PersonRecord(port, holding_slug, id),
             RecordKind::Position => PositionRecord(port, holding_slug, id),
+            RecordKind::Team => {
+                TeamRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
+            RecordKind::Branch => {
+                BranchRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
+            RecordKind::Company => {
+                CompanyRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
+            RecordKind::Level => {
+                LevelRecordSection(port, holding_slug, id, "policies".to_owned())
+            }
+            RecordKind::PlatformProvision => PlatformProvisionRecord(port, holding_slug, id),
             _ => not_found_page("Record not found", &holding_slug),
         };
     }
@@ -12261,6 +14835,86 @@ pub fn AdminEntry(
     EvidenceWorkspaceScreen(port, holding_slug)
 }
 
+#[allow(non_snake_case)]
+pub fn AdminWorkRoleScreen(
+    target: AdminWorkRoleTarget,
+    result: Result<AdminWorkRoleChoices, AdminError>,
+    access_changed: bool,
+) -> Element {
+    let role_chosen = use_signal(|| false);
+    let busy = *role_chosen.read();
+    let step = admin_work_role_step(&target, &result, access_changed);
+    let body = match step {
+        AdminWorkRoleStep::SignIn => {
+            let href = format!(
+                "/sso/start?next={}",
+                work_role_query_encode(&admin_launch_path(&target))
+            );
+            rsx! {
+                div { class: "ad-signin",
+                    p { class: "ad-signin-title", "{SIGN_IN_TEXT}" }
+                    a { class: "ad-btn", href: "{href}", "Sign in" }
+                }
+            }
+        }
+        AdminWorkRoleStep::Denied => rsx! {
+            p { class: "ad-muted", role: "alert", "{admin_work_role_denied_note()}" }
+        },
+        AdminWorkRoleStep::Fail(error) => rsx! {
+            p { class: "ad-error", role: "alert", "{error_line(error)}" }
+        },
+        AdminWorkRoleStep::Launch(path) => rsx! {
+            div {
+                p { class: "ad-muted", "Your current role already opens this workspace." }
+                a { class: "ad-btn", href: "{path}", "Continue" }
+            }
+        },
+        AdminWorkRoleStep::Choices(choices) => {
+            rsx! {
+                div {
+                    p {
+                        "{choices.company_name} · {admin_work_role_kind_label(&target)}"
+                    }
+                    p { class: "ad-muted", "Choose a current role for this workspace." }
+                    if access_changed {
+                        p { class: "ad-muted", role: "alert", "{admin_work_role_changed_note()}" }
+                    }
+                    {choices.options.iter().map(|option| {
+                        rsx! {
+                            div { key: "{option.assignment_id}", class: "ad-card",
+                                form { method: "post", action: "/admin/launch",
+                                    onsubmit: move |_| {
+                                        let mut chosen = role_chosen;
+                                        chosen.set(true);
+                                    },
+                                    input { type: "hidden", name: "companyId", value: "{target.company_id}" }
+                                    input { type: "hidden", name: "next", value: "{target.target}" }
+                                    input { type: "hidden", name: "assignmentId", value: "{option.assignment_id}" }
+                                    input { type: "hidden", name: "assignmentVersion", value: "{option.assignment_version}" }
+                                    input { type: "hidden", name: "revision", value: "{choices.revision}" }
+                                    strong { "{option.label}" }
+                                    div {
+                                        button { class: "ad-btn", type: "submit", disabled: busy, "Use this role" }
+                                    }
+                                }
+                            }
+                        }
+                    })}
+                }
+            }
+        },
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Choose a work role", &target.slug)}
+            section { class: "ad-card", aria_label: "Work role",
+                {body}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12282,126 +14936,6 @@ mod tests {
         ) -> crate::port::Fut<'a, Option<crate::port::RecordDetail>> {
             Box::pin(async move { Ok(None) })
         }
-    }
-
-    #[test]
-    fn organization_workspace_binds_company_index_and_gates_directory() {
-        let mut workspace = TechnologyOrganizationWorkspace {
-            company_id: "co1".into(),
-            actor_id: "actor-1".into(),
-            can_manage: false,
-            can_move_people: false,
-            people: vec![crate::port::TechnologyOrganizationPerson {
-                person_id: "p1".into(),
-                user_id: None,
-                legal_name: "Person One".into(),
-                email: None,
-                engagement_id: "e1".into(),
-                engagement_version: 1,
-                person_version: 1,
-                company_id: "co1".into(),
-                branch_id: None,
-                department_id: None,
-                position_id: Some("pos1".into()),
-                manager_person_id: None,
-                level_id: Some("lv1".into()),
-                level_number: Some(2),
-                level_name: Some("Level Two".into()),
-                status: "active".into(),
-                person_status: "active".into(),
-                start_date: "2026-01-01".into(),
-                end_date: None,
-                job_title: "Engineer".into(),
-                issues: Vec::new(),
-            }],
-            positions: vec![crate::port::TechnologyOrganizationPosition {
-                id: "pos1".into(),
-                company_id: "co1".into(),
-                branch_id: None,
-                department_id: None,
-                title: "Engineer".into(),
-                level_id: "lv1".into(),
-                level_number: 2,
-                reports_to_position_id: None,
-                requirements: None,
-                is_ceo: false,
-                roster_required: false,
-                active: true,
-                version: 1,
-            }],
-            nodes: vec![crate::port::TechnologyOrganizationNode {
-                id: "co1".into(),
-                kind: "company".into(),
-                slug: "acme".into(),
-                display_name: "Acme".into(),
-                branch_id: None,
-                status: "active".into(),
-                hierarchy_revision: 1,
-            }],
-            levels: vec![crate::port::TechnologyOrganizationLevel {
-                id: "lv1".into(),
-                name: "Level Two".into(),
-                level_number: 2,
-            }],
-        };
-        let read = Access {
-            iam_read: true,
-            ..Access::none()
-        };
-        let index = organization_index_record(&workspace, &read, &workspace.company_id)
-            .expect("bound company index");
-        assert_eq!(index.company_id, "co1");
-        assert!(index.can_read_directory);
-        assert_eq!(index.engagement_ids, vec!["e1".to_owned()]);
-        assert_eq!(index.position_ids, vec!["pos1".to_owned()]);
-        assert_eq!(index.node_ids, vec!["co1".to_owned()]);
-        assert_eq!(index.level_ids, vec!["lv1".to_owned()]);
-        assert_eq!(
-            organization_index_record(&workspace, &read, "co2"),
-            Err(AdminError::NotFound)
-        );
-        assert_eq!(
-            organization_index_record(&workspace, &read, ""),
-            Err(AdminError::NotFound)
-        );
-        let branched = Access {
-            iam_read: true,
-            scope_kind: Some("branch".into()),
-            ..Access::none()
-        };
-        let scoped = organization_index_record(&workspace, &branched, "co1")
-            .expect("branch scoped index");
-        assert!(!scoped.can_read_directory);
-        assert!(organization_directory_note(false).is_some());
-        assert_eq!(organization_directory_note(true), None);
-        workspace.people[0].company_id = "co2".into();
-        assert!(organization_index_record(&workspace, &read, "co1").is_err());
-        workspace.people[0].company_id = "co1".into();
-        let units = organization_unit_rows(&workspace);
-        assert_eq!(units.len(), 1);
-        assert_eq!(units[0].title, "Acme");
-        let positions = organization_position_rows(&workspace);
-        assert_eq!(positions.len(), 1);
-        assert_eq!(positions[0].title, "Engineer");
-        assert_eq!(positions[0].amount, "Active");
-        let levels = organization_level_rows(&workspace);
-        assert_eq!(levels.len(), 1);
-        assert_eq!(levels[0].sub, "2");
-        let people = organization_people_rows(&workspace);
-        assert_eq!(people.len(), 1);
-        assert_eq!(people[0].title, "Person One");
-        let source = include_str!("screens.rs");
-        let body = &source[source.find("fn organization_workspace_body(").unwrap()
-            ..source.find("pub fn UsageGroupRecord(").unwrap()];
-        assert!(body.contains("p.get_technology_organization().await"));
-        assert!(body.contains("p.access().await"));
-        assert!(body.contains("organization_index_record(workspace, access, &workspace.company_id)"));
-        assert!(body.contains("organization_index_view(workspace, &index)"));
-        assert!(body.contains("fail_block(error, retry)"));
-        let view = &source[source.find("fn organization_index_view(").unwrap()
-            ..source.find("pub fn OrganizationWorkspaceScreen(").unwrap()];
-        assert!(view.contains("organization_directory_note(index.can_read_directory)"));
-        assert!(view.contains("organization_people_rows(workspace)"));
     }
 
     #[test]
@@ -12469,7 +15003,7 @@ mod tests {
     #[test]
     fn every_screen_entry_is_keyed_by_scope() {
         let source = include_str!("screens.rs");
-        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 25);
+        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 27);
     }
 
     #[test]
@@ -12502,6 +15036,74 @@ mod tests {
     }
 
     #[test]
+    fn detail_index_fallback_only_on_scoped_miss() {
+        assert!(detail_index_fallback(&AdminError::Forbidden));
+        assert!(!detail_index_fallback(&AdminError::Unavailable(
+            "http 500".into()
+        )));
+        assert!(!detail_index_fallback(&AdminError::Unavailable(
+            "company mismatch in Agent evidence response".into()
+        )));
+        assert!(!detail_index_fallback(&AdminError::Unauthorized));
+        assert!(!detail_index_fallback(&AdminError::NotFound));
+        assert!(!detail_index_fallback(&AdminError::Conflict(
+            "stale".into()
+        )));
+        assert!(!detail_index_fallback(&AdminError::Invalid(
+            "record id is required".into()
+        )));
+    }
+
+    #[test]
+    fn scoped_detail_miss_renders_owner_index() {
+        let source = include_str!("screens.rs");
+        let session = &source[source.find("fn session_record_body(").unwrap()
+            ..source.find("pub fn EvidenceWorkspaceScreen(").unwrap()];
+        assert!(session.contains("Some(Ok((None, _))) => true"));
+        assert!(session.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            session
+                .matches("EvidenceWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let draft = &source[source.find("fn brand_draft_record_body(").unwrap()
+            ..source.find("struct BrandRollbackDraft").unwrap()];
+        assert!(draft.contains("Some(Ok((None, _))) => true"));
+        assert!(draft.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            draft
+                .matches("BrandWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let version = &source[source.find("fn brand_version_record_body(").unwrap()
+            ..source.find("struct BillingRecordDraft").unwrap()];
+        assert!(version.contains("Some(Ok((None, _))) => true"));
+        assert!(version.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            version
+                .matches("BrandWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let iam = &source[source.find("fn iam_assignment_record_body(").unwrap()
+            ..source.find("struct IamUserDraft").unwrap()];
+        assert!(iam.contains("Some(Ok((None, _))) => true"));
+        assert!(iam.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            iam.matches("IamWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        assert_eq!(
+            iam.matches("AccessSettingsScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            0
+        );
+    }
+
+    #[test]
     fn iam_submit_callbacks_guard_pending_want() {
         let source = include_str!("screens.rs");
         let row = &source[source.find("fn invitation_row_actions(").unwrap()
@@ -12517,6 +15119,43 @@ mod tests {
         let first = invitation_want(true, "user-1", "inv-1").unwrap();
         let retry = invitation_want(true, "user-1", "inv-1").unwrap();
         assert_eq!(first.key, retry.key);
+    }
+
+    #[test]
+    fn assignment_submit_callbacks_guard_pending_draft() {
+        let source = include_str!("screens.rs");
+        let agent = &source[source.find("fn assignment_record_body(").unwrap()
+            ..source.find("pub fn AssignmentRecordSection(").unwrap()];
+        assert!(agent.contains("if draft.read().is_some()"));
+        assert!(agent.contains("disabled: busy"));
+        assert!(agent.contains("applied.read().as_deref()"));
+        assert!(agent.contains("draft.set(None)"));
+        let iam = &source[source.find("fn iam_assignment_record_body(").unwrap()
+            ..source.find("struct IamUserDraft").unwrap()];
+        assert!(iam.contains("if draft.read().is_some()"));
+        assert!(iam.contains("disabled: busy"));
+        assert!(iam.contains("applied.read().as_deref()"));
+        assert!(iam.contains("draft.set(None)"));
+        assert_eq!(
+            assignment_action_key("asg-1", 1, "revoke reason"),
+            assignment_action_key("asg-1", 1, " revoke reason ")
+        );
+        assert_ne!(
+            assignment_action_key("asg-1", 1, "revoke reason"),
+            assignment_action_key("asg-1", 2, "revoke reason")
+        );
+        assert_eq!(
+            iam_revoke_key("iam-1", 3, "revoke reason"),
+            iam_revoke_key("iam-1", 3, " revoke reason ")
+        );
+        assert_ne!(
+            iam_revoke_key("iam-1", 3, "revoke reason"),
+            iam_revoke_key("iam-1", 4, "revoke reason")
+        );
+        assert_ne!(
+            assignment_action_key("asg-1", 1, "revoke reason"),
+            iam_revoke_key("asg-1", 1, "revoke reason")
+        );
     }
 
     #[test]
@@ -12634,6 +15273,797 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn agent_pool_record_section_allows_overview_only() {
+        assert!(agent_pool_record_section_ok("overview"));
+        assert!(!agent_pool_record_section_ok(""));
+        assert!(!agent_pool_record_section_ok("history"));
+        assert!(!agent_pool_record_section_ok("documents"));
+        assert!(!agent_pool_record_section_ok("tasks"));
+        assert!(!agent_pool_record_section_ok("Overview"));
+        assert!(!agent_pool_record_section_ok(" overview"));
+        assert!(!agent_pool_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn agent_pool_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn PoolRecordSection(").unwrap()
+            ..source.find("pub fn PoolRecord(").unwrap()];
+        assert!(section.contains("agent_pool_record_section_ok(&section)"));
+        assert!(section.contains("governance_detail(RecordKind::AgentPool, &id)"));
+        let denied = section.find("not_found_page(\"Agent pool not found\"").unwrap();
+        let delegated = section.find("PoolRecord(port, holding_slug, id)").unwrap();
+        assert!(denied < delegated);
+        let governance = &source[source.find("pub fn GovernanceSection(").unwrap()
+            ..source.find("pub fn IamSection(").unwrap()];
+        assert_eq!(
+            governance
+                .matches("PoolRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        assert_eq!(
+            governance.matches("AgentPool => PoolRecord(port").count(),
+            0
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("PoolRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        assert_eq!(admin.matches("AgentPool => PoolRecord(port").count(), 0);
+    }
+
+    #[test]
+    fn agent_pool_record_scoped_miss_renders_governance_index() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn pool_record_body(").unwrap()
+            ..source.find("struct AssignmentDraft").unwrap()];
+        assert!(body.contains("Some(Ok((None, _))) => true"));
+        assert!(body.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            body.matches("GovernanceWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let fallback = body.find("detail_index_fallback(error)").unwrap();
+        let render = body.find("pool_view(row)").unwrap();
+        assert!(fallback < render);
+    }
+
+    #[test]
+    fn billing_statement_record_section_allows_overview_only() {
+        assert!(billing_statement_record_section_ok("overview"));
+        assert!(!billing_statement_record_section_ok(""));
+        assert!(!billing_statement_record_section_ok("history"));
+        assert!(!billing_statement_record_section_ok("documents"));
+        assert!(!billing_statement_record_section_ok("Overview"));
+        assert!(!billing_statement_record_section_ok(" overview"));
+        assert!(!billing_statement_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn billing_statement_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn BillingStatementRecordSection(").unwrap()
+            ..source.find("pub fn BillingStatementRecord(").unwrap()];
+        assert!(section.contains("billing_statement_record_section_ok(&section)"));
+        let denied = section
+            .find("not_found_page(\"Billing statement not found\"")
+            .unwrap();
+        let delegated = section
+            .find("BillingStatementRecord(port, holding_slug, id)")
+            .unwrap();
+        assert!(denied < delegated);
+        let body = &source[source.find("fn billing_statement_record_body(").unwrap()
+            ..source.find("pub fn BillingLineRecordSection(").unwrap()];
+        assert!(body.contains("p.get_billing_statement(&want).await"));
+        assert!(!body.contains("get_billing_workspace"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Billing statement not found\")"));
+        let billing = &source[source.find("pub fn BillingSection(").unwrap()
+            ..source.find("pub fn TechnologySection(").unwrap()];
+        assert_eq!(
+            billing
+                .matches("BillingStatementRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("BillingStatementRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn billing_line_record_section_allows_overview_only() {
+        assert!(billing_line_record_section_ok("overview"));
+        assert!(!billing_line_record_section_ok(""));
+        assert!(!billing_line_record_section_ok("history"));
+        assert!(!billing_line_record_section_ok("documents"));
+        assert!(!billing_line_record_section_ok("Overview"));
+        assert!(!billing_line_record_section_ok(" overview"));
+        assert!(!billing_line_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn billing_line_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn BillingLineRecordSection(").unwrap()
+            ..source.find("pub fn BillingLineRecord(").unwrap()];
+        assert!(section.contains("billing_line_record_section_ok(&section)"));
+        let denied = section
+            .find("not_found_page(\"Billing line not found\"")
+            .unwrap();
+        let delegated = section
+            .find("BillingLineRecord(port, holding_slug, id)")
+            .unwrap();
+        assert!(denied < delegated);
+        let body = &source[source.find("fn billing_line_record_body(").unwrap()
+            ..source.find("fn readiness_detail_view(").unwrap()];
+        assert!(body.contains("p.get_billing_line(&want).await"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Billing line not found\")"));
+        let billing = &source[source.find("pub fn BillingSection(").unwrap()
+            ..source.find("pub fn TechnologySection(").unwrap()];
+        assert_eq!(
+            billing
+                .matches("BillingLineRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("BillingLineRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn billing_source_record_section_allows_overview_only() {
+        assert!(billing_source_record_section_ok("overview"));
+        assert!(!billing_source_record_section_ok(""));
+        assert!(!billing_source_record_section_ok("history"));
+        assert!(!billing_source_record_section_ok("documents"));
+        assert!(!billing_source_record_section_ok("Overview"));
+        assert!(!billing_source_record_section_ok(" overview"));
+        assert!(!billing_source_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn billing_source_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn BillingSourceRecordSection(").unwrap()
+            ..source.find("pub fn BillingSourceRecord(").unwrap()];
+        assert!(section.contains("billing_source_record_section_ok(&section)"));
+        let denied = section
+            .find("not_found_page(\"Billing source not found\"")
+            .unwrap();
+        let delegated = section
+            .find("BillingSourceRecord(port, holding_slug, id)")
+            .unwrap();
+        assert!(denied < delegated);
+        let body = &source[source.find("fn billing_source_record_body(").unwrap()
+            ..source.find("fn readiness_detail_view(").unwrap()];
+        assert!(body.contains("p.get_billing_source(&want).await"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Billing source not found\")"));
+        let billing = &source[source.find("pub fn BillingSection(").unwrap()
+            ..source.find("pub fn TechnologySection(").unwrap()];
+        assert_eq!(
+            billing
+                .matches("BillingSourceRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("BillingSourceRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn billing_cost_record_section_allows_overview_only() {
+        assert!(billing_cost_record_section_ok("overview"));
+        assert!(!billing_cost_record_section_ok(""));
+        assert!(!billing_cost_record_section_ok("history"));
+        assert!(!billing_cost_record_section_ok("documents"));
+        assert!(!billing_cost_record_section_ok("Overview"));
+        assert!(!billing_cost_record_section_ok(" overview"));
+        assert!(!billing_cost_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn billing_cost_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn BillingCostRecordSection(").unwrap()
+            ..source.find("pub fn BillingCostRecord(").unwrap()];
+        assert!(section.contains("billing_cost_record_section_ok(&section)"));
+        let denied = section
+            .find("not_found_page(\"Billing cost not found\"")
+            .unwrap();
+        let delegated = section
+            .find("BillingCostRecord(port, holding_slug, id)")
+            .unwrap();
+        assert!(denied < delegated);
+        let body = &source[source.find("fn billing_cost_record_body(").unwrap()
+            ..source.find("pub fn BillingStatementRecordSection(").unwrap()];
+        assert!(body.contains("p.get_billing_workspace().await?"));
+        assert!(!body.contains("p.get_billing_cost(&want).await"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Billing cost not found\")"));
+        let billing = &source[source.find("pub fn BillingSection(").unwrap()
+            ..source.find("pub fn TechnologySection(").unwrap()];
+        assert_eq!(
+            billing
+                .matches("BillingCostRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("BillingCostRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn billing_cost_record_keeps_removed_receipt_after_refetch() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn billing_cost_record_body(").unwrap()
+            ..source.find("pub fn BillingStatementRecordSection(").unwrap()];
+        let empty = body.find("View::Ready((None, _))").unwrap();
+        let tail = &body[empty..];
+        let receipt = tail.find("receipt_now.is_some()").unwrap();
+        let missing = tail.find("not_found(\"Billing cost not found\")").unwrap();
+        let removed = tail.find("\"Billing cost removed.\"").unwrap();
+        assert!(receipt < missing);
+        assert!(removed < missing);
+    }
+
+    #[test]
+    fn billing_plan_row_maps_plan_fields() {
+        let row = billing_plan_row(&BillingPlan {
+            id: "plan-1".into(),
+            revision: 2,
+            name: "Growth".into(),
+            support_satang: 125_000,
+            effective_month: "2026-01".into(),
+        });
+        assert_eq!(row.id, "plan-1");
+        assert_eq!(row.title, "Growth");
+        assert_eq!(row.sub, "plan-1 · revision 2 · 2026-01");
+        assert_eq!(row.amount, "1250.00");
+        let superseded = billing_plan_row(&BillingPlan {
+            id: "plan-1".into(),
+            revision: 1,
+            name: "Growth".into(),
+            support_satang: 100_000,
+            effective_month: "2026-01".into(),
+        });
+        assert_eq!(superseded.sub, "plan-1 · revision 1 · 2026-01");
+        assert_ne!(superseded.sub, row.sub);
+    }
+
+    #[test]
+    fn billing_workspace_view_renders_plans() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn billing_workspace_view(").unwrap()
+            ..source.find("fn billing_cost_view(").unwrap()];
+        assert!(body.contains("workspace.plans.iter().map(billing_plan_row).collect()"));
+        assert!(body.contains("row_list(&plans)"));
+        assert!(body.contains("No billing plans in this workspace."));
+        assert!(!body.contains("workspace.plans.is_empty()"));
+    }
+
+    #[test]
+    fn iam_assignment_record_section_allows_overview_only() {
+        assert!(iam_assignment_record_section_ok("overview"));
+        assert!(!iam_assignment_record_section_ok(""));
+        assert!(!iam_assignment_record_section_ok("history"));
+        assert!(!iam_assignment_record_section_ok("documents"));
+        assert!(!iam_assignment_record_section_ok("Overview"));
+        assert!(!iam_assignment_record_section_ok(" overview"));
+        assert!(!iam_assignment_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn iam_assignment_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn IamAssignmentRecordSection(").unwrap()
+            ..source.find("pub fn IamAssignmentRecord(").unwrap()];
+        assert!(section.contains("iam_assignment_record_section_ok(&section)"));
+        let denied = section.find("not_found_page(\"IAM assignment not found\"").unwrap();
+        let delegated = section.find("IamAssignmentRecord(port, holding_slug, id)").unwrap();
+        assert!(denied < delegated);
+        let settings = &source[source.find("pub fn SettingsSection(").unwrap()
+            ..source.find("pub fn PoliciesSection(").unwrap()];
+        assert_eq!(
+            settings
+                .matches("IamAssignmentRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let iam = &source[source.find("pub fn IamSection(").unwrap()
+            ..source.find("pub fn BrandSection(").unwrap()];
+        assert_eq!(
+            iam.matches("IamAssignmentRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("IamAssignmentRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn iam_assignment_record_loads_detail_by_id() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn iam_assignment_record_body(").unwrap()
+            ..source.find("struct IamUserDraft").unwrap()];
+        assert!(body.contains("p.get_iam_assignment(&want).await?"));
+        assert!(body.contains("Some(Ok((None, _))) => true"));
+        assert!(body.contains("detail_index_fallback(error)"));
+    }
+
+    #[test]
+    fn iam_group_record_section_allows_overview_only() {
+        assert!(iam_group_record_section_ok("overview"));
+        assert!(!iam_group_record_section_ok(""));
+        assert!(!iam_group_record_section_ok("history"));
+        assert!(!iam_group_record_section_ok("documents"));
+        assert!(!iam_group_record_section_ok("Overview"));
+        assert!(!iam_group_record_section_ok(" overview"));
+        assert!(!iam_group_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn iam_group_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn IamGroupRecordSection(").unwrap()
+            ..source.find("pub fn IamGroupRecord(").unwrap()];
+        assert!(section.contains("iam_group_record_section_ok(&section)"));
+        let denied = section.find("not_found_page(\"IAM group not found\"").unwrap();
+        let delegated = section.find("IamGroupRecord(port, holding_slug, id)").unwrap();
+        assert!(denied < delegated);
+        let iam = &source[source.find("pub fn IamSection(").unwrap()
+            ..source.find("pub fn BrandSection(").unwrap()];
+        assert_eq!(
+            iam.matches("IamGroupRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("IamGroupRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn settings_section_delegates_iam_group_overview_only() {
+        let source = include_str!("screens.rs");
+        let settings = &source[source.find("pub fn SettingsSection(").unwrap()
+            ..source.find("pub fn PoliciesSection(").unwrap()];
+        assert_eq!(
+            settings
+                .matches("IamGroupRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let delegated = settings
+            .find("IamGroupRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+            .unwrap();
+        let denied = settings
+            .find("not_found_page(\"Access settings record not found\"")
+            .unwrap();
+        assert!(delegated < denied);
+        assert!(iam_group_record_section_ok("overview"));
+        assert!(!iam_group_record_section_ok("history"));
+        assert!(!iam_group_record_section_ok("Overview"));
+    }
+
+    #[test]
+    fn iam_group_read_note_gates_on_manage_permissions() {
+        let read_only = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let note = iam_group_read_note(&read_only).expect("manage permission required");
+        assert!(note.contains("iam.manage"), "{note}");
+        let manager = Access {
+            iam_manage: true,
+            ..Access::none()
+        };
+        assert_eq!(iam_group_read_note(&manager), None);
+        let directory_manager = Access {
+            directory_manage: true,
+            scope_kind: Some("holding".to_owned()),
+            ..Access::none()
+        };
+        assert_eq!(iam_group_read_note(&directory_manager), None);
+        let branch_directory_manager = Access {
+            directory_manage: true,
+            scope_kind: Some("branch".to_owned()),
+            ..Access::none()
+        };
+        assert!(iam_group_read_note(&branch_directory_manager).is_some());
+        let department_directory_manager = Access {
+            directory_manage: true,
+            scope_kind: Some("department".to_owned()),
+            ..Access::none()
+        };
+        assert!(iam_group_read_note(&department_directory_manager).is_some());
+        let company_directory_manager = Access {
+            directory_manage: true,
+            scope_kind: Some("company".to_owned()),
+            ..Access::none()
+        };
+        assert_eq!(iam_group_read_note(&company_directory_manager), None);
+        assert!(iam_group_read_note(&Access::none()).is_some());
+    }
+
+    #[test]
+    fn iam_group_id_parts_splits_connection_and_external() {
+        assert_eq!(
+            iam_group_id_parts("conn-1:ext-9"),
+            Some(("conn-1", "ext-9"))
+        );
+        assert_eq!(
+            iam_group_id_parts("conn-1:dn=CN=Ops,OU=Groups"),
+            Some(("conn-1", "dn=CN=Ops,OU=Groups"))
+        );
+        assert_eq!(iam_group_id_parts("ext-9"), None);
+        assert_eq!(iam_group_id_parts(":ext-9"), None);
+        assert_eq!(iam_group_id_parts("conn-1:"), None);
+        assert_eq!(iam_group_id_parts(""), None);
+    }
+
+    #[test]
+    fn iam_group_record_rejects_malformed_id_before_read() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn iam_group_record_body(").unwrap()
+            ..source.find("struct IamUserDraft").unwrap()];
+        let guarded = body.find("iam_group_id_parts(&want).is_none()").unwrap();
+        let read = body
+            .find("p.get_record(RecordKind::IamGroup, &want).await?")
+            .unwrap();
+        assert!(guarded < read);
+        assert!(body.contains("return Ok((None, Access::none()));"));
+        let short_circuit = body.find("Access::none()").unwrap();
+        let access_read = body.find("p.access().await?").unwrap();
+        assert!(short_circuit < access_read);
+    }
+
+    #[test]
+    fn iam_group_index_fallback_only_on_forbidden() {
+        assert!(detail_index_fallback(&AdminError::Forbidden));
+        assert!(!detail_index_fallback(&AdminError::Unavailable(
+            "iam_group record read is not available in this workspace.".into()
+        )));
+        assert!(!detail_index_fallback(&AdminError::Unavailable(
+            "http 500".into()
+        )));
+        assert!(!detail_index_fallback(&AdminError::Unauthorized));
+        assert!(!detail_index_fallback(&AdminError::NotFound));
+        assert!(!detail_index_fallback(&AdminError::Conflict(
+            "stale".into()
+        )));
+        assert!(!detail_index_fallback(&AdminError::Invalid(
+            "record id is required".into()
+        )));
+    }
+
+    #[test]
+    fn iam_group_fail_closed_recovers_to_iam_index() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn iam_group_record_body(").unwrap()
+            ..source.find("struct IamUserDraft").unwrap()];
+        assert!(body.contains("detail_index_fallback(error)"));
+        assert!(body.contains("RecordDetail::IamGroup(row)"));
+        assert!(body.contains("field(\"Name\", &row.name)"));
+        assert!(body.contains("field(\"Connection\", &row.connection_id)"));
+        assert!(body.contains("field(\"External ID\", &row.external_id)"));
+        assert_eq!(
+            body.matches("IamWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let recovered = body
+            .find("IamWorkspaceScreen(port.clone(), holding_slug.clone())")
+            .unwrap();
+        let fail = body.find("View::Fail(error) => fail_block(error, retry)").unwrap();
+        assert!(recovered < fail);
+    }
+
+    #[test]
+    fn agent_version_record_section_allows_overview_only() {
+        assert!(agent_version_record_section_ok("overview"));
+        assert!(!agent_version_record_section_ok(""));
+        assert!(!agent_version_record_section_ok("history"));
+        assert!(!agent_version_record_section_ok("documents"));
+        assert!(!agent_version_record_section_ok("tasks"));
+        assert!(!agent_version_record_section_ok("Overview"));
+        assert!(!agent_version_record_section_ok(" overview"));
+        assert!(!agent_version_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn agent_version_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn VersionRecordSection(").unwrap()
+            ..source.find("pub fn VersionRecord(").unwrap()];
+        assert!(section.contains("agent_version_record_section_ok(&section)"));
+        assert!(section.contains("governance_detail(RecordKind::AgentVersion, &id)"));
+        let denied = section.find("not_found_page(\"Agent version not found\"").unwrap();
+        let delegated = section.find("VersionRecord(port, holding_slug, id)").unwrap();
+        assert!(denied < delegated);
+        let governance = &source[source.find("pub fn GovernanceSection(").unwrap()
+            ..source.find("pub fn IamSection(").unwrap()];
+        assert_eq!(
+            governance
+                .matches("VersionRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("VersionRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn agent_assignment_record_scoped_miss_renders_governance_index() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn assignment_record_body(").unwrap()
+            ..source.find("pub fn AssignmentRecordSection(").unwrap()];
+        assert!(body.contains("Some(Ok((None, _))) => true"));
+        assert!(body.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            body.matches("GovernanceWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let fallback = body.find("detail_index_fallback(error)").unwrap();
+        let render = body.find("assignment_view(row)").unwrap();
+        assert!(fallback < render);
+    }
+
+    #[test]
+    fn agent_version_record_scoped_miss_renders_governance_index() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn version_record_body(").unwrap()
+            ..source.find("struct AgentDraft").unwrap()];
+        assert!(body.contains("Some(Ok((None, _))) => true"));
+        assert!(body.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            body.matches("GovernanceWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let fallback = body.find("detail_index_fallback(error)").unwrap();
+        let render = body.find("version_view(row)").unwrap();
+        assert!(fallback < render);
+    }
+
+    #[test]
+    fn agent_record_scoped_miss_renders_governance_index() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn agent_record_body(").unwrap()
+            ..source.find("pub fn GovernanceWorkspaceScreen(").unwrap()];
+        assert!(body.contains("Some(Ok((None, _))) => true"));
+        assert!(body.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            body.matches("GovernanceWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let fallback = body.find("detail_index_fallback(error)").unwrap();
+        let render = body.find("agent_view(row)").unwrap();
+        assert!(fallback < render);
+    }
+
+    #[test]
+    fn agent_invocation_record_scoped_miss_renders_evidence_index() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn invocation_record_body(").unwrap()
+            ..source.find("struct SessionDraft").unwrap()];
+        assert!(body.contains("Some(Ok(None)) => true"));
+        assert!(body.contains("detail_index_fallback(error)"));
+        assert_eq!(
+            body.matches("EvidenceWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .count(),
+            1
+        );
+        let fallback = body.find("detail_index_fallback(error)").unwrap();
+        let render = body.find("invocation_view(row)").unwrap();
+        assert!(fallback < render);
+    }
+
+    #[test]
+    fn agent_invocation_record_section_allows_overview_only() {
+        assert!(agent_invocation_record_section_ok("overview"));
+        assert!(!agent_invocation_record_section_ok(""));
+        assert!(!agent_invocation_record_section_ok("history"));
+        assert!(!agent_invocation_record_section_ok("documents"));
+        assert!(!agent_invocation_record_section_ok("tasks"));
+        assert!(!agent_invocation_record_section_ok("Overview"));
+        assert!(!agent_invocation_record_section_ok(" overview"));
+        assert!(!agent_invocation_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn agent_invocation_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn InvocationRecordSection(").unwrap()
+            ..source.find("pub fn InvocationRecord(").unwrap()];
+        assert!(section.contains("agent_invocation_record_section_ok(&section)"));
+        assert!(section.contains("evidence_detail(RecordKind::AgentInvocation, &id)"));
+        let denied = section
+            .find("not_found_page(\"Agent invocation not found\"")
+            .unwrap();
+        let delegated = section
+            .find("InvocationRecord(port, holding_slug, id)")
+            .unwrap();
+        assert!(denied < delegated);
+        let evidence = &source[source.find("pub fn EvidenceSection(").unwrap()
+            ..source.find("pub fn GovernanceSection(").unwrap()];
+        assert_eq!(
+            evidence
+                .matches("InvocationRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("InvocationRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn brand_draft_record_section_allows_overview_only() {
+        assert!(brand_draft_record_section_ok("overview"));
+        assert!(!brand_draft_record_section_ok(""));
+        assert!(!brand_draft_record_section_ok("history"));
+        assert!(!brand_draft_record_section_ok("documents"));
+        assert!(!brand_draft_record_section_ok("tasks"));
+        assert!(!brand_draft_record_section_ok("Overview"));
+        assert!(!brand_draft_record_section_ok(" overview"));
+        assert!(!brand_draft_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn brand_draft_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn BrandDraftRecordSection(").unwrap()
+            ..source.find("pub fn BrandDraftRecord(").unwrap()];
+        assert!(section.contains("brand_draft_record_section_ok(&section)"));
+        let denied = section
+            .find("not_found_page(\"Brand draft not found\"")
+            .unwrap();
+        let delegated = section
+            .find("BrandDraftRecord(port, holding_slug, id)")
+            .unwrap();
+        assert!(denied < delegated);
+        let brand = &source[source.find("pub fn BrandSection(").unwrap()
+            ..source.find("pub fn BillingSection(").unwrap()];
+        assert_eq!(
+            brand
+                .matches("BrandDraftRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("BrandDraftRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn brand_draft_record_loads_from_workspace_snapshot() {
+        let source = include_str!("screens.rs");
+        let draft = &source[source.find("fn brand_draft_record_body(").unwrap()
+            ..source.find("struct BrandRollbackDraft").unwrap()];
+        assert!(draft.contains("page.drafts.iter().find(|row| row.id == want).cloned()"));
+        assert!(draft.contains("want.is_empty()"));
+        assert!(!draft.contains("p.get_brand_draft(&want).await?"));
+        assert_eq!(draft.matches("p.get_brand_workspace().await?").count(), 1);
+    }
+
+    #[test]
+    fn brand_version_record_section_allows_overview_only() {
+        assert!(brand_version_record_section_ok("overview"));
+        assert!(!brand_version_record_section_ok(""));
+        assert!(!brand_version_record_section_ok("history"));
+        assert!(!brand_version_record_section_ok("documents"));
+        assert!(!brand_version_record_section_ok("tasks"));
+        assert!(!brand_version_record_section_ok("Overview"));
+        assert!(!brand_version_record_section_ok(" overview"));
+        assert!(!brand_version_record_section_ok("overview "));
+    }
+
+    #[test]
+    fn brand_version_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn BrandVersionRecordSection(").unwrap()
+            ..source.find("pub fn BrandVersionRecord(").unwrap()];
+        assert!(section.contains("brand_version_record_section_ok(&section)"));
+        let denied = section
+            .find("not_found_page(\"Brand version not found\"")
+            .unwrap();
+        let delegated = section
+            .find("BrandVersionRecord(port, holding_slug, id)")
+            .unwrap();
+        assert!(denied < delegated);
+        let brand = &source[source.find("pub fn BrandSection(").unwrap()
+            ..source.find("pub fn BillingSection(").unwrap()];
+        assert_eq!(
+            brand
+                .matches("BrandVersionRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("BrandVersionRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn brand_version_record_loads_from_workspace_snapshot() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn brand_version_record_body(").unwrap()
+            ..source.find("struct BillingRecordDraft").unwrap()];
+        assert!(body.contains("page.versions.iter().find(|row| row.id == want).cloned()"));
+        assert!(body.contains("want.is_empty()"));
+        assert!(!body.contains("p.get_brand_version(&want).await?"));
+        assert_eq!(body.matches("p.get_brand_workspace().await?").count(), 1);
+        assert!(body.contains("Some(Ok((None, _))) => true"));
+        assert!(body.contains("detail_index_fallback(error)"));
     }
 
     #[test]
@@ -12794,6 +16224,319 @@ mod tests {
     }
 
     #[test]
+    fn directory_work_gates_read_scope_flags_and_connection_rows() {
+        let allowed = Access {
+            iam_read: true,
+            scope_kind: Some("holding".to_owned()),
+            ..Access::none()
+        };
+        assert_eq!(directory_work_read_note(&allowed), None);
+        let note = directory_work_read_note(&Access::none()).expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        for scope in ["branch", "department"] {
+            let scoped = Access {
+                iam_read: true,
+                scope_kind: Some(scope.to_owned()),
+                ..Access::none()
+            };
+            let note = directory_work_read_note(&scoped).expect("holding scope required");
+            assert!(note.contains("holding workspace"), "{note}");
+        }
+        let unreported = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert!(directory_work_read_note(&unreported).is_some());
+        let job = |id: &str,
+                   connection_id: &str,
+                   status: &str,
+                   steps: Vec<crate::port::DirectoryWorkStep>| {
+                DirectoryWorkJob {
+                    id: id.to_owned(),
+                    connection_id: connection_id.to_owned(),
+                    status: status.to_owned(),
+                    version: 2,
+                    action_kind: "account.create".to_owned(),
+                    reason: "needs access".to_owned(),
+                    last_error: None,
+                    review_id: None,
+                    approval_mode: Some("direct".to_owned()),
+                    created_at: 950,
+                    steps,
+                }
+            };
+        let mut blocked = job("op-3", "conn-1", "blocked", Vec::new());
+        blocked.last_error = Some("FRESH_MFA_REQUIRED".to_owned());
+        let mut pending = job(
+            "op-1",
+            "conn-1",
+            "pending_review",
+            vec![crate::port::DirectoryWorkStep {
+                index: 0,
+                status: "completed".to_owned(),
+            }],
+        );
+        pending.review_id = Some("rev-1".to_owned());
+        let work = DirectoryWork {
+            jobs: vec![pending, job("op-2", "conn-2", "queued", Vec::new()), blocked],
+            can_apply: false,
+            can_manage: false,
+            can_review: true,
+        };
+        let rows = directory_work_rows(&work, None);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "op-1");
+        assert_eq!(rows[0].title, "account.create");
+        assert!(rows[0].sub.contains("pending review"), "{}", rows[0].sub);
+        assert!(rows[0].sub.contains("needs access"), "{}", rows[0].sub);
+        assert!(rows[0].sub.contains("conn-1"), "{}", rows[0].sub);
+        assert!(rows[0].sub.contains("review rev-1"), "{}", rows[0].sub);
+        assert!(rows[0].sub.contains("completed"), "{}", rows[0].sub);
+        assert!(rows[2].sub.contains("blocked"), "{}", rows[2].sub);
+        assert!(rows[2].sub.contains("FRESH_MFA_REQUIRED"), "{}", rows[2].sub);
+        assert_eq!(directory_work_review_note(&work), None);
+        assert_eq!(rows[0].amount, "1 step");
+        assert_eq!(rows[1].amount, "");
+        let filtered = directory_work_rows(&work, Some("conn-2"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, "op-2");
+        assert!(directory_work_rows(&work, Some("conn-9")).is_empty());
+        let apply_note = directory_work_apply_note(&work).expect("apply required");
+        assert!(apply_note.contains("iam.directory.apply"), "{apply_note}");
+        let manage_note = directory_work_manage_note(&work).expect("manage required");
+        assert!(manage_note.contains("iam.directory.manage"), "{manage_note}");
+        let privileged = DirectoryWork {
+            can_apply: true,
+            can_manage: true,
+            can_review: false,
+            ..work.clone()
+        };
+        assert_eq!(directory_work_apply_note(&privileged), None);
+        assert_eq!(directory_work_manage_note(&privileged), None);
+        let review_note = directory_work_review_note(&privileged).expect("review required");
+        assert!(review_note.contains("iam.review"), "{review_note}");
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn directory_work_body(").unwrap()
+            ..source.find("struct BrandLockDraft").unwrap()];
+        let fetch = &body[body.find("let work_r").unwrap()..body.find("let got").unwrap()];
+        let gate = fetch.find("directory_work_read_note(&access)").unwrap();
+        assert!(
+            fetch.find("p.get_iam_workspace().await").unwrap() < fetch.find("p.access()").unwrap(),
+            "{fetch}"
+        );
+        assert!(fetch.find("p.access()").unwrap() < gate, "{fetch}");
+        assert!(gate < fetch.find("p.get_directory_work()").unwrap(), "{fetch}");
+        assert!(fetch.contains("return Ok((None, access))"), "{fetch}");
+        assert!(body.contains("directory_work_read_note(access)"), "{body}");
+        assert!(body.contains("directory_work_rows(w, connection_id.as_deref())"), "{body}");
+        assert!(body.contains("directory_work_review_note(work)"), "{body}");
+        let section = &source[source.find("pub fn DirectoryWorkSection(").unwrap()
+            ..source.find("pub fn UsageSection(").unwrap()];
+        assert!(section.contains("DirectoryWorkScreen(port, holding_slug, connection_id)"), "{section}");
+        assert!(section.contains("not_found_page(\"Directory work not found\""), "{section}");
+    }
+
+    #[test]
+    fn settings_links_gate_on_iam_read() {
+        let allowed = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert_eq!(settings_read_note(&allowed), None);
+        let rows = settings_link_rows(&allowed);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].id, "administration/technology/settings/attributes");
+        assert_eq!(rows[0].title, "Custom attributes");
+        assert_eq!(rows[1].id, "administration/technology/settings/roles");
+        assert_eq!(rows[1].title, "Roles & permissions");
+        assert_eq!(rows[4].id, "administration/technology/settings/reviews");
+        assert_eq!(rows[4].title, "Reviews & audit");
+        let denied = Access::none();
+        let note = settings_read_note(&denied).expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        assert!(settings_link_rows(&denied).is_empty());
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn access_settings_body(").unwrap()
+            ..source.find("pub fn DirectoryObjectsScreen").unwrap()];
+        assert!(body.contains("settings_link_rows(access)"), "{body}");
+        assert!(body.contains("settings_read_note(access)"), "{body}");
+    }
+
+    #[test]
+    fn approvals_templates_gate_matches_holding_scope() {
+        let allowed = Access {
+            scope_kind: Some("holding".into()),
+            ..Access::none()
+        };
+        assert_eq!(approvals_templates_read_note(&allowed), None);
+        for scope in [None, Some("branch".into()), Some("department".into())] {
+            let denied = Access {
+                scope_kind: scope,
+                ..Access::none()
+            };
+            let note = approvals_templates_read_note(&denied).expect("holding scope required");
+            assert!(note.contains("holding workspace"), "{note}");
+        }
+    }
+
+    #[test]
+    fn approvals_templates_section_denies_detail_before_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn ApprovalsTemplatesSection(").unwrap()
+            ..source.find("pub fn AdminSection(").unwrap()];
+        assert!(section.contains("detail_kind.is_some() || detail_id.is_some()"));
+        let denied = section
+            .find("not_found_page(\"Approval routing template not found\"")
+            .unwrap();
+        let delegated = section.find("ApprovalsTemplatesScreen(port, holding_slug)").unwrap();
+        assert!(denied < delegated, "{section}");
+    }
+
+    #[test]
+    fn approvals_templates_body_recovers_on_failure() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn approvals_templates_body(").unwrap()
+            ..source.find("pub fn AccessPoliciesScreen").unwrap()];
+        assert!(body.contains("View::Fail(error) => fail_block(error, retry)"), "{body}");
+        assert!(body.contains("approvals_templates_read_note(access)"), "{body}");
+        assert!(
+            body.contains("The native approval routing service is unavailable."),
+            "{body}"
+        );
+        assert!(error_line(&AdminError::Forbidden).contains("don't have permission"));
+        assert!(retryable(&AdminError::Forbidden));
+        assert!(retryable(&AdminError::Unavailable("down".into())));
+    }
+
+    #[test]
+    fn notifications_and_pilot_features_sections_fail_closed() {
+        assert!(notifications_unavailable_note().contains("not available"));
+        assert!(pilot_features_unavailable_note().contains("organization.manage"));
+        let source = include_str!("screens.rs");
+        let notifications = &source[source.find("pub fn NotificationsSection(").unwrap()
+            ..source.find("pub fn PilotFeaturesSection(").unwrap()];
+        assert!(notifications.contains("detail_kind.is_some() || detail_id.is_some()"));
+        let denied = notifications
+            .find("not_found_page(\"Notification settings record not found\"")
+            .unwrap();
+        let delegated = notifications.find("NotificationsScreen(port, holding_slug)").unwrap();
+        assert!(denied < delegated, "{notifications}");
+        let pilot = &source[source.find("pub fn PilotFeaturesSection(").unwrap()
+            ..source.find("pub fn OperationsSection(").unwrap()];
+        let denied = pilot
+            .find("not_found_page(\"Pilot feature record not found\"")
+            .unwrap();
+        let delegated = pilot.find("PilotFeaturesScreen(port, holding_slug)").unwrap();
+        assert!(denied < delegated, "{pilot}");
+        let body = &source[source.find("fn notifications_body(").unwrap()
+            ..source.find("pub fn AccessPoliciesScreen").unwrap()];
+        assert!(body.contains("View::Fail(error) => fail_block(error, retry)"), "{body}");
+        assert!(body.contains("notifications_unavailable_note()"), "{body}");
+        assert!(body.contains("pilot_features_unavailable_note()"), "{body}");
+        assert!(!body.contains("get_record"), "{body}");
+    }
+
+    #[test]
+    fn approvals_gate_matches_holding_scope() {
+        let allowed = Access {
+            scope_kind: Some("holding".into()),
+            ..Access::none()
+        };
+        assert_eq!(approvals_read_note(&allowed), None);
+        let rows = approvals_link_rows(&allowed);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "administration/approvals/templates");
+        assert_eq!(rows[0].title, "Routes");
+        assert_eq!(rows[1].id, "administration/approvals/issues");
+        assert_eq!(rows[1].title, "Routing issues");
+        assert_eq!(rows[2].id, "administration/approvals/history");
+        assert_eq!(rows[2].title, "Routing history");
+        for scope in [None, Some("branch".into()), Some("department".into())] {
+            let denied = Access {
+                scope_kind: scope,
+                ..Access::none()
+            };
+            let note = approvals_read_note(&denied).expect("holding scope required");
+            assert!(note.contains("holding workspace"), "{note}");
+            assert!(approvals_link_rows(&denied).is_empty());
+        }
+    }
+
+    #[test]
+    fn approvals_section_denies_detail_before_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn ApprovalsSection(").unwrap()
+            ..source.find("pub fn ApprovalsTemplatesSection(").unwrap()];
+        assert!(section.contains("detail_kind.is_some() || detail_id.is_some()"));
+        let denied = section
+            .find("not_found_page(\"Approval routing not found\"")
+            .unwrap();
+        let delegated = section.find("ApprovalsScreen(port, holding_slug)").unwrap();
+        assert!(denied < delegated, "{section}");
+    }
+
+    #[test]
+    fn approvals_body_recovers_on_failure() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn approvals_body(").unwrap()
+            ..source.find("pub fn AccessPoliciesScreen").unwrap()];
+        assert!(body.contains("View::Fail(error) => fail_block(error, retry)"), "{body}");
+        assert!(body.contains("get_iam_workspace()"), "{body}");
+        assert!(body.contains("approvals_read_note(access)"), "{body}");
+        assert!(body.contains("approvals_link_rows(access)"), "{body}");
+        assert!(
+            body.contains("No pages are available for your selected work role."),
+            "{body}"
+        );
+        assert!(error_line(&AdminError::Forbidden).contains("don't have permission"));
+        assert!(retryable(&AdminError::Forbidden));
+        assert!(retryable(&AdminError::Unavailable("down".into())));
+    }
+
+    #[test]
+    fn access_only_screens_prime_context_before_access_read() {
+        let source = include_str!("screens.rs");
+        let cases = [
+            (
+                "fn access_settings_body(",
+                "pub fn DirectoryObjectsScreen",
+                "get_iam_workspace()",
+            ),
+            (
+                "fn directory_objects_body(",
+                "pub fn BrandWorkspaceScreen",
+                "get_iam_workspace()",
+            ),
+            (
+                "fn directory_work_body(",
+                "pub fn BrandWorkspaceScreen",
+                "get_iam_workspace()",
+            ),
+            (
+                "fn usage_workspace_body(",
+                "pub fn CommercialPackagesScreen",
+                "get_governance_workspace()",
+            ),
+            (
+                "fn commercial_packages_body(",
+                "pub fn PositionRecord",
+                "get_governance_workspace()",
+            ),
+            (
+                "fn approvals_templates_body(",
+                "pub fn AccessPoliciesScreen",
+                "get_iam_workspace()",
+            ),
+        ];
+        for (start, end, prime) in cases {
+            let body = &source[source.find(start).unwrap()..source.find(end).unwrap()];
+            let primed = body.find(prime).expect("prime read required");
+            let read = body.find("p.access().await").expect("access read required");
+            assert!(primed < read, "{body}");
+        }
+    }
+
+    #[test]
     fn usage_gate_matches_platform_roles() {
         for role in ["platform_admin", "platform_auditor"] {
             let access = Access {
@@ -12890,6 +16633,65 @@ mod tests {
         assert_eq!(usage_month_of("a:b:"), None);
         assert_eq!(usage_selected(&row, "a:b:2026-06"), Some(row.clone()));
         assert_eq!(usage_selected(&row, "a:b: 2026-06 "), None);
+    }
+
+    #[test]
+    fn usage_group_month_splits_scoped_composite_id() {
+        assert_eq!(
+            usage_group_month("co1:2026-06"),
+            Some(("co1".to_owned(), "2026-06".to_owned()))
+        );
+        assert_eq!(
+            usage_group_month("a:b:2026-06"),
+            Some(("a:b".to_owned(), "2026-06".to_owned()))
+        );
+        assert_eq!(usage_group_month("h001"), None);
+        assert_eq!(usage_group_month("c1:unassigned"), None);
+        assert_eq!(usage_group_month("co1:2026-13"), None);
+        assert_eq!(usage_group_month(":2026-06"), None);
+        assert_eq!(usage_group_month(""), None);
+    }
+
+    #[test]
+    fn usage_group_scope_labels_typed_scope() {
+        let group = |company: Option<&str>, branch: Option<&str>, unassigned: bool| UsageGroup {
+            id: "g1".into(),
+            name: "G".into(),
+            period: "2026-06".into(),
+            holding_id: "h1".into(),
+            company_id: company.map(ToOwned::to_owned),
+            branch_id: branch.map(ToOwned::to_owned),
+            unassigned,
+        };
+        assert_eq!(usage_group_scope(&group(None, None, false)), "Holding");
+        assert_eq!(usage_group_scope(&group(Some("c1"), None, false)), "Company");
+        assert_eq!(usage_group_scope(&group(Some("c1"), Some("b1"), false)), "Branch");
+        assert_eq!(
+            usage_group_scope(&group(Some("c1"), None, true)),
+            "Company-wide / unassigned Branch"
+        );
+    }
+
+    #[test]
+    fn usage_group_record_body_uses_scoped_read_and_gate() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn usage_group_record_body(").unwrap()
+            ..source.find("fn usage_record_body(").unwrap()];
+        let primed = body.find("get_governance_workspace()").expect("prime read required");
+        let read = body.find("p.access().await").expect("access read required");
+        assert!(primed < read, "{body}");
+        assert!(body.contains("p.get_usage_group(&month, &group_id).await"), "{body}");
+        assert!(body.contains("usage_note(access)"), "{body}");
+        assert!(body.contains("fail_block(error, group_retry)"), "{body}");
+        assert!(body.contains("not_found(\"Company usage\")"), "{body}");
+        assert!(body.contains("does not carry its month"), "{body}");
+        assert!(!body.contains("get_executive_usage"), "{body}");
+        let group_body = &source[source.find("fn UsageGroupRecordBodyView(").unwrap()
+            ..source.find("pub fn UsageItemRecord(").unwrap()];
+        assert!(
+            group_body.contains("usage_group_record_body(port.0, holding_slug, id)"),
+            "{group_body}"
+        );
     }
 
     #[test]
@@ -12991,6 +16793,16 @@ mod tests {
         assert!(position_holders(&workspace, "unassigned").is_empty());
         assert!(position_manage_note(false).expect("denied note").contains("cannot change"));
         assert_eq!(position_manage_note(true), None);
+        let allowed = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert_eq!(directory_people_note(&allowed), None);
+        assert!(
+            directory_people_note(&Access::none())
+                .expect("iam.read required")
+                .contains("iam.read")
+        );
         let source = include_str!("screens.rs");
         let technology = &source[source.find("pub fn TechnologySection(").unwrap()
             ..source.find("pub fn DirectoryObjectsSection(").unwrap()];
@@ -12998,8 +16810,648 @@ mod tests {
         let body = &source[source.find("fn position_record_body(").unwrap()
             ..source.find("pub fn UsageGroupRecord(").unwrap()];
         assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("position_view(workspace, access, row)"));
         assert!(body.contains("fail_block(error, retry)"));
         assert!(body.contains("not_found(\"Position\")"));
+        let view = &source[source.find("fn position_view(").unwrap()
+            ..source.find("fn team_view(").unwrap()];
+        assert!(view.contains("directory_people_note(access)"));
+    }
+
+    #[test]
+    fn team_record_selects_exact_team_node_and_members() {
+        let person = |person_id: &str, department_id: Option<&str>| crate::port::TechnologyOrganizationPerson {
+            person_id: person_id.into(),
+            user_id: None,
+            legal_name: format!("Person {person_id}"),
+            email: None,
+            engagement_id: format!("eng-{person_id}"),
+            engagement_version: 1,
+            person_version: 1,
+            company_id: "co1".into(),
+            branch_id: None,
+            department_id: department_id.map(ToOwned::to_owned),
+            position_id: None,
+            manager_person_id: None,
+            level_id: None,
+            level_number: None,
+            level_name: None,
+            status: "active".into(),
+            person_status: "active".into(),
+            start_date: "2026-01-05".into(),
+            end_date: None,
+            job_title: "Clerk".into(),
+            issues: Vec::new(),
+        };
+        let node = |id: &str, kind: &str, name: &str| crate::port::TechnologyOrganizationNode {
+            id: id.into(),
+            kind: kind.into(),
+            slug: id.into(),
+            display_name: name.into(),
+            branch_id: Some("branch-1".into()),
+            status: "active".into(),
+            hierarchy_revision: 1,
+        };
+        let workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![
+                person("p-1", Some("team-1")),
+                person("p-2", Some("dept-1")),
+                person("p-3", None),
+            ],
+            positions: Vec::new(),
+            nodes: vec![
+                node("team-1", "team", "Alpha Team"),
+                node("dept-1", "department", "Operations"),
+            ],
+            levels: Vec::new(),
+        };
+        let row = organization_team(&workspace, "team-1").expect("team");
+        assert_eq!(row.display_name, "Alpha Team");
+        assert_eq!(organization_team(&workspace, "team-1 "), None);
+        assert_eq!(organization_team(&workspace, "dept-1"), None);
+        assert_eq!(organization_team(&workspace, "missing"), None);
+        let members = team_members(&workspace, "team-1");
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].title, "Person p-1");
+        assert!(team_members(&workspace, "dept-1")[0].title == "Person p-2");
+        assert!(team_members(&workspace, "missing").is_empty());
+        assert!(team_manage_note(false).expect("denied note").contains("cannot change"));
+        assert_eq!(team_manage_note(true), None);
+        assert_eq!(team_record_section("policies"), Some("policies"));
+        assert_eq!(team_record_section("directory"), Some("directory"));
+        assert_eq!(team_record_section("delivery"), Some("operations"));
+        assert_eq!(team_record_section(""), None);
+        assert_eq!(team_record_section("overview"), None);
+        assert_eq!(team_record_section("Policies"), None);
+        assert_eq!(team_record_section("delivery "), None);
+        let allowed = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert_eq!(team_directory_note(&allowed, "directory"), None);
+        let note = team_directory_note(&Access::none(), "directory").expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        assert_eq!(team_directory_note(&Access::none(), "policies"), None);
+        assert_eq!(team_directory_note(&Access::none(), "operations"), None);
+        assert_eq!(directory_people_note(&allowed), None);
+        assert!(
+            directory_people_note(&Access::none())
+                .expect("iam.read required")
+                .contains("iam.read")
+        );
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn TeamRecordSection(").unwrap()
+            ..source.find("pub fn TeamRecord(").unwrap()];
+        assert!(section.contains("team_record_section(&section)"));
+        let denied = section.find("not_found_page(\"Team not found\"").unwrap();
+        let delegated = section.find("team_record_with_section(port, holding_slug, id, mapped.to_owned())").unwrap();
+        assert!(denied < delegated);
+        let technology = &source[source.find("pub fn TechnologySection(").unwrap()
+            ..source.find("pub fn DirectoryObjectsSection(").unwrap()];
+        assert_eq!(
+            technology.matches("TeamRecordSection(port, holding_slug, id, \"policies\".to_owned())").count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin.matches("TeamRecordSection(port, holding_slug, id, \"policies\".to_owned())").count(),
+            1
+        );
+        let body = &source[source.find("fn team_record_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("team_directory_note(access, &section)"));
+        assert!(body.contains("team_view(workspace, access, row)"));
+        assert!(body.contains("organization_team(workspace, &id)"));
+        let view = &source[source.find("fn team_view(").unwrap()
+            ..source.find("fn branch_view(").unwrap()];
+        assert!(view.contains("directory_people_note(access)"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Team\")"));
+    }
+
+    #[test]
+    fn branch_record_selects_exact_branch_and_gates_directory() {
+        let person = |person_id: &str, branch_id: Option<&str>| crate::port::TechnologyOrganizationPerson {
+            person_id: person_id.into(),
+            user_id: None,
+            legal_name: format!("Person {person_id}"),
+            email: None,
+            engagement_id: format!("eng-{person_id}"),
+            engagement_version: 1,
+            person_version: 1,
+            company_id: "co1".into(),
+            branch_id: branch_id.map(ToOwned::to_owned),
+            department_id: None,
+            position_id: None,
+            manager_person_id: None,
+            level_id: None,
+            level_number: None,
+            level_name: None,
+            status: "active".into(),
+            person_status: "active".into(),
+            start_date: "2026-01-05".into(),
+            end_date: None,
+            job_title: "Clerk".into(),
+            issues: Vec::new(),
+        };
+        let node = |id: &str, kind: &str, name: &str| crate::port::TechnologyOrganizationNode {
+            id: id.into(),
+            kind: kind.into(),
+            slug: id.into(),
+            display_name: name.into(),
+            branch_id: None,
+            status: "active".into(),
+            hierarchy_revision: 1,
+        };
+        let workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![
+                person("p-1", Some("branch-1")),
+                person("p-2", Some("branch-2")),
+                person("p-3", None),
+            ],
+            positions: Vec::new(),
+            nodes: vec![
+                node("branch-1", "branch", "Bangkok"),
+                node("branch-2", "branch", "Chiang Mai"),
+                node("dept-1", "department", "Operations"),
+            ],
+            levels: Vec::new(),
+        };
+        let row = organization_branch(&workspace, "branch-1").expect("branch");
+        assert_eq!(row.display_name, "Bangkok");
+        assert_eq!(organization_branch(&workspace, "branch-1 "), None);
+        assert_eq!(organization_branch(&workspace, "dept-1"), None);
+        assert_eq!(organization_branch(&workspace, "missing"), None);
+        let people = branch_people(&workspace, "branch-1");
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].title, "Person p-1");
+        assert!(branch_people(&workspace, "missing").is_empty());
+        assert_eq!(branch_record_section("policies"), Some("policies"));
+        assert_eq!(branch_record_section("directory"), Some("directory"));
+        assert_eq!(branch_record_section("delivery"), Some("operations"));
+        assert_eq!(branch_record_section(""), None);
+        assert_eq!(branch_record_section("overview"), None);
+        assert_eq!(branch_record_section("history"), None);
+        assert_eq!(branch_record_section("Policies"), None);
+        assert_eq!(branch_record_section(" policies"), None);
+        assert_eq!(branch_record_section("delivery "), None);
+        let allowed = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert_eq!(branch_directory_note(&allowed, "directory"), None);
+        let note = branch_directory_note(&Access::none(), "directory").expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        assert_eq!(branch_directory_note(&Access::none(), "policies"), None);
+        assert_eq!(branch_directory_note(&Access::none(), "operations"), None);
+        assert_eq!(directory_people_note(&allowed), None);
+        assert!(
+            directory_people_note(&Access::none())
+                .expect("iam.read required")
+                .contains("iam.read")
+        );
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn BranchRecordSection(").unwrap()
+            ..source.find("pub fn BranchRecord(").unwrap()];
+        assert!(section.contains("branch_record_section(&section)"));
+        let denied = section.find("not_found_page(\"Branch not found\"").unwrap();
+        let delegated = section.find("branch_record_with_section(port, holding_slug, id, mapped.to_owned())").unwrap();
+        assert!(denied < delegated);
+        let body = &source[source.find("fn branch_record_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("branch_directory_note(access, &section)"));
+        assert!(body.contains("branch_view(workspace, access, row)"));
+        assert!(body.contains("fail_block(error, retry)"));
+        let view = &source[source.find("fn branch_view(").unwrap()
+            ..source.find("fn level_view(").unwrap()];
+        assert!(view.contains("directory_people_note(access)"));
+        assert!(body.contains("not_found(\"Branch\")"));
+        let technology = &source[source.find("pub fn TechnologySection(").unwrap()
+            ..source.find("pub fn DirectoryObjectsSection(").unwrap()];
+        assert_eq!(
+            technology.matches("BranchRecordSection(port, holding_slug, id, \"policies\".to_owned())").count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin.matches("BranchRecordSection(port, holding_slug, id, \"policies\".to_owned())").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn level_record_selects_exact_level_and_maps_explorer_sections() {
+        let person = |person_id: &str, level_id: Option<&str>| crate::port::TechnologyOrganizationPerson {
+            person_id: person_id.into(),
+            user_id: None,
+            legal_name: format!("Person {person_id}"),
+            email: None,
+            engagement_id: format!("eng-{person_id}"),
+            engagement_version: 1,
+            person_version: 1,
+            company_id: "co1".into(),
+            branch_id: None,
+            department_id: None,
+            position_id: None,
+            manager_person_id: None,
+            level_id: level_id.map(ToOwned::to_owned),
+            level_number: None,
+            level_name: None,
+            status: "active".into(),
+            person_status: "active".into(),
+            start_date: "2026-01-05".into(),
+            end_date: None,
+            job_title: "Clerk".into(),
+            issues: Vec::new(),
+        };
+        let workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![
+                person("p-1", Some("lvl-1")),
+                person("p-2", Some("lvl-2")),
+                person("p-3", None),
+            ],
+            positions: Vec::new(),
+            nodes: Vec::new(),
+            levels: vec![crate::port::TechnologyOrganizationLevel {
+                id: "lvl-1".into(),
+                name: "Senior".into(),
+                level_number: 5,
+            }],
+        };
+        let row = organization_level(&workspace, "lvl-1").expect("level");
+        assert_eq!(row.name, "Senior");
+        assert_eq!(row.level_number, 5);
+        assert_eq!(organization_level(&workspace, "lvl-1 "), None);
+        assert_eq!(organization_level(&workspace, "missing"), None);
+        let people = level_people(&workspace, "lvl-1");
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].title, "Person p-1");
+        assert!(level_people(&workspace, "missing").is_empty());
+        assert_eq!(level_record_section("policies"), Some("policies"));
+        assert_eq!(level_record_section("directory"), Some("directory"));
+        assert_eq!(level_record_section("delivery"), Some("operations"));
+        assert_eq!(level_record_section(""), None);
+        assert_eq!(level_record_section("overview"), None);
+        assert_eq!(level_record_section("Policies"), None);
+        assert_eq!(level_record_section("delivery "), None);
+        let allowed = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert_eq!(level_directory_note(&allowed, "directory"), None);
+        let note = level_directory_note(&Access::none(), "directory").expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        assert_eq!(level_directory_note(&Access::none(), "policies"), None);
+        assert_eq!(level_directory_note(&Access::none(), "operations"), None);
+        assert_eq!(directory_people_note(&allowed), None);
+        assert!(
+            directory_people_note(&Access::none())
+                .expect("iam.read required")
+                .contains("iam.read")
+        );
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn LevelRecordSection(").unwrap()
+            ..source.find("pub fn LevelRecord(").unwrap()];
+        assert!(section.contains("level_record_section(&section)"));
+        let denied = section.find("not_found_page(\"Level not found\"").unwrap();
+        let delegated = section.find("level_record_with_section(port, holding_slug, id, mapped.to_owned())").unwrap();
+        assert!(denied < delegated);
+        let body = &source[source.find("fn level_record_body(").unwrap()
+            ..source.find("pub fn CompanyRecordSection(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("level_directory_note(access, &section)"));
+        assert!(body.contains("level_view(workspace, access, row)"));
+        assert!(body.contains("organization_level(workspace, &id)"));
+        let view = &source[source.find("fn level_view(").unwrap()
+            ..source.find("fn person_view(").unwrap()];
+        assert!(view.contains("directory_people_note(access)"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Level\")"));
+        let technology = &source[source.find("pub fn TechnologySection(").unwrap()
+            ..source.find("pub fn DirectoryObjectsSection(").unwrap()];
+        assert_eq!(
+            technology.matches("LevelRecordSection(port, holding_slug, id, \"policies\".to_owned())").count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin.matches("LevelRecordSection(port, holding_slug, id, \"policies\".to_owned())").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn company_record_binds_scoped_company_and_maps_delivery_to_operations() {
+        let node = |id: &str, kind: &str, name: &str| crate::port::TechnologyOrganizationNode {
+            id: id.into(),
+            kind: kind.into(),
+            slug: id.into(),
+            display_name: name.into(),
+            branch_id: None,
+            status: "active".into(),
+            hierarchy_revision: 1,
+        };
+        let workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: Vec::new(),
+            positions: Vec::new(),
+            nodes: vec![
+                node("co1", "company", "Acme Co"),
+                node("branch-1", "branch", "Bangkok"),
+            ],
+            levels: Vec::new(),
+        };
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let got = company_record(&workspace, &read, "co1", None).expect("default section");
+        assert_eq!(got.display_name, "Acme Co");
+        assert_eq!(got.section, CompanySection::Policies);
+        let got = company_record(&workspace, &read, "co1", Some("delivery")).expect("delivery");
+        assert_eq!(got.section.screen_section(), "operations");
+        assert_eq!(branch_record_section("delivery"), Some("operations"));
+        assert_eq!(CompanySection::parse("delivery"), Some(CompanySection::Delivery));
+        assert_eq!(CompanySection::parse("unknown"), None);
+        assert_eq!(
+            company_record(&workspace, &Access::none(), "co1", Some("directory"))
+                .expect_err("directory without iam.read must fail"),
+            AdminError::Forbidden
+        );
+        assert_eq!(
+            company_record(&workspace, &read, "co2", None).expect_err("foreign must fail"),
+            AdminError::NotFound
+        );
+        assert_eq!(
+            company_record(&workspace, &read, "branch-1", None).expect_err("branch must fail"),
+            AdminError::NotFound
+        );
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn CompanyRecordSection(").unwrap()
+            ..source.find("pub fn CompanyRecord(").unwrap()];
+        assert!(section.contains("CompanySection::parse(&section)"));
+        let denied = section.find("not_found_page(\"Company not found\"").unwrap();
+        let delegated = section
+            .find("company_record_with_section(port, holding_slug, id, section)")
+            .unwrap();
+        assert!(denied < delegated);
+        let body = &source[source.find("fn company_record_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("company_record(workspace, access, &id, Some(&section))"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Company\")"));
+        let technology = &source[source.find("pub fn TechnologySection(").unwrap()
+            ..source.find("pub fn DirectoryObjectsSection(").unwrap()];
+        assert_eq!(
+            technology
+                .matches("CompanyRecordSection(port, holding_slug, id, \"policies\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("CompanyRecordSection(port, holding_slug, id, \"policies\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn organization_workspace_binds_company_index_and_gates_directory() {
+        let mut workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![crate::port::TechnologyOrganizationPerson {
+                person_id: "p1".into(),
+                user_id: None,
+                legal_name: "Person One".into(),
+                email: None,
+                engagement_id: "e1".into(),
+                engagement_version: 1,
+                person_version: 1,
+                company_id: "co1".into(),
+                branch_id: None,
+                department_id: None,
+                position_id: Some("pos1".into()),
+                manager_person_id: None,
+                level_id: Some("lv1".into()),
+                level_number: Some(2),
+                level_name: Some("Level Two".into()),
+                status: "active".into(),
+                person_status: "active".into(),
+                start_date: "2026-01-01".into(),
+                end_date: None,
+                job_title: "Engineer".into(),
+                issues: Vec::new(),
+            }],
+            positions: vec![crate::port::TechnologyOrganizationPosition {
+                id: "pos1".into(),
+                company_id: "co1".into(),
+                branch_id: None,
+                department_id: None,
+                title: "Engineer".into(),
+                level_id: "lv1".into(),
+                level_number: 2,
+                reports_to_position_id: None,
+                requirements: None,
+                is_ceo: false,
+                roster_required: false,
+                active: true,
+                version: 1,
+            }],
+            nodes: vec![crate::port::TechnologyOrganizationNode {
+                id: "co1".into(),
+                kind: "company".into(),
+                slug: "acme".into(),
+                display_name: "Acme".into(),
+                branch_id: None,
+                status: "active".into(),
+                hierarchy_revision: 1,
+            }],
+            levels: vec![crate::port::TechnologyOrganizationLevel {
+                id: "lv1".into(),
+                name: "Level Two".into(),
+                level_number: 2,
+            }],
+        };
+        let read = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        let index = organization_index_record(&workspace, &read, &workspace.company_id)
+            .expect("bound company index");
+        assert_eq!(index.company_id, "co1");
+        assert!(index.can_read_directory);
+        assert_eq!(index.engagement_ids, vec!["e1".to_owned()]);
+        assert_eq!(index.position_ids, vec!["pos1".to_owned()]);
+        assert_eq!(index.node_ids, vec!["co1".to_owned()]);
+        assert_eq!(index.level_ids, vec!["lv1".to_owned()]);
+        assert_eq!(
+            organization_index_record(&workspace, &read, "co2"),
+            Err(AdminError::NotFound)
+        );
+        assert_eq!(
+            organization_index_record(&workspace, &read, ""),
+            Err(AdminError::NotFound)
+        );
+        let branched = Access {
+            iam_read: true,
+            scope_kind: Some("branch".into()),
+            ..Access::none()
+        };
+        let scoped = organization_index_record(&workspace, &branched, "co1")
+            .expect("branch scoped index");
+        assert!(!scoped.can_read_directory);
+        assert!(organization_directory_note(false).is_some());
+        assert_eq!(organization_directory_note(true), None);
+        workspace.people[0].company_id = "co2".into();
+        assert!(organization_index_record(&workspace, &read, "co1").is_err());
+        workspace.people[0].company_id = "co1".into();
+        let units = organization_unit_rows(&workspace);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].title, "Acme");
+        let positions = organization_position_rows(&workspace);
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].title, "Engineer");
+        assert_eq!(positions[0].amount, "Active");
+        let levels = organization_level_rows(&workspace);
+        assert_eq!(levels.len(), 1);
+        assert_eq!(levels[0].sub, "2");
+        let people = organization_people_rows(&workspace);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].title, "Person One");
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn organization_workspace_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("organization_index_record(workspace, access, &workspace.company_id)"));
+        assert!(body.contains("organization_index_view(workspace, &index)"));
+        assert!(body.contains("fail_block(error, retry)"));
+        let view = &source[source.find("fn organization_index_view(").unwrap()
+            ..source.find("pub fn OrganizationWorkspaceScreen(").unwrap()];
+        assert!(view.contains("organization_directory_note(index.can_read_directory)"));
+        assert!(view.contains("organization_people_rows(workspace)"));
+    }
+
+    #[test]
+    fn person_record_selects_exact_person_and_rejects_multi_engagement() {
+        let person = |engagement_id: &str| crate::port::TechnologyOrganizationPerson {
+            person_id: "p-1".into(),
+            user_id: None,
+            legal_name: "Person p-1".into(),
+            email: None,
+            engagement_id: engagement_id.into(),
+            engagement_version: 1,
+            person_version: 1,
+            company_id: "co1".into(),
+            branch_id: None,
+            department_id: None,
+            position_id: None,
+            manager_person_id: None,
+            level_id: None,
+            level_number: None,
+            level_name: None,
+            status: "active".into(),
+            person_status: "active".into(),
+            start_date: "2026-01-05".into(),
+            end_date: None,
+            job_title: "Clerk".into(),
+            issues: Vec::new(),
+        };
+        let mut workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![person("eng-1")],
+            positions: Vec::new(),
+            nodes: Vec::new(),
+            levels: Vec::new(),
+        };
+        let row = organization_person(&workspace, "p-1")
+            .expect("single engagement")
+            .expect("person");
+        assert_eq!(row.engagement_id, "eng-1");
+        assert_eq!(organization_person(&workspace, "p-1 "), Ok(None));
+        assert_eq!(organization_person(&workspace, "missing"), Ok(None));
+        workspace.people.push(person("eng-2"));
+        assert_eq!(
+            organization_person(&workspace, "p-1"),
+            Err(AdminError::Unavailable(
+                "multiple engagements for person".into()
+            ))
+        );
+        assert_eq!(person_record_section("policies"), Some("policies"));
+        assert_eq!(person_record_section("directory"), Some("directory"));
+        assert_eq!(person_record_section("delivery"), Some("operations"));
+        assert_eq!(person_record_section("operations"), None);
+        assert_eq!(person_record_section(""), None);
+        assert_eq!(person_record_section("overview"), None);
+        assert_eq!(person_record_section("Policies"), None);
+        assert_eq!(person_record_section("delivery "), None);
+        let allowed = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert_eq!(person_directory_note(&allowed, "directory"), None);
+        let note = person_directory_note(&Access::none(), "directory").expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        assert_eq!(person_directory_note(&Access::none(), "policies"), None);
+        assert_eq!(person_directory_note(&Access::none(), "operations"), None);
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn PersonRecordSection(").unwrap()
+            ..source.find("pub fn PersonRecord(").unwrap()];
+        assert!(section.contains("person_record_section(&section)"));
+        let denied = section.find("not_found_page(\"Person not found\"").unwrap();
+        let delegated = section
+            .find("person_record_with_section(port, holding_slug, id, mapped.to_owned())")
+            .unwrap();
+        assert!(denied < delegated);
+        let technology = &source[source.find("pub fn TechnologySection(").unwrap()
+            ..source.find("pub fn DirectoryObjectsSection(").unwrap()];
+        assert_eq!(technology.matches("RecordKind::Person => PersonRecord").count(), 1);
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(admin.matches("RecordKind::Person => PersonRecord").count(), 1);
+        let body = &source[source.find("fn person_record_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("p.access().await"));
+        assert!(body.contains("person_directory_note(access, &section)"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("fail_block(&error, retry)"));
+        assert!(body.contains("not_found(\"Person\")"));
     }
 
     fn readiness_workspace(user_id: &str, permissions: &[&str]) -> ReadinessWorkspace {
@@ -13255,18 +17707,13 @@ mod tests {
             "Reviewed onboarding and verified resource health."
         ));
         assert!(!ops_provision_ready(&slots, "h004", "northstar", "Northstar", "too short"));
-        let recover = ops_recover_draft("h004", "evt-1", "4", "boom", "Retry after fixing the worker")
-            .expect("recover draft");
+        let holdings = vec![ops_holding()];
+        let recover =
+            ops_recover_draft(&holdings, "h004", "evt-1", "Retry after fixing the worker")
+                .expect("recover draft");
         assert_eq!(recover.expected_attempts, 4);
         assert_eq!(recover.expected_last_error.as_deref(), Some("boom"));
-        let recover = ops_recover_draft("h004", "evt-1", "4", " ", "Retry after fixing the worker")
-            .expect("recover draft without error");
-        assert_eq!(recover.expected_last_error, None);
-        assert!(!ops_recover_ready("h004", "evt-1", "0", "boom", "Retry after fixing the worker"));
-        assert!(!ops_recover_ready("h004", "Evt 1", "4", "boom", "Retry after fixing the worker"));
-        assert!(!ops_recover_ready("h004", "evt-1", "4", "boom", "no"));
-        assert!(!ops_recover_ready("h004", "evt-1", "many", "boom", "Retry after fixing the worker"));
-        let holdings = vec![ops_holding()];
+        assert!(!ops_recover_ready(&holdings, "h004", "evt-1", "no"));
         assert!(ops_migration_ready(&holdings, "h004", "Apply reviewed write migrations"));
         assert!(!ops_migration_ready(&holdings, "h999", "Apply reviewed write migrations"));
         assert!(!ops_migration_ready(&holdings, "h004", "no"));
@@ -13284,13 +17731,48 @@ mod tests {
         )
         .expect("provision draft");
         assert_eq!(ops_provision_key(&provision), ops_provision_key(&provision));
-        let recover = ops_recover_draft("h004", "evt-1", "4", "boom", "Retry after fixing the worker")
-            .expect("recover draft");
+        let recover =
+            ops_recover_draft(&[ops_holding()], "h004", "evt-1", "Retry after fixing the worker")
+                .expect("recover draft");
         assert_eq!(ops_recover_key(&recover), ops_recover_key(&recover));
         assert_ne!(ops_provision_key(&provision), ops_recover_key(&recover));
         let migration = ops_migration_draft(&[ops_holding()], "h004", "Apply reviewed migrations")
             .expect("migration draft");
         assert_ne!(ops_recover_key(&recover), ops_migration_key(&migration));
+    }
+
+    #[test]
+    fn ops_recover_derives_from_live_row_and_denies_stale() {
+        let reason = "Retry after fixing the worker";
+        let base = ops_recover_draft(&[ops_holding()], "h004", "evt-1", reason)
+            .expect("base recover draft");
+        let mut fresh = ops_holding();
+        fresh.dead_letters[0].attempts = 7;
+        fresh.dead_letters[0].last_error = Some("changed".into());
+        let derived = ops_recover_draft(&[fresh], " h004 ", " evt-1 ", reason)
+            .expect("live row recover draft");
+        assert_eq!(derived.holding_id, "h004");
+        assert_eq!(derived.event_id, "evt-1");
+        assert_eq!(derived.expected_attempts, 7);
+        assert_eq!(derived.expected_last_error.as_deref(), Some("changed"));
+        assert_eq!(derived.reason, reason);
+        assert_ne!(ops_recover_key(&base), ops_recover_key(&derived));
+        let holdings = vec![ops_holding()];
+        assert!(ops_recover_draft(&holdings, "h004", "evt-gone", reason).is_none());
+        assert!(ops_recover_draft(&holdings, "h999", "evt-1", reason).is_none());
+        assert!(ops_recover_draft(&holdings, "", "evt-1", reason).is_none());
+        assert!(!ops_recover_ready(&holdings, "h004", "", reason));
+        let mut blank = ops_holding();
+        blank.dead_letters[0].last_error = Some(" ".into());
+        assert_eq!(
+            ops_recover_draft(&[blank], "h004", "evt-1", reason)
+                .expect("blank error draft")
+                .expected_last_error,
+            None
+        );
+        let mut invalid = ops_holding();
+        invalid.dead_letters[0].attempts = 0;
+        assert!(ops_recover_draft(&[invalid], "h004", "evt-1", reason).is_none());
     }
 
     #[test]
@@ -13518,6 +18000,69 @@ mod tests {
     }
 
     #[test]
+    fn pkg_company_rows_and_can_apply_note_match_overview() {
+        let list = CommercialCompanies {
+            companies: vec![
+                CommercialCompany {
+                    id: "company-1".into(),
+                    slug: "acme-ops".into(),
+                    name: "Acme Ops".into(),
+                    holding_id: "h001".into(),
+                    holding: "Acme".into(),
+                },
+                CommercialCompany {
+                    id: "company-2".into(),
+                    slug: "north-ops".into(),
+                    name: "North Ops".into(),
+                    holding_id: "h002".into(),
+                    holding: "North".into(),
+                },
+            ],
+            can_apply: true,
+        };
+        let rows = pkg_company_rows(&list);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "h001:company-1");
+        assert_eq!(rows[0].title, "Acme Ops");
+        assert_eq!(rows[0].sub, "Acme · acme-ops");
+        assert_eq!(rows[0].amount, "acme-ops");
+        assert_eq!(rows[1].id, "h002:company-2");
+        assert_eq!(pkg_can_apply_note(true), None);
+        assert_eq!(
+            pkg_can_apply_note(false),
+            Some(
+                "This role can preview. A management operator must review and apply from their own account."
+                    .into()
+            )
+        );
+        let empty = CommercialCompanies {
+            companies: vec![],
+            can_apply: false,
+        };
+        assert!(pkg_company_rows(&empty).is_empty());
+    }
+
+    #[test]
+    fn commercial_packages_body_gates_companies_behind_platform_authority() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn commercial_packages_body(").unwrap()
+            ..source.find("pub fn PositionRecord").unwrap()];
+        let prime = body.find("get_governance_workspace()").expect("prime read");
+        let read = body.find("p.access().await").expect("access read");
+        let gate = body
+            .find("pkg_read_note(&access).is_some()")
+            .expect("authority gate");
+        let fetch = body
+            .find("get_commercial_companies()")
+            .expect("companies fetch");
+        assert!(prime < read && read < gate && gate < fetch, "{body}");
+        assert!(body.contains("View::Fail(error) => fail_block(error, packages_retry)"), "{body}");
+        assert!(body.contains("pkg_company_rows(list)"), "{body}");
+        assert!(body.contains("pkg_can_apply_note(list.can_apply)"), "{body}");
+        assert!(!body.contains("native Commercial package service is unavailable"), "{body}");
+    }
+
+    #[test]
     fn account_people_rows_dedup_person_and_join_assignment_count() {
         let person = |person_id: &str,
                       user_id: Option<&str>,
@@ -13584,6 +18129,7 @@ mod tests {
                 assignment("asg-3", "u-other"),
             ],
             roles: Vec::new(),
+            groups: Vec::new(),
             evaluated_at: 0,
             current_assignment_id: "asg-9".into(),
             current_user_id: "actor-1".into(),
@@ -13599,5 +18145,312 @@ mod tests {
         assert_eq!(rows[1].id, "p-2");
         assert_eq!(rows[1].sub, "No email · Employee · suspended · No account");
         assert_eq!(rows[1].amount, "");
+    }
+
+    #[test]
+    fn brand_media_denied_without_manage() {
+        assert!(brand_media_note(false, false)
+            .expect("denied note")
+            .contains("cannot open brand media"));
+        assert_eq!(brand_media_note(true, false), None);
+        assert_eq!(brand_media_note(false, true), None);
+        assert_eq!(brand_media_note(true, true), None);
+        let owner = Access {
+            role: Some("holding_owner".into()),
+            ..Access::none()
+        };
+        assert!(owner.is_holding_owner());
+        assert_eq!(brand_media_note(false, owner.is_holding_owner()), None);
+        let row = brand_media_row(&crate::port::BrandMedia {
+            id: "pub-1".into(),
+            name: Some("Logo".into()),
+        });
+        assert_eq!(row.id, "pub-1");
+        assert_eq!(row.sub, "Logo");
+    }
+
+    #[test]
+    fn brand_logo_options_denied_without_manage() {
+        let workspace = |can_manage: bool| BrandWorkspace {
+            drafts: Vec::new(),
+            versions: Vec::new(),
+            locks: Vec::new(),
+            history: Vec::new(),
+            active: None,
+            initial: BrandIdentity {
+                short_name: "Acme".into(),
+                tagline: String::new(),
+                accent_color: "#112233".into(),
+                logo_publication_id: None,
+            },
+            media: vec![crate::port::BrandMedia {
+                id: "pub-1".into(),
+                name: Some("Logo".into()),
+            }],
+            actor_id: "actor-1".into(),
+            can_manage,
+            can_lock: false,
+        };
+        assert!(brand_logo_options(&workspace(false), false).is_empty());
+        assert_eq!(brand_logo_options(&workspace(true), false).len(), 1);
+        assert_eq!(brand_logo_options(&workspace(false), true).len(), 1);
+        assert_eq!(brand_logo_options(&workspace(true), true).len(), 1);
+    }
+
+    #[test]
+    fn ops_denied_shows_no_permission_without_rows() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn operations_workspace_body(").unwrap()
+            ..source.find("pub fn EvidenceSection(").unwrap()];
+        let fail = body.find("View::Fail(error) => fail_block(error, retry)").expect("fail arm");
+        let ready = body.find("View::Ready(page)").expect("ready arm");
+        let detail = body.find("{ops_detail_view(page)}").expect("detail view");
+        assert!(fail < ready && ready < detail, "{body}");
+        let start = source.find("fn fail_block(").unwrap();
+        let block = &source[start..start + source[start..].find("fn not_found(").unwrap()];
+        assert!(block.contains("\"No permission\""), "{block}");
+        let read = body.find("ops_read_note(&page.actor_role)").expect("read gate");
+        assert!(read < detail, "{body}");
+        assert!(error_line(&AdminError::Forbidden).contains("don't have permission"));
+        assert!(retryable(&AdminError::Forbidden));
+    }
+
+    #[test]
+    fn access_policies_gate_on_iam_read() {
+        let workspace = IamWorkspace {
+            assignments: Vec::new(),
+            roles: vec![
+                IamRole {
+                    id: "role-1".into(),
+                    name: "Directory readers".into(),
+                    status: "active".into(),
+                    revision: 3,
+                },
+                IamRole {
+                    id: "role-2".into(),
+                    name: "Legacy editors".into(),
+                    status: "archived".into(),
+                    revision: 7,
+                },
+            ],
+            groups: Vec::new(),
+            evaluated_at: 0,
+            current_assignment_id: "asg-9".into(),
+            current_user_id: "actor-1".into(),
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+        };
+        let allowed = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert_eq!(access_policies_read_note(&allowed), None);
+        let rows = access_policy_rows(&allowed, &workspace);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "role-1");
+        assert_eq!(rows[0].title, "Directory readers");
+        assert_eq!(rows[0].sub, "active · role-1");
+        assert_eq!(rows[0].amount, "revision 3");
+        assert_eq!(rows[1].title, "Legacy editors");
+        assert_eq!(rows[1].amount, "revision 7");
+        let denied = Access::none();
+        let note = access_policies_read_note(&denied).expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        assert!(access_policy_rows(&denied, &workspace).is_empty());
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn access_policies_body(").unwrap()
+            ..source.find("pub fn DirectoryObjectsScreen").unwrap()];
+        assert!(body.contains("access_policies_read_note(access)"), "{body}");
+        assert!(body.contains("access_policy_rows(access, page)"), "{body}");
+        let primed = body.find("get_iam_workspace()").expect("prime read required");
+        let read = body.find("p.access().await").expect("access read required");
+        assert!(primed < read, "{body}");
+        let fail = body.find("View::Fail(error) => fail_block(error, retry)").expect("fail arm");
+        let ready = body.find("View::Ready((page, access))").expect("ready arm");
+        assert!(fail < ready, "{body}");
+    }
+
+    #[test]
+    fn admin_work_role_target_allows_administration_and_erpx_management() {
+        let company = admin_work_role_target(
+            Some("co1"),
+            Some("/holdings/acme/administration/technology/settings?tab=roles"),
+        )
+        .expect("administration deep link");
+        assert_eq!(company.slug, "acme");
+        assert!(!company.management);
+        assert_eq!(admin_work_role_kind_label(&company), "Company Admin");
+        assert_eq!(
+            admin_launch_path(&company),
+            "/admin/launch?companyId=co1&next=%2Fholdings%2Facme%2Fadministration%2Ftechnology%2Fsettings%3Ftab%3Droles"
+        );
+        assert_eq!(
+            admin_work_role_path(&company, true),
+            "/admin/choose-work-role?companyId=co1&next=%2Fholdings%2Facme%2Fadministration%2Ftechnology%2Fsettings%3Ftab%3Droles&notice=access-changed"
+        );
+        let management = admin_work_role_target(
+            Some("co1"),
+            Some("/holdings/erpx/erpx-management/iam/roles"),
+        )
+        .expect("erpx management deep link");
+        assert!(management.management);
+        assert_eq!(
+            admin_work_role_kind_label(&management),
+            "ERPX Management"
+        );
+        for next in [
+            "/holdings/acme/branches/main/administration",
+            "/holdings/acme/branches/main/administration/technology/settings?tab=roles",
+            "/holdings/acme/branches/main/departments/eng/administration",
+            "/holdings/acme/departments/eng/administration/iam/roles#top",
+        ] {
+            let scoped = admin_work_role_target(Some("co1"), Some(next))
+                .unwrap_or_else(|| panic!("scoped administration target {next}"));
+            assert!(!scoped.management, "{next}");
+            assert_eq!(scoped.slug, "acme", "{next}");
+            assert_eq!(scoped.target, next, "{next}");
+        }
+    }
+
+    #[test]
+    fn admin_work_role_target_denies_foreign_or_unsafe_targets() {
+        for (company, next) in [
+            (None, Some("/holdings/acme/administration")),
+            (Some(""), Some("/holdings/acme/administration")),
+            (Some("co 1"), Some("/holdings/acme/administration")),
+            (Some("co1"), None),
+            (Some("co1"), Some("https://evil.example/holdings/acme/administration")),
+            (Some("co1"), Some("/holdings/acme/sales")),
+            (Some("co1"), Some("/holdings/acme/erpx-management")),
+            (Some("co1"), Some("/platform/acme/administration")),
+            (Some("co1"), Some("/holdings/acme/administration%2fsecret")),
+            (Some("co1"), Some("/holdings/acme/%2e%2e/administration")),
+            (Some("co1"), Some("/holdings/acme\\administration")),
+            (Some("co1"), Some("/holdings/acme/administration x")),
+            (Some("co1"), Some("/holdings//administration")),
+            (Some("co1"), Some("/holdings/erpx/branches/main/erpx-management")),
+            (Some("co1"), Some("/holdings/erpx/departments/eng/erpx-management")),
+            (Some("co1"), Some("/holdings/erpx/branches/main/departments/eng/erpx-management")),
+            (Some("co1"), Some("/holdings/acme/branches/main/sales")),
+            (Some("co1"), Some("/holdings/acme/departments/administration")),
+        ] {
+            assert_eq!(
+                admin_work_role_target(company, next),
+                None,
+                "{company:?} {next:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn admin_work_role_step_allows_current_or_choices_and_denies_closed() {
+        let target = admin_work_role_target(Some("co1"), Some("/holdings/acme/administration"))
+            .expect("target");
+        let option = AdminWorkRoleOption {
+            assignment_id: "asg-1".to_owned(),
+            assignment_version: 2,
+            label: "Holding owner".to_owned(),
+        };
+        let choices = AdminWorkRoleChoices {
+            company_name: "Acme".to_owned(),
+            options: vec![option],
+            revision: 4,
+            current_target: true,
+        };
+        let ready = Ok(choices);
+        assert!(matches!(
+            admin_work_role_step(&target, &ready, false),
+            AdminWorkRoleStep::Launch(path) if path == "/admin/launch?companyId=co1&next=%2Fholdings%2Facme%2Fadministration"
+        ));
+        assert!(matches!(
+            admin_work_role_step(&target, &ready, true),
+            AdminWorkRoleStep::Choices(_)
+        ));
+        let mut empty = ready.clone().expect("choices");
+        empty.options.clear();
+        assert!(matches!(
+            admin_work_role_step(&target, &Ok(empty), false),
+            AdminWorkRoleStep::Denied
+        ));
+        assert!(matches!(
+            admin_work_role_step(&target, &Err(AdminError::Forbidden), false),
+            AdminWorkRoleStep::Denied
+        ));
+        assert!(matches!(
+            admin_work_role_step(&target, &Err(AdminError::NotFound), false),
+            AdminWorkRoleStep::Denied
+        ));
+        assert!(matches!(
+            admin_work_role_step(&target, &Err(AdminError::Unauthorized), false),
+            AdminWorkRoleStep::SignIn
+        ));
+        assert!(matches!(
+            admin_work_role_step(
+                &target,
+                &Err(AdminError::Unavailable("http 500".into())),
+                false
+            ),
+            AdminWorkRoleStep::Fail(_)
+        ));
+        assert!(admin_work_role_choice_ok(&ready.expect("choices"), "asg-1", 2, 4));
+        let ready = Ok(AdminWorkRoleChoices {
+            company_name: "Acme".to_owned(),
+            options: vec![AdminWorkRoleOption {
+                assignment_id: "asg-1".to_owned(),
+                assignment_version: 2,
+                label: "Holding owner".to_owned(),
+            }],
+            revision: 4,
+            current_target: false,
+        })
+        .expect("choices");
+        assert!(!admin_work_role_choice_ok(&ready, "asg-1", 1, 4));
+        assert!(!admin_work_role_choice_ok(&ready, "asg-1", 2, 3));
+        assert!(!admin_work_role_choice_ok(&ready, "asg-2", 2, 4));
+        assert!(!admin_work_role_choice_ok(&ready, "asg-1", 0, 4));
+        let source = include_str!("screens.rs");
+        let screen = &source[source.find("pub fn AdminWorkRoleScreen(").unwrap()
+            ..source.find("#[cfg(test)]").unwrap()];
+        assert!(screen.contains("admin_work_role_step"));
+        assert_eq!(screen.matches("action: \"/admin/launch\"").count(), 1);
+        for name in ["companyId", "next", "assignmentId", "assignmentVersion", "revision"] {
+            assert!(screen.contains(&format!("name: \"{name}\"")), "{name}");
+        }
+        let denied = screen.find("AdminWorkRoleStep::Denied").unwrap();
+        let choices_at = screen.find("AdminWorkRoleStep::Choices").unwrap();
+        assert!(denied < choices_at, "{screen}");
+        assert!(screen.contains("admin_work_role_denied_note()"));
+    }
+
+    #[test]
+    fn admin_work_role_form_posts_natively_without_intercepted_submit() {
+        let target = admin_work_role_target(Some("co1"), Some("/holdings/acme/administration"))
+            .expect("target");
+        assert_eq!(
+            admin_launch_path(&target),
+            "/admin/launch?companyId=co1&next=%2Fholdings%2Facme%2Fadministration"
+        );
+        let source = include_str!("screens.rs");
+        let screen = &source[source.find("pub fn AdminWorkRoleScreen(").unwrap()
+            ..source.find("#[cfg(test)]").unwrap()];
+        assert!(screen.contains("method: \"post\""), "{screen}");
+        assert_eq!(screen.matches("action: \"/admin/launch\"").count(), 1);
+        assert_eq!(screen.matches("onsubmit:").count(), 1, "{screen}");
+        assert!(screen.contains("chosen.set(true)"), "{screen}");
+        assert!(screen.contains("disabled: busy"), "{screen}");
+        for name in ["companyId", "next", "assignmentId", "assignmentVersion", "revision"] {
+            assert!(screen.contains(&format!("name: \"{name}\"")), "{name}");
+        }
+        for blocked in [
+            "prevent_default",
+            "work_role_submit",
+            "work_role_go",
+            "launch_busy",
+            "launch_failed",
+            "admin_launch_submit",
+            "admin_launch_status_ok",
+        ] {
+            assert!(!screen.contains(blocked), "{blocked}");
+        }
     }
 }
