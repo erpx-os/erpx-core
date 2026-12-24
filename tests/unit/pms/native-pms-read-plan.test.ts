@@ -1916,9 +1916,7 @@ const pmsChoicesSql = `WITH matched AS (
   SELECT id FROM pms_records WHERE property_id=? AND kind=? 
   AND (?='' OR position(lower(?) in lower(concat_ws(' ',data_json::jsonb->>'name',data_json::jsonb->>'email',id)))>0)
   ORDER BY data_json::jsonb->>'name',id LIMIT 50
- ) SELECT id,kind,version,updated_at,
- CASE WHEN kind='guest' THEN jsonb_build_object('name',data_json::jsonb->>'name','email',COALESCE(data_json::jsonb->>'email',''),'phone','')
- ELSE jsonb_build_object('name',data_json::jsonb->>'name','kind','group','state','active') END::text data_json
+ ) SELECT id,kind,version,updated_at,data_json
  FROM pms_records WHERE property_id=? AND kind=? 
  AND (id IN (SELECT id FROM matched) OR id=?) ORDER BY data_json::jsonb->>'name',id`;
 const pmsChoicesBlockSql = pmsChoicesSql.replaceAll('AND kind=? ', "AND kind=? AND data_json::jsonb->>'kind'='group' AND data_json::jsonb->>'state'='active' AND COALESCE(data_json::jsonb->>'bookingChangeId','')=''");

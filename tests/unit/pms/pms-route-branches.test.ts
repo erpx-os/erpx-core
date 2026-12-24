@@ -298,13 +298,13 @@ describe('PMS /pms route branches (native bare dispatch, base 8daf41628b)', () =
       'refund.request',
       'refund.approve',
       'refund.pay',
-      'guest_account.close',
-      'guest_account.merge',
       'ota.settle',
       'charge.correction.request',
       'payment.verify_transfer',
     ])
       notYetNative(op);
+    expect(registry()).toContain('cmd("guest_account.close", L::Cashier, D::GuestAccountNative)');
+    expect(registry()).toContain('cmd("guest_account.merge", L::Generic, D::GuestAccountNative)');
     expect(registry()).toContain('cmd("stay.check_in", L::Stay, D::StayLifecycleNative)');
     expect(registry()).toContain('cmd("credit.request", L::Generic, D::CashierNative)');
     expect(registry()).toContain('cmd("property.create", L::PropertyCreate, D::PropertyNative)');
@@ -408,9 +408,6 @@ describe('PMS /pms route branches (native bare dispatch, base 8daf41628b)', () =
     for (const op of [
       'stay.upgrade',
       'stay.change_dates',
-      'guest_account.close',
-      'guest_account.credit',
-      'guest_account.merge',
       'payment.receive',
       'payment.deposit',
       'payment.apply_deposit',
@@ -426,6 +423,9 @@ describe('PMS /pms route branches (native bare dispatch, base 8daf41628b)', () =
       'ota.settle',
     ])
       notYetNative(op);
+    expect(registry()).toContain('cmd("guest_account.close", L::Cashier, D::GuestAccountNative)');
+    expect(registry()).toContain('cmd("guest_account.credit", L::Generic, D::GuestAccountNative)');
+    expect(registry()).toContain('cmd("guest_account.merge", L::Generic, D::GuestAccountNative)');
     expect(read('modules/pms/server/src/domain/refund.rs')).toContain('"payment.unallocated"');
     expect(registry()).toContain('cmd("stay.route_guest_account", L::Stay, D::StayLifecycleNative)');
     expect(read('modules/pms/server/src/adapters/reservation_http.rs')).toContain('PmsReservationOperation::Create');
