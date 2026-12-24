@@ -17,6 +17,7 @@ import {
 import { nativeMarketingGuard } from '../../../modules/marketing/server/src/adapters/native-marketing-guard';
 import { OperationalAttachmentMarketingFacts } from '../../../modules/marketing/server/src/adapters/attachments-operational-facts';
 import { attachmentServiceMarketingFacts } from '../../../modules/marketing/server/src/adapters/attachments-service-facts';
+import { readNativePublicFormSource } from '../../../modules/marketing/server/src/adapters/native-public-form-source';
 
 // The form lock and form-asset-row kinds retired from this transport
 // (lane 331); the Rust registry in native_read.rs owns their wire values.
@@ -449,5 +450,46 @@ describe('native Marketing read-plan transport', () => {
     const short = nativeMarketingStatement(db, "marketing_attachment_campaign_version_step", ['campaign-1']);
     await expect(short.run()).rejects.toMatchObject({ code: 'MARKETING_NATIVE_STATEMENT_INVALID' });
     expect(prepares).toEqual([sql]);
+  });
+
+  it('reads the public form source only for the registered Holding on the loopback transport', async () => {
+    let url = '';
+    let init: RequestInit | undefined;
+    const fetchFn = vi.fn(async (u: URL, i: RequestInit) => {
+      url = String(u);
+      init = i;
+      return ok({
+        data: {
+          id: 'form-1', company_id: 'company-1', name: 'Form', version: 2,
+          preview_json: '{}', configuration_json: '{}',
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    await expect(readNativePublicFormSource('acme', 'form-1')).resolves.toEqual({
+      id: 'form-1', company_id: 'company-1', name: 'Form', version: 2,
+      preview_json: '{}', configuration_json: '{}',
+    });
+    expect(url).toBe('http://127.0.0.1:44994/api/v1/holdings/acme/marketing/public-form/form-1/source');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Headers).get('host')).toBe('acme.example.com');
+    expect((init?.headers as Headers).get('origin')).toBe('https://acme.example.com');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await expect(readNativePublicFormSource('northstar', 'form-1'))
+      .rejects.toMatchObject({ code: 'WORK_CONTEXT_CHANGED', status: 409 });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    process.env[CONFIG_KEY] = JSON.stringify({
+      privateBaseUrl: 'http://10.0.0.1:44994', timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme' }],
+    });
+    await expect(readNativePublicFormSource('acme', 'form-1'))
+      .rejects.toMatchObject({ code: 'MARKETING_PUBLIC_FORM_CONFIG_INVALID' });
+    process.env[CONFIG_KEY] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:3100', timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme' }],
+    });
+    await expect(readNativePublicFormSource('acme', 'form-1'))
+      .rejects.toMatchObject({ code: 'MARKETING_PUBLIC_FORM_CONFIG_INVALID' });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
