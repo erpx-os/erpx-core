@@ -18639,18 +18639,8 @@ impl PartialEq for SupplyPort {
     }
 }
 
-fn supply_context(context: erpx_client::Context) -> erpx_client::Context {
-    let context = context.with_module("supply").with_destination("supply");
-    if context.proof().is_none() {
-        if let Some(cookie) = setting("ERPX_INBOX_COOKIE") {
-            return context.with_proof(cookie);
-        }
-    }
-    context
-}
-
 fn live_supply_port(held: Option<erpx_client::Context>) -> SupplyPort {
-    let context = held_context(held).map(supply_context);
+    let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -18691,6 +18681,7 @@ fn live_supply_port(held: Option<erpx_client::Context>) -> SupplyPort {
 enum SupplyScreen {
     Home,
     InventoryQuality,
+    Purchasing,
     Stock,
     Rfqs,
     NewRfq,
@@ -18753,22 +18744,13 @@ fn supply_id_trims_and_rejects_empty() {
     assert_eq!(supply_id("   "), None);
 }
 
-#[cfg(test)]
-#[test]
-fn supply_context_stamps_module_destination_and_keeps_selected_proof() {
-    let base = erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("context");
-    let stamped = supply_context(base.clone());
-    assert_eq!(stamped.company(), "co-acme");
-    assert_eq!(stamped.assignment(), "as-7");
-    assert_eq!(stamped.module(), Some("supply"));
-    assert_eq!(stamped.destination(), Some("supply"));
-    let selected = supply_context(base.with_proof("live-proof"));
-    assert_eq!(selected.proof(), Some("live-proof"));
-    assert_eq!(selected.module(), Some("supply"));
-    assert_eq!(selected.destination(), Some("supply"));
-    assert!(include_str!("foundation.rs").contains("held_context(held).map(supply_context)"));
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SupplyCountEntry {
+    Nav,
+    List,
+    Record(String),
+    Unavailable,
 }
-
 
 fn supply_count_id_ok(text: &str) -> bool {
     let text = text.trim();
@@ -18786,6 +18768,29 @@ fn supply_count_id_ok(text: &str) -> bool {
 fn supply_count_clean_id(text: &str) -> Option<String> {
     let id = text.trim();
     supply_count_id_ok(id).then(|| id.to_owned())
+}
+
+fn supply_record_section_query(raw: &str) -> Result<Option<String>, ()> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return Ok(None);
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = pct_decode(key).ok_or(())?;
+        if key != "recordSection" && key != "section" {
+            continue;
+        }
+        if section.is_some() {
+            return Err(());
+        }
+        section = Some(pct_decode(value).ok_or(())?);
+    }
+    Ok(section)
 }
 
 fn supply_count_section_query(raw: &str) -> Result<Option<&'static str>, ()> {
@@ -18808,6 +18813,71 @@ fn supply_entry_section(path_section: Option<&str>, raw: &str) -> Result<String,
     }
 }
 
+fn supply_count_entry(slug: &str, raw: Option<String>) -> SupplyCountEntry {
+    let Some(raw) = raw else {
+        return SupplyCountEntry::Nav;
+    };
+    let bare = raw.split('#').next().unwrap_or_default();
+    let path = bare.split('?').next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.len() < at + 2
+        || parts.get(at) != Some(&"inventory-quality")
+        || parts.get(at + 1) != Some(&"counts")
+    {
+        return SupplyCountEntry::Nav;
+    }
+    if slug.is_empty() || parts.get(2) != Some(&slug) {
+        return SupplyCountEntry::Unavailable;
+    }
+    let id_at = at + 2;
+    if parts.len() == id_at {
+        return SupplyCountEntry::List;
+    }
+    if parts.len() > id_at + 2 {
+        return SupplyCountEntry::Unavailable;
+    }
+    let id = parts[id_at];
+    if id.trim() != id || !supply_count_id_ok(id) {
+        return SupplyCountEntry::Unavailable;
+    }
+    if parts.len() == id_at + 2 && parts[id_at + 1] != "overview" {
+        return SupplyCountEntry::Unavailable;
+    }
+    if supply_count_section_query(&raw).is_err() {
+        return SupplyCountEntry::Unavailable;
+    }
+    SupplyCountEntry::Record(id.to_owned())
+}
+
+fn supply_count_drawer_for(prev: &SupplyCountEntry, next: &SupplyCountEntry) -> bool {
+    *prev == SupplyCountEntry::List && matches!(next, SupplyCountEntry::Record(_))
+}
+
+fn supply_counts_href(slug: &str) -> Option<String> {
+    if slug.is_empty()
+        || slug.trim() != slug
+        || slug.contains('/')
+        || slug.contains('\\')
+        || slug.contains('?')
+        || slug.contains('#')
+    {
+        return None;
+    }
+    let href = format!("/holdings/{slug}/inventory-quality/counts");
+    crate::safe_nav_href(&href).then_some(href)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn supply_count_synthesized_route(slug: &str) -> Option<String> {
+    supply_counts_href(slug)?;
+    let id =
+        setting("ERPX_SUPPLY_COUNT_ID").and_then(|value| supply_count_clean_id(&value))?;
+    Some(format!(
+        "/holdings/{slug}/inventory-quality/counts/{id}"
+    ))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn supply_window_route() -> Option<String> {
     let location = web_sys::window()?.location();
@@ -18817,6 +18887,20 @@ fn supply_window_route() -> Option<String> {
         location.search().unwrap_or_default(),
         location.hash().unwrap_or_default()
     ))
+}
+
+fn supply_count_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        supply_window_route()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = setting("ERPX_SUPPLY_COUNT_ROUTE") {
+            return Some(route);
+        }
+        supply_count_synthesized_route(slug)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18897,14 +18981,83 @@ fn supply_rfq_raw_route(slug: &str) -> Option<String> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum SupplyPurchaseOrderEntry {
+enum SupplyStockPositionEntry {
     Nav,
-    List,
-    Record(String),
+    Record(String, String, String),
     Unavailable,
 }
 
-fn supply_purchase_orders_href(slug: &str) -> Option<String> {
+fn supply_stock_position_warehouse_id(raw: &str) -> Option<String> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let query = bare.split_once('?').map(|(_, query)| query)?;
+    let mut warehouse = None::<String>;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = pct_decode(raw_key)?;
+        if key != "warehouseId" {
+            if key.eq_ignore_ascii_case("warehouseId") {
+                return None;
+            }
+            continue;
+        }
+        if warehouse.is_some() {
+            return None;
+        }
+        let value = pct_decode(raw_value)?;
+        if value.trim() != value || !supply_count_id_ok(&value) {
+            return None;
+        }
+        warehouse = Some(value);
+    }
+    warehouse
+}
+
+fn supply_stock_position_entry(slug: &str, raw: Option<String>) -> SupplyStockPositionEntry {
+    let Some(raw) = raw else {
+        return SupplyStockPositionEntry::Nav;
+    };
+    let bare = raw.split('#').next().unwrap_or_default();
+    let path = bare.split('?').next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.len() < at + 3
+        || parts.get(at) != Some(&"inventory-quality")
+        || parts.get(at + 1) != Some(&"records")
+        || parts.get(at + 2) != Some(&"stock_position")
+    {
+        return SupplyStockPositionEntry::Nav;
+    }
+    if slug.is_empty() || parts.get(2) != Some(&slug) {
+        return SupplyStockPositionEntry::Unavailable;
+    }
+    let id_at = at + 3;
+    if parts.len() == id_at {
+        return SupplyStockPositionEntry::Nav;
+    }
+    if parts.len() > id_at + 2 {
+        return SupplyStockPositionEntry::Unavailable;
+    }
+    let product = parts[id_at];
+    if product.trim() != product || !supply_count_id_ok(product) {
+        return SupplyStockPositionEntry::Unavailable;
+    }
+    let section = match supply_entry_section(parts.get(id_at + 1).copied(), &raw) {
+        Ok(section) => section,
+        Err(()) => return SupplyStockPositionEntry::Unavailable,
+    };
+    match supply_stock_position_warehouse_id(&raw) {
+        Some(warehouse) => {
+            SupplyStockPositionEntry::Record(warehouse, product.to_owned(), section)
+        }
+        None => SupplyStockPositionEntry::Unavailable,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn supply_stock_position_synthesized_route(slug: &str) -> Option<String> {
     if slug.is_empty()
         || slug.trim() != slug
         || slug.contains('/')
@@ -18914,67 +19067,147 @@ fn supply_purchase_orders_href(slug: &str) -> Option<String> {
     {
         return None;
     }
-    let href = format!("/holdings/{slug}/purchasing/orders");
-    crate::safe_nav_href(&href).then_some(href)
-}
-
-fn supply_purchase_order_entry(slug: &str, raw: Option<String>) -> SupplyPurchaseOrderEntry {
-    let Some(raw) = raw else {
-        return SupplyPurchaseOrderEntry::Nav;
-    };
-    let bare = raw.split('#').next().unwrap_or_default();
-    let path = bare.split('?').next().unwrap_or_default();
-    let parts: Vec<&str> = path.split('/').collect();
-    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
-    if parts.len() < at + 2
-        || parts.get(at) != Some(&"purchasing")
-        || parts.get(at + 1) != Some(&"orders")
-    {
-        return SupplyPurchaseOrderEntry::Nav;
-    }
-    if slug.is_empty() || parts.get(2) != Some(&slug) {
-        return SupplyPurchaseOrderEntry::Unavailable;
-    }
-    let id_at = at + 2;
-    if parts.len() == id_at {
-        return SupplyPurchaseOrderEntry::List;
-    }
-    if parts.len() > id_at + 2 {
-        return SupplyPurchaseOrderEntry::Unavailable;
-    }
-    let id = parts[id_at];
-    if id.trim() != id || !supply_count_id_ok(id) {
-        return SupplyPurchaseOrderEntry::Unavailable;
-    }
-    if parts.len() == id_at + 2 && parts[id_at + 1] != "overview" {
-        return SupplyPurchaseOrderEntry::Unavailable;
-    }
-    if supply_count_section_query(&raw).is_err() {
-        return SupplyPurchaseOrderEntry::Unavailable;
-    }
-    SupplyPurchaseOrderEntry::Record(id.to_owned())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn supply_purchase_order_synthesized_route(slug: &str) -> Option<String> {
-    supply_purchase_orders_href(slug)?;
-    let id = setting("ERPX_SUPPLY_PURCHASE_ORDER_ID")
+    let product = setting("ERPX_SUPPLY_STOCK_POSITION_PRODUCT_ID")
         .and_then(|value| supply_count_clean_id(&value))?;
-    Some(format!("/holdings/{slug}/purchasing/orders/{id}"))
+    let warehouse = setting("ERPX_SUPPLY_STOCK_POSITION_WAREHOUSE_ID")
+        .and_then(|value| supply_count_clean_id(&value))?;
+    Some(format!(
+        "/holdings/{slug}/inventory-quality/records/stock_position/{product}?warehouseId={warehouse}"
+    ))
 }
 
-fn supply_purchase_order_raw_route(slug: &str) -> Option<String> {
+fn supply_stock_position_raw_route(slug: &str) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
         supply_window_route()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(route) = setting("ERPX_SUPPLY_PURCHASE_ORDER_ROUTE") {
+        if let Some(route) = setting("ERPX_SUPPLY_STOCK_POSITION_ROUTE") {
             return Some(route);
         }
-        supply_purchase_order_synthesized_route(slug)
+        supply_stock_position_synthesized_route(slug)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn supply_count_entry_links_canonical_count_routes() {
+    assert_eq!(supply_count_entry("acme", None), SupplyCountEntry::Nav);
+    assert_eq!(
+        supply_count_entry("acme", Some("/holdings/acme".to_owned())),
+        SupplyCountEntry::Nav
+    );
+    assert_eq!(
+        supply_count_entry(
+            "acme",
+            Some("/holdings/acme/inventory-quality/counts".to_owned())
+        ),
+        SupplyCountEntry::List
+    );
+    for raw in [
+        "/holdings/acme/inventory-quality/counts/count-1",
+        "/holdings/acme/inventory-quality/counts/count-1/overview",
+        "/holdings/acme/@record/inventory-quality/counts/count-1",
+        "/holdings/acme/@record/inventory-quality/counts/count-1/overview",
+        "/holdings/acme/inventory-quality/counts/count-1?section=overview",
+        "/holdings/acme/inventory-quality/counts/count-1?recordSection=overview",
+        "/holdings/acme/inventory-quality/counts/count-1/overview?section=overview#top",
+    ] {
+        assert_eq!(
+            supply_count_entry("acme", Some(raw.to_owned())),
+            SupplyCountEntry::Record("count-1".to_owned()),
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        supply_counts_href("acme").as_deref(),
+        Some("/holdings/acme/inventory-quality/counts")
+    );
+    assert_eq!(supply_counts_href(""), None);
+    assert_eq!(supply_counts_href("a/b"), None);
+    assert!(supply_count_drawer_for(
+        &SupplyCountEntry::List,
+        &SupplyCountEntry::Record("count-1".to_owned())
+    ));
+    assert!(!supply_count_drawer_for(
+        &SupplyCountEntry::Nav,
+        &SupplyCountEntry::Record("count-1".to_owned())
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn supply_count_entry_fails_closed_on_unscoped_or_malformed_links() {
+    for raw in [
+        "/holdings/other/inventory-quality/counts/count-1",
+        "/holdings/other/inventory-quality/counts",
+        "/holdings//inventory-quality/counts/count-1",
+        "/holdings/acme/inventory-quality/counts/count 1",
+        "/holdings/acme/inventory-quality/counts/count-1/bogus",
+        "/holdings/acme/inventory-quality/counts/count-1/overview/extra",
+        "/holdings/acme/inventory-quality/counts/count-1/Overview",
+        "/holdings/acme/inventory-quality/counts/count-1/%6fverview",
+        "/holdings/acme/inventory-quality/counts/%2e%2e",
+        "/holdings/acme/inventory-quality/counts/count-1?recordSection=history",
+        "/holdings/acme/inventory-quality/counts/count-1/overview?section=history",
+        "/holdings/acme/inventory-quality/counts/count-1/overview?section=overview&section=overview",
+        "/holdings/acme/inventory-quality/counts/count-1?recordSection=overview&%73ection=history",
+    ] {
+        assert_eq!(
+            supply_count_entry("acme", Some(raw.to_owned())),
+            SupplyCountEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert!(!supply_count_drawer_for(
+        &SupplyCountEntry::List,
+        &SupplyCountEntry::Unavailable
+    ));
+    assert!(!supply_count_drawer_for(
+        &SupplyCountEntry::List,
+        &SupplyCountEntry::List
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn supply_count_clean_id_trims_padding_so_synthesized_route_opens_record() {
+    assert_eq!(
+        supply_count_clean_id(" count-1 "),
+        Some("count-1".to_owned())
+    );
+    assert_eq!(supply_count_clean_id(""), None);
+    assert_eq!(supply_count_clean_id("   "), None);
+    assert_eq!(supply_count_clean_id("count 1"), None);
+    assert_eq!(supply_count_clean_id(&"x".repeat(201)), None);
+    assert!(supply_count_clean_id(&"x".repeat(200)).is_some());
+    let route = format!(
+        "/holdings/acme/inventory-quality/counts/{}",
+        supply_count_clean_id(" count-1 ").unwrap()
+    );
+    assert_eq!(
+        supply_count_entry("acme", Some(route)),
+        SupplyCountEntry::Record("count-1".to_owned())
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn supply_panel_wires_canonical_count_url_drawer_and_back() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains("supply_count_entry(&slug, supply_count_raw_route(&slug))"));
+    assert!(source.contains("supply_count_drawer_for(&prev, &entry)"));
+    assert!(source.contains("class: \"fx-drawer\""));
+    assert!(source.contains("role: \"dialog\""));
+    assert!(source.contains("NamedKey::Escape"));
+    assert!(source.contains("/holdings/{slug}/inventory-quality/counts"));
+    assert!(source.contains("\"Back to list\""));
+    assert!(source.contains("\"← Physical stock counts\""));
+    let unavailable_at = source
+        .find("entry == SupplyCountEntry::Unavailable")
+        .expect("unavailable gate");
+    assert!(source[unavailable_at..].contains("class: \"fx-drawer\""));
 }
 
 #[cfg(test)]
@@ -19058,66 +19291,47 @@ fn supply_rfq_entry_fails_closed_on_unscoped_or_malformed_links() {
 
 #[cfg(test)]
 #[test]
-fn supply_purchase_order_entry_links_canonical_order_routes() {
+fn supply_stock_position_entry_links_canonical_routes() {
     assert_eq!(
-        supply_purchase_order_entry("acme", None),
-        SupplyPurchaseOrderEntry::Nav
+        supply_stock_position_entry("acme", None),
+        SupplyStockPositionEntry::Nav
     );
     assert_eq!(
-        supply_purchase_order_entry("acme", Some("/holdings/acme".to_owned())),
-        SupplyPurchaseOrderEntry::Nav
-    );
-    assert_eq!(
-        supply_purchase_order_entry(
+        supply_stock_position_entry(
             "acme",
-            Some("/holdings/acme/purchasing/orders".to_owned())
+            Some("/holdings/acme/inventory-quality/records/stock_position".to_owned())
         ),
-        SupplyPurchaseOrderEntry::List
+        SupplyStockPositionEntry::Nav
     );
-    for raw in [
-        "/holdings/acme/purchasing/orders/order-1",
-        "/holdings/acme/purchasing/orders/order-1/overview",
-        "/holdings/acme/@record/purchasing/orders/order-1",
-        "/holdings/acme/@record/purchasing/orders/order-1/overview",
-        "/holdings/acme/purchasing/orders/order-1?section=overview",
-        "/holdings/acme/purchasing/orders/order-1?recordSection=overview",
-        "/holdings/acme/purchasing/orders/order-1/overview?section=overview#top",
+    for (raw, section) in [
+        (
+            "/holdings/acme/inventory-quality/records/stock_position/prod-1?warehouseId=wh-1",
+            "",
+        ),
+        (
+            "/holdings/acme/inventory-quality/records/stock_position/prod-1/overview?warehouseId=wh-1",
+            "overview",
+        ),
+        (
+            "/holdings/acme/@record/inventory-quality/records/stock_position/prod-1?warehouseId=wh-1&recordSection=overview",
+            "overview",
+        ),
+        (
+            "/holdings/acme/inventory-quality/records/stock_position/prod-1?warehouseId=wh-1&section=history",
+            "history",
+        ),
+        (
+            "/holdings/acme/inventory-quality/records/stock_position/prod-1/history?warehouseId=wh-1",
+            "history",
+        ),
     ] {
         assert_eq!(
-            supply_purchase_order_entry("acme", Some(raw.to_owned())),
-            SupplyPurchaseOrderEntry::Record("order-1".to_owned()),
-            "{raw}"
-        );
-    }
-    assert_eq!(
-        supply_purchase_orders_href("acme").as_deref(),
-        Some("/holdings/acme/purchasing/orders")
-    );
-    assert_eq!(supply_purchase_orders_href(""), None);
-    assert_eq!(supply_purchase_orders_href("a/b"), None);
-}
-
-#[cfg(test)]
-#[test]
-fn supply_purchase_order_entry_fails_closed_on_unscoped_or_malformed_links() {
-    for raw in [
-        "/holdings/other/purchasing/orders/order-1",
-        "/holdings/other/purchasing/orders",
-        "/holdings//purchasing/orders/order-1",
-        "/holdings/acme/purchasing/orders/order 1",
-        "/holdings/acme/purchasing/orders/order-1/bogus",
-        "/holdings/acme/purchasing/orders/order-1/overview/extra",
-        "/holdings/acme/purchasing/orders/order-1/Overview",
-        "/holdings/acme/purchasing/orders/order-1/%6fverview",
-        "/holdings/acme/purchasing/orders/%2e%2e",
-        "/holdings/acme/purchasing/orders/order-1?recordSection=history",
-        "/holdings/acme/purchasing/orders/order-1/overview?section=history",
-        "/holdings/acme/purchasing/orders/order-1/overview?section=overview&section=overview",
-        "/holdings/acme/purchasing/orders/order-1?recordSection=overview&%73ection=history",
-    ] {
-        assert_eq!(
-            supply_purchase_order_entry("acme", Some(raw.to_owned())),
-            SupplyPurchaseOrderEntry::Unavailable,
+            supply_stock_position_entry("acme", Some(raw.to_owned())),
+            SupplyStockPositionEntry::Record(
+                "wh-1".to_owned(),
+                "prod-1".to_owned(),
+                section.to_owned()
+            ),
             "{raw}"
         );
     }
@@ -19125,28 +19339,58 @@ fn supply_purchase_order_entry_fails_closed_on_unscoped_or_malformed_links() {
 
 #[cfg(test)]
 #[test]
-fn supply_panel_wires_canonical_rfq_and_purchase_order_sections() {
+fn supply_stock_position_entry_fails_closed_on_unscoped_or_malformed_links() {
+    for raw in [
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1",
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1/overview",
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1?warehouseId=wh-1&warehouseId=wh-2",
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1?WarehouseId=wh-1",
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1?warehouseId=wh 1",
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1?warehouseId=%zz",
+        "/holdings/other/inventory-quality/records/stock_position/prod-1?warehouseId=wh-1",
+        "/holdings/acme/inventory-quality/records/stock_position/prod 1?warehouseId=wh-1",
+        "/holdings/acme/inventory-quality/records/stock_position/%2e%2e?warehouseId=wh-1",
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1/overview/extra?warehouseId=wh-1",
+        "/holdings/acme/inventory-quality/records/stock_position/prod-1/?warehouseId=wh-1",
+    ] {
+        assert_eq!(
+            supply_stock_position_entry("acme", Some(raw.to_owned())),
+            SupplyStockPositionEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn supply_panel_wires_canonical_rfq_stock_position_sections_and_purchasing_home() {
     let source = include_str!("foundation.rs");
     assert!(source.contains("supply_rfq_entry(&slug, supply_rfq_raw_route(&slug))"));
     assert!(source.contains(
-        "supply_purchase_order_entry(&slug, supply_purchase_order_raw_route(&slug))"
+        "supply_stock_position_entry(&slug, supply_stock_position_raw_route(&slug))"
     ));
     assert!(source.contains("erpx_supply_product_ui::RfqRecordSection(port.0, slug, id, section)"));
+    assert!(source.contains(
+        "erpx_supply_product_ui::StockPositionRecordSection(port.0, slug, warehouse_id, product_id, section)"
+    ));
+    assert!(source.contains("erpx_supply_product_ui::PurchasingHome(port.0, slug)"));
     let panel_at = source.find("fn SupplyPanel").expect("panel");
     let panel_end = panel_at
         + source[panel_at..]
             .find("\n#[derive(Clone)]\nstruct LearnPort")
             .expect("panel end");
     let panel = &source[panel_at..panel_end];
+    assert!(panel.contains("SupplyScreen::Purchasing"));
+    assert!(panel.contains("Open purchasing home"));
+    assert!(panel.contains("SupPurchasingHomeView { port: port.clone(), slug: slug.clone() }"));
     assert!(panel.contains(
         "SupRfqRecordSectionView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: rfq_section_value.clone() }"
     ));
-    assert!(panel.contains("SupplyRfqEntry::Record(..) => SupplyScreen::Rfq"));
-    assert!(panel.contains("SupplyPurchaseOrderEntry::Record(_) => SupplyScreen::PurchaseOrder"));
-    assert!(panel.contains("SupplyPurchaseOrderEntry::List => SupplyScreen::PurchaseOrders"));
+    assert!(panel.contains(
+        "SupStockPositionRecordSectionView { port: port.clone(), slug: slug.clone(), warehouse_id: warehouse_id.clone(), product_id: product_id.clone(), section: stock_position_section_value.clone() }"
+    ));
     assert!(panel.contains("rfq_entry == SupplyRfqEntry::Unavailable"));
-    assert!(panel.contains("po_entry == SupplyPurchaseOrderEntry::Unavailable"));
-    assert!(panel.contains("\"Purchase order record link unavailable\""));
+    assert!(panel.contains("stock_entry == SupplyStockPositionEntry::Unavailable"));
 }
 
 #[component]
@@ -19469,6 +19713,11 @@ fn SupInventoryQualityHomeView(port: SupplyPort, slug: String) -> Element {
 }
 
 #[component]
+fn SupPurchasingHomeView(port: SupplyPort, slug: String) -> Element {
+    erpx_supply_product_ui::PurchasingHome(port.0, slug)
+}
+
+#[component]
 fn SupStockMovementJourneyView(port: SupplyPort) -> Element {
     erpx_supply_product_ui::StockMovementJourney(port.0)
 }
@@ -19654,31 +19903,41 @@ fn SupWarehouseRecordView(port: SupplyPort, slug: String, id: String) -> Element
 }
 
 #[component]
-fn SupStockPositionRecordView(port: SupplyPort, slug: String, warehouse_id: String, product_id: String) -> Element {
-    erpx_supply_product_ui::StockPositionRecord(port.0, slug, warehouse_id, product_id)
+fn SupStockPositionRecordSectionView(port: SupplyPort, slug: String, warehouse_id: String, product_id: String, section: String) -> Element {
+    erpx_supply_product_ui::StockPositionRecordSection(port.0, slug, warehouse_id, product_id, section)
 }
 
 #[component]
 fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
+    let entry = supply_count_entry(&slug, supply_count_raw_route(&slug));
     let rfq_entry = supply_rfq_entry(&slug, supply_rfq_raw_route(&slug));
-    let po_entry = supply_purchase_order_entry(&slug, supply_purchase_order_raw_route(&slug));
+    let stock_entry = supply_stock_position_entry(&slug, supply_stock_position_raw_route(&slug));
+    let linked_count = match &entry {
+        SupplyCountEntry::Record(id) => Some(id.clone()),
+        _ => None,
+    };
     let linked_rfq = match &rfq_entry {
         SupplyRfqEntry::Record(id, section) => Some((id.clone(), section.clone())),
         _ => None,
     };
-    let linked_po = match &po_entry {
-        SupplyPurchaseOrderEntry::Record(id) => Some(id.clone()),
+    let linked_stock = match &stock_entry {
+        SupplyStockPositionEntry::Record(warehouse, product, section) => {
+            Some((warehouse.clone(), product.clone(), section.clone()))
+        }
         _ => None,
     };
-    let linked_screen = match &rfq_entry {
-        SupplyRfqEntry::Record(..) => SupplyScreen::Rfq,
-        SupplyRfqEntry::List => SupplyScreen::Rfqs,
-        SupplyRfqEntry::Nav | SupplyRfqEntry::Unavailable => match &po_entry {
-            SupplyPurchaseOrderEntry::Record(_) => SupplyScreen::PurchaseOrder,
-            SupplyPurchaseOrderEntry::List => SupplyScreen::PurchaseOrders,
-            SupplyPurchaseOrderEntry::Nav | SupplyPurchaseOrderEntry::Unavailable => {
-                SupplyScreen::Home
-            }
+    let linked_screen = match &entry {
+        SupplyCountEntry::Record(_) => SupplyScreen::Count,
+        SupplyCountEntry::List => SupplyScreen::Counts,
+        SupplyCountEntry::Nav | SupplyCountEntry::Unavailable => match &rfq_entry {
+            SupplyRfqEntry::Record(..) => SupplyScreen::Rfq,
+            SupplyRfqEntry::List => SupplyScreen::Rfqs,
+            SupplyRfqEntry::Nav | SupplyRfqEntry::Unavailable => match &stock_entry {
+                SupplyStockPositionEntry::Record(..) => SupplyScreen::StockPosition,
+                SupplyStockPositionEntry::Nav | SupplyStockPositionEntry::Unavailable => {
+                    SupplyScreen::Home
+                }
+            },
         },
     };
     let mut screen = use_signal(|| linked_screen);
@@ -19703,8 +19962,8 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut movement_id = use_signal(|| None::<String>);
     let mut product_text = use_signal(String::new);
     let mut product_id = use_signal(|| None::<String>);
-    let mut purchase_order_text = use_signal(|| linked_po.clone().unwrap_or_default());
-    let mut purchase_order_id = use_signal(|| linked_po.clone());
+    let mut purchase_order_text = use_signal(String::new);
+    let mut purchase_order_id = use_signal(|| None::<String>);
     let mut quality_hold_text = use_signal(String::new);
     let mut quality_hold_id = use_signal(|| None::<String>);
     let mut reorder_policy_text = use_signal(String::new);
@@ -19713,10 +19972,34 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut supplier_id = use_signal(|| None::<String>);
     let mut warehouse_text = use_signal(String::new);
     let mut warehouse_id = use_signal(|| None::<String>);
-    let mut stock_position_warehouse_text = use_signal(String::new);
-    let mut stock_position_warehouse_id = use_signal(|| None::<String>);
-    let mut stock_position_product_text = use_signal(String::new);
-    let mut stock_position_product_id = use_signal(|| None::<String>);
+    let mut stock_position_warehouse_text = use_signal(|| {
+        linked_stock
+            .as_ref()
+            .map(|(warehouse, _, _)| warehouse.clone())
+            .unwrap_or_default()
+    });
+    let mut stock_position_warehouse_id = use_signal(|| {
+        linked_stock
+            .as_ref()
+            .map(|(warehouse, _, _)| warehouse.clone())
+    });
+    let mut stock_position_product_text = use_signal(|| {
+        linked_stock
+            .as_ref()
+            .map(|(_, product, _)| product.clone())
+            .unwrap_or_default()
+    });
+    let mut stock_position_product_id = use_signal(|| {
+        linked_stock
+            .as_ref()
+            .map(|(_, product, _)| product.clone())
+    });
+    let mut stock_position_section = use_signal(|| {
+        linked_stock
+            .as_ref()
+            .map(|(_, _, section)| section.clone())
+            .unwrap_or_else(|| "overview".to_owned())
+    });
     let mut rfq_act_text = use_signal(String::new);
     let mut rfq_act_id = use_signal(|| None::<String>);
     let mut bill_text = use_signal(String::new);
@@ -19727,8 +20010,8 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut transfer_id = use_signal(|| None::<String>);
     let mut transfer_transition_text = use_signal(String::new);
     let mut transfer_transition_id = use_signal(|| None::<String>);
-    let mut count_text = use_signal(String::new);
-    let mut count_id = use_signal(|| None::<String>);
+    let mut count_text = use_signal(|| linked_count.clone().unwrap_or_default());
+    let mut count_id = use_signal(|| linked_count.clone());
     let mut count_revise_text = use_signal(String::new);
     let mut count_revise_id = use_signal(|| None::<String>);
     let mut count_transition_text = use_signal(String::new);
@@ -19743,18 +20026,26 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut transit_receive_id = use_signal(|| None::<String>);
     let mut transit_loss_text = use_signal(String::new);
     let mut transit_loss_id = use_signal(|| None::<String>);
+    let mut count_drawer_open = use_signal(|| false);
     let mut seen_slug = use_signal(|| slug.clone());
+    let mut seen_entry = use_signal(|| entry.clone());
     let mut seen_rfq_entry = use_signal(|| rfq_entry.clone());
-    let mut seen_po_entry = use_signal(|| po_entry.clone());
+    let mut seen_stock_entry = use_signal(|| stock_entry.clone());
     let slug_changed = *seen_slug.read() != slug;
+    let entry_changed = *seen_entry.read() != entry;
     let rfq_changed = *seen_rfq_entry.read() != rfq_entry;
-    let po_changed = *seen_po_entry.read() != po_entry;
-    if slug_changed || rfq_changed || po_changed {
+    let stock_changed = *seen_stock_entry.read() != stock_entry;
+    if slug_changed || entry_changed || rfq_changed || stock_changed {
+        let prev = seen_entry.read().clone();
         seen_slug.set(slug.clone());
+        seen_entry.set(entry.clone());
         seen_rfq_entry.set(rfq_entry.clone());
-        seen_po_entry.set(po_entry.clone());
+        seen_stock_entry.set(stock_entry.clone());
         if slug_changed {
+            count_drawer_open.set(false);
             screen.set(linked_screen);
+            count_text.set(linked_count.clone().unwrap_or_default());
+            count_id.set(linked_count.clone());
             rfq_text.set(
                 linked_rfq
                     .as_ref()
@@ -19768,9 +20059,47 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     .map(|(_, section)| section.clone())
                     .unwrap_or_else(|| "overview".to_owned()),
             );
-            purchase_order_text.set(linked_po.clone().unwrap_or_default());
-            purchase_order_id.set(linked_po.clone());
+            stock_position_warehouse_text.set(
+                linked_stock
+                    .as_ref()
+                    .map(|(warehouse, _, _)| warehouse.clone())
+                    .unwrap_or_default(),
+            );
+            stock_position_product_text.set(
+                linked_stock
+                    .as_ref()
+                    .map(|(_, product, _)| product.clone())
+                    .unwrap_or_default(),
+            );
+            stock_position_warehouse_id.set(
+                linked_stock
+                    .as_ref()
+                    .map(|(warehouse, _, _)| warehouse.clone()),
+            );
+            stock_position_product_id.set(
+                linked_stock
+                    .as_ref()
+                    .map(|(_, product, _)| product.clone()),
+            );
+            stock_position_section.set(
+                linked_stock
+                    .as_ref()
+                    .map(|(_, _, section)| section.clone())
+                    .unwrap_or_else(|| "overview".to_owned()),
+            );
         } else {
+            if entry_changed {
+                count_drawer_open.set(supply_count_drawer_for(&prev, &entry));
+                match &entry {
+                    SupplyCountEntry::Record(id) => {
+                        screen.set(SupplyScreen::Count);
+                        count_text.set(id.clone());
+                        count_id.set(Some(id.clone()));
+                    }
+                    SupplyCountEntry::List => screen.set(SupplyScreen::Counts),
+                    _ => {}
+                }
+            }
             if rfq_changed {
                 match &rfq_entry {
                     SupplyRfqEntry::Record(id, section) => {
@@ -19783,18 +20112,27 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     _ => {}
                 }
             }
-            if po_changed {
-                match &po_entry {
-                    SupplyPurchaseOrderEntry::Record(id) => {
-                        screen.set(SupplyScreen::PurchaseOrder);
-                        purchase_order_text.set(id.clone());
-                        purchase_order_id.set(Some(id.clone()));
-                    }
-                    SupplyPurchaseOrderEntry::List => screen.set(SupplyScreen::PurchaseOrders),
-                    _ => {}
+            if stock_changed {
+                if let SupplyStockPositionEntry::Record(warehouse, product, section) =
+                    &stock_entry
+                {
+                    screen.set(SupplyScreen::StockPosition);
+                    stock_position_warehouse_text.set(warehouse.clone());
+                    stock_position_product_text.set(product.clone());
+                    stock_position_warehouse_id.set(Some(warehouse.clone()));
+                    stock_position_product_id.set(Some(product.clone()));
+                    stock_position_section.set(section.clone());
                 }
             }
         }
+    }
+    if entry == SupplyCountEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Stock count record link unavailable",
+                h2 { class: "fx-h2", "Record link unavailable" }
+                p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+            }
+        };
     }
     if rfq_entry == SupplyRfqEntry::Unavailable {
         return rsx! {
@@ -19804,9 +20142,9 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
             }
         };
     }
-    if po_entry == SupplyPurchaseOrderEntry::Unavailable {
+    if stock_entry == SupplyStockPositionEntry::Unavailable {
         return rsx! {
-            section { class: "fx-card", aria_label: "Purchase order record link unavailable",
+            section { class: "fx-card", aria_label: "Stock position record link unavailable",
                 h2 { class: "fx-h2", "Record link unavailable" }
                 p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
             }
@@ -19826,6 +20164,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let warehouse_value = warehouse_text.read().clone();
     let stock_position_warehouse_value = stock_position_warehouse_text.read().clone();
     let stock_position_product_value = stock_position_product_text.read().clone();
+    let stock_position_section_value = stock_position_section.read().clone();
     let rfq_act_value = rfq_act_text.read().clone();
     let bill_value = bill_text.read().clone();
     let bill_decision_value = bill_decision_text.read().clone();
@@ -19845,7 +20184,6 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let movement = movement_id.read().clone();
     let product = product_id.read().clone();
     let purchase_order = purchase_order_id.read().clone();
-    let rfq_back_href = supply_rfqs_href(&slug);
     let quality_hold = quality_hold_id.read().clone();
     let reorder_policy = reorder_policy_id.read().clone();
     let supplier = supplier_id.read().clone();
@@ -19860,6 +20198,9 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let count = count_id.read().clone();
     let count_revise = count_revise_id.read().clone();
     let count_transition = count_transition_id.read().clone();
+    let count_drawer = *count_drawer_open.read() && count.is_some();
+    let count_back_href = supply_counts_href(&slug);
+    let rfq_back_href = supply_rfqs_href(&slug);
     let transit = transit_id.read().clone();
     let transit_dispatch = transit_dispatch_id.read().clone();
     let transit_cancel = transit_cancel_id.read().clone();
@@ -19934,6 +20275,14 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     aria_label: "Open inventory and quality home",
                     onclick: move |_| screen.set(SupplyScreen::InventoryQuality),
                     span { class: "fx-tile-label", "Inventory & quality" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == SupplyScreen::Purchasing { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SupplyScreen::Purchasing { "true" } else { "false" },
+                    aria_label: "Open purchasing home",
+                    onclick: move |_| screen.set(SupplyScreen::Purchasing),
+                    span { class: "fx-tile-label", "Purchasing" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
@@ -20320,6 +20669,9 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                 SupplyScreen::InventoryQuality => rsx! {
                     SupInventoryQualityHomeView { port: port.clone(), slug: slug.clone() }
                 },
+                SupplyScreen::Purchasing => rsx! {
+                    SupPurchasingHomeView { port: port.clone(), slug: slug.clone() }
+                },
                 SupplyScreen::Stock => rsx! {
                     SupStockMovementJourneyView { port: port.clone() }
                 },
@@ -20520,6 +20872,70 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     SupStockCountSaveJourneyView { port: port.clone(), count_saved: count_saved }
                 },
                 SupplyScreen::Count => rsx! {
+                    if count_drawer {
+                        div { key: "sup-counts-{slug}",
+                            SupStockCountListView { port: port.clone(), slug: slug.clone() }
+                        }
+                        div {
+                            class: "fx-backdrop",
+                            aria_hidden: "true",
+                            onclick: move |_| {
+                                count_drawer_open.set(false);
+                                screen.set(SupplyScreen::Counts);
+                            },
+                        }
+                        aside {
+                            class: "fx-drawer",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "Stock count record",
+                            onkeydown: move |evt| {
+                                if evt.key() == Key::Named(NamedKey::Escape) {
+                                    count_drawer_open.set(false);
+                                    screen.set(SupplyScreen::Counts);
+                                }
+                            },
+                            div { class: "fx-drawer-head",
+                                h2 { class: "fx-h2", "Stock count" }
+                                button {
+                                    class: "fx-close",
+                                    r#type: "button",
+                                    aria_label: "Close stock count record",
+                                    onclick: move |_| {
+                                        count_drawer_open.set(false);
+                                        screen.set(SupplyScreen::Counts);
+                                    },
+                                    "×"
+                                }
+                            }
+                            div { class: "fx-drawer-body",
+                                if let Some(id) = &count {
+                                    div { key: "sup-count-{id}",
+                                        SupStockCountRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                                    }
+                                }
+                            }
+                            div { class: "fx-drawer-foot",
+                                if let Some(href) = &count_back_href {
+                                    a {
+                                        class: "fx-btn fx-btn-ghost",
+                                        href: "{href}",
+                                        "Back to list"
+                                    }
+                                }
+                                button {
+                                    class: "fx-btn fx-btn-ghost",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        count_drawer_open.set(false);
+                                        screen.set(SupplyScreen::Counts);
+                                    },
+                                    "Close"
+                                }
+                            }
+                        }
+                    }
+                    if !count_drawer {
                     div {
                         input {
                             class: "fx-input",
@@ -20537,12 +20953,20 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                             "Open count"
                         }
                     }
+                    if let Some(href) = &count_back_href {
+                        a {
+                            class: "fx-btn fx-btn-ghost",
+                            href: "{href}",
+                            "← Physical stock counts"
+                        }
+                    }
                     if let Some(id) = &count {
                         div { key: "sup-count-{id}",
                             SupStockCountRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a stock count number or ID to open the stock count record." }
+                    }
                     }
                 },
                 SupplyScreen::CountRevise => rsx! {
@@ -21011,7 +21435,10 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: supply_id(&stock_position_warehouse_value).is_none(),
-                            onclick: move |_| stock_position_warehouse_id.set(supply_id(&stock_position_warehouse_text.read())),
+                            onclick: move |_| {
+                                stock_position_section.set("overview".to_owned());
+                                stock_position_warehouse_id.set(supply_id(&stock_position_warehouse_text.read()));
+                            },
                             "Open stock position"
                         }
                     }
@@ -21028,13 +21455,16 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: supply_id(&stock_position_product_value).is_none(),
-                            onclick: move |_| stock_position_product_id.set(supply_id(&stock_position_product_text.read())),
+                            onclick: move |_| {
+                                stock_position_section.set("overview".to_owned());
+                                stock_position_product_id.set(supply_id(&stock_position_product_text.read()));
+                            },
                             "Open stock position"
                         }
                     }
                     if let (Some(warehouse_id), Some(product_id)) = (&stock_position_warehouse, &stock_position_product) {
-                        div { key: "sup-stock-position-{warehouse_id}-{product_id}",
-                            SupStockPositionRecordView { port: port.clone(), slug: slug.clone(), warehouse_id: warehouse_id.clone(), product_id: product_id.clone() }
+                        div { key: "sup-stock-position-{warehouse_id}-{product_id}-{stock_position_section_value}",
+                            SupStockPositionRecordSectionView { port: port.clone(), slug: slug.clone(), warehouse_id: warehouse_id.clone(), product_id: product_id.clone(), section: stock_position_section_value.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a warehouse number or ID and a product number or ID to open the stock position record." }
@@ -21721,29 +22151,6 @@ fn learn_person_sel(raw: &str) -> Option<Option<String>> {
         }
     }
     Some(person)
-}
-
-fn supply_record_section_query(raw: &str) -> Result<Option<String>, ()> {
-    let bare = raw.split('#').next().unwrap_or_default();
-    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
-        return Ok(None);
-    };
-    let mut section = None;
-    for pair in query.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = pct_decode(key).ok_or(())?;
-        if key != "recordSection" && key != "section" {
-            continue;
-        }
-        if section.is_some() {
-            return Err(());
-        }
-        section = Some(pct_decode(value).ok_or(())?);
-    }
-    Ok(section)
 }
 
 fn learn_section_query(raw: &str) -> Result<Option<String>, ()> {
@@ -43950,199 +44357,6 @@ mod tests {
     }
 
     #[test]
-    fn supply_panel_tiles_load_order_quality_and_landed_data() {
-        let urls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let transport = SupplyTileTransport {
-            company: "co-acme".to_owned(),
-            po_number: "PO-TILE-1".to_owned(),
-            hold_product: "Tile Widget".to_owned(),
-            landed_number: "LC-TILE-1".to_owned(),
-            landed_order: "order-1".to_owned(),
-            urls: Arc::clone(&urls),
-            companies: Arc::new(std::sync::Mutex::new(Vec::new())),
-            modules: Arc::new(std::sync::Mutex::new(Vec::new())),
-        };
-        let http = erpx_supply_product_ui::HttpSupplyPort::new(
-            "http://127.0.0.1:4100",
-            "acme",
-            Vec::new(),
-            transport,
-        );
-        let mut live = PanelLive::start(
-            supply_root,
-            SupplyRootProps {
-                port: SupplyPort(Arc::new(http)),
-                slug: "acme".to_owned(),
-            },
-        );
-        live.click("Open purchase orders");
-        assert!(live.text().contains("PO-TILE-1"), "{}", live.text());
-        assert!(!live.text().contains("Tile Widget"));
-        live.click("Open quality holds");
-        assert!(live.text().contains("Tile Widget"), "{}", live.text());
-        assert!(!live.text().contains("PO-TILE-1"));
-        live.click("Open landed costs");
-        live.send_form("sup-landed-order", "input", "order-1");
-        live.click_text("Load landed costs");
-        assert!(live.text().contains("LC-TILE-1"), "{}", live.text());
-        assert!(!live.text().contains("Tile Widget"));
-        live.click("Open purchase order");
-        live.send_form("Purchase order number or ID", "input", "order-1");
-        live.click_last_text("Open purchase order");
-        assert!(live.text().contains("PO-TILE-1"), "{}", live.text());
-        assert!(live.text().contains("Widget"), "{}", live.text());
-        let seen = urls.lock().expect("urls");
-        assert!(seen.iter().any(|url| url.ends_with("/commerce")), "{seen:?}");
-        assert!(seen.iter().any(|url| url.ends_with("/quality")), "{seen:?}");
-        assert!(
-            seen.iter()
-                .any(|url| url.contains("/landed-costs/for-order/order-1")),
-            "{seen:?}"
-        );
-        assert!(
-            seen.iter()
-                .any(|url| url.contains("/commerce/orders/order-1")),
-            "{seen:?}"
-        );
-    }
-
-    #[test]
-    fn supply_panel_two_windows_keep_data_and_drafts_isolated() {
-        let urls_a = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let companies_a = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let modules_a = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let transport_a = SupplyTileTransport {
-            company: "co-acme".to_owned(),
-            po_number: "PO-ACME-1".to_owned(),
-            hold_product: "Acme Widget".to_owned(),
-            landed_number: "LC-ACME-1".to_owned(),
-            landed_order: "order-acme".to_owned(),
-            urls: Arc::clone(&urls_a),
-            companies: Arc::clone(&companies_a),
-            modules: Arc::clone(&modules_a),
-        };
-        let http_a = erpx_supply_product_ui::HttpSupplyPort::new(
-            "http://127.0.0.1:4100",
-            "acme",
-            vec![(
-                "cookie".to_owned(),
-                "erpx_company_h001=co-beacon".to_owned(),
-            )],
-            transport_a,
-        )
-        .with_context(supply_context(
-            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("context a"),
-        ));
-        let urls_b = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let companies_b = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let modules_b = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let transport_b = SupplyTileTransport {
-            company: "co-beacon".to_owned(),
-            po_number: "PO-BEACON-1".to_owned(),
-            hold_product: "Beacon Widget".to_owned(),
-            landed_number: "LC-BEACON-1".to_owned(),
-            landed_order: "order-beacon".to_owned(),
-            urls: Arc::clone(&urls_b),
-            companies: Arc::clone(&companies_b),
-            modules: Arc::clone(&modules_b),
-        };
-        let http_b = erpx_supply_product_ui::HttpSupplyPort::new(
-            "http://127.0.0.1:4100",
-            "northstar",
-            vec![(
-                "cookie".to_owned(),
-                "erpx_company_h001=co-acme".to_owned(),
-            )],
-            transport_b,
-        )
-        .with_context(supply_context(
-            erpx_client::Context::new("co-beacon", "as-9", 43, 5, None, None)
-                .expect("context b"),
-        ));
-        let mut first = PanelLive::start(
-            supply_root,
-            SupplyRootProps {
-                port: SupplyPort(Arc::new(http_a)),
-                slug: "acme".to_owned(),
-            },
-        );
-        let mut second = PanelLive::start(
-            supply_root,
-            SupplyRootProps {
-                port: SupplyPort(Arc::new(http_b)),
-                slug: "northstar".to_owned(),
-            },
-        );
-        first.click("Open purchase orders");
-        second.click("Open purchase orders");
-        assert!(first.text().contains("PO-ACME-1"), "{}", first.text());
-        assert!(!first.text().contains("PO-BEACON-1"), "{}", first.text());
-        assert!(first.text().contains("acme"));
-        assert!(!first.text().contains("northstar"));
-        assert!(second.text().contains("PO-BEACON-1"), "{}", second.text());
-        assert!(!second.text().contains("PO-ACME-1"), "{}", second.text());
-        assert!(second.text().contains("northstar"));
-        first.click("Open landed costs");
-        second.click("Open landed costs");
-        first.send_form("sup-landed-order", "input", "order-acme");
-        second.send_form("sup-landed-order", "input", "order-beacon");
-        first.settle();
-        let draft = |window: &PanelLive| {
-            let id = window.tree.field_id("sup-landed-order");
-            let idx = window
-                .tree
-                .by_id
-                .iter()
-                .find_map(|(raw, idx)| {
-                    (dioxus::dioxus_vdom::ElementId::from_raw(*raw) == id).then_some(*idx)
-                })
-                .expect("mounted landed input");
-            window.tree.attr(idx, "value").unwrap_or_default().to_owned()
-        };
-        assert_eq!(draft(&first), "order-acme");
-        assert_eq!(draft(&second), "order-beacon");
-        first.click_text("Load landed costs");
-        assert!(first.text().contains("LC-ACME-1"), "{}", first.text());
-        assert!(!first.text().contains("LC-BEACON-1"), "{}", first.text());
-        assert_eq!(draft(&first), "order-acme");
-        assert_eq!(draft(&second), "order-beacon");
-        second.click_text("Load landed costs");
-        assert!(second.text().contains("LC-BEACON-1"), "{}", second.text());
-        assert!(!second.text().contains("LC-ACME-1"), "{}", second.text());
-        assert_eq!(draft(&first), "order-acme");
-        assert_eq!(draft(&second), "order-beacon");
-        let sent_a = companies_a.lock().expect("companies a");
-        assert!(!sent_a.is_empty());
-        assert!(sent_a.iter().all(|company| company == "co-acme"), "{sent_a:?}");
-        drop(sent_a);
-        let sent_b = companies_b.lock().expect("companies b");
-        assert!(!sent_b.is_empty());
-        assert!(sent_b.iter().all(|company| company == "co-beacon"), "{sent_b:?}");
-        drop(sent_b);
-        let mods_a = modules_a.lock().expect("modules a");
-        assert!(!mods_a.is_empty());
-        assert!(mods_a.iter().all(|module| module == "supply"), "{mods_a:?}");
-        drop(mods_a);
-        let mods_b = modules_b.lock().expect("modules b");
-        assert!(!mods_b.is_empty());
-        assert!(mods_b.iter().all(|module| module == "supply"), "{mods_b:?}");
-        drop(mods_b);
-        let seen_a = urls_a.lock().expect("urls a");
-        assert!(!seen_a.is_empty());
-        assert!(
-            seen_a.iter().all(|url| url.contains("/holdings/acme/")),
-            "{seen_a:?}"
-        );
-        drop(seen_a);
-        let seen_b = urls_b.lock().expect("urls b");
-        assert!(!seen_b.is_empty());
-        assert!(
-            seen_b.iter().all(|url| url.contains("/holdings/northstar/")),
-            "{seen_b:?}"
-        );
-    }
-
-    #[test]
     fn supply_rfq_act_view_mounts_loaded_journey() {
         let http = erpx_supply_product_ui::HttpSupplyPort::new(
             "https://localhost:57325",
@@ -44674,85 +44888,6 @@ mod tests {
             let body = format!(
                 r#"{{"data":{{"companyId":"company-1","available":true,"schemaAvailable":true,"contextKey":"{key}","account":{{"id":"account-1","name":"Ada Lovelace","email":"ada@example.com"}},"person":{{"id":"person-1","legalName":"Ada Lovelace","version":2}},"engagement":{{"id":"engagement-1","version":3,"status":"active","branchId":"branch-1","departmentId":null,"positionId":null,"levelId":null,"managerPersonId":null,"startDate":"2026-01-05","currency":"THB","jobTitle":"Builder"}},"placement":null,"readiness":"link-required","canPrepare":false,"canLink":true,"canPreviewPlacement":false,"canSubmitPlacement":false,"canCancelPlacement":false,"branches":[{{"id":"branch-1","name":"Bangkok"}}],"departments":[],"levels":[{{"id":"level-1","name":"Level 1"}}],"positions":[{{"id":"position-1","title":"Builder","branchId":"branch-1","departmentId":null,"levelId":"level-1","isCeo":false}}],"managers":[{{"id":"manager-1","name":"Grace Hopper"}}]}}}}"#
             );
-            Ok(erpx_client::TransportResponse {
-                status: 200,
-                body,
-            })
-        }
-
-        fn post(
-            &self,
-            _url: &str,
-            _headers: &[(String, String)],
-            _body: &str,
-        ) -> Result<erpx_client::TransportResponse, String> {
-            Err("transport down".into())
-        }
-
-        fn patch(
-            &self,
-            _url: &str,
-            _headers: &[(String, String)],
-            _body: &str,
-        ) -> Result<erpx_client::TransportResponse, String> {
-            Err("transport down".into())
-        }
-    }
-
-    struct SupplyTileTransport {
-        company: String,
-        po_number: String,
-        hold_product: String,
-        landed_number: String,
-        landed_order: String,
-        urls: Arc<std::sync::Mutex<Vec<String>>>,
-        companies: Arc<std::sync::Mutex<Vec<String>>>,
-        modules: Arc<std::sync::Mutex<Vec<String>>>,
-    }
-
-    impl erpx_client::Transport for SupplyTileTransport {
-        fn get(
-            &self,
-            url: &str,
-            headers: &[(String, String)],
-        ) -> Result<erpx_client::TransportResponse, String> {
-            self.urls.lock().expect("urls").push(url.to_owned());
-            if let Some((_, value)) = headers
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
-            {
-                self.companies.lock().expect("companies").push(value.clone());
-            }
-            if let Some((_, value)) = headers
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-module"))
-            {
-                self.modules.lock().expect("modules").push(value.clone());
-            }
-            let body = if url.contains("/landed-costs/for-order/") {
-                format!(
-                    r#"{{"data":[{{"id":"landed-1","number":"{}","status":"submitted","version":1,"fulfillment_id":"fulfillment-1","fulfillment_number":"FR-1","order_id":"{}","order_number":"{}","cost_date":"2026-12-01","description":"Freight charges","allocation_method":"quantity","amount_minor":5000,"currency":"THB","credit_account_id":"account-1","company_id":"{}","warehouse_name":"Main warehouse"}}]}}"#,
-                    self.landed_number, self.landed_order, self.po_number, self.company
-                )
-            } else if url.contains("/commerce/orders/") {
-                let id = url.rsplit('/').next().unwrap_or_default();
-                format!(
-                    r#"{{"data":{{"order":{{"id":"{}","kind":"purchase","number":"{}","state":"confirmed","version":1,"party_id":"party-1","party_name":"Acme Supply","warehouse_id":"wh-1","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","note":"","subtotal_minor":100000,"tax_minor":7000,"discount_approval_required":0}},"lines":[{{"id":"line-1","order_id":"{}","product_id":"prod-1","description":"Widget","sku":"SKU-1","unit":"pcs","tracking_mode":"none","item_type":"stock","quantity_milli":1000,"fulfilled_milli":0,"price_minor":100000,"tax_bps":700,"subtotal_minor":100000,"tax_minor":7000,"ordinal":1}}]}}}}"#,
-                    id, self.po_number, id
-                )
-            } else if url.ends_with("/commerce") {
-                format!(
-                    r#"{{"data":{{"currency":"THB","orders":[{{"id":"order-1","kind":"purchase","number":"{}","state":"confirmed","version":1,"party_name":"Acme Supply","warehouse_id":"wh-1","company_id":"{}","currency":"THB","order_date":"2026-01-01","due_date":"2026-01-15","subtotal_minor":100000,"tax_minor":7000}}],"parties":[],"products":[],"warehouses":[]}}}}"#,
-                    self.po_number, self.company
-                )
-            } else if url.ends_with("/quality") {
-                format!(
-                    r#"{{"data":{{"holds":[{{"id":"hold-1","status":"held","warehouseId":"wh-1","productId":"prod-1","productName":"{}","productUnit":"pcs","warehouseName":"Main warehouse","reason":"Awaiting inspection","dueDate":"2026-01-20","version":1,"eligibleCount":1,"decision":{{"canInspect":true,"canRelease":true,"canCancel":true,"canReviewCancellation":false,"canDisposition":true}}}}],"stock":[],"lots":[],"products":[],"specifications":[],"specMetrics":[],"canHold":true,"canManageSpecs":false}}}}"#,
-                    self.hold_product
-                )
-            } else {
-                return Err("unexpected url".into());
-            };
             Ok(erpx_client::TransportResponse {
                 status: 200,
                 body,
@@ -45330,26 +45465,6 @@ mod tests {
             self.id_of(at).expect("text button element id")
         }
 
-        fn last_text_button_id(&self, label: &str) -> dioxus::dioxus_vdom::ElementId {
-            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
-                out.push(idx);
-                for kid in tree.els[idx].kids.clone() {
-                    walk(tree, kid, out);
-                }
-            }
-            let mut idxs = Vec::new();
-            walk(self, 0, &mut idxs);
-            let at = idxs
-                .iter()
-                .copied()
-                .rev()
-                .find(|idx| {
-                    self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label
-                })
-                .expect("text button not found");
-            self.id_of(at).expect("button element id")
-        }
-
         fn field_id(&self, id: &str) -> dioxus::dioxus_vdom::ElementId {
             fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
                 out.push(idx);
@@ -45401,21 +45516,6 @@ mod tests {
         fn click(&mut self, label: &str) {
             use std::rc::Rc;
             let id = self.tree.button_id(label);
-            let event = dioxus::dioxus_vdom::Event::new(
-                Rc::new(dioxus::html::PlatformEventData::new(Box::new(
-                    dioxus::html::MouseData::new(ClickData),
-                ))) as Rc<dyn std::any::Any>,
-                true,
-            );
-            self.dom
-                .runtime()
-                .handle_event_for_target(dioxus::dioxus_vdom::RenderTargetId::ROOT, "click", event, id);
-            self.settle();
-        }
-
-        fn click_last_text(&mut self, label: &str) {
-            use std::rc::Rc;
-            let id = self.tree.last_text_button_id(label);
             let event = dioxus::dioxus_vdom::Event::new(
                 Rc::new(dioxus::html::PlatformEventData::new(Box::new(
                     dioxus::html::MouseData::new(ClickData),
