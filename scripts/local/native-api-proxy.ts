@@ -607,7 +607,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   let target = url;
   if (staffWork) target = apiPath + (projectId ? `?projectId=${encodeURIComponent(projectId)}` : "");
   else if (maintenance) target = apiPath + (id ? `?id=${encodeURIComponent(id)}` : "");
-  else if (queryStart !== -1 && (withdrawal || assetCommand || guidedIntake || memberProfile || (recordAction && req.method !== "DELETE")))
+  else if (queryStart !== -1 && (withdrawal || assetCommand || guidedIntake || memberProfile || (recordAction && req.method !== "DELETE") || (req.method === "GET" && /^\/api\/v1\/holdings\/[^/]+\/business-readiness$/.test(apiPath))))
     target = apiPath;
   if (customerAccessCommand) {
     target = apiPath;
