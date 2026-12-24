@@ -657,7 +657,7 @@ impl PgFrontAuthority {
                         let id = AssignmentId::new(id.clone()).map_err(|_| changed())?;
                         let version = *version;
                         let selected = before
-                            .select(connection, scope, &id, version, 0, now)
+                            .select_restoring(connection, scope, &id, version, 0, now)
                             .await?;
                         write_audit(connection, scope, clock.as_ref(), &selected, true, now)
                             .await?;
@@ -1022,6 +1022,23 @@ mod tests {
             None
         );
         assert_eq!(restore_plan(false, None, &choices), None);
+    }
+
+    #[test]
+    fn restore_plan_restores_current_saved_choice_and_rejects_revoked_saved_choice() {
+        let current = vec![("a-br1".to_owned(), 1), ("a-br2".to_owned(), 1)];
+        let saved = ("a-br2".to_owned(), 1);
+        assert_eq!(
+            restore_plan(false, Some(&saved), &current),
+            Some(&saved)
+        );
+        let after_revocation = vec![("a-br1".to_owned(), 1)];
+        assert_eq!(restore_plan(false, Some(&saved), &after_revocation), None);
+        let after_version_bump = vec![("a-br1".to_owned(), 1), ("a-br2".to_owned(), 2)];
+        assert_eq!(
+            restore_plan(false, Some(&saved), &after_version_bump),
+            None
+        );
     }
 
     #[test]

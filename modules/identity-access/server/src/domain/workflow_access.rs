@@ -122,6 +122,7 @@ pub struct WorkflowOfflineGrant {
     pub session_id: RecordId,
     pub assignment_id: AssignmentId,
     pub assignment_version: i64,
+    pub role: String,
     pub role_revision: i64,
     pub identity_version: i64,
     pub selection_revision: i64,
@@ -143,6 +144,7 @@ impl WorkflowOfflineGrant {
             session_id: ctx.session_id().clone(),
             assignment_id: selection.assignment().id.clone(),
             assignment_version: selection.assignment().version,
+            role: selection.assignment().role.clone(),
             role_revision: selection.role_revision(),
             identity_version: ctx.identity_version(),
             selection_revision: selection.revision(),
@@ -158,6 +160,7 @@ impl WorkflowOfflineGrant {
         now: i64,
     ) -> Result<(), BusinessError> {
         if self.assignment_version < 1
+            || self.role.is_empty()
             || self.role_revision < 1
             || self.identity_version < 0
             || self.selection_revision < 0
@@ -165,16 +168,16 @@ impl WorkflowOfflineGrant {
         {
             return Err(authority_changed());
         }
-        if self.expires_at <= now || ctx.expires_at() <= now || ctx.selection().expires_at() <= now
+        if self.expires_at <= now
+            || ctx.expires_at() <= now
+            || ctx.selection().expires_at() <= now
+            || self.emergency_until.is_some_and(|until| until <= now)
         {
             return Err(grant_expired());
         }
         let selection = ctx.selection();
         let workspace = selection.workspace();
         let assignment = selection.assignment();
-        let hr_matches = self
-            .hr_appointment_version
-            .is_none_or(|v| Some(v) == ctx.hr_appointment_version());
         if assignment.revoked
             || now < assignment.valid_from
             || assignment.valid_until <= now
@@ -186,11 +189,15 @@ impl WorkflowOfflineGrant {
             || self.department_id != workspace.department_id
             || self.assignment_id != assignment.id
             || self.assignment_version != assignment.version
+            || assignment.user_id != *ctx.user_id()
+            || assignment.company_id != workspace.company_id
+            || self.role != assignment.role
             || self.role_revision != selection.role_revision()
             || self.selection_revision != selection.revision()
             || self.identity_version != ctx.identity_version()
             || self.emergency_until != ctx.emergency_until()
-            || !hr_matches
+            || self.hr_appointment_version != ctx.hr_appointment_version()
+            || !assignment_applies(assignment, workspace)
         {
             return Err(authority_changed());
         }
@@ -218,13 +225,14 @@ fn catalog_allows(
     ctx: &AuthorizedWorkContext,
     permission: &str,
 ) -> bool {
-    catalog.allows_current_permissions_in_edition(
-        permission,
-        scope_kind(ctx),
-        !ctx.principal_id().is_empty(),
-        &ctx.permissions,
-        ctx.edition(),
-    )
+    ctx.permissions.contains(permission)
+        && catalog.allows_current_permissions_in_edition(
+            permission,
+            scope_kind(ctx),
+            !ctx.principal_id().is_empty(),
+            &ctx.permissions,
+            ctx.edition(),
+        )
 }
 
 fn validate_step_shape(step: &WorkflowStepAccess) -> Result<(), BusinessError> {
@@ -552,6 +560,36 @@ mod tests {
     }
 
     #[test]
+    fn identity_based_permission_requires_selected_grant() {
+        let mut identity = meta("unrelated.identity.read");
+        identity.identity_based = true;
+        identity.roles = vec!["holding_owner".to_owned()];
+        let catalog = PermissionCatalog::new(vec![meta("inventory.read"), identity]).unwrap();
+        let mut identity_step = step();
+        identity_step.permissions = vec!["unrelated.identity.read".to_owned()];
+        denied(
+            require_workflow_step(&ctx(), &catalog, &identity_step, NOW).unwrap_err(),
+            "PERMISSION_REQUIRED",
+        );
+        let mut granted = ctx();
+        granted.permissions.insert("unrelated.identity.read".to_owned());
+        assert!(require_workflow_step(&granted, &catalog, &identity_step, NOW).is_ok());
+        let mut field_step = step();
+        field_step.fields = vec![field(
+            "identity_note",
+            "unrelated.identity.read",
+            WorkflowFieldAction::Read,
+            true,
+        )];
+        denied(
+            require_workflow_step(&ctx(), &catalog, &field_step, NOW).unwrap_err(),
+            "WORKFLOW_FIELD_PERMISSION_REQUIRED",
+        );
+        let decision = require_workflow_step(&granted, &catalog, &field_step, NOW).unwrap();
+        assert_eq!(decision.sensitive_reads.len(), 1);
+    }
+
+    #[test]
     fn field_permission_and_sensitive_read_audit() {
         let mut denied_step = step();
         denied_step.fields = vec![field(
@@ -688,6 +726,99 @@ mod tests {
             require_workflow_step_offline(&out_of_window, &catalog(), &grant, &step(), NOW + 1_000)
                 .unwrap_err(),
             "WORKFLOW_AUTHORITY_CHANGED",
+        );
+    }
+
+    #[test]
+    fn offline_grant_role_actor_company_and_scope_drift_denied() {
+        let grant = WorkflowOfflineGrant::issue(&ctx());
+        let mut role = ctx();
+        role.selection.assignment.role = "holding_owner".to_owned();
+        denied(
+            require_workflow_step_offline(&role, &catalog(), &grant, &step(), NOW).unwrap_err(),
+            "WORKFLOW_AUTHORITY_CHANGED",
+        );
+        let mut actor = ctx();
+        actor.selection.assignment.user_id = UserId::new("user-2").unwrap();
+        denied(
+            require_workflow_step_offline(&actor, &catalog(), &grant, &step(), NOW).unwrap_err(),
+            "WORKFLOW_AUTHORITY_CHANGED",
+        );
+        let mut company = ctx();
+        company.selection.assignment.company_id = CompanyId::new("company-2").unwrap();
+        denied(
+            require_workflow_step_offline(&company, &catalog(), &grant, &step(), NOW).unwrap_err(),
+            "WORKFLOW_AUTHORITY_CHANGED",
+        );
+        let branch_grant = WorkflowOfflineGrant::issue(&branch_ctx());
+        let mut scope = branch_ctx();
+        scope.selection.assignment.scope_node_id = Some(RecordId::new("branch-2").unwrap());
+        denied(
+            require_workflow_step_offline(&scope, &catalog(), &branch_grant, &step(), NOW)
+                .unwrap_err(),
+            "WORKFLOW_AUTHORITY_CHANGED",
+        );
+        let mut blank_role = grant.clone();
+        blank_role.role = String::new();
+        denied(
+            require_workflow_step_offline(&ctx(), &catalog(), &blank_role, &step(), NOW)
+                .unwrap_err(),
+            "WORKFLOW_AUTHORITY_CHANGED",
+        );
+    }
+
+    #[test]
+    fn offline_grant_hr_gain_emergency_deadline_and_rollback_denied() {
+        let mut no_hr = ctx();
+        no_hr.hr_appointment_version = None;
+        let grant = WorkflowOfflineGrant::issue(&no_hr);
+        denied(
+            require_workflow_step_offline(&ctx(), &catalog(), &grant, &step(), NOW).unwrap_err(),
+            "WORKFLOW_AUTHORITY_CHANGED",
+        );
+        let mut emergency = ctx();
+        emergency.emergency_until = Some(NOW + 1_000);
+        let grant = WorkflowOfflineGrant::issue(&emergency);
+        assert!(
+            require_workflow_step_offline(&emergency, &catalog(), &grant, &step(), NOW + 999,)
+                .is_ok()
+        );
+        denied(
+            require_workflow_step_offline(&emergency, &catalog(), &grant, &step(), NOW + 1_000)
+                .unwrap_err(),
+            "WORKFLOW_GRANT_EXPIRED",
+        );
+        let grant = WorkflowOfflineGrant::issue(&ctx());
+        denied(
+            require_workflow_step_offline(&ctx(), &catalog(), &grant, &step(), NOW - 2_000)
+                .unwrap_err(),
+            "WORKFLOW_AUTHORITY_CHANGED",
+        );
+    }
+
+    #[test]
+    fn offline_grant_policy_narrowing_denied() {
+        let grant = WorkflowOfflineGrant::issue(&ctx());
+        let mut narrowed = ctx();
+        narrowed.permissions.remove("inventory.read");
+        denied(
+            require_workflow_step_offline(&narrowed, &catalog(), &grant, &step(), NOW)
+                .unwrap_err(),
+            "PERMISSION_REQUIRED",
+        );
+        let mut field_step = step();
+        field_step.fields = vec![field(
+            "salary_amount",
+            "people.salary.read",
+            WorkflowFieldAction::Read,
+            true,
+        )];
+        let mut narrowed = ctx();
+        narrowed.permissions.remove("people.salary.read");
+        denied(
+            require_workflow_step_offline(&narrowed, &catalog(), &grant, &field_step, NOW)
+                .unwrap_err(),
+            "WORKFLOW_FIELD_PERMISSION_REQUIRED",
         );
     }
 

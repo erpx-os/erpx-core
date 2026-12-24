@@ -296,7 +296,7 @@ pub async fn save_role<R: IamRolesReviewRepository>(
     let (id, created) = match existing {
         Some(row) => {
             row.validate_source()?;
-            if row.built_in {
+            if row.built_in || row.company_id != actor.company_id.as_str() {
                 return Err(crate::domain::iam_roles::protected_role().into());
             }
             if row.published_revision != input.expected_version {
@@ -722,4 +722,163 @@ pub async fn cancel_access_review_campaign<R: IamRolesReviewRepository>(
     repository
         .commit_campaign_cancel(actor, key.as_str(), &plan, &hash)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::permission_catalog::permission_catalog;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+
+    struct Fake {
+        role: Option<RoleRow>,
+        commits: usize,
+    }
+
+    impl IamRolesReviewRepository for Fake {
+        type Error = BusinessError;
+
+        fn current_authority<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, _: i64) -> IamRolesFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(true) })
+        }
+        fn digest<'a>(&'a mut self, _: &'a str) -> IamRolesFuture<'a, String, Self::Error> {
+            Box::pin(async move { Ok("a".repeat(64)) })
+        }
+        fn receipt<'a>(&'a mut self, _: &'a str) -> IamRolesFuture<'a, Option<IamReceiptSnapshot>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn role_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<RoleRow>, Self::Error> {
+            Box::pin(async move { Ok(self.role.clone()) })
+        }
+        fn next_revision<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, i64, Self::Error> {
+            Box::pin(async move { Ok(2) })
+        }
+        fn affected_role_users<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Vec<String>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn commit_role_save<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, plan: &'a RoleSavePlan, _: &'a str) -> IamRolesFuture<'a, Value, Self::Error> {
+            Box::pin(async move {
+                self.commits += 1;
+                Ok(serde_json::from_str(&plan.receipt_json()).unwrap())
+            })
+        }
+        fn review_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<ReviewRow>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn same_person<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn branch_covers<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn proposer_authority<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, _: &'a str, _: i64) -> IamRolesFuture<'a, Option<crate::domain::iam_roles::ProposerAuthority>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn role_allows<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, _: &'a str) -> IamRolesFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn reviewer_affected_by_role<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, _: i64) -> IamRolesFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn commit_review_decision<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, plan: &'a ReviewDecisionPlan, _: &'a str) -> IamRolesFuture<'a, Value, Self::Error> {
+            Box::pin(async move { Ok(serde_json::from_str(&plan.receipt_json()).unwrap()) })
+        }
+        fn active_review_assignments<'a>(&'a mut self, _: &'a IamRoleActor, _: i64) -> IamRolesFuture<'a, Vec<ReviewAssignment>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn commit_campaign_start<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, plan: &'a AccessReviewStartPlan, _: &'a str) -> IamRolesFuture<'a, Value, Self::Error> {
+            Box::pin(async move { Ok(serde_json::from_str(&plan.receipt_json()).unwrap()) })
+        }
+        fn review_item_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<ReviewItemRow>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn assignment_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<ReviewAssignment>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn assignment_active<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, _: i64) -> IamRolesFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn revocation_guard<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, _: i64) -> IamRolesFuture<'a, RevocationGuardFacts, Self::Error> {
+            Box::pin(async move { Ok(RevocationGuardFacts::default()) })
+        }
+        fn commit_campaign_decision<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, plan: &'a AccessReviewDecisionPlan, _: &'a str) -> IamRolesFuture<'a, Value, Self::Error> {
+            Box::pin(async move { Ok(serde_json::from_str(&plan.receipt_json("completed")).unwrap()) })
+        }
+        fn campaign_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<CampaignRow>, Self::Error> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn decided_items<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, i64, Self::Error> {
+            Box::pin(async move { Ok(0) })
+        }
+        fn commit_campaign_cancel<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, plan: &'a AccessReviewCancelPlan, _: &'a str) -> IamRolesFuture<'a, Value, Self::Error> {
+            Box::pin(async move { Ok(serde_json::from_str(&plan.receipt_json()).unwrap()) })
+        }
+    }
+
+    fn actor() -> IamRoleActor {
+        IamRoleActor {
+            user_id: UserId::new("manager").unwrap(),
+            session_id: RecordId::new("session-manager").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-manager").unwrap(),
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+            role: Some("it_admin".into()),
+            role_revision: Some(9),
+            assignment_version: Some(2),
+            identity_version: Some(1),
+            authority_revision: Some(4),
+            permissions: vec!["iam.roles.manage".into(), "iam.review".into()],
+            grantable_permissions: vec!["iam.read".into(), "iam.roles.manage".into()],
+            person_user_ids: vec![UserId::new("manager").unwrap()],
+            person_id: Some(RecordId::new("person-manager").unwrap()),
+            platform: false,
+            emergency_until: None,
+            expires_at: 1_000,
+        }
+    }
+
+    fn row(company_id: &str) -> RoleRow {
+        RoleRow {
+            company_id: company_id.into(),
+            id: "custom_role".into(),
+            name: "Custom".into(),
+            built_in: false,
+            published_revision: 1,
+            status: "active".into(),
+        }
+    }
+
+    fn input() -> RoleSaveInput {
+        RoleSaveInput {
+            id: Some("custom_role".into()),
+            name: "Custom".into(),
+            expected_version: 1,
+            permissions: vec!["iam.read".into()],
+            grantable_permissions: Vec::new(),
+            scopes: vec!["holding".into()],
+            reason: "Remove revoked permission".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn save_role_rejects_inherited_role_row() {
+        let catalog = permission_catalog().unwrap();
+        let key = CommandKey::new("iam-role-key-1").unwrap();
+        let mut inherited = Fake { role: Some(row("*")), commits: 0 };
+        let error = save_role(&mut inherited, &actor(), catalog, &key, &input(), 500).await.unwrap_err();
+        assert_eq!(error.code, "PROTECTED_ROLE");
+        assert_eq!(inherited.commits, 0);
+        let mut foreign = Fake { role: Some(row("other-company")), commits: 0 };
+        let error = save_role(&mut foreign, &actor(), catalog, &key, &input(), 500).await.unwrap_err();
+        assert_eq!(error.code, "PROTECTED_ROLE");
+        assert_eq!(foreign.commits, 0);
+        let mut exact = Fake { role: Some(row("company")), commits: 0 };
+        let value = save_role(&mut exact, &actor(), catalog, &key, &input(), 500).await.unwrap();
+        assert_eq!(value["status"], "pending");
+        assert_eq!(exact.commits, 1);
+    }
 }

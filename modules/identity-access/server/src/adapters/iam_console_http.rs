@@ -316,6 +316,26 @@ fn require_origin(target: &IamConsoleHttpTarget, headers: &HeaderMap) -> Result<
     }
     Ok(())
 }
+fn require_exact_origin(
+    target: &IamConsoleHttpTarget,
+    headers: &HeaderMap,
+) -> Result<(), BusinessError> {
+    if unique_header(headers, header::ORIGIN)? != Some(target.origin.as_str()) {
+        return Err(origin_forbidden());
+    }
+    Ok(())
+}
+fn is_write(command: &IamConsoleHttpCommand) -> bool {
+    matches!(
+        command,
+        IamConsoleHttpCommand::Grant { .. }
+            | IamConsoleHttpCommand::Mapping { .. }
+            | IamConsoleHttpCommand::Migration { .. }
+            | IamConsoleHttpCommand::Emergency { .. }
+            | IamConsoleHttpCommand::ReviewEvidence { .. }
+            | IamConsoleHttpCommand::MigrationEvidence { .. }
+    )
+}
 fn platform_target<'a>(
     state: &'a IamPlatformConsoleHttpState,
     headers: &HeaderMap,
@@ -398,7 +418,11 @@ async fn run(
     command: IamConsoleHttpCommand,
 ) -> Result<IamConsoleHttpResponse, BusinessError> {
     let found = target(state, headers, slug)?;
-    require_origin(found, headers)?;
+    if is_write(&command) {
+        require_exact_origin(found, headers)?;
+    } else {
+        require_origin(found, headers)?;
+    }
     let host = host_of(headers)?.to_owned();
     found
         .backend
@@ -1706,5 +1730,41 @@ mod tests {
         let (status, _, body) = raw(addr, duplicate_origin).await;
         assert_eq!(status, 422);
         assert_eq!(body, EXACT_MALFORMED);
+    }
+
+    #[tokio::test]
+    async fn holding_permission_changes_require_exact_origin() {
+        let addr = serve_probe().await;
+        let path = "/api/v1/holdings/acme/iam/assignments";
+
+        let no_origin = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: console-key-1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _, body) = raw(addr, no_origin).await;
+        assert_eq!(status, 403);
+        assert_eq!(body, EXACT_ORIGIN_FORBIDDEN);
+
+        let wrong_origin = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://other.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: console-key-1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _, body) = raw(addr, wrong_origin).await;
+        assert_eq!(status, 403);
+        assert_eq!(body, EXACT_ORIGIN_FORBIDDEN);
+
+        let (status, _, body) = raw(
+            addr,
+            post("acme.example.test", path, Some("console-key-1"), "{}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body, EXACT_SUCCESS);
+
+        let (status, _, body) = raw(
+            addr,
+            get("acme.example.test", "/api/v1/holdings/acme/iam/overview"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body, EXACT_SUCCESS);
     }
 }

@@ -235,7 +235,10 @@ pub async fn revoke_assignment<R: AssignmentRepository>(
     if actor.same_person_user(&row.user_id) || facts.same_person {
         return Err(self_access_change().into());
     }
-    if row.revoked_at.is_some() || row.version != input.expected_version {
+    if row.revoked_at.is_some()
+        || row.valid_until <= now
+        || row.version != input.expected_version
+    {
         return Err(assignment_changed().into());
     }
     if facts.recovery_member && !facts.other_recovery_administrator {
@@ -491,6 +494,26 @@ mod tests {
                 &key(),
                 "assignment-target",
                 &stale,
+                NOW,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code(&error), "ASSIGNMENT_CHANGED");
+            assert!(repo.committed.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_assignment_conflicts_without_committing() {
+        for valid_until in [NOW - 1, NOW] {
+            let mut repo = base("company");
+            repo.target.as_mut().unwrap().valid_until = valid_until;
+            let error = revoke_assignment(
+                &mut repo,
+                &actor(&["iam.manage"], false),
+                &key(),
+                "assignment-target",
+                &input(),
                 NOW,
             )
             .await

@@ -694,10 +694,7 @@ async fn holding_work(
         let selected_id = value_text(selected_assignment, "id")
             .ok_or_else(internal_error)?
             .to_owned();
-        if eligible
-            .iter()
-            .any(|assignment| value_text(assignment, "id") == Some(selected_id.as_str()))
-        {
+        if assignment_applies(selected_assignment, &access.scope) {
             return Ok(draft.finish(
                 "ready",
                 true,
@@ -1053,6 +1050,26 @@ mod tests {
         let value = resolve(&ports, "/holdings/acme/people").await.unwrap();
         // undefined !== null: an absent version never matches.
         assert_eq!(value["status"], "role-required");
+    }
+
+    #[tokio::test]
+    async fn same_id_newer_ineligible_version_is_not_ready() {
+        let mut ports = base();
+        let mut current = holding_assignment("a1", 2);
+        current["scopeKind"] = json!("branch");
+        current["scopeNodeId"] = json!("branch-other");
+        ports.access = Some(Ok(holding_access(vec![
+            current,
+            holding_assignment("a1", 1),
+        ])));
+        ports.selection = Some(Ok(Some(selection_for("a1", 2, 1, NOW + 1_000))));
+        ports.assignment_choices = Some(Ok(Vec::new()));
+        let value = resolve(&ports, "/holdings/acme/people").await.unwrap();
+        assert_eq!(value["status"], "forbidden");
+        assert_eq!(value["canUseWorkspace"], false);
+        assert_eq!(value["context"], Value::Null);
+        assert_eq!(value["problem"]["code"], "WORK_ROLE_UNAVAILABLE");
+        assert_eq!(value["assignmentId"], "a1");
     }
 
     #[tokio::test]

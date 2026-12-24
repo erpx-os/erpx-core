@@ -14,7 +14,7 @@ use crate::{
     domain::{
         command_metadata::CommandIamProjection,
         effective_authority::{AuthorizedWorkContext, WorkAuthorizationRequest},
-        work_context::WorkScopeKind,
+        work_context::{WorkContextRequest, WorkScopeKind},
     },
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -93,6 +93,9 @@ async fn inspect(
     let now = clock.now().get();
     context.require_current_time(now)?;
     let request = context.selected_request.as_ref().ok_or_else(changed)?;
+    if let Some(error) = selected_target_error(context, request) {
+        return Err(error);
+    }
     let access = WorkAuthorizationRequest {
         permission: permission.into(),
         module: None,
@@ -139,6 +142,23 @@ fn company_finance_scope_error(context: &AuthorizedWorkContext) -> Option<Error>
         );
     }
     None
+}
+fn selected_target_error(
+    context: &AuthorizedWorkContext,
+    request: &WorkContextRequest,
+) -> Option<Error> {
+    let workspace = context.selection().workspace();
+    if request.holding_id == *context.holding_id()
+        && request.user_id == *context.user_id()
+        && request.session_id == *context.session_id()
+        && request.company_id == workspace.company_id
+        && request.branch_slug == workspace.branch_slug
+        && request.department_slug == workspace.department_slug
+    {
+        None
+    } else {
+        Some(changed())
+    }
 }
 fn changed() -> Error {
     BusinessError::new(
@@ -209,6 +229,9 @@ async fn inspect_stock(
     let now = clock.now().get();
     context.require_current_time(now)?;
     let request = context.selected_request.as_ref().ok_or_else(changed)?;
+    if let Some(error) = selected_target_error(context, request) {
+        return Err(error);
+    }
     let access = WorkAuthorizationRequest {
         permission: "inventory.prepare".into(),
         module: None,
@@ -249,6 +272,9 @@ pub async fn require_selected_actor_current(
     }
     context.require_current_time(now)?;
     let request = context.selected_request.as_ref().ok_or_else(changed)?;
+    if let Some(error) = selected_target_error(context, request) {
+        return Err(error);
+    }
     let facts = current_authority_facts(c, request, now).await?;
     let mut current = authorize_effective_work(
         request,
@@ -411,6 +437,83 @@ mod tests {
         assert!(
             company_finance_scope_error(&context(None, None, WorkScopeKind::Holding)).is_none()
         );
+    }
+
+    fn target_request() -> WorkContextRequest {
+        WorkContextRequest {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_slug: None,
+            department_slug: None,
+            session_id: RecordId::new("session-1").unwrap(),
+            user_id: UserId::new("user-1").unwrap(),
+            session_expires_at: NOW + 3_600_000,
+            expected: None,
+            mutation: true,
+        }
+    }
+
+    fn assert_target_changed(context: &AuthorizedWorkContext, request: &WorkContextRequest) {
+        let error = selected_target_error(context, request)
+            .expect("mismatched command target must be rejected before owner execution");
+        let PgTransactionError::Business(error) = error else {
+            panic!("target failure must be a business error");
+        };
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "QUEUED_AUTHORITY_CHANGED");
+    }
+
+    #[test]
+    fn selected_target_accepts_matching_company_and_branch() {
+        let company = context(None, None, WorkScopeKind::Holding);
+        assert!(selected_target_error(&company, &target_request()).is_none());
+        let mut branched = context(Some("branch-1"), None, WorkScopeKind::Holding);
+        branched.selection.workspace.branch_slug = Some("north".into());
+        let mut request = target_request();
+        request.branch_slug = Some("north".into());
+        assert!(selected_target_error(&branched, &request).is_none());
+    }
+
+    #[test]
+    fn selected_target_rejects_other_company() {
+        let selected = context(None, None, WorkScopeKind::Holding);
+        let mut request = target_request();
+        request.company_id = CompanyId::new("company-2").unwrap();
+        assert_target_changed(&selected, &request);
+    }
+
+    #[test]
+    fn selected_target_rejects_other_branch_or_department() {
+        let selected = context(None, None, WorkScopeKind::Holding);
+        let mut request = target_request();
+        request.branch_slug = Some("north".into());
+        assert_target_changed(&selected, &request);
+        let mut branched = context(Some("branch-1"), None, WorkScopeKind::Holding);
+        branched.selection.workspace.branch_slug = Some("north".into());
+        assert_target_changed(&branched, &target_request());
+        let mut drifted = target_request();
+        drifted.branch_slug = Some("south".into());
+        assert_target_changed(&branched, &drifted);
+        let mut north_request = target_request();
+        north_request.branch_slug = Some("north".into());
+        assert!(selected_target_error(&branched, &north_request).is_none());
+        let mut department = target_request();
+        department.department_slug = Some("operations".into());
+        assert_target_changed(&selected, &department);
+    }
+
+    #[test]
+    fn selected_target_rejects_other_holding_user_or_session() {
+        let selected = context(None, None, WorkScopeKind::Holding);
+        let mut holding = target_request();
+        holding.holding_id = HoldingId::new("holding-2").unwrap();
+        assert_target_changed(&selected, &holding);
+        let mut user = target_request();
+        user.user_id = UserId::new("user-2").unwrap();
+        assert_target_changed(&selected, &user);
+        let mut session = target_request();
+        session.session_id = RecordId::new("session-2").unwrap();
+        assert_target_changed(&selected, &session);
     }
 
     #[test]

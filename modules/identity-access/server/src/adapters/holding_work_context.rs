@@ -174,6 +174,13 @@ impl HoldingAccountWorkScope {
             )
             .into());
         }
+        let active: bool = sqlx::query_scalar("SELECT iam_principal_active($1,$2,$3)")
+            .bind(self.request.user_id.as_str())
+            .bind(self.request.company_id.as_str())
+            .bind(now)
+            .fetch_one(&mut *c)
+            .await?;
+        member(active).map_err(PgTransactionError::Business)?;
         Ok(())
     }
 }
@@ -496,4 +503,31 @@ fn missing() -> BusinessError {
         "WORKSPACE_NOT_FOUND",
         "Workspace not found.",
     )
+}
+fn member(active: bool) -> Result<(), BusinessError> {
+    if active {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ACCOUNT_ACCESS_UNAVAILABLE",
+            "The Company account is unavailable.",
+        ))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrong_company_member_gate_rejects() {
+        let error = member(false).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "ACCOUNT_ACCESS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn member_company_gate_preserves_allowed_access() {
+        assert!(member(true).is_ok());
+    }
 }

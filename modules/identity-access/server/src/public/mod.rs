@@ -50,7 +50,7 @@ pub use crate::domain::account_auth::{
     AccountPolicy, AccountSession, AccountUser, CredentialSnapshot, DeviceAccount, DeviceAccounts,
     EmailAddress, HoldingOrigin, ListedSession, MAXIMUM_SAVED_ACCOUNTS, OpaqueSecret, Password,
     PasswordHash, ProductOrigin, RequestAudience, SESSION_FRESH_AGE_MS, SESSION_LIFETIME_MS,
-    SecretDigest, SecretPurpose, UserProfileUpdate, valid_session_window,
+    SecretDigest, SecretPurpose, UserProfileUpdate, session_is_fresh, valid_session_window,
 };
 
 pub mod work_context;

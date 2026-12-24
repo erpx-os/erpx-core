@@ -100,6 +100,10 @@ const ASSIGNMENTS_TAIL: &str = "m.status identity_status,m.login_policy,m.person
 
 const ASSIGNMENTS_TAIL_PLATFORM: &str = "m.status identity_status,m.login_policy,m.person_id,m.connection_id,m.version identity_version,mp.group_id,mapping_group.name group_name,mp.connection_id mapping_connection_id,i.enabled directory_enabled,i.observed_at,c.status connection_status FROM platform_assignments a LEFT JOIN iam_members m ON m.user_id=a.user_id AND m.company_id=$1 LEFT JOIN iam_identities i ON i.id=m.identity_id LEFT JOIN iam_connections c ON c.id=m.connection_id LEFT JOIN iam_mappings mp ON a.source='directory' AND mp.id=a.source_id AND mp.company_id='platform' LEFT JOIN iam_groups mapping_group ON mapping_group.connection_id=mp.connection_id AND mapping_group.external_id=mp.group_id";
 
+const ROLE_IDS_SQL: &str = "SELECT DISTINCT r.id FROM iam_roles r WHERE r.company_id IN ('*',$1) AND r.status='active' ORDER BY r.id";
+
+const ROLE_SQL: &str = "SELECT r.id,r.name,r.published_revision revision,v.permissions_json permissions,v.grantable_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1";
+
 /// Holding-database console adapter. `control` is the Control DB
 /// connection for account/MFA/platform-identity reads when the
 /// composition layer holds both units; holding-only reads fall back
@@ -147,8 +151,7 @@ impl IamConsoleReadPorts for PgIamConsole<'_> {
     }
     fn role_ids<'a>(&'a mut self, company_id: &'a str) -> IamConsoleFuture<'a, Vec<String>> {
         Box::pin(async move {
-            let sql = "SELECT r.id FROM iam_roles r WHERE r.company_id IN ('*',$1) AND r.status='active' ORDER BY r.id";
-            let rows = sqlx::query(sql)
+            let rows = sqlx::query(ROLE_IDS_SQL)
                 .bind(company_id)
                 .fetch_all(&mut *self.connection)
                 .await
@@ -166,8 +169,7 @@ impl IamConsoleReadPorts for PgIamConsole<'_> {
         id: &'a str,
     ) -> IamConsoleFuture<'a, Option<Value>> {
         Box::pin(async move {
-            let sql = "SELECT r.id,r.name,r.published_revision revision,v.permissions_json permissions,v.grantable_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' LIMIT 1";
-            let row = sqlx::query(sql)
+            let row = sqlx::query(ROLE_SQL)
                 .bind(id)
                 .bind(company_id)
                 .fetch_optional(&mut *self.connection)
@@ -1148,6 +1150,12 @@ mod tests {
             assert_eq!(error.code, code);
             assert!(!is_api(error));
         }
+    }
+
+    #[test]
+    fn role_sql_scopes_to_company_before_global() {
+        assert!(ROLE_IDS_SQL.starts_with("SELECT DISTINCT r.id FROM iam_roles r WHERE r.company_id IN ('*',$1)"));
+        assert!(ROLE_SQL.contains("WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1"));
     }
 
     #[test]

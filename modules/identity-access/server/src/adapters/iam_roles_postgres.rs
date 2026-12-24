@@ -32,6 +32,30 @@ fn parse_strings(value: String) -> Result<Vec<String>, sqlx::Error> {
     serde_json::from_str(&value).map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
 
+fn role_sql(lock: bool) -> String {
+    format!(
+        "SELECT company_id,id,name,built_in,published_revision::bigint published_revision,status \
+         FROM iam_roles WHERE id=$1 AND company_id IN ($2,'*') \
+         ORDER BY (company_id=$2) DESC LIMIT 1{}",
+        if lock { " FOR UPDATE" } else { "" }
+    )
+}
+
+const PROPOSER_PLATFORM_SQL: &str = "SELECT a.role,v.grantable_json::text grantable_json FROM platform_assignments a \
+ JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
+ JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+  AND v.revision=r.published_revision \
+ WHERE a.id=$1 AND a.user_id=$3 AND a.revoked_at IS NULL \
+  AND iam_assignment_active(a.id,$4) ORDER BY (r.company_id=$2) DESC LIMIT 1";
+
+const PROPOSER_HOLDING_SQL: &str = "SELECT a.role,v.grantable_json::text grantable_json FROM assignments a \
+ JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
+ JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+  AND v.revision=r.published_revision \
+ WHERE a.id=$1 AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL \
+  AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,$2,$4) \
+  ORDER BY (r.company_id=$2) DESC LIMIT 1";
+
 pub struct PgIamRolesReviews<'c> {
     connection: &'c mut PgConnection,
     /// Platform commands keep their roles/reviews in the Control database and
@@ -377,12 +401,7 @@ impl<'c> PgIamRolesReviews<'c> {
         lock: bool,
     ) -> Result<Option<RoleRow>, Error> {
         self.ready().await?;
-        let sql = format!(
-            "SELECT company_id,id,name,built_in,published_revision::bigint published_revision,status \
-             FROM iam_roles WHERE id=$1 AND company_id IN ($2,'*'){}",
-            if lock { " FOR UPDATE" } else { "" }
-        );
-        let row = sqlx::query(AssertSqlSafe(sql))
+        let row = sqlx::query(AssertSqlSafe(role_sql(lock)))
             .bind(id)
             .bind(actor.company_id.as_str())
             .fetch_optional(&mut *self.connection)
@@ -981,14 +1000,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = if actor.platform {
-                sqlx::query(
-                    "SELECT a.role,v.grantable_json::text grantable_json FROM platform_assignments a \
-                     JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
-                     JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
-                      AND v.revision=r.published_revision \
-                     WHERE a.id=$1 AND a.user_id=$3 AND a.revoked_at IS NULL \
-                      AND iam_assignment_active(a.id,$4)",
-                )
+                sqlx::query(PROPOSER_PLATFORM_SQL)
                 .bind(assignment_id)
                 .bind(actor.company_id.as_str())
                 .bind(proposer_user_id)
@@ -996,14 +1008,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
                 .fetch_optional(&mut *self.connection)
                 .await?
             } else {
-                sqlx::query(
-                    "SELECT a.role,v.grantable_json::text grantable_json FROM assignments a \
-                     JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
-                     JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
-                      AND v.revision=r.published_revision \
-                     WHERE a.id=$1 AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL \
-                      AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,$2,$4)",
-                )
+                sqlx::query(PROPOSER_HOLDING_SQL)
                 .bind(assignment_id)
                 .bind(actor.company_id.as_str())
                 .bind(proposer_user_id)
@@ -1661,5 +1666,22 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
             self.readback_campaign_cancel(actor, plan).await?;
             Ok(serde_json::from_str(&result).map_err(|_| readback_invalid())?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_sql_prefers_company_row_and_locks_one_row() {
+        assert!(role_sql(true).contains("ORDER BY (company_id=$2) DESC LIMIT 1 FOR UPDATE"));
+        assert!(role_sql(false).ends_with("LIMIT 1"));
+    }
+
+    #[test]
+    fn proposer_sql_prefers_company_row() {
+        assert!(PROPOSER_PLATFORM_SQL.contains("ORDER BY (r.company_id=$2) DESC LIMIT 1"));
+        assert!(PROPOSER_HOLDING_SQL.contains("ORDER BY (r.company_id=$2) DESC LIMIT 1"));
     }
 }

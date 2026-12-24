@@ -1188,4 +1188,95 @@ mod tests {
         assert_eq!(body, exact_error(NOT_FOUND.0, NOT_FOUND.1));
         server.abort();
     }
+
+    #[tokio::test]
+    async fn mismatched_payload_company_and_role_are_rejected_before_the_backend() {
+        let edit_company = r#"{"id":"custom_role","name":"Finance reader","expectedVersion":1,"permissions":["iam.read"],"grantablePermissions":["iam.read"],"scopes":["holding"],"reason":"Independent role revision","companyId":"other-company"}"#;
+        let edit_role = r#"{"id":"custom_role","name":"Finance reader","expectedVersion":1,"permissions":["iam.read"],"grantablePermissions":["iam.read"],"scopes":["holding"],"reason":"Independent role revision","roleId":"custom_other"}"#;
+        let review_id =
+            r#"{"id":"iam-review-other","expectedVersion":1,"decision":"approve","reason":"Independent decision"}"#;
+        let review_company = r#"{"expectedVersion":1,"decision":"approve","reason":"Independent decision","companyId":"other-company"}"#;
+        let item_campaign = r#"{"campaignId":"ar-campaign-other","expectedCampaignVersion":2,"decision":"keep","reason":"Certify access"}"#;
+        let cancel_id =
+            r#"{"id":"ar-campaign-other","expectedVersion":2,"reason":"Superseded campaign"}"#;
+        let router =
+            iam_roles_reviews_http_router(vec![holding_target("acme.example.test", "acme", true)])
+                .unwrap();
+        let (addr, server) = serve(router).await;
+        let holding = "/api/v1/holdings/acme/iam";
+        for (path, key, body) in [
+            (format!("{holding}/roles"), "iam-role-key-9", edit_company),
+            (format!("{holding}/roles"), "iam-role-key-9", edit_role),
+            (
+                format!("{holding}/reviews/iam-review-1/decide"),
+                "iam-review-key-9",
+                review_id,
+            ),
+            (
+                format!("{holding}/reviews/iam-review-1/decide"),
+                "iam-review-key-9",
+                review_company,
+            ),
+            (
+                format!("{holding}/access-review-items/ar-item-1/decide"),
+                "iam-item-key-9",
+                item_campaign,
+            ),
+            (
+                format!("{holding}/access-reviews/ar-campaign-1/cancel"),
+                "iam-cancel-key-9",
+                cancel_id,
+            ),
+        ] {
+            let (status, _, body) = http(
+                addr,
+                post(&path, "acme.example.test", None, Some(key), body),
+            )
+            .await;
+            assert_eq!(status, 422, "{path}");
+            assert_eq!(
+                body,
+                exact_error(REQUEST_INVALID.0, REQUEST_INVALID.1),
+                "{path}"
+            );
+        }
+        server.abort();
+        let router = iam_platform_roles_reviews_http_router(vec![platform_target(
+            "erpx-internal.example.test",
+            true,
+        )])
+        .unwrap();
+        let (addr, server) = serve(router).await;
+        for (path, key, body) in [
+            (
+                "/api/v1/platform/iam/roles".to_owned(),
+                "platform-role-key-9",
+                edit_company,
+            ),
+            (
+                "/api/v1/platform/iam/reviews/iam-review-1/decide".to_owned(),
+                "platform-review-key-9",
+                review_id,
+            ),
+        ] {
+            let (status, _, body) = http(
+                addr,
+                post(
+                    &path,
+                    "erpx-internal.example.test",
+                    Some("https://erpx-internal.example.test"),
+                    Some(key),
+                    body,
+                ),
+            )
+            .await;
+            assert_eq!(status, 422, "{path}");
+            assert_eq!(
+                body,
+                exact_error(REQUEST_INVALID.0, REQUEST_INVALID.1),
+                "{path}"
+            );
+        }
+        server.abort();
+    }
 }

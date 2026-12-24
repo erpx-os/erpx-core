@@ -60,6 +60,10 @@ impl<'c> PgPeopleGrants<'c> {
 
     async fn write_snapshot(&mut self, actor: &PeopleGrantActor) -> Result<GrantSnapshot, Error> {
         let company = actor.company_id.as_str();
+        let now_ms: i64 =
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint")
+                .fetch_one(&mut *self.connection)
+                .await?;
         let mut subjects: Vec<GrantSubjectRow> = sqlx::query(
             "SELECT id,name,email,kind,user_id,person_id,organization_id,sponsor_person_id,\
              expires_at::bigint AS expires_at,status,version::bigint AS version \
@@ -163,7 +167,7 @@ impl<'c> PgPeopleGrants<'c> {
              WHERE company_id=$1 AND revoked_at IS NULL ORDER BY user_id,id",
         )
         .bind(company)
-        .bind(actor.expires_at)
+        .bind(now_ms)
         .fetch_all(&mut *self.connection)
         .await?
         .into_iter()
@@ -195,14 +199,18 @@ impl<'c> PgPeopleGrants<'c> {
         .collect();
         let authorizing = sqlx::query(
             "SELECT a.scope_kind,a.scope_node_id,a.valid_until::bigint AS valid_until,\
-             COALESCE(v.grantable_json,'[]'::jsonb) AS grantable FROM assignments a \
-             LEFT JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) \
-             LEFT JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+             v.grantable_json AS grantable FROM assignments a \
+             JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) \
+             AND r.status='active' \
+             JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
              AND v.revision=r.published_revision \
-             WHERE a.id=$1 AND a.company_id=$2",
+             WHERE a.id=$1 AND a.company_id=$2 AND a.user_id=$3 AND a.revoked_at IS NULL \
+             AND iam_assignment_active(a.id,$4)",
         )
         .bind(actor.assignment_id.as_str())
         .bind(company)
+        .bind(actor.user_id.as_str())
+        .bind(now_ms)
         .fetch_optional(&mut *self.connection)
         .await?;
         let (authorizing_until, authorizing_scope_kind, authorizing_scope_node_id, grantable) =
@@ -1126,7 +1134,7 @@ mod postgres_tests {
     use crate::application::people_grants::{
         PeopleGrantRepository, apply_grant_change, preview_grant_change,
     };
-    use crate::domain::people_grants::PeopleGrantActor;
+    use crate::domain::people_grants::{GrantSnapshot, PeopleGrantActor};
     use crate::people_fixture as fixture;
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
@@ -1311,6 +1319,23 @@ mod postgres_tests {
             repository
                 .current_authority(actor, permission, NOW)
                 .await
+        };
+        tx.rollback().await.unwrap();
+        result.unwrap()
+    }
+
+    async fn current_snapshot(
+        pool: &DatabasePool,
+        actor: &PeopleGrantActor,
+    ) -> GrantSnapshot {
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let result = {
+            let mut repository = PgPeopleGrants::new(&mut tx);
+            repository.snapshot(actor).await
         };
         tx.rollback().await.unwrap();
         result.unwrap()
@@ -1751,6 +1776,88 @@ mod postgres_tests {
                 business(preview(&pool, &actor, invite(900_000)).await.unwrap_err()).code,
                 "ACCESS_OBJECT_CHANGED"
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ERPX_TEST_ADMIN_URL for the isolated local PostgreSQL fixture"]
+    async fn snapshot_marks_expired_assignments_inactive_and_hides_revoked_authorizing_facts() {
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let actor = actor(&permissions());
+            sqlx::raw_sql(
+                "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,\
+                 valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,\
+                 source,source_id) VALUES \
+                 ('assignment-expired','actor','it_admin','[]','company',NULL,0,1,NULL,1,\
+                 'holding',NULL,NULL,'manual',NULL),\
+                 ('assignment-live','actor','it_admin','[]','company',NULL,0,\
+                 9000000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+                 ('assignment-expired-auth','actor','it_admin','[]','company',NULL,0,1,NULL,1,\
+                 'holding',NULL,NULL,'manual',NULL);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 9_000_000_000_000_000);
+            assert!(!snap
+                .assignment("assignment-expired")
+                .unwrap()
+                .active);
+            assert!(snap.assignment("assignment-live").unwrap().active);
+            let stranger = PeopleGrantActor {
+                user_id: "stranger".into(),
+                ..actor.clone()
+            };
+            let snap = current_snapshot(&pool, &stranger).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            let expired_actor = PeopleGrantActor {
+                assignment_id: "assignment-expired-auth".into(),
+                ..actor.clone()
+            };
+            let snap = current_snapshot(&pool, &expired_actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            sqlx::raw_sql(
+                "UPDATE iam_roles SET status='inactive' WHERE company_id='*' AND id='it_admin'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            sqlx::raw_sql(
+                "UPDATE iam_roles SET status='active',published_revision=98 \
+                 WHERE company_id='*' AND id='it_admin'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            sqlx::raw_sql(
+                "UPDATE iam_roles SET published_revision=99 WHERE company_id='*' AND id='it_admin'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::raw_sql("UPDATE assignments SET revoked_at=1 WHERE id='assignment-actor'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
         })
         .await;
     }
