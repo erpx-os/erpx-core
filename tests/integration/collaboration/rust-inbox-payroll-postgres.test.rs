@@ -98,6 +98,20 @@ async fn seed_people_grants(pool: &DatabasePool) {
     tx.commit().await.unwrap();
 }
 
+async fn seed_foreign_advance(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) VALUES \
+         ('person-foreign','user-9','other','Foreign','TH','maker',0,0); \
+         INSERT INTO hr_engagements(id,person_id,company_id,branch_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at) VALUES \
+         ('eng-foreign','person-foreign','other','br','employee','salaried','active','2026-01-01','Foreign','THB','maker',0,0); \
+         INSERT INTO hr_payroll_advances(id,company_id,engagement_id,person_id,amount_minor,installment_count,first_deduction_period,currency,reason,requested_by,created_at,updated_at) VALUES \
+         ('adv-foreign','co','eng-foreign','person-foreign',100,2,'2026-12','THB','Advance','user-9',1,1)",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
 async fn run<T, F>(
     pool: DatabasePool,
     f: F,
@@ -141,6 +155,43 @@ async fn composed_target(
                 delegate = delegate.enforcement_mode(mode);
             }
             let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
+            targets
+                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pinned_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    branch_id: Option<&str>,
+    assignment_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (company_id, user_id, source_type, source_id, branch_id, assignment_id) = (
+        company_id.to_owned(),
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        branch_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let mut delegate = PayrollInboxTargets::new(branch_id.as_deref(), None)
+                .assignment(assignment_id.as_deref());
+            if let Some(mode) = mode {
+                delegate = delegate.enforcement_mode(mode);
+            }
+            let mut targets =
+                PgInboxTargets::with_delegate(branch_id.as_deref(), None, delegate)
+                    .assignment(assignment_id.as_deref());
             targets
                 .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
                 .await
@@ -465,6 +516,373 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (1, 2));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn same_delivery_hides_after_role_change_and_revocation() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_people_grants(&pool).await;
+        for (source_type, source_id) in [
+            ("payroll_correction", "cor-1"),
+            ("payroll_advance", "adv-2"),
+        ] {
+            assert!(
+                fallback_visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_some(),
+                "{source_id} must resolve before the role change"
+            );
+            assert!(
+                composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    source_type,
+                    source_id,
+                    None,
+                    Some(PackageEnforcementMode::Enforced),
+                )
+                .await
+                .unwrap()
+                .is_some(),
+                "{source_id} must resolve in the enforced layer before the role change"
+            );
+        }
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "payroll_advance",
+                "adv-1",
+                None,
+                Some(PackageEnforcementMode::Enforced),
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "adv-1 self read must resolve before the role change"
+        );
+        sqlx::raw_sql(
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','payroll_reader',2,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0); \
+             UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='payroll_reader'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id) in [
+            ("payroll_correction", "cor-1"),
+            ("payroll_advance", "adv-2"),
+        ] {
+            assert!(
+                fallback_visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_none(),
+                "{source_id} must hide after payroll.read leaves the published role revision"
+            );
+            assert!(
+                composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    source_type,
+                    source_id,
+                    None,
+                    Some(PackageEnforcementMode::Enforced),
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "{source_id} must hide in the enforced layer after the role change"
+            );
+        }
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "payroll_advance",
+                "adv-1",
+                None,
+                Some(PackageEnforcementMode::Enforced),
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "adv-1 self read needs no payroll.read and must survive the role change"
+        );
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id) in [
+            ("payroll_correction", "cor-1"),
+            ("payroll_advance", "adv-2"),
+        ] {
+            assert!(
+                fallback_visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_none(),
+                "{source_id} must stay hidden after the remaining assignment is revoked"
+            );
+            assert!(
+                composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    source_type,
+                    source_id,
+                    None,
+                    Some(PackageEnforcementMode::Enforced),
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "{source_id} must stay hidden in the enforced layer after revocation"
+            );
+        }
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "payroll_advance",
+                "adv-1",
+                None,
+                Some(PackageEnforcementMode::Enforced),
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "adv-1 self read must hide in the enforced layer once its assignment is revoked"
+        );
+        assert!(
+            fallback_visible(pool.clone(), "user-1", "payroll_advance", "adv-1")
+                .await
+                .is_some(),
+            "adv-1 fallback self arm checks no assignment and must stay visible"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn foreign_company_person_advance_is_invisible_in_both_layers() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_foreign_advance(&pool).await;
+        seed_people_grants(&pool).await;
+        assert!(
+            fallback_visible(pool.clone(), "user-1", "payroll_advance", "adv-1")
+                .await
+                .is_some(),
+            "same-company self advance must resolve as the positive control"
+        );
+        assert!(
+            fallback_visible(pool.clone(), "user-9", "payroll_advance", "adv-foreign")
+                .await
+                .is_none(),
+            "foreign-company person must not satisfy the fallback self arm"
+        );
+        assert!(
+            fallback_visible(pool.clone(), "user-1", "payroll_advance", "adv-foreign")
+                .await
+                .is_none(),
+            "foreign-company person must not satisfy the fallback privileged arm"
+        );
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "payroll_advance",
+                "adv-foreign",
+                None,
+                Some(PackageEnforcementMode::Enforced),
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "foreign-company person must stay invisible in the enforced layer"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_people_grants(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','payroll_reader','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        for (source_type, source_id, href) in [
+            (
+                "payroll_correction",
+                "cor-1",
+                "/people/payroll/runs/run-1#correction-cor-1",
+            ),
+            (
+                "payroll_advance",
+                "adv-2",
+                "/people/payroll/advances#payroll-advance-adv-2",
+            ),
+            (
+                "payroll_advance",
+                "adv-1",
+                "/people/payroll/advances#payroll-advance-adv-1",
+            ),
+        ] {
+            let target = pinned_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                source_type,
+                source_id,
+                None,
+                Some("grant-1"),
+                enforced,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!("{source_id} must resolve on the pinned assignment before revocation")
+            });
+            assert_eq!(target.href.as_deref(), Some(href), "{source_id}");
+        }
+        for (source_type, source_id) in [
+            ("payroll_correction", "cor-1"),
+            ("payroll_advance", "adv-2"),
+        ] {
+            assert!(
+                pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    source_type,
+                    source_id,
+                    None,
+                    Some("grant-1"),
+                    None,
+                )
+                .await
+                .unwrap()
+                .is_some(),
+                "{source_id} must resolve on the pinned assignment in the fallback before revocation"
+            );
+        }
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id) in [
+            ("payroll_correction", "cor-1"),
+            ("payroll_advance", "adv-2"),
+        ] {
+            assert!(
+                pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    source_type,
+                    source_id,
+                    None,
+                    Some("grant-1"),
+                    enforced,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "{source_id} must hide on the revoked pinned assignment in the enforced layer"
+            );
+            assert!(
+                pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    source_type,
+                    source_id,
+                    None,
+                    Some("grant-1"),
+                    None,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "{source_id} must hide on the revoked pinned assignment in the fallback"
+            );
+        }
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "payroll_advance",
+                "adv-1",
+                None,
+                Some("grant-1"),
+                enforced,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "adv-1 self read must hide on the revoked pinned assignment in the enforced layer"
+        );
+        for (source_type, source_id) in [
+            ("payroll_correction", "cor-1"),
+            ("payroll_advance", "adv-2"),
+        ] {
+            assert!(
+                fallback_visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_some(),
+                "{source_id} unpinned must fall back to grant-1b after grant-1 revocation"
+            );
+            assert!(
+                composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    source_type,
+                    source_id,
+                    None,
+                    enforced,
+                )
+                .await
+                .unwrap()
+                .is_some(),
+                "{source_id} unpinned must fall back to grant-1b in the enforced layer"
+            );
+        }
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "payroll_advance",
+                "adv-1",
+                None,
+                enforced,
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "adv-1 unpinned must fall back to grant-1b in the enforced layer"
+        );
     })
     .await;
 }

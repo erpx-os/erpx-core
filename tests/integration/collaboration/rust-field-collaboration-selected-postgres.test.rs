@@ -6629,7 +6629,7 @@ mod service_invoice_posting_cases {
         if withdrawal_only {
             #[cfg(feature="files-scan-worker")]
             if let Some((_,_,_store,_directory,cleanup))=actual_file.take() {
-                tokio::time::timeout(std::time::Duration::from_secs(120),cleanup.transactions.close()).await.expect("actual_payment_proof diagnostic: withdrawal cleanup transactions close timed out");
+                tokio::time::timeout(std::time::Duration::from_secs(120),cleanup.transactions().clone().close()).await.expect("actual_payment_proof diagnostic: withdrawal cleanup transactions close timed out");
             }
             tokio::time::timeout(std::time::Duration::from_secs(120),runtime.close()).await.expect("actual_payment_proof diagnostic: withdrawal runtime close timed out");
             return;
@@ -6749,7 +6749,7 @@ mod service_invoice_posting_cases {
             let retained:(String,String,String)=sqlx::query_as("SELECT s.state,l.state,a.source_state FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id JOIN attachments a ON a.id=l.attachment_id WHERE s.id=$1 AND l.id=$2").bind(&set).bind(&link).fetch_one(db).await.unwrap();assert_eq!(retained,("bound".into(),"bound".into(),"available".into()));
             let withdrawn:(String,String)=sqlx::query_as("SELECT l.state,u.status FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id JOIN upload_intents u ON u.id=l.upload_intent_id WHERE s.id=$1 AND l.state='withdrawn'").bind(&set).fetch_one(db).await.unwrap();assert_eq!(withdrawn,("withdrawn".into(),"expired".into()));
             let claims:i64=sqlx::query_scalar("SELECT count(*) FROM field_upload_object_cleanup_claims WHERE company_id='company'").fetch_one(db).await.unwrap();assert_eq!(claims,0);
-            tokio::time::timeout(std::time::Duration::from_secs(120),cleanup.transactions.close()).await.expect("actual_payment_proof diagnostic: cleanup transactions close timed out");
+            tokio::time::timeout(std::time::Duration::from_secs(120),cleanup.transactions().clone().close()).await.expect("actual_payment_proof diagnostic: cleanup transactions close timed out");
         }
 
         // Finance receipt/Files and invoice Flow successors use the same native projection
