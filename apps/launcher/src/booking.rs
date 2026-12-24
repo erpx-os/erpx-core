@@ -162,7 +162,10 @@ fn server_off(_base: &str, _slug: &str) -> bool {
 #[cfg(target_arch = "wasm32")]
 fn entry_host() -> Option<String> {
     web_sys::window()
-        .and_then(|window| window.location().hostname().ok())
+        .and_then(|window| {
+            let location = window.location();
+            crate::select::host_from_parts(location.host().ok(), location.hostname().ok())
+        })
         .filter(|host| !host.is_empty())
 }
 
@@ -247,9 +250,12 @@ fn origin_host(authority: &str) -> &str {
 fn authorized_origin(raw: &str) -> Option<String> {
     let valid = erpx_ui::valid_account_origin(raw)?;
     let authority = valid.split("://").nth(1)?;
-    erpx_client::slug_for_host(origin_host(authority))
-        .is_some()
-        .then_some(valid)
+    let host = if crate::select::browser_test_authority(authority) {
+        authority
+    } else {
+        origin_host(authority)
+    };
+    erpx_client::slug_for_host(host).is_some().then_some(valid)
 }
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -436,6 +442,31 @@ pub fn BookingStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::Route;
+
+    #[test]
+    fn authorized_origin_preserves_only_the_browser_test_port() {
+        assert_eq!(
+            super::authorized_origin("https://acme.erpxbrowser.test:3102").as_deref(),
+            Some("https://acme.erpxbrowser.test:3102")
+        );
+        assert_eq!(super::authorized_origin("https://acme.erpxbrowser.test"), None);
+        assert_eq!(
+            super::authorized_origin("https://acme.erpxbrowser.test:3103"),
+            None
+        );
+        assert_eq!(
+            super::authorized_origin("https://account.erpxbrowser.test:3102"),
+            None
+        );
+        assert_eq!(
+            super::authorized_origin("https://acme.jesadakorn.com").as_deref(),
+            Some("https://acme.jesadakorn.com")
+        );
+        assert_eq!(
+            super::authorized_origin("http://127.0.0.1:3100").as_deref(),
+            Some("http://127.0.0.1:3100")
+        );
+    }
 
     #[test]
     fn path_accepts_only_the_authorized_booking_links() {

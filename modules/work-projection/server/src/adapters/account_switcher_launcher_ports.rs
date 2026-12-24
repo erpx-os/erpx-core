@@ -3604,6 +3604,9 @@ pub fn holding_slug_for_host(host: &str) -> Option<&'static str> {
         "northstar.jesadakorn.com" => Some("northstar"),
         "admin.jesadakorn.com" => Some("erpx"),
         "ezze-dev.jesadakorn.com" => Some("ezze"),
+        "acme.erpxbrowser.test:3102" => Some("acme"),
+        "northstar.erpxbrowser.test:3102" => Some("northstar"),
+        "admin.erpxbrowser.test:3102" => Some("erpx"),
         _ => None,
     }
 }
@@ -4781,6 +4784,19 @@ mod tests {
         assert_eq!(holding_slug_for_host("acme.jesadakorn.com"), Some("acme"));
         assert_eq!(holding_slug_for_host("admin.jesadakorn.com"), Some("erpx"));
         assert_eq!(holding_slug_for_host("unknown.test"), None);
+        assert_eq!(
+            holding_slug_for_host("acme.erpxbrowser.test:3102"),
+            Some("acme")
+        );
+        assert_eq!(
+            holding_slug_for_host("northstar.erpxbrowser.test:3102"),
+            Some("northstar")
+        );
+        assert_eq!(holding_slug_for_host("admin.erpxbrowser.test:3102"), Some("erpx"));
+        assert_eq!(holding_slug_for_host("acme.erpxbrowser.test"), None);
+        assert_eq!(holding_slug_for_host("acme.erpxbrowser.test:3103"), None);
+        assert_eq!(holding_slug_for_host("account.erpxbrowser.test:3102"), None);
+        assert_eq!(holding_slug_for_host("ezze-dev.erpxbrowser.test:3102"), None);
 
         assert_eq!(
             parse_holding_route_internal("acme", "/production/manufacturing", false).as_deref(),

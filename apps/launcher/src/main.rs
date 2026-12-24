@@ -428,7 +428,10 @@ fn entry_path_host() -> (String, Option<String>) {
         .and_then(|window| window.location().pathname().ok())
         .unwrap_or_default();
     let host = window
-        .and_then(|window| window.location().hostname().ok())
+        .and_then(|window| {
+            let location = window.location();
+            select::host_from_parts(location.host().ok(), location.hostname().ok())
+        })
         .filter(|host| !host.is_empty());
     (path, host)
 }

@@ -152,7 +152,10 @@ fn loopback_origin(origin: &str) -> bool {
     valid(origin)
         .ok()
         .and_then(|origin| host_port(&origin))
-        .is_some_and(|(host, port)| loopback(&host) && !matches!(port, Some(3101 | 3103)))
+        .is_some_and(|(host, port)| {
+            (loopback(&host) && !matches!(port, Some(3101 | 3103)))
+                || (host == "account.erpxbrowser.test" && port == Some(3102))
+        })
 }
 
 fn picked(args: &[String], name: &str) -> Result<Option<String>, String> {
@@ -799,6 +802,16 @@ mod tests {
             resolve(&args, mode, origin, base),
             Ok(Mode::Local(LOCAL.to_owned()))
         );
+    }
+
+    #[test]
+    fn browser_test_account_origin_is_loopback_only_on_the_exact_port() {
+        assert!(loopback_origin("http://account.erpxbrowser.test:3102"));
+        assert!(!loopback_origin("http://account.erpxbrowser.test"));
+        assert!(!loopback_origin("http://account.erpxbrowser.test:3103"));
+        assert!(!loopback_origin("http://acme.erpxbrowser.test:3102"));
+        assert!(loopback_origin("http://127.0.0.1:3100"));
+        assert!(!loopback_origin("http://127.0.0.1:3101"));
     }
 
     #[test]

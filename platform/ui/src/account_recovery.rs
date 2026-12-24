@@ -132,7 +132,8 @@ fn account_origin(value: &str) -> Option<(String, String)> {
         return None;
     }
     let (display, host, port) = authority_parts(authority)?;
-    if scheme == "http" && !loopback_host(&host) {
+    let browser_account = host == "account.erpxbrowser.test" && port == Some(3102);
+    if scheme == "http" && !loopback_host(&host) && !browser_account {
         return None;
     }
     let default_port = if scheme == "https" { 443 } else { 80 };
@@ -1059,7 +1060,24 @@ mod tests {
             valid_account_origin("http://127.0.0.1:3101").as_deref(),
             Some("http://127.0.0.1:3101")
         );
+        assert_eq!(
+            valid_account_origin("http://account.erpxbrowser.test:3102").as_deref(),
+            Some("http://account.erpxbrowser.test:3102")
+        );
         assert_eq!(valid_account_origin("http://account.example"), None);
+        assert_eq!(valid_account_origin("http://account.erpxbrowser.test"), None);
+        assert_eq!(
+            valid_account_origin("http://account.erpxbrowser.test:3103"),
+            None
+        );
+        assert_eq!(
+            valid_account_origin("http://acme.erpxbrowser.test:3102"),
+            None
+        );
+        assert_eq!(
+            valid_account_origin("http://evil.erpxbrowser.test:3102"),
+            None
+        );
         assert_eq!(valid_account_origin("https://user@account.example"), None);
         assert_eq!(valid_account_origin("https://account.example/path"), None);
         assert_eq!(valid_account_origin("https://account.example?x=1"), None);

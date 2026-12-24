@@ -195,7 +195,10 @@ pub fn selection() -> Selection {
         };
         let path = web_sys::window().and_then(|window| window.location().pathname().ok());
         let host = web_sys::window()
-            .and_then(|window| window.location().hostname().ok())
+            .and_then(|window| {
+                let location = window.location();
+                host_from_parts(location.host().ok(), location.hostname().ok())
+            })
             .filter(|host| !host.is_empty());
         selection_from_search_path(&search, path.as_deref(), host.as_deref())
     }
@@ -882,6 +885,9 @@ fn loopback_origin(valid: &str) -> bool {
     let Some(rest) = valid.split("://").nth(1) else {
         return false;
     };
+    if rest == "account.erpxbrowser.test:3102" {
+        return true;
+    }
     let host = if let Some(bracket) = rest.strip_prefix('[') {
         bracket.split(']').next().unwrap_or_default()
     } else {
@@ -1418,6 +1424,25 @@ fn slug_for_host(host: &str) -> Option<&'static str> {
     erpx_client::slug_for_host(host)
 }
 
+pub(crate) fn browser_test_authority(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((name, port))
+            if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            name
+        }
+        _ => host,
+    };
+    name.to_ascii_lowercase().ends_with(".erpxbrowser.test")
+}
+
+pub(crate) fn host_from_parts(host: Option<String>, hostname: Option<String>) -> Option<String> {
+    match host {
+        Some(host) if browser_test_authority(&host) => Some(host),
+        _ => hostname,
+    }
+}
+
 pub struct Stand {
     pub slug: String,
     pub base: String,
@@ -1443,7 +1468,10 @@ fn slug(prefix: &str) -> String {
 #[cfg(target_arch = "wasm32")]
 fn slug(_prefix: &str) -> String {
     web_sys::window()
-        .and_then(|window| window.location().hostname().ok())
+        .and_then(|window| {
+            let location = window.location();
+            host_from_parts(location.host().ok(), location.hostname().ok())
+        })
         .and_then(|host| slug_for_host(&host).map(str::to_owned))
         .unwrap_or_default()
 }
@@ -1873,7 +1901,7 @@ mod tests {
         account_origin_from, applications_entry_path, arg_product, booking_directory_path,
         booking_entry_path,
         bootstrap_result_denied, bound_key, bound_value, build_context, catalog_from_search,
-        gate, header_value,
+        gate, header_value, host_from_parts,
         identity, invalid_reason, label_slug, launcher_open_from_args, launcher_open_from_search,
         normalize_slug, probe_incompatible, product_from_saved, product_from_search,
         product_from_setting, record_section_from_raw, record_section_query_ok,
@@ -2853,6 +2881,65 @@ mod tests {
     }
 
     #[test]
+    fn slug_for_host_maps_browser_loopback_registered_holdings() {
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3102"), Some("acme"));
+        assert_eq!(
+            slug_for_host("northstar.erpxbrowser.test:3102"),
+            Some("northstar")
+        );
+        assert_eq!(slug_for_host("admin.erpxbrowser.test:3102"), Some("erpx"));
+        assert_eq!(slug_for_host("ACME.ERPXBROWSER.TEST:3102"), Some("acme"));
+    }
+
+    #[test]
+    fn slug_for_host_rejects_unregistered_browser_loopback_hosts() {
+        assert_eq!(slug_for_host("account.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("evil.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("ezze-dev.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3103"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3104"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:443"), None);
+    }
+
+    #[test]
+    fn host_from_parts_preserves_only_the_browser_test_port() {
+        let slug = |host: &str, hostname: &str| {
+            slug_for_host(
+                &host_from_parts(Some(host.to_owned()), Some(hostname.to_owned())).unwrap(),
+            )
+        };
+        assert_eq!(
+            slug("acme.erpxbrowser.test:3102", "acme.erpxbrowser.test"),
+            Some("acme")
+        );
+        assert_eq!(
+            slug("northstar.erpxbrowser.test:3102", "northstar.erpxbrowser.test"),
+            Some("northstar")
+        );
+        assert_eq!(
+            slug("admin.erpxbrowser.test:3102", "admin.erpxbrowser.test"),
+            Some("erpx")
+        );
+        assert_eq!(slug("acme.erpxbrowser.test", "acme.erpxbrowser.test"), None);
+        assert_eq!(
+            slug("acme.erpxbrowser.test:3103", "acme.erpxbrowser.test"),
+            None
+        );
+        assert_eq!(
+            slug("account.erpxbrowser.test:3102", "account.erpxbrowser.test"),
+            None
+        );
+        assert_eq!(slug("acme.jesadakorn.com", "acme.jesadakorn.com"), Some("acme"));
+        assert_eq!(
+            slug("acme.jesadakorn.com:8443", "acme.jesadakorn.com"),
+            Some("acme")
+        );
+        assert_eq!(slug("127.0.0.1:3100", "127.0.0.1"), Some("local"));
+        assert_eq!(slug("localhost:3100", "localhost"), Some("local"));
+    }
+
+    #[test]
     fn slug_for_host_rejects_the_account_and_retired_console_hosts() {
         assert_eq!(slug_for_host("account-dev-erpx.jesadakorn.com"), None);
         assert_eq!(slug_for_host("console-dev-erpx.jesadakorn.com"), None);
@@ -2900,6 +2987,17 @@ mod tests {
             "ACME.JESADAKORN.COM",
             "acme.jesadakorn.com:443",
             "acme.jesadakorn.com:8443",
+            "acme.erpxbrowser.test:3102",
+            "northstar.erpxbrowser.test:3102",
+            "admin.erpxbrowser.test:3102",
+            "ACME.ERPXBROWSER.TEST:3102",
+            "account.erpxbrowser.test:3102",
+            "evil.erpxbrowser.test:3102",
+            "ezze-dev.erpxbrowser.test:3102",
+            "acme.erpxbrowser.test",
+            "acme.erpxbrowser.test:3103",
+            "acme.erpxbrowser.test:3104",
+            "acme.erpxbrowser.test:443",
         ] {
             assert_eq!(
                 slug_for_host(host),
@@ -2975,6 +3073,10 @@ mod tests {
             Some("http://127.0.0.1:3101")
         );
         assert_eq!(
+            account_origin_from("http://account.erpxbrowser.test:3102").as_deref(),
+            Some("http://account.erpxbrowser.test:3102")
+        );
+        assert_eq!(
             account_origin_from("http://localhost:3100").as_deref(),
             Some("http://localhost:3100")
         );
@@ -2991,6 +3093,10 @@ mod tests {
             "https://account-dev-erpx.jesadakorn.com/path",
             "https://account-dev-erpx.jesadakorn.com?next=https://evil.example",
             "//account-dev-erpx.jesadakorn.com",
+            "http://account.erpxbrowser.test",
+            "http://account.erpxbrowser.test:3103",
+            "http://acme.erpxbrowser.test:3102",
+            "http://evil.erpxbrowser.test:3102",
         ] {
             assert_eq!(account_origin_from(origin), None, "{origin:?}");
         }

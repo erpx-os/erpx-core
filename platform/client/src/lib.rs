@@ -236,6 +236,9 @@ pub fn slug_for_host(host: &str) -> Option<&'static str> {
         "northstar.jesadakorn.com" => Some("northstar"),
         "admin.jesadakorn.com" => Some("erpx"),
         "ezze-dev.jesadakorn.com" => Some("ezze"),
+        "acme.erpxbrowser.test:3102" => Some("acme"),
+        "northstar.erpxbrowser.test:3102" => Some("northstar"),
+        "admin.erpxbrowser.test:3102" => Some("erpx"),
         "127.0.0.1" | "localhost" | "::1" => Some("local"),
         _ => None,
     }
@@ -1286,6 +1289,28 @@ mod tests {
         assert_eq!(slug_for_host("::1"), Some("local"));
         assert_eq!(slug_for_host("LOCALHOST"), Some("local"));
         assert_eq!(slug_for_host("127.0.0.1:443"), Some("local"));
+    }
+
+    #[test]
+    fn slug_for_host_maps_browser_loopback_registered_holdings() {
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3102"), Some("acme"));
+        assert_eq!(
+            slug_for_host("northstar.erpxbrowser.test:3102"),
+            Some("northstar")
+        );
+        assert_eq!(slug_for_host("admin.erpxbrowser.test:3102"), Some("erpx"));
+        assert_eq!(slug_for_host("ACME.ERPXBROWSER.TEST:3102"), Some("acme"));
+    }
+
+    #[test]
+    fn slug_for_host_rejects_unregistered_browser_loopback_hosts() {
+        assert_eq!(slug_for_host("account.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("evil.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("ezze-dev.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3103"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3104"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:443"), None);
     }
 
     #[test]

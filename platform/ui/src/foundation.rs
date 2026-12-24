@@ -2634,9 +2634,31 @@ fn slug_from(env_slug: Option<&str>, host: Option<&str>) -> String {
     erpx_client::slug_from(env_slug, host)
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn browser_test_authority(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((name, port))
+            if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            name
+        }
+        _ => host,
+    };
+    name.to_ascii_lowercase().ends_with(".erpxbrowser.test")
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn host_from_parts(host: Option<String>, hostname: Option<String>) -> Option<String> {
+    match host {
+        Some(host) if browser_test_authority(&host) => Some(host),
+        _ => hostname,
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn location_host() -> Option<String> {
-    web_sys::window()?.location().hostname().ok()
+    let location = web_sys::window()?.location();
+    host_from_parts(location.host().ok(), location.hostname().ok())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3036,7 +3058,8 @@ fn account_trust(
         Some(raw) => {
             let (scheme, host, authority) =
                 origin_parts(raw).ok_or_else(|| "invalid account trust anchor".to_owned())?;
-            if scheme != "https" && !loopback_host(&host) {
+            let browser_account = authority == "account.erpxbrowser.test:3102";
+            if scheme != "https" && !loopback_host(&host) && !browser_account {
                 return Err("account trust anchor requires https".into());
             }
             Some(format!("{scheme}://{authority}"))
@@ -3082,7 +3105,7 @@ fn account_pin(
         origin_parts(origin).ok_or_else(|| "invalid account origin".to_owned())?;
     let normalized = format!("{scheme}://{authority}");
     if scheme == "http" {
-        return if loopback_host(&host) {
+        return if loopback_host(&host) || authority == "account.erpxbrowser.test:3102" {
             Ok(None)
         } else {
             Err("account origin requires https".into())
@@ -35952,6 +35975,62 @@ mod tests {
     }
 
     #[test]
+    fn slug_for_host_maps_browser_loopback_registered_holdings() {
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3102"), Some("acme"));
+        assert_eq!(
+            slug_for_host("northstar.erpxbrowser.test:3102"),
+            Some("northstar")
+        );
+        assert_eq!(slug_for_host("admin.erpxbrowser.test:3102"), Some("erpx"));
+        assert_eq!(slug_for_host("ACME.ERPXBROWSER.TEST:3102"), Some("acme"));
+    }
+
+    #[test]
+    fn slug_for_host_rejects_unregistered_browser_loopback_hosts() {
+        assert_eq!(slug_for_host("account.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("evil.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("ezze-dev.erpxbrowser.test:3102"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3103"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:3104"), None);
+        assert_eq!(slug_for_host("acme.erpxbrowser.test:443"), None);
+    }
+
+    #[test]
+    fn host_from_parts_preserves_only_the_browser_test_port() {
+        let slug = |host: &str, hostname: &str| {
+            slug_from(
+                None,
+                super::host_from_parts(Some(host.to_owned()), Some(hostname.to_owned()))
+                    .as_deref(),
+            )
+        };
+        assert_eq!(
+            slug("acme.erpxbrowser.test:3102", "acme.erpxbrowser.test"),
+            "acme"
+        );
+        assert_eq!(
+            slug("northstar.erpxbrowser.test:3102", "northstar.erpxbrowser.test"),
+            "northstar"
+        );
+        assert_eq!(slug("acme.erpxbrowser.test", "acme.erpxbrowser.test"), "");
+        assert_eq!(
+            slug("acme.erpxbrowser.test:3103", "acme.erpxbrowser.test"),
+            ""
+        );
+        assert_eq!(
+            slug("account.erpxbrowser.test:3102", "account.erpxbrowser.test"),
+            ""
+        );
+        assert_eq!(
+            slug("acme.jesadakorn.com", "acme.jesadakorn.com"),
+            "acme"
+        );
+        assert_eq!(slug("127.0.0.1:3100", "127.0.0.1"), "local");
+        assert_eq!(slug("localhost:3100", "localhost"), "local");
+    }
+
+    #[test]
     fn slug_from_prefers_the_env_slug_over_the_location_host() {
         assert_eq!(
             slug_from(Some("custom"), Some("acme.jesadakorn.com")),
@@ -39645,6 +39724,36 @@ mod tests {
             ),
             Ok(None)
         );
+        assert_eq!(
+            account_pin(
+                "http://account.erpxbrowser.test:3102",
+                "http://127.0.0.1:3100",
+                None,
+                None,
+                None
+            ),
+            Ok(None)
+        );
+        assert!(
+            account_pin(
+                "http://account.erpxbrowser.test",
+                "https://acme.example.test",
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            account_pin(
+                "http://account.erpxbrowser.test:3103",
+                "https://acme.example.test",
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
         assert!(
             account_pin(
                 "http://account.example.test",
@@ -39700,6 +39809,12 @@ mod tests {
             ))
         );
         assert!(account_trust(None, Some(&pin)).is_err());
+        assert_eq!(
+            account_trust(Some("http://account.erpxbrowser.test:3102"), None),
+            Ok((Some("http://account.erpxbrowser.test:3102".to_owned()), None))
+        );
+        assert!(account_trust(Some("http://account.erpxbrowser.test"), None).is_err());
+        assert!(account_trust(Some("http://account.erpxbrowser.test:3103"), None).is_err());
     }
 
     #[test]
