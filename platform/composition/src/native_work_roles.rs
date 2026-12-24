@@ -359,6 +359,33 @@ pub async fn execute<C: Clock + Send + Sync + 'static>(
         )
         .await
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    Eligible,
+    Saved,
+}
+fn gate(restoring: bool) -> Gate {
+    if restoring {
+        Gate::Saved
+    } else {
+        Gate::Eligible
+    }
+}
+fn restore_plan(
+    purpose: WorkRoleInitialization,
+    has_current: bool,
+    saved: Option<&WorkRoleReference>,
+    refs: &[WorkRoleReference],
+    eligible: &[WorkRoleReference],
+) -> Option<(WorkRoleReference, bool, bool)> {
+    match initial_work_role(purpose, has_current, saved, refs, eligible) {
+        InitialWorkRole::Select {
+            assignment,
+            restoring,
+        } => Some((assignment, restoring, true)),
+        _ => None,
+    }
+}
 async fn execute_in<C: Clock + Send + Sync + 'static>(
     c: &mut PgConnection,
     scope: &HoldingAccountWorkScope,
@@ -419,7 +446,7 @@ async fn execute_in<C: Clock + Send + Sync + 'static>(
                 })
                 .collect::<Vec<_>>();
             let saved = preference.preference();
-            match initial_work_role(
+            restore_plan(
                 if matches!(&*action, WorkRoleAction::Restore) {
                     WorkRoleInitialization::RestoreSaved
                 } else {
@@ -429,13 +456,8 @@ async fn execute_in<C: Clock + Send + Sync + 'static>(
                 saved.as_ref(),
                 &refs,
                 &eligible,
-            ) {
-                InitialWorkRole::Select {
-                    assignment,
-                    restoring,
-                } => Some((assignment, 0, restoring, true)),
-                _ => None,
-            }
+            )
+            .map(|(assignment, restoring, remember)| (assignment, 0, restoring, remember))
         }
     };
     let Some((assignment, revision, restoring, remember)) = plan else {
@@ -455,9 +477,18 @@ async fn execute_in<C: Clock + Send + Sync + 'static>(
         bounded(&result)?;
         return Ok(result);
     };
-    let selected = before
-        .select(c, scope, &assignment.id, assignment.version, revision, now)
-        .await?;
+    let selected = match gate(restoring) {
+        Gate::Saved => {
+            before
+                .select_restoring(c, scope, &assignment.id, assignment.version, revision, now)
+                .await?
+        }
+        Gate::Eligible => {
+            before
+                .select(c, scope, &assignment.id, assignment.version, revision, now)
+                .await?
+        }
+    };
     let saved = if selected.changed() && !restoring && remember {
         preference.remember(c, &assignment, now).await?
     } else {
@@ -680,7 +711,8 @@ pub async fn execute_workspace<C: Clock + Send + Sync + 'static>(
 }
 #[cfg(test)]
 mod tests {
-    use super::registry_sections;
+    use super::{Gate, WorkRoleInitialization, WorkRoleReference, gate, registry_sections, restore_plan};
+    use erpx_platform_shared_server::public::AssignmentId;
     #[test]
     fn granted_modules_become_sections_with_registry_labels() {
         let sections = registry_sections(&[
@@ -699,5 +731,74 @@ mod tests {
     #[test]
     fn no_granted_modules_means_no_sections() {
         assert!(registry_sections(&[]).is_empty());
+    }
+    fn reference(id: &str, version: i64) -> WorkRoleReference {
+        WorkRoleReference {
+            id: AssignmentId::new(id).unwrap(),
+            version,
+        }
+    }
+    #[test]
+    fn restore_plan_routes_saved_cross_workspace_pick_to_saved_gate() {
+        let refs = vec![reference("a-br1", 1), reference("a-br2", 1)];
+        let eligible = vec![reference("a-br1", 1)];
+        let saved = reference("a-br2", 1);
+        let plan = restore_plan(
+            WorkRoleInitialization::RestoreSaved,
+            false,
+            Some(&saved),
+            &refs,
+            &eligible,
+        )
+        .unwrap();
+        assert_eq!(plan.0, saved);
+        assert!(plan.1);
+        assert_eq!(gate(plan.1), Gate::Saved);
+    }
+    #[test]
+    fn restore_plan_rejects_saved_pick_missing_from_current_choices() {
+        let refs = vec![reference("a-br1", 1), reference("a-br3", 1)];
+        let eligible = vec![reference("a-br1", 1)];
+        let revoked = reference("a-br2", 1);
+        let stale = reference("a-br1", 2);
+        for purpose in [
+            WorkRoleInitialization::RestoreSaved,
+            WorkRoleInitialization::InitializeWorkspace,
+        ] {
+            assert_eq!(
+                restore_plan(purpose, false, Some(&revoked), &refs, &eligible),
+                None
+            );
+            assert_eq!(
+                restore_plan(purpose, false, Some(&stale), &refs, &eligible),
+                None
+            );
+        }
+    }
+    #[test]
+    fn restore_plan_preserves_current_and_gates_single_eligible_as_eligible() {
+        let refs = vec![reference("a-br1", 1)];
+        let eligible = refs.clone();
+        assert_eq!(
+            restore_plan(
+                WorkRoleInitialization::InitializeWorkspace,
+                true,
+                None,
+                &refs,
+                &eligible,
+            ),
+            None
+        );
+        let plan = restore_plan(
+            WorkRoleInitialization::InitializeWorkspace,
+            false,
+            None,
+            &refs,
+            &eligible,
+        )
+        .unwrap();
+        assert!(!plan.1);
+        assert_eq!(gate(plan.1), Gate::Eligible);
+        assert_eq!(gate(false), Gate::Eligible);
     }
 }

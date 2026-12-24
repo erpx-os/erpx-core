@@ -1158,6 +1158,46 @@ async fn write<C: Clock + Send + Sync + 'static>(
 ) -> Response {
     write_role(s, slug, request, RoleResponse::Internal).await
 }
+fn select_action(
+    raw: &serde_json::Value,
+    response_kind: RoleResponse,
+) -> Result<WorkRoleAction, BusinessError> {
+    if matches!(response_kind, RoleResponse::Internal)
+        && raw.get("action").and_then(|v| v.as_str()) == Some("initialize")
+    {
+        return Ok(WorkRoleAction::Initialize);
+    }
+    let assignment = raw
+        .get("assignmentId")
+        .and_then(|v| v.as_str())
+        .ok_or_else(input)?;
+    if assignment.len() > 128 {
+        return Err(input());
+    }
+    let revision = raw
+        .get("revision")
+        .and_then(|v| v.as_i64())
+        .filter(|n| (0..9_007_199_254_740_991).contains(n))
+        .ok_or_else(input)?;
+    let remember = match raw.get("remember") {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(input)?,
+    };
+    let expected_version = match raw.get("assignmentVersion") {
+        None => None,
+        Some(v) => Some(
+            v.as_i64()
+                .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+                .ok_or_else(input)?,
+        ),
+    };
+    Ok(WorkRoleAction::Select {
+        assignment: AssignmentId::new(assignment)?,
+        expected_version,
+        revision,
+        remember,
+    })
+}
 async fn write_role<C: Clock + Send + Sync + 'static>(
     s: Arc<RoleState<C>>,
     slug: String,
@@ -1172,49 +1212,7 @@ async fn write_role<C: Clock + Send + Sync + 'static>(
             std::str::from_utf8(&bytes).map_err(|_| input())?,
         )?;
         let raw: serde_json::Value = serde_json::from_str(parsed.as_str()).map_err(|_| input())?;
-        if matches!(response_kind, RoleResponse::Internal)
-            && raw.get("action").and_then(|v| v.as_str()) == Some("initialize")
-        {
-            return Ok(WorkRoleAction::Initialize);
-        }
-        let assignment = raw
-            .get("assignmentId")
-            .and_then(|v| v.as_str())
-            .ok_or_else(input)?;
-        if assignment.len() > 128 {
-            return Err(input());
-        }
-        let revision = raw
-            .get("revision")
-            .and_then(|v| v.as_i64())
-            .filter(|n| (0..9_007_199_254_740_991).contains(n))
-            .ok_or_else(input)?;
-        if matches!(response_kind, RoleResponse::SelectedAssignment) && slug != "oasis-demo" {
-            return Ok(WorkRoleAction::Select {
-                assignment: AssignmentId::new(assignment)?,
-                expected_version: None,
-                revision,
-                remember: true,
-            });
-        }
-        let remember = match raw.get("remember") {
-            None => true,
-            Some(v) => v.as_bool().ok_or_else(input)?,
-        };
-        let expected_version = match raw.get("assignmentVersion") {
-            None => None,
-            Some(v) => Some(
-                v.as_i64()
-                    .filter(|n| (1..=9_007_199_254_740_991).contains(n))
-                    .ok_or_else(input)?,
-            ),
-        };
-        Ok(WorkRoleAction::Select {
-            assignment: AssignmentId::new(assignment)?,
-            expected_version,
-            revision,
-            remember,
-        })
+        select_action(&raw, response_kind)
     }
     .await;
     run(s, slug, parts.headers, action, true, response_kind).await
@@ -2262,6 +2260,40 @@ mod tests {
         assert!(super::launch_form(b"companyId=co1&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=3&revision=2&admin=1").is_err());
         assert!(super::launch_form(b"companyId=co1&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=0&revision=2").is_err());
         assert!(super::launch_form(b"companyId=co1&next=%2Fholdings%2Facme%2Fhome&assignmentId=a1&assignmentVersion=3").is_err());
+    }
+    #[test]
+    fn active_selection_forwards_assignment_version() {
+        let raw = serde_json::json!({"assignmentId": "a1", "assignmentVersion": 3, "revision": 2});
+        let Ok(super::WorkRoleAction::Select { assignment, expected_version, revision, remember }) =
+            super::select_action(&raw, super::RoleResponse::SelectedAssignment)
+        else {
+            panic!("active selection must parse as select");
+        };
+        assert_eq!(assignment.as_str(), "a1");
+        assert_eq!(expected_version, Some(3));
+        assert_eq!(revision, 2);
+        assert!(remember);
+        for raw in [
+            serde_json::json!({"assignmentId": "a1", "assignmentVersion": 0, "revision": 2}),
+            serde_json::json!({"assignmentId": "a1", "assignmentVersion": -1, "revision": 2}),
+            serde_json::json!({"assignmentId": "a1", "assignmentVersion": "3", "revision": 2}),
+        ] {
+            assert!(super::select_action(&raw, super::RoleResponse::SelectedAssignment).is_err());
+        }
+        let raw = serde_json::json!({"assignmentId": "a1", "revision": 2, "remember": false});
+        let Ok(super::WorkRoleAction::Select { expected_version, remember, .. }) =
+            super::select_action(&raw, super::RoleResponse::SelectedAssignment)
+        else {
+            panic!("versionless active selection must stay compatible");
+        };
+        assert_eq!(expected_version, None);
+        assert!(!remember);
+        let raw = serde_json::json!({"action": "initialize"});
+        assert!(matches!(
+            super::select_action(&raw, super::RoleResponse::Internal),
+            Ok(super::WorkRoleAction::Initialize)
+        ));
+        assert!(super::select_action(&raw, super::RoleResponse::SelectedAssignment).is_err());
     }
     #[test]
     fn launch_scope_reads_trusted_next_lineage() {
