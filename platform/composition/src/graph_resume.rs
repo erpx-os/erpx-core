@@ -26,7 +26,7 @@ use erpx_workflow_server::public::graph_subflow::{
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Row};
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 type Error = PgTransactionError<BusinessError>;
@@ -553,10 +553,7 @@ fn verify_child_revision(
         return Err(source_invalid());
     }
     stored.validate().map_err(|_| source_invalid())?;
-    let text = stored
-        .document
-        .encode()
-        .map_err(|_| source_invalid())?;
+    let text = stored.document.encode().map_err(|_| source_invalid())?;
     let digest = PgGraphSubflowStore::pin_digest(&text).map_err(|_| source_invalid())?;
     if digest != pin.digest {
         return Err(source_invalid());
@@ -1560,10 +1557,7 @@ impl PgSubflowExecutor {
         })
     }
 
-    async fn encoded_stack(
-        &mut self,
-        scope: &GraphRunScope,
-    ) -> Result<String, BusinessError> {
+    async fn encoded_stack(&mut self, scope: &GraphRunScope) -> Result<String, BusinessError> {
         let key = stack_key(scope);
         if let Some(encoded) = self.stacks.get(&key) {
             return Ok(encoded.clone());
@@ -1581,14 +1575,17 @@ impl PgSubflowExecutor {
             .map_err(|error| biz(Error::from(error)))?;
         let now = db_now_conn(&mut *tx).await.map_err(biz)?;
         let loaded = PgGraphSubflowStore::new()
-            .load_persisted_stack(&mut *tx, &sub_scope, &self.owner_token, &self.root_contract, now)
+            .load_persisted_stack(
+                &mut *tx,
+                &sub_scope,
+                &self.owner_token,
+                &self.root_contract,
+                now,
+            )
             .await
             .map_err(biz);
         match &loaded {
-            Ok(_) => tx
-                .commit()
-                .await
-                .map_err(|error| biz(Error::from(error)))?,
+            Ok(_) => tx.commit().await.map_err(|error| biz(Error::from(error)))?,
             Err(_) => {
                 let _ = tx.rollback().await;
             }
@@ -2294,7 +2291,7 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                     ));
                 }
                 for branch_id in forked.state.expected().to_vec() {
-                    let key = branch_key(scope, &join_id, iteration, &branch_id);
+                    let key = forked.state.token(&branch_id);
                     let gate = branch_gate(receipt_key(&forked, &branch_id), &key);
                     if gate == BranchGate::Conflict {
                         release(pool, runs, scope, config).await?;
@@ -2597,11 +2594,8 @@ pub async fn resume_run_with_subflow<E: NodeExecutor, S: SubflowExecutor>(
                                 let has_edge = next_targets(&document, &current)
                                     .iter()
                                     .any(|target| target.as_str() == expected_next.as_str());
-                                if !done_confirmed(
-                                    next_matches,
-                                    has_edge,
-                                    output_storable(&output),
-                                ) {
+                                if !done_confirmed(next_matches, has_edge, output_storable(&output))
+                                {
                                     release(pool, runs, scope, config).await?;
                                     return Ok(report(
                                         scope,
