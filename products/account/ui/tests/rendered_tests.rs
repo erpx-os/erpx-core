@@ -20,16 +20,21 @@ use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
     DeviceAccounts, DeviceInitializeInput, DeviceSelection, EmergencyAccessRow, EmergencyActivated,
     EmergencyInput, EmergencyRevoked, EmergencyStatus, Family, FirstAdminInput, Fut, Invitation,
-    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, Profile, ProfileSave,
+    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, OnboardingInput,
+    OnboardingView, PasswordResetRequest, Profile, ProfileSave,
     ProviderChoice, ProviderContext, QuickAccess, QuickArea, QuickSave, RevokeInput, Revoked,
     RoleSelected, RoleSelection, RoleVersion, Security, SessionInfo, SessionReceipt, SessionRevoke,
     SignInInput,
     SwitcherContext, SwitcherRole, SwitcherUser, SwitcherWorkspace, TimePreference,
     TimePreferenceSave,
 };
+use erpx_account_product_ui::{AccountApp, AccountRoute, parse_account_route};
 use erpx_account_product_ui::screens::{
     ActivateRecord, AssignmentDetailRecord, DeviceAccountsRecord, FirstAdministratorRecord,
-    MyAccess, ProfileRecord, QuickAccessShelf, RoleContext, SecurityRecord, SessionsRecord,
+    ForgotPasswordRecord, LegalEnrollRecord, MyAccess, OnboardingRecord, ProfileRecord,
+    QuickAccessShelf, RoleContext,
+    SecurityRecord,
+    SessionsRecord,
     TimePreferenceRecord,
 };
 
@@ -90,6 +95,10 @@ fn quick(p: QuickP) -> Element {
 
 fn first_admin(p: P) -> Element {
     FirstAdministratorRecord(p.port)
+}
+
+fn forgot(p: P) -> Element {
+    ForgotPasswordRecord(p.port)
 }
 
 fn device_accounts(p: P) -> Element {
@@ -894,6 +903,29 @@ fn security_shows_error_and_retry() {
 }
 
 #[test]
+fn security_load_failure_hides_controls_and_login_link() {
+    let rendered = render(
+        security,
+        p(Fake::failing(AccountError::Unavailable(
+            "Account security is unavailable.".to_owned(),
+        ))),
+    );
+    assert_has(&rendered, "Account security is unavailable.");
+    assert_has(&rendered, "Retry");
+    for needle in [
+        "/login?next=%2Fsecurity",
+        "Manage your authenticator and activate protected emergency access.",
+        "View all my access",
+        "Set up authenticator",
+        "Reload sessions",
+        "Sign out all devices",
+        "Activate temporary access",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
 fn access_shows_assignment_and_visible_decisions() {
     let rendered = render(access, p(Fake::sample()));
     for needle in [
@@ -956,6 +988,193 @@ fn activate_shows_error() {
     let rendered = render(activate, ap(Fake::failing(AccountError::NotFound)));
     assert_has(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Activate account");
+}
+
+struct ActivateStub {
+    pending_inspect: bool,
+    pending_accept: bool,
+    fail_accept: Option<AccountError>,
+    calls: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+impl AccountPort for ActivateStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        if self.pending_inspect {
+            return Box::pin(std::future::pending::<Result<Invitation, AccountError>>());
+        }
+        Box::pin(async move {
+            Ok(Invitation {
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.test".to_owned(),
+                existing_account: false,
+            })
+        })
+    }
+
+    fn accept_invitation<'a>(
+        &'a self,
+        token: &'a str,
+        password: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push((token.to_owned(), password.to_owned(), key.to_owned()));
+        if self.pending_accept {
+            return Box::pin(std::future::pending::<Result<(), AccountError>>());
+        }
+        let fail = self.fail_accept.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        })
+    }
+}
+
+fn activate_stub(
+    pending_inspect: bool,
+    pending_accept: bool,
+    fail_accept: Option<AccountError>,
+) -> (
+    Arc<dyn AccountPort>,
+    Arc<Mutex<Vec<(String, String, String)>>>,
+) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    (
+        Arc::new(ActivateStub {
+            pending_inspect,
+            pending_accept,
+            fail_accept,
+            calls: calls.clone(),
+        }),
+        calls,
+    )
+}
+
+fn fill_activate(live: &mut Live) {
+    live.type_in("acc-password", "correct horse battery staple");
+    live.type_in("acc-confirm", "correct horse battery staple");
+}
+
+#[test]
+fn activate_pending_inspect_shows_loading_without_form() {
+    let (port, calls) = activate_stub(true, false, None);
+    let rendered = render(
+        activate,
+        ActivateP {
+            port,
+            token: "tok-1".to_owned(),
+        },
+    );
+    assert_has(&rendered, "Loading…");
+    for needle in ["Activate account", "New account", "Confirm password"] {
+        assert_lacks(&rendered, needle);
+    }
+    assert!(calls.lock().expect("calls lock").is_empty());
+}
+
+#[test]
+fn activate_denied_inspect_shows_sign_in_and_retry_without_form() {
+    let rendered = render(activate, ap(Fake::failing(AccountError::Unauthorized)));
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_has(&rendered, "Retry");
+    for needle in ["Activate account", "New account", "Confirm password"] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn activate_pending_submit_ignores_repeated_click_and_enter() {
+    let (port, calls) = activate_stub(false, true, None);
+    let mut live = Live::start_with(
+        activate,
+        ActivateP {
+            port,
+            token: "tok-1".to_owned(),
+        },
+    );
+    assert!(
+        live.showing("Activate account"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    fill_activate(&mut live);
+    live.click_button("Activate account");
+    let sent = calls.lock().expect("calls lock").clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "tok-1");
+    assert_eq!(sent[0].1, "correct horse battery staple");
+    assert!(!sent[0].2.is_empty());
+    assert!(live.showing("Working…"), "{}", live.tree.text_of(0));
+    for field in ["acc-password", "acc-confirm"] {
+        let idx = live.tree.field(field);
+        assert_eq!(live.tree.attr(idx, "disabled"), Some("true"), "{field}");
+    }
+    live.click_button("Activate account");
+    live.press_enter("acc-password");
+    live.press_enter("acc-confirm");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+}
+
+#[test]
+fn activate_unknown_outcome_holds_attempt_and_retry_reuses_key() {
+    let (port, calls) = activate_stub(
+        false,
+        false,
+        Some(AccountError::Unavailable(
+            "account activation store is down".to_owned(),
+        )),
+    );
+    let mut live = Live::start_with(
+        activate,
+        ActivateP {
+            port,
+            token: "tok-1".to_owned(),
+        },
+    );
+    fill_activate(&mut live);
+    live.click_button("Activate account");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    assert!(
+        live.showing("account activation store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Retry activation"), "{}", live.tree.text_of(0));
+    for field in ["acc-password", "acc-confirm"] {
+        let idx = live.tree.field(field);
+        assert_eq!(live.tree.attr(idx, "disabled"), Some("true"), "{field}");
+    }
+    live.click_button("Activate account");
+    live.press_enter("acc-password");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    live.click_button("Retry activation");
+    let held = calls.lock().expect("calls lock").clone();
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0], held[1]);
+    assert!(
+        live.showing("account activation store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
 }
 
 #[test]
@@ -1442,6 +1661,213 @@ fn assignment_detail_denied_suppresses_assignment_data() {
     );
     assert_has(&rendered, "Retry");
     for needle in ["People lead", "people.read", "All my access"] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+struct DetailDeniedStub {
+    assignments: Vec<Assignment>,
+    denied: Arc<Mutex<bool>>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl AccountPort for DetailDeniedStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail denied stub profile is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail denied stub profile save is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail denied stub security is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail denied stub invitation is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(id.to_owned());
+        let denied = id == "assignment-2" && *self.denied.lock().expect("denied lock");
+        let found = self
+            .assignments
+            .iter()
+            .find(|seen| seen.id == id)
+            .cloned();
+        Box::pin(async move {
+            if denied {
+                Err(AccountError::Unauthorized)
+            } else {
+                Ok(found)
+            }
+        })
+    }
+}
+
+#[derive(Clone)]
+struct DetailNavP {
+    port: Arc<dyn AccountPort>,
+}
+
+fn detail_nav(p: DetailNavP) -> Element {
+    let mut id = use_signal(|| "assignment-1".to_owned());
+    dioxus::prelude::rsx! {
+        div {
+            button {
+                class: "acc-btn",
+                onclick: move |_| {
+                    let mut next = id;
+                    next.set("assignment-2".to_owned());
+                },
+                "Open denied assignment"
+            }
+            {AssignmentDetailRecord(p.port.clone(), id.read().clone())}
+        }
+    }
+}
+
+#[test]
+fn assignment_detail_denied_after_success_hides_previous_and_retry_recovers_same_record() {
+    let denied = Arc::new(Mutex::new(true));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn AccountPort> = Arc::new(DetailDeniedStub {
+        assignments: vec![sample_assignment(), second_assignment()],
+        denied: denied.clone(),
+        calls: calls.clone(),
+    });
+    let mut live = Live::start_with(detail_nav, DetailNavP { port });
+    for needle in [
+        "Assignment details",
+        "Finance",
+        "Acme HQ · Company · Active · local",
+        "finance.read: allowed. Granted by the selected role.",
+        "All my access",
+    ] {
+        assert!(
+            live.showing(needle),
+            "missing {needle:?} in {}",
+            live.tree.text_of(0)
+        );
+    }
+    live.click_button("Open denied assignment");
+    assert!(
+        live.showing(
+            "Sign-in required — your session has expired. Sign in again, then try again."
+        ),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Retry"), "{}", live.tree.text_of(0));
+    for needle in [
+        "Finance",
+        "Acme HQ",
+        "finance.read",
+        "People lead",
+        "people.read",
+        "All my access",
+        "Assignment not found",
+    ] {
+        assert!(
+            !live.showing(needle),
+            "unexpected {needle:?} in {}",
+            live.tree.text_of(0)
+        );
+    }
+    *denied.lock().expect("denied lock") = false;
+    live.click_button("Retry");
+    for needle in [
+        "People lead",
+        "Northstar Ltd · Company · Active · local",
+        "people.read: allowed. Granted by the selected role.",
+        "All my access",
+    ] {
+        assert!(
+            live.showing(needle),
+            "missing {needle:?} in {}",
+            live.tree.text_of(0)
+        );
+    }
+    for needle in ["Finance", "Acme HQ", "finance.read"] {
+        assert!(
+            !live.showing(needle),
+            "unexpected {needle:?} in {}",
+            live.tree.text_of(0)
+        );
+    }
+    let seen = calls.lock().expect("calls lock").clone();
+    assert_eq!(seen.first().map(String::as_str), Some("assignment-1"));
+    assert_eq!(
+        seen.iter()
+            .filter(|call| call.as_str() == "assignment-1")
+            .count(),
+        1
+    );
+    assert_eq!(seen.last().map(String::as_str), Some("assignment-2"));
+}
+
+#[derive(Clone)]
+struct AppP {
+    port: Arc<dyn AccountPort>,
+    route: AccountRoute,
+}
+
+fn app(p: AppP) -> Element {
+    AccountApp(
+        p.port,
+        p.route,
+        "en".to_owned(),
+        "/apps".to_owned(),
+        String::new(),
+    )
+}
+
+#[test]
+fn assignment_deep_link_missing_shows_not_found_without_other_record() {
+    let rendered = render(
+        app,
+        AppP {
+            port: Arc::new(Fake::sample()),
+            route: parse_account_route("/my-access/assignment", "id=assignment-9"),
+        },
+    );
+    for needle in [
+        "Assignment details",
+        "Assignment not found",
+        "That assignment was not found.",
+        "Open My access",
+    ] {
+        assert_has(&rendered, needle);
+    }
+    for needle in [
+        "Finance",
+        "Acme HQ",
+        "finance.read",
+        "All my access",
+        "Roles & permissions",
+        "No assignments yet",
+        "Retry",
+    ] {
         assert_lacks(&rendered, needle);
     }
 }
@@ -2381,4 +2807,758 @@ fn profile_actor_switch_drops_old_in_flight_and_saves_under_new_actor() {
     ] {
         hidden(&live, needle);
     }
+}
+
+#[derive(Clone)]
+struct LegalEnrollP {
+    port: Arc<dyn AccountPort>,
+    legal_base: String,
+    token: String,
+}
+
+fn legal_enroll_rendered(p: LegalEnrollP) -> Element {
+    LegalEnrollRecord(p.port, p.legal_base, p.token)
+}
+
+struct LegalEnrollStub {
+    calls: Arc<Mutex<Vec<(String, String, String, String)>>>,
+    pending: bool,
+    fail: Option<AccountError>,
+}
+
+impl AccountPort for LegalEnrollStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "legal enroll stub profile is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "legal enroll stub profile save is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "legal enroll stub security is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "legal enroll stub invitation is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn enroll_legal_invitation<'a>(
+        &'a self,
+        token: &'a str,
+        name: &'a str,
+        password: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        self.calls.lock().expect("calls lock").push((
+            token.to_owned(),
+            name.to_owned(),
+            password.to_owned(),
+            key.to_owned(),
+        ));
+        if self.pending {
+            return Box::pin(std::future::pending::<Result<(), AccountError>>());
+        }
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        })
+    }
+}
+
+fn legal_enroll_port(
+    pending: bool,
+    fail: Option<AccountError>,
+) -> (
+    Arc<dyn AccountPort>,
+    Arc<Mutex<Vec<(String, String, String, String)>>>,
+) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    (
+        Arc::new(LegalEnrollStub {
+            calls: calls.clone(),
+            pending,
+            fail,
+        }),
+        calls,
+    )
+}
+
+fn legal_enroll_props(port: Arc<dyn AccountPort>, token: String) -> LegalEnrollP {
+    LegalEnrollP {
+        port,
+        legal_base: "https://legal.example.test".to_owned(),
+        token,
+    }
+}
+
+#[test]
+fn legal_enroll_rendered_valid_token_shows_form_without_link_or_call() {
+    let (port, calls) = legal_enroll_port(false, None);
+    let rendered = render(
+        legal_enroll_rendered,
+        legal_enroll_props(port, "token-1".to_owned()),
+    );
+    for needle in [
+        "Legal Portal enrollment",
+        "Create an account for the email address that received this invitation.",
+        "Your name",
+        "Choose a password",
+        "Create invited account and send verification",
+    ] {
+        assert_has(&rendered, needle);
+    }
+    for needle in [
+        "Continue to Legal Portal",
+        "#token=",
+        "Working…",
+        "This enrollment link is unavailable. Ask the sender for a new invitation.",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+    assert!(calls.lock().expect("calls lock").is_empty());
+}
+
+#[test]
+fn legal_enroll_rendered_denied_tokens_show_unavailable_without_form_or_call() {
+    for token in [String::new(), "t".repeat(8001)] {
+        let (port, calls) = legal_enroll_port(false, None);
+        let rendered = render(legal_enroll_rendered, legal_enroll_props(port, token));
+        assert_has(
+            &rendered,
+            "This enrollment link is unavailable. Ask the sender for a new invitation.",
+        );
+        for needle in [
+            "Your name",
+            "Choose a password",
+            "Create invited account and send verification",
+            "Continue to Legal Portal",
+        ] {
+            assert_lacks(&rendered, needle);
+        }
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+}
+
+fn fill_legal_enroll(live: &mut Live) {
+    live.type_in("acc-legal-enroll-name", "  Ada Lovelace  ");
+    live.type_in("acc-legal-enroll-password", "correct horse battery staple");
+}
+
+#[test]
+fn legal_enroll_live_submit_sends_trimmed_name_once_and_shows_done() {
+    let (port, calls) = legal_enroll_port(false, None);
+    let mut live = Live::start_with(
+        legal_enroll_rendered,
+        legal_enroll_props(port, "token-1".to_owned()),
+    );
+    assert!(live.showing("Your name"), "{}", live.tree.text_of(0));
+    fill_legal_enroll(&mut live);
+    live.click_button("Create invited account and send verification");
+    let sent = calls.lock().expect("calls lock").clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "token-1");
+    assert_eq!(sent[0].1, "Ada Lovelace");
+    assert_eq!(sent[0].2, "correct horse battery staple");
+    assert!(!sent[0].3.is_empty());
+    assert!(
+        live.showing(
+            "Check your invited email address to verify the account and return to the portal."
+        ),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(!live.showing("Choose a password"), "{}", live.tree.text_of(0));
+}
+
+#[test]
+fn legal_enroll_live_pending_submit_ignores_repeated_click_and_enter() {
+    let (port, calls) = legal_enroll_port(true, None);
+    let mut live = Live::start_with(
+        legal_enroll_rendered,
+        legal_enroll_props(port, "token-1".to_owned()),
+    );
+    fill_legal_enroll(&mut live);
+    live.click_button("Create invited account and send verification");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    assert!(live.showing("Working…"), "{}", live.tree.text_of(0));
+    live.click_button("Create invited account and send verification");
+    live.press_enter("acc-legal-enroll-password");
+    live.press_enter("acc-legal-enroll-name");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+}
+
+#[test]
+fn legal_enroll_live_unavailable_holds_attempt_and_retry_reuses_key() {
+    let (port, calls) = legal_enroll_port(
+        false,
+        Some(AccountError::Unavailable(
+            "legal enrollment store is down".to_owned(),
+        )),
+    );
+    let mut live = Live::start_with(
+        legal_enroll_rendered,
+        legal_enroll_props(port, "token-1".to_owned()),
+    );
+    fill_legal_enroll(&mut live);
+    live.click_button("Create invited account and send verification");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    assert!(
+        live.showing("legal enrollment store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Retry enrollment"), "{}", live.tree.text_of(0));
+    live.click_button("Create invited account and send verification");
+    live.press_enter("acc-legal-enroll-password");
+    assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    live.click_button("Retry enrollment");
+    let held = calls.lock().expect("calls lock").clone();
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0].3, held[1].3);
+    assert!(
+        live.showing("legal enrollment store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+#[derive(Clone)]
+struct LegalEnrollSwitchP {
+    port: Arc<dyn AccountPort>,
+    first: String,
+    second: String,
+}
+
+fn legal_enroll_switch(p: LegalEnrollSwitchP) -> Element {
+    let mut token = use_signal(|| p.first.clone());
+    let mut flipped = use_signal(|| false);
+    let second = p.second.clone();
+    use_effect(move || {
+        if flipped.read().clone() {
+            return;
+        }
+        let mut f = flipped;
+        f.set(true);
+        let mut cur = token;
+        cur.set(second.clone());
+    });
+    LegalEnrollRecord(
+        p.port,
+        "https://legal.example.test".to_owned(),
+        token.read().clone(),
+    )
+}
+
+#[test]
+fn legal_enroll_stale_token_switch_to_denied_shows_unavailable_only() {
+    let (port, calls) = legal_enroll_port(false, None);
+    let live = Live::start_with(
+        legal_enroll_switch,
+        LegalEnrollSwitchP {
+            port,
+            first: "token-1".to_owned(),
+            second: String::new(),
+        },
+    );
+    assert!(
+        live.showing(
+            "This enrollment link is unavailable. Ask the sender for a new invitation."
+        ),
+        "{}",
+        live.tree.text_of(0)
+    );
+    for needle in [
+        "Your name",
+        "Choose a password",
+        "Create invited account and send verification",
+    ] {
+        assert!(!live.showing(needle), "{needle} in {}", live.tree.text_of(0));
+    }
+    assert!(calls.lock().expect("calls lock").is_empty());
+}
+
+fn onboarding(p: P) -> Element {
+    OnboardingRecord(p.port)
+}
+
+fn onboarding_session(verified: bool) -> SessionInfo {
+    SessionInfo {
+        user_id: "user-1".to_owned(),
+        name: "Ada Lovelace".to_owned(),
+        email: "ada@example.test".to_owned(),
+        email_verified: verified,
+        image: None,
+        session_id: "session-1".to_owned(),
+        expires_at: "2027-01-15T20:30:00.000Z".to_owned(),
+        created_at: "2027-01-15T08:30:00.000Z".to_owned(),
+        updated_at: "2027-01-15T08:30:00.000Z".to_owned(),
+    }
+}
+
+struct OnboardingStub {
+    session: Result<Option<SessionInfo>, AccountError>,
+    pending_session: bool,
+    view: Result<OnboardingView, AccountError>,
+    pending_view: bool,
+    pending_submit: bool,
+    submit_error: Option<AccountError>,
+    submits: Arc<Mutex<Vec<OnboardingInput>>>,
+}
+
+fn onboarding_base() -> OnboardingStub {
+    OnboardingStub {
+        session: Ok(Some(onboarding_session(true))),
+        pending_session: false,
+        view: Ok(OnboardingView {
+            enabled: true,
+            slot: None,
+        }),
+        pending_view: false,
+        pending_submit: false,
+        submit_error: None,
+        submits: Arc::new(Mutex::new(Vec::new())),
+    }
+}
+
+impl AccountPort for OnboardingStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+        if self.pending_session {
+            return Box::pin(std::future::pending::<Result<Option<SessionInfo>, AccountError>>());
+        }
+        let session = self.session.clone();
+        Box::pin(async move { session })
+    }
+
+    fn get_onboarding<'a>(&'a self) -> Fut<'a, OnboardingView> {
+        if self.pending_view {
+            return Box::pin(std::future::pending::<Result<OnboardingView, AccountError>>());
+        }
+        let view = self.view.clone();
+        Box::pin(async move { view })
+    }
+
+    fn submit_onboarding<'a>(&'a self, input: &'a OnboardingInput) -> Fut<'a, Option<String>> {
+        self.submits
+            .lock()
+            .expect("onboarding submits lock")
+            .push(input.clone());
+        if self.pending_submit {
+            return Box::pin(std::future::pending::<Result<Option<String>, AccountError>>());
+        }
+        let fail = self.submit_error.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn get_switcher_context<'a>(
+        &'a self,
+        _workspace: Option<&'a str>,
+    ) -> Fut<'a, SwitcherContext> {
+        Box::pin(async move { Ok(sample_switcher()) })
+    }
+}
+
+fn onboarding_rendered(stub: OnboardingStub) -> Rendered {
+    render(
+        onboarding,
+        P {
+            port: Arc::new(stub),
+        },
+    )
+}
+
+#[test]
+fn onboarding_disabled_shows_closed_without_form() {
+    let mut stub = onboarding_base();
+    stub.view = Ok(OnboardingView {
+        enabled: false,
+        slot: None,
+    });
+    let rendered = onboarding_rendered(stub);
+    assert_has(&rendered, "Public registration is closed.");
+    for needle in [
+        "Create my workspace",
+        "Company name",
+        "Company URL",
+        "First branch",
+        "Open the verification link in your email before continuing.",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn onboarding_unverified_shows_verification_without_form() {
+    let mut stub = onboarding_base();
+    stub.session = Ok(Some(onboarding_session(false)));
+    let rendered = onboarding_rendered(stub);
+    assert_has(
+        &rendered,
+        "Open the verification link in your email before continuing.",
+    );
+    assert_has(&rendered, "/verify-email");
+    assert_has(&rendered, "Resend verification email");
+    for needle in [
+        "Create my workspace",
+        "Company name",
+        "Public registration is closed.",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn onboarding_pending_session_shows_loading_without_form() {
+    let mut stub = onboarding_base();
+    stub.pending_session = true;
+    let rendered = onboarding_rendered(stub);
+    assert_has(&rendered, "Loading…");
+    for needle in [
+        "Create my workspace",
+        "Company name",
+        "Public registration is closed.",
+        "Open the verification link in your email before continuing.",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn onboarding_pending_view_shows_loading_without_form() {
+    let mut stub = onboarding_base();
+    stub.pending_view = true;
+    let rendered = onboarding_rendered(stub);
+    assert_has(&rendered, "Loading…");
+    for needle in ["Create my workspace", "Company name"] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn onboarding_pending_submit_disables_controls_and_ignores_repeated_submit() {
+    let mut stub = onboarding_base();
+    stub.pending_submit = true;
+    let submits = stub.submits.clone();
+    let port: Arc<dyn AccountPort> = Arc::new(stub);
+    let mut live = Live::start_with(onboarding, P { port });
+    assert!(
+        live.showing("Create my workspace"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.type_in("acc-onboarding-company", "Acme Ltd");
+    live.type_in("acc-onboarding-slug", "acme");
+    live.type_in("acc-onboarding-branch", "Head Office");
+    live.click_button("Create my workspace");
+    let sent = submits.lock().expect("onboarding submits lock").clone();
+    assert_eq!(
+        sent,
+        vec![OnboardingInput {
+            company_name: "Acme Ltd".to_owned(),
+            branch_name: "Head Office".to_owned(),
+            slug: "acme".to_owned(),
+        }]
+    );
+    assert!(
+        live.showing("Preparing your workspace…"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Working…"), "{}", live.tree.text_of(0));
+    for field in [
+        "acc-onboarding-company",
+        "acc-onboarding-slug",
+        "acc-onboarding-branch",
+    ] {
+        let idx = live.tree.field(field);
+        assert_eq!(live.tree.attr(idx, "disabled"), Some("true"), "{field}");
+    }
+    let button = live.tree.button("Preparing your workspace…");
+    assert_eq!(live.tree.attr(button, "disabled"), Some("true"));
+    live.click_button("Preparing your workspace…");
+    live.press_enter("acc-onboarding-slug");
+    assert_eq!(submits.lock().expect("onboarding submits lock").len(), 1);
+}
+
+#[test]
+fn onboarding_denied_session_shows_sign_in_and_retry_without_form() {
+    let mut stub = onboarding_base();
+    stub.session = Err(AccountError::Unauthorized);
+    let rendered = onboarding_rendered(stub);
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_has(&rendered, "/login?next=%2Fonboarding");
+    assert_has(&rendered, "Sign in to continue");
+    assert_has(&rendered, "Retry");
+    for needle in [
+        "Create my workspace",
+        "Company name",
+        "Company URL",
+        "First branch",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn onboarding_unknown_outcome_holds_attempt_and_retry_reuses_input() {
+    let mut stub = onboarding_base();
+    stub.submit_error = Some(AccountError::Unavailable(
+        "onboarding store is down".to_owned(),
+    ));
+    let submits = stub.submits.clone();
+    let port: Arc<dyn AccountPort> = Arc::new(stub);
+    let mut live = Live::start_with(onboarding, P { port });
+    live.type_in("acc-onboarding-company", "Acme Ltd");
+    live.type_in("acc-onboarding-slug", "acme");
+    live.type_in("acc-onboarding-branch", "Head Office");
+    live.click_button("Create my workspace");
+    assert_eq!(submits.lock().expect("onboarding submits lock").len(), 1);
+    assert!(
+        live.showing("onboarding store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Retry workspace setup"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    for field in [
+        "acc-onboarding-company",
+        "acc-onboarding-slug",
+        "acc-onboarding-branch",
+    ] {
+        let idx = live.tree.field(field);
+        assert_eq!(live.tree.attr(idx, "disabled"), Some("true"), "{field}");
+    }
+    live.click_button("Create my workspace");
+    live.press_enter("acc-onboarding-slug");
+    assert_eq!(submits.lock().expect("onboarding submits lock").len(), 1);
+    live.click_button("Retry workspace setup");
+    let held = submits.lock().expect("onboarding submits lock").clone();
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0], held[1]);
+    assert!(
+        live.showing("onboarding store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+struct ForgotStub {
+    outcomes: Arc<Mutex<std::collections::VecDeque<Result<(), AccountError>>>>,
+    requests: Arc<Mutex<Vec<PasswordResetRequest>>>,
+}
+
+impl ForgotStub {
+    fn new(outcomes: Vec<Result<(), AccountError>>) -> Self {
+        Self {
+            outcomes: Arc::new(Mutex::new(outcomes.into())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl AccountPort for ForgotStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn request_password_reset<'a>(
+        &'a self,
+        input: &'a PasswordResetRequest,
+    ) -> Fut<'a, ()> {
+        self.requests
+            .lock()
+            .expect("forgot requests lock")
+            .push(input.clone());
+        let outcome = self
+            .outcomes
+            .lock()
+            .expect("forgot outcomes lock")
+            .pop_front()
+            .expect("forgot outcome queued");
+        Box::pin(async move { outcome })
+    }
+}
+
+fn forgot_live(
+    outcomes: Vec<Result<(), AccountError>>,
+) -> (Live, Arc<Mutex<Vec<PasswordResetRequest>>>) {
+    let stub = ForgotStub::new(outcomes);
+    let requests = stub.requests.clone();
+    let port: Arc<dyn AccountPort> = Arc::new(stub);
+    (Live::start_with(forgot, P { port }), requests)
+}
+
+#[test]
+fn forgot_denied_final_dom_allows_corrected_email_and_restart() {
+    let (mut live, requests) = forgot_live(vec![Err(AccountError::Unauthorized), Ok(())]);
+    assert!(
+        live.showing("Send reset link"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.type_in("acc-forgot-email", "ada@example.test");
+    live.click_button("Send reset link");
+    let sent = requests.lock().expect("forgot requests lock").clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].email, "ada@example.test");
+    assert!(
+        live.showing("This request was declined. Check your details and try again."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Check your email for the next step."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Retry reset request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let field = live.tree.field("acc-forgot-email");
+    assert_ne!(live.tree.attr(field, "disabled"), Some("true"));
+    let button = live.tree.button("Send reset link");
+    assert_ne!(live.tree.attr(button, "disabled"), Some("true"));
+    live.type_in("acc-forgot-email", "grace@example.test");
+    live.click_button("Send reset link");
+    let sent = requests.lock().expect("forgot requests lock").clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].email, "grace@example.test");
+    assert_ne!(sent[0].key, sent[1].key);
+    assert!(
+        live.showing("Check your email for the next step."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("This request was declined. Check your details and try again."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    live.click_button("Use a different email");
+    assert!(
+        live.showing("Send reset link"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Check your email for the next step."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let field = live.tree.field("acc-forgot-email");
+    assert_ne!(live.tree.attr(field, "disabled"), Some("true"));
+    assert_eq!(
+        live.tree.attr(field, "value"),
+        Some("grace@example.test")
+    );
+}
+
+#[test]
+fn forgot_unavailable_final_dom_holds_attempt_until_same_key_retry() {
+    let (mut live, requests) = forgot_live(vec![
+        Err(AccountError::Unavailable(
+            "password reset store is down".to_owned(),
+        )),
+        Ok(()),
+    ]);
+    live.type_in("acc-forgot-email", "ada@example.test");
+    live.click_button("Send reset link");
+    let sent = requests.lock().expect("forgot requests lock").clone();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        live.showing("password reset store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        live.showing("Retry reset request"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("Check your email for the next step."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    let field = live.tree.field("acc-forgot-email");
+    assert_eq!(live.tree.attr(field, "disabled"), Some("true"));
+    let button = live.tree.button("Send reset link");
+    assert_eq!(live.tree.attr(button, "disabled"), Some("true"));
+    live.click_button("Send reset link");
+    live.press_enter("acc-forgot-email");
+    assert_eq!(requests.lock().expect("forgot requests lock").len(), 1);
+    live.click_button("Retry reset request");
+    let held = requests.lock().expect("forgot requests lock").clone();
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0], held[1]);
+    assert!(
+        live.showing("Check your email for the next step."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(
+        !live.showing("password reset store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
 }

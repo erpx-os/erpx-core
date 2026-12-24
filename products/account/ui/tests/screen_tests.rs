@@ -6,16 +6,18 @@ use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
     DeviceAccounts, DeviceInitializeInput, DeviceSelection, EmergencyAccessRow, EmergencyActivated,
     EmergencyInput, EmergencyRevoked, EmergencyStatus, FirstAdminInput, HttpAccountPort, Invitation,
-    InvitationListScope, ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput,
-    Profile, ProfileSave,
+    InvitationActionInput, InvitationListScope, ListedSession, MfaEnrollInput, MfaEnrollment,
+    MfaVerified, MfaVerifyInput,
+    OnboardingInput, Profile, ProfileSave,
     ProviderChoice, ProviderContext, QuickAccess,
     QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
     RoleVersion, SessionReceipt, SessionRevoke, SwitcherContext, SwitcherRole, SwitcherUser,
-    SwitcherWorkspace, TimePreference, TimePreferenceSave, quick_from_ok,
+    SwitcherWorkspace, TimePreference, TimePreferenceSave, WorkContextQuery, quick_from_ok,
 };
 use erpx_account_product_ui::screens::{
     QuickItem, all_signed_out_line, assignment_row, assignment_rows, can_revoke, can_revoke_all,
-    can_revoke_others, can_select_device, code_issue, decision_line, device_row, device_rows,
+    can_revoke_others, can_select_device, clears_attempt, code_issue, decision_line, device_row,
+    device_rows,
     device_selected_line, device_selection, emergency_activated_line, emergency_issue,
     emergency_revoked_line, emergency_row, emergency_unavailable_line, enrolled_line, error_line,
     family_row, first_admin_created_line, first_admin_issue, live_view, mint_key,
@@ -26,6 +28,7 @@ use erpx_account_product_ui::screens::{
     session_rows, time_issue, time_saved_line, toggle_pin, verified_line, view, visible_decisions,
     workspace_row,
 };
+use erpx_account_product_ui::{AccountRoute, parse_account_route};
 use erpx_client::{Transport, TransportResponse};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -120,6 +123,77 @@ impl Transport for Rec {
             }),
             Err(message) => Err(message.clone()),
         }
+    }
+}
+
+#[derive(Clone)]
+struct SeqRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<std::collections::VecDeque<Result<(u16, String), String>>>>,
+}
+
+impl SeqRec {
+    fn new(replies: Vec<Result<(u16, String), String>>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn reply(&self) -> Result<TransportResponse, String> {
+        match self
+            .replies
+            .lock()
+            .expect("replies lock")
+            .pop_front()
+        {
+            Some(Ok((status, body))) => Ok(TransportResponse { status, body }),
+            Some(Err(message)) => Err(message),
+            None => Err("no reply queued".to_owned()),
+        }
+    }
+}
+
+impl Transport for SeqRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.reply()
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.reply()
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.reply()
     }
 }
 
@@ -749,6 +823,7 @@ fn accept_preserves_denied_conflict_and_malformed() {
     );
     for body in [
         r#"{"data":{"activated":false}}"#,
+        r#"{"data":{"activated":true,"extra":true}}"#,
         r#"{"data":{}}"#,
         "not json",
     ] {
@@ -799,6 +874,82 @@ fn accept_rejects_unusable_passwords_without_a_transport_call() {
         Err(AccountError::Invalid(_))
     ));
     assert_eq!(rec.calls().len(), 0);
+}
+
+#[test]
+fn enroll_legal_posts_exact_receipt_and_rejects_extra() {
+    let rec = Rec::new(200, r#"{"data":{"enrolled":true}}"#);
+    assert_eq!(
+        run(port(rec.clone()).enroll_legal_invitation(
+            "tok&en",
+            " Ada Lovelace ",
+            "correct horse battery",
+            "erpx-v1-0123456789abcdef0123456789abcdef",
+        )),
+        Ok(())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/legal-portal/enroll"
+    );
+    let rec = Rec::new(200, r#"{"data":{"enrolled":true,"extra":true}}"#);
+    assert_eq!(
+        run(port(rec).enroll_legal_invitation(
+            "tok",
+            "Ada",
+            "correct horse battery",
+            "erpx-v1-0123456789abcdef0123456789abcdef",
+        )),
+        Err(AccountError::Unavailable(
+            "malformed enrollment in Legal response".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn invitation_action_posts_empty_body_and_rejects_mismatched_receipt() {
+    let retry = InvitationActionInput {
+        person_id: "person-1".to_owned(),
+        invitation_id: "inv-1".to_owned(),
+        retry: true,
+        key: "erpx-v1-0123456789abcdef0123456789abcdef".to_owned(),
+    };
+    let rec = Rec::new(200, r#"{"data":{"id":"inv-1","status":"queued"}}"#);
+    let got = run(holding_port(rec.clone()).invitation_action(&retry)).expect("retry");
+    assert_eq!(got.id.as_deref(), Some("inv-1"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST {}");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/holdings/acme/people/directory/person-1/invitations/inv-1/retry"
+    );
+    for body in [
+        r#"{"data":{"id":"inv-1","status":"queued","extra":true}}"#,
+        r#"{"data":{"id":"inv-2","status":"queued"}}"#,
+    ] {
+        let rec = Rec::new(200, body);
+        assert_eq!(
+            run(holding_port(rec).invitation_action(&retry)),
+            Err(AccountError::Unavailable(
+                "malformed invitation result in Account response".to_owned()
+            )),
+            "{body}"
+        );
+    }
+    let revoke = InvitationActionInput {
+        retry: false,
+        ..retry
+    };
+    let rec = Rec::new(200, r#"{"data":{"id":"inv-1","status":"queued"}}"#);
+    assert_eq!(
+        run(holding_port(rec).invitation_action(&revoke)),
+        Err(AccountError::Unavailable(
+            "malformed invitation result in Account response".to_owned()
+        ))
+    );
 }
 
 fn revoke_input() -> RevokeInput {
@@ -1432,6 +1583,55 @@ fn select_role_preserves_conflict_denied_and_malformed() {
             run(port(rec).select_role(&role_selection())),
             Err(AccountError::Unavailable(_))
         ));
+    }
+}
+
+#[test]
+fn select_role_retry_after_denied_reuses_selection_and_key_without_duplicate() {
+    let seq = SeqRec::new(vec![
+        Ok((
+            403,
+            r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Select a role in this application."}}"#
+                .to_owned(),
+        )),
+        Ok((200, r#"{"data":{"href":"/operations"}}"#.to_owned())),
+    ]);
+    let http = HttpAccountPort::new(
+        "https://account.example.test",
+        stale_headers(),
+        seq.clone(),
+    );
+    let input = role_selection();
+    let first = run(http.select_role(&input));
+    assert_eq!(first, Err(AccountError::Unauthorized));
+    assert!(retryable(&AccountError::Unauthorized));
+    assert!(!clears_attempt(&AccountError::Unauthorized));
+    let second = run(http.select_role(&input));
+    assert_eq!(
+        second,
+        Ok(RoleSelected {
+            href: Some("/operations".to_owned())
+        })
+    );
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        calls[1].1,
+        "https://account.example.test/api/v1/account/role-selection"
+    );
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("role-test-key-1")
+    );
+    for fragment in [
+        "\"workspaceKey\":\"https://acme.example.test/launch\"",
+        "\"assignmentId\":\"as-1\"",
+        "\"revision\":7",
+        "\"version\":3",
+        "\"accountKey\":\"user-1\"",
+    ] {
+        assert!(calls[1].0.contains(fragment), "{}: {fragment}", calls[1].0);
     }
 }
 
@@ -3539,6 +3739,77 @@ fn device_screen_helpers_follow_server_rules() {
     );
 }
 
+#[test]
+fn device_return_route_distinct_from_device_accounts_record() {
+    assert_eq!(
+        parse_account_route("/account/device-accounts", ""),
+        AccountRoute::NotFound
+    );
+    assert_eq!(
+        parse_account_route(
+            "/account/device-return",
+            "app=finance&next=%2Fholdings%2Facme%2Ffront%3Ftoken%3Dsecret%26tab%3Dinbox&holding=acme",
+        ),
+        AccountRoute::DeviceReturn {
+            app: Some("finance".to_owned()),
+            next: Some("/holdings/acme/front?tab=inbox".to_owned()),
+            holding: Some("acme".to_owned()),
+            valid: true,
+        }
+    );
+    assert_eq!(
+        parse_account_route("/account/device-return", "app=apps"),
+        AccountRoute::DeviceReturn {
+            app: Some("apps".to_owned()),
+            next: Some("/".to_owned()),
+            holding: None,
+            valid: true,
+        }
+    );
+    for query in [
+        "app=admin&next=%2F%2Fevil.test%2Fmy-access&holding=acme",
+        "app=admin&next=https%3A%2F%2Fevil.test%2Fmy-access&holding=acme",
+        "app=admin&next=%2Flogin%3Fnext%3D%252Fmy-access&holding=acme",
+        "app=admin&next=%2Fsso%2Fauthorize%3Ftransaction%3Dx&holding=acme",
+        "app=admin&next=%2Fapi%2Fauth%2Fsession&holding=acme",
+    ] {
+        assert_eq!(
+            parse_account_route("/account/device-return", query),
+            AccountRoute::DeviceReturn {
+                app: Some("admin".to_owned()),
+                next: Some("/".to_owned()),
+                holding: Some("acme".to_owned()),
+                valid: true,
+            },
+            "{query}"
+        );
+    }
+    for query in [
+        "",
+        "next=%2Fmy-access",
+        "app=finance&app=apps&next=%2Fmy-access&holding=acme",
+        "app=finance&next=%2Fmy-access&next=%2Fsecurity&holding=acme",
+        "app=finance&next=%2Fmy-access&holding=acme&holding=erpx",
+        "app=account&next=%2Fmy-access&holding=acme",
+        "app=evilapp&next=%2Fmy-access&holding=acme",
+        "app=&next=%2Fmy-access&holding=acme",
+        "app=finance&next=%2Fmy-access&holding=bad%20slug",
+        "app=finance&next=%2Fmy-access&holding=",
+        "app=finance&next=%2Fmy-access&holding=acme&extra=x",
+    ] {
+        assert_eq!(
+            parse_account_route("/account/device-return", query),
+            AccountRoute::DeviceReturn {
+                app: None,
+                next: None,
+                holding: None,
+                valid: false,
+            },
+            "{query}"
+        );
+    }
+}
+
 const TIME_MANUAL_BODY: &str =
     r#"{"preference":{"mode":"manual","timeZone":"Asia/Bangkok","hourCycle":"h12","version":4}}"#;
 
@@ -4308,5 +4579,109 @@ fn invitation_list_window_switch_derives_scope_and_fails_closed() {
             "{company_id:?}"
         );
         assert_eq!(rec.calls().len(), 0, "{company_id:?}");
+    }
+}
+
+#[test]
+fn onboarding_submit_preserves_caller_origin_and_rejects_other_holding_href() {
+    let mut headers = stale_headers();
+    headers.push((
+        "Origin".to_owned(),
+        "https://custom.example.test".to_owned(),
+    ));
+    let input = OnboardingInput {
+        company_name: " Acme Company ".to_owned(),
+        branch_name: " Main ".to_owned(),
+        slug: "acme".to_owned(),
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"state":"active","href":"/holdings/acme/home"}}"#,
+    );
+    let http = HttpAccountPort::new(
+        "https://account.example.test",
+        headers.clone(),
+        rec.clone(),
+    );
+    assert_eq!(
+        run(http.submit_onboarding(&input)),
+        Ok(Some("/holdings/acme/home".to_owned()))
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].0,
+        r#"POST {"branchName":"Main","companyName":"Acme Company","slug":"acme"}"#
+    );
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/onboarding"
+    );
+    let origins: Vec<&str> = calls[0]
+        .2
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(origins, vec!["https://custom.example.test"]);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"state":"active","href":"/holdings/other/home"}}"#,
+    );
+    let http = HttpAccountPort::new("https://account.example.test", headers, rec.clone());
+    assert_eq!(
+        run(http.submit_onboarding(&input)),
+        Err(AccountError::Unavailable(
+            "malformed onboarding in Account response".to_owned()
+        ))
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+const WORK_READY_BODY: &str = r#"{"data":{"user":{"id":"user-1","name":"Ada Lovelace","email":"ada@example.test"},"from":"/holdings/acme/front","status":"ready","sameWorkspace":true,"canUseWorkspace":true,"requiresWorkspaceSelection":false,"choices":[{"kind":"holding","holdingSlug":"acme","label":"Acme Group","companies":[{"id":"co-1","label":"Acme Ltd","destination":"/holdings/acme","switchEndpoint":"/api/v1/holdings/acme/companies/active","branches":[{"kind":"branch","id":"br-1","label":"Bangkok","destination":"/holdings/acme/branches/bangkok","departments":[{"kind":"department","id":"dept-1","label":"Sales","destination":"/holdings/acme/branches/bangkok/departments/sales"}],"brand":{"label":"Bangkok","initials":"B"}}],"departments":[]}],"brand":{"label":"Acme Group","initials":"AG","primaryUrl":"/api/public/holdings/acme/media-publications/pub-1/content"}}],"current":{"kind":"branch","holdingSlug":"acme","companyId":"co-1","branchId":"br-1"},"canManageErpx":false,"assignments":[{"id":"asg-1","version":3,"label":"Finance","validUntil":1800000000000,"role":"finance","companyId":"co-1","branchId":"br-1","modules":["finance"],"scopeKind":"branch","scopeNodeId":"br-1"}],"assignmentId":"asg-1","revision":7,"context":{"userId":"user-1","companyId":"co-1","assignmentId":"asg-1","revision":7}}}"#;
+
+#[test]
+fn work_context_rejects_stale_company_and_from_replies() {
+    let query = WorkContextQuery {
+        from: "/holdings/acme/front".to_owned(),
+        company_id: Some("co-1".to_owned()),
+    };
+    let rec = Rec::new(200, WORK_READY_BODY);
+    let got = run(port(rec.clone()).get_work_context(&query)).expect("matching reply");
+    assert_eq!(got.from, "/holdings/acme/front");
+    assert_eq!(got.status, "ready");
+    assert_eq!(
+        got.context.as_ref().map(|reference| reference.company_id.as_str()),
+        Some("co-1")
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/work-context?from=%2Fholdings%2Facme%2Ffront&companyId=co-1"
+    );
+    for body in [
+        WORK_READY_BODY.replace(
+            r#""context":{"userId":"user-1","companyId":"co-1""#,
+            r#""context":{"userId":"user-1","companyId":"co-2""#,
+        ),
+        WORK_READY_BODY.replace(
+            r#""current":{"kind":"branch","holdingSlug":"acme","companyId":"co-1""#,
+            r#""current":{"kind":"branch","holdingSlug":"acme","companyId":"co-2""#,
+        ),
+        WORK_READY_BODY.replace(
+            r#""from":"/holdings/acme/front""#,
+            r#""from":"/holdings/acme/other""#,
+        ),
+    ] {
+        assert_eq!(
+            run(port(Rec::new(200, &body)).get_work_context(&query)),
+            Err(AccountError::Unavailable(
+                "malformed work context in Account response".to_owned()
+            )),
+            "{body}"
+        );
     }
 }

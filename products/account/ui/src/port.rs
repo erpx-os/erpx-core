@@ -74,6 +74,27 @@ pub struct InvitationListScope {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnboardingView {
+    pub enabled: bool,
+    pub slot: Option<OnboardingSlot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnboardingSlot {
+    pub state: String,
+    pub slug: String,
+    pub company_name: String,
+    pub branch_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnboardingInput {
+    pub company_name: String,
+    pub branch_name: String,
+    pub slug: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkContextQuery {
     pub from: String,
     pub company_id: Option<String>,
@@ -718,6 +739,24 @@ pub trait AccountPort: Send + Sync {
 
     fn get_security<'a>(&'a self) -> Fut<'a, Security>;
 
+    fn get_onboarding<'a>(&'a self) -> Fut<'a, OnboardingView> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account onboarding read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn submit_onboarding<'a>(&'a self, _input: &'a OnboardingInput) -> Fut<'a, Option<String>> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Account onboarding submission is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
     fn inspect_invitation<'a>(&'a self, token: &'a str) -> Fut<'a, Invitation>;
 
     fn accept_invitation<'a>(
@@ -729,6 +768,20 @@ pub trait AccountPort: Send + Sync {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account invitation activation is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn enroll_legal_invitation<'a>(
+        &'a self,
+        _token: &'a str,
+        _name: &'a str,
+        _password: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Legal invitation enrollment is unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -1297,9 +1350,19 @@ impl<T: Transport> HttpAccountPort<T> {
             &body.to_string(),
         )?;
         let data = data_of(&reply.body)?;
-        profile_of(&data).ok_or_else(|| {
+        let saved = profile_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed profile in Account response".into())
-        })
+        })?;
+        if saved.name != name
+            || saved.language != input.language
+            || saved.appearance != input.appearance
+            || saved.version != input.expected_version + 1
+        {
+            return Err(AccountError::Unavailable(
+                "Saved account settings could not be confirmed. Reload and review the current settings before trying again.".into(),
+            ));
+        }
+        Ok(saved)
     }
 
     fn fetch_security(&self) -> Result<Security, AccountError> {
@@ -1307,6 +1370,41 @@ impl<T: Transport> HttpAccountPort<T> {
         let data = data_of(&reply.body)?;
         security_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed security in Account response".into())
+        })
+    }
+
+    fn fetch_onboarding(&self) -> Result<OnboardingView, AccountError> {
+        let reply = self.get("/api/v1/onboarding")?;
+        let data = data_of(&reply.body)?;
+        onboarding_view_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed onboarding in Account response".into())
+        })
+    }
+
+    fn fetch_submit_onboarding(
+        &self,
+        input: &OnboardingInput,
+    ) -> Result<Option<String>, AccountError> {
+        let (company_name, branch_name) = checked_onboarding(input)?;
+        let body = serde_json::json!({
+            "companyName": company_name,
+            "branchName": branch_name,
+            "slug": input.slug,
+        });
+        let mut extra = Vec::new();
+        if !self
+            .send_headers()
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        {
+            if let Some(origin) = origin_of(&self.base) {
+                extra.push(("origin".to_owned(), origin));
+            }
+        }
+        let reply = self.post("/api/v1/onboarding", &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        onboarding_href_of(&data, &input.slug).ok_or_else(|| {
+            AccountError::Unavailable("malformed onboarding in Account response".into())
         })
     }
 
@@ -1326,9 +1424,43 @@ impl<T: Transport> HttpAccountPort<T> {
         let body = serde_json::json!({ "token": token, "password": password }).to_string();
         let reply = self.post("/api/v1/account-invitations", &self.cmd_extra(key), &body)?;
         let data = data_of(&reply.body)?;
-        if data.get("activated") != Some(&Value::Bool(true)) {
+        if !exact_keys(&data, &["activated"]) || data.get("activated") != Some(&Value::Bool(true)) {
             return Err(AccountError::Unavailable(
                 "malformed activation in Account response".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn fetch_enroll_legal(
+        &self,
+        token: &str,
+        name: &str,
+        password: &str,
+        key: &str,
+    ) -> Result<(), AccountError> {
+        let name = name.trim();
+        if token.is_empty() || token.encode_utf16().count() > 8000 {
+            return Err(AccountError::Invalid(
+                "Open the complete invitation link from your email.".into(),
+            ));
+        }
+        if name.is_empty() || name.encode_utf16().count() > 100 {
+            return Err(AccountError::Invalid("Enter your name.".into()));
+        }
+        if !(12..=200).contains(&password.encode_utf16().count()) {
+            return Err(AccountError::Invalid(
+                "Use a password of 12 to 200 characters.".into(),
+            ));
+        }
+        checked_key(key)?;
+        let body = serde_json::json!({ "token": token, "name": name, "password": password })
+            .to_string();
+        let reply = self.post("/api/legal-portal/enroll", &self.cmd_extra(key), &body)?;
+        let data = data_of(&reply.body)?;
+        if !exact_keys(&data, &["enrolled"]) || data.get("enrolled") != Some(&Value::Bool(true)) {
+            return Err(AccountError::Unavailable(
+                "malformed enrollment in Legal response".into(),
             ));
         }
         Ok(())
@@ -1755,6 +1887,7 @@ impl<T: Transport> HttpAccountPort<T> {
             "name": name,
             "email": email,
             "password": input.password,
+            "callbackURL": "/onboarding",
             "invitationToken": input.invitation_token,
         });
         let reply = self.post(
@@ -2008,6 +2141,14 @@ impl<T: Transport> HttpAccountPort<T> {
         let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
         let reply = self.post(&suffix, &extra, "{}")?;
         let data = data_of(&reply.body)?;
+        let want_status = if input.retry { "queued" } else { "revoked" };
+        if !exact_keys(&data, &["id", "status"])
+            || data.get("id") != Some(&Value::String(input.invitation_id.clone()))
+            || data.get("status") != Some(&Value::String(want_status.to_owned())) {
+            return Err(AccountError::Unavailable(
+                "malformed invitation result in Account response".into(),
+            ));
+        }
         access_receipt_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed invitation result in Account response".into())
         })
@@ -2043,10 +2184,46 @@ impl<T: Transport> HttpAccountPort<T> {
         let parsed = work_context_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed work context in Account response".into())
         })?;
-        if !work_from_ok(&parsed.from) {
-            return Err(AccountError::Unavailable(
-                "malformed work context in Account response".into(),
-            ));
+        let malformed = || {
+            AccountError::Unavailable("malformed work context in Account response".into())
+        };
+        let want_from = query.from.split(['?', '#']).next().unwrap_or(&query.from);
+        let got_from = parsed.from.split(['?', '#']).next().unwrap_or(&parsed.from);
+        if !work_from_ok(&parsed.from) || got_from != want_from {
+            return Err(malformed());
+        }
+        if let Some(company_id) = &query.company_id {
+            let bound = match &parsed.current {
+                Some(WorkCurrent::Platform) => {
+                    want_from.starts_with("/platform/")
+                        && parsed
+                            .context
+                            .as_ref()
+                            .is_none_or(|reference| reference.company_id == "platform")
+                }
+                Some(WorkCurrent::Holding {
+                    company_id: current, ..
+                })
+                | Some(WorkCurrent::Branch {
+                    company_id: current, ..
+                })
+                | Some(WorkCurrent::Department {
+                    company_id: current, ..
+                }) => {
+                    parsed
+                        .context
+                        .as_ref()
+                        .is_none_or(|reference| &reference.company_id == company_id)
+                        && current.as_str() == company_id.as_str()
+                }
+                None => parsed
+                    .context
+                    .as_ref()
+                    .is_none_or(|reference| &reference.company_id == company_id),
+            };
+            if !bound {
+                return Err(malformed());
+            }
         }
         Ok(parsed)
     }
@@ -4030,6 +4207,112 @@ fn assignments_of(data: &Value) -> Option<Vec<Assignment>> {
     Some(assignments)
 }
 
+fn valid_onboarding_name(value: &str) -> Option<String> {
+    let trimmed = trim_reason(value);
+    let length = trimmed.chars().count();
+    if !(2..=100).contains(&length)
+        || trimmed.chars().any(char::is_control)
+        || value.chars().count() > 4096
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn valid_onboarding_slug(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (3..=40).contains(&bytes.len())
+        && bytes.first().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+fn valid_onboarding_slot_slug(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes.first().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+fn valid_onboarding_slot_name(value: &str) -> bool {
+    let trimmed = trim_reason(value);
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 200
+        && value.chars().count() <= 4096
+        && !value.chars().any(char::is_control)
+}
+
+fn checked_onboarding(input: &OnboardingInput) -> Result<(String, String), AccountError> {
+    let invalid = || {
+        AccountError::Invalid("Provide a company name, branch name and company URL.".into())
+    };
+    if !valid_onboarding_slug(&input.slug) {
+        return Err(invalid());
+    }
+    let company_name = valid_onboarding_name(&input.company_name).ok_or_else(invalid)?;
+    let branch_name = valid_onboarding_name(&input.branch_name).ok_or_else(invalid)?;
+    Ok((company_name, branch_name))
+}
+
+fn onboarding_slot_of(row: &Value) -> Option<OnboardingSlot> {
+    if !exact_keys(row, &["slug", "company_name", "branch_name", "state"]) {
+        return None;
+    }
+    let slug = text_of(row, "slug")?;
+    let company_name = text_of(row, "company_name")?;
+    let branch_name = text_of(row, "branch_name")?;
+    let state = text_of(row, "state")?;
+    if !valid_onboarding_slot_slug(&slug)
+        || !valid_onboarding_slot_name(&company_name)
+        || !valid_onboarding_slot_name(&branch_name)
+        || !matches!(state.as_str(), "available" | "provisioning" | "active")
+    {
+        return None;
+    }
+    Some(OnboardingSlot {
+        state,
+        slug,
+        company_name,
+        branch_name,
+    })
+}
+
+fn onboarding_view_of(data: &Value) -> Option<OnboardingView> {
+    if !exact_keys(data, &["enabled", "slot"]) {
+        return None;
+    }
+    let enabled = data.get("enabled")?.as_bool()?;
+    let slot = match data.get("slot")? {
+        Value::Null => None,
+        row => Some(onboarding_slot_of(row)?),
+    };
+    Some(OnboardingView { enabled, slot })
+}
+
+fn onboarding_href_of(data: &Value, slug: &str) -> Option<Option<String>> {
+    if !exact_keys(data, &["state", "href"]) {
+        return None;
+    }
+    match text_of(data, "state")?.as_str() {
+        "active" => {
+            let href = text_of(data, "href")?;
+            if href != format!("/holdings/{slug}/home") {
+                return None;
+            }
+            Some(Some(href))
+        }
+        "waitlisted" => match data.get("href")? {
+            Value::Null => Some(None),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn selected_of(data: &Value) -> Option<RoleSelected> {
     let href = match data.get("href")? {
         Value::Null => None,
@@ -4060,6 +4343,14 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
         Box::pin(async move { self.fetch_security() })
     }
 
+    fn get_onboarding<'a>(&'a self) -> Fut<'a, OnboardingView> {
+        Box::pin(async move { self.fetch_onboarding() })
+    }
+
+    fn submit_onboarding<'a>(&'a self, input: &'a OnboardingInput) -> Fut<'a, Option<String>> {
+        Box::pin(async move { self.fetch_submit_onboarding(input) })
+    }
+
     fn inspect_invitation<'a>(&'a self, token: &'a str) -> Fut<'a, Invitation> {
         Box::pin(async move { self.fetch_invitation(token) })
     }
@@ -4071,6 +4362,16 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
         key: &'a str,
     ) -> Fut<'a, ()> {
         Box::pin(async move { self.fetch_accept(token, password, key) })
+    }
+
+    fn enroll_legal_invitation<'a>(
+        &'a self,
+        token: &'a str,
+        name: &'a str,
+        password: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move { self.fetch_enroll_legal(token, name, password, key) })
     }
 
     fn revoke_security<'a>(&'a self, input: &'a RevokeInput) -> Fut<'a, Revoked> {
@@ -4892,6 +5193,7 @@ mod tests {
                 "name": "Ada Example",
                 "email": "ada@example.test",
                 "password": "correct horse battery",
+                "callbackURL": "/onboarding",
                 "invitationToken": "a".repeat(64),
             })
         );
@@ -5116,6 +5418,108 @@ mod tests {
     }
 
     #[test]
+    fn enroll_legal_posts_token_name_password_with_key_and_origin() {
+        let rec = Rec::new(200, "{\"data\":{\"enrolled\":true}}");
+        let p = port(rec.clone());
+        let result = run(p.enroll_legal_invitation(
+            "tok&en",
+            " Ada Lovelace ",
+            "correct horse battery",
+            &key(),
+        ));
+        assert_eq!(result, Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/legal-portal/enroll"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "token": "tok&en",
+                "name": "Ada Lovelace",
+                "password": "correct horse battery"
+            })
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+    }
+
+    #[test]
+    fn enroll_legal_rejects_bad_input_without_transport() {
+        let rec = Rec::new(200, "{\"data\":{\"enrolled\":true}}");
+        let p = port(rec.clone());
+        let long_password = "x".repeat(201);
+        for (token, name, password) in [
+            ("", "Ada", "correct horse battery"),
+            ("tok", "  ", "correct horse battery"),
+            ("tok", "Ada", "short"),
+            ("tok", "Ada", long_password.as_str()),
+        ] {
+            let result = run(p.enroll_legal_invitation(token, name, password, &key()));
+            assert!(
+                matches!(result, Err(AccountError::Invalid(_))),
+                "{token:?} {name:?} {password:?}"
+            );
+        }
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn enroll_legal_rejects_malformed_success() {
+        let rec = Rec::new(200, "{\"data\":{\"enrolled\":false}}");
+        let p = port(rec.clone());
+        let result = run(p.enroll_legal_invitation(
+            "tok",
+            "Ada",
+            "correct horse battery",
+            &key(),
+        ));
+        assert!(matches!(result, Err(AccountError::Unavailable(_))));
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn invitation_mutations_reject_extra_or_mismatched_receipts() {
+        for body in [
+            "{\"data\":{\"activated\":true,\"extra\":true}}",
+            "{\"data\":{\"activated\":true,\"enrolled\":false}}",
+        ] {
+            let p = port(Rec::new(200, body));
+            assert_eq!(
+                run(p.accept_invitation("tok", "correct horse battery", &key())),
+                Err(AccountError::Unavailable(
+                    "malformed activation in Account response".to_owned()
+                ))
+            );
+        }
+        let p = port(Rec::new(
+            200,
+            "{\"data\":{\"enrolled\":true,\"extra\":true}}",
+        ));
+        assert_eq!(
+            run(p.enroll_legal_invitation(
+                "tok",
+                "Ada",
+                "correct horse battery",
+                &key()
+            )),
+            Err(AccountError::Unavailable(
+                "malformed enrollment in Legal response".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn save_profile_patches_with_idempotency_key_header() {
         let rec = Rec::new(200, PROFILE_SAVED);
         let p = port(rec.clone());
@@ -5177,6 +5581,29 @@ mod tests {
         let second = header(&calls[1].headers, "idempotency-key").map(str::to_owned);
         assert_eq!(first, Some(input.key.clone()));
         assert_eq!(second, first);
+    }
+
+    #[test]
+    fn save_profile_unconfirmed_ack_is_unknown_and_not_resubmitted() {
+        let input = profile_save_input();
+        for body in [
+            "{\"data\":{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\",\"preferences\":{\"language\":\"th\",\"appearance\":\"dark\",\"version\":0}}}",
+            "{\"data\":{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\",\"preferences\":{\"language\":\"th\",\"appearance\":\"dark\",\"version\":2}}}",
+            "{\"data\":{\"name\":\"Grace Hopper\",\"email\":\"ada@example.test\",\"preferences\":{\"language\":\"th\",\"appearance\":\"dark\",\"version\":1}}}",
+            "{\"data\":{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\",\"preferences\":{\"language\":\"en\",\"appearance\":\"dark\",\"version\":1}}}",
+            "{\"data\":{\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\",\"preferences\":{\"language\":\"th\",\"appearance\":\"light\",\"version\":1}}}",
+        ] {
+            let rec = Rec::new(200, body);
+            let p = port(rec.clone());
+            assert_eq!(
+                run(p.save_profile(&input)),
+                Err(AccountError::Unavailable(
+                    "Saved account settings could not be confirmed. Reload and review the current settings before trying again.".to_owned()
+                )),
+                "{body}"
+            );
+            assert_eq!(rec.calls().len(), 1, "{body}");
+        }
     }
 
     #[test]
@@ -5967,6 +6394,182 @@ mod tests {
         assert_eq!(second, first);
         assert_eq!(calls[0].body, calls[1].body);
         assert_eq!(calls[0].url, calls[1].url);
+    }
+
+    #[test]
+    fn device_list_gets_exact_route_and_parses_snapshot() {
+        let rec = Rec::new(200, &device_accounts_body());
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.list_device_accounts()),
+            Ok(device_accounts_snapshot())
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "GET");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/account/device-accounts"
+        );
+        assert_eq!(calls[0].body, "");
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+        let denied = port(Rec::new(
+            403,
+            "{\"error\":{\"code\":\"INVALID_ORIGIN\",\"message\":\"Open Account from an approved origin.\"}}",
+        ));
+        assert_eq!(
+            run(denied.list_device_accounts()),
+            Err(AccountError::Unauthorized)
+        );
+        let malformed = port(Rec::new(
+            200,
+            "{\"data\":{\"initialized\":true,\"revision\":8,\"maximum\":6,\"accounts\":[]}}",
+        ));
+        assert_eq!(
+            run(malformed.list_device_accounts()),
+            Err(AccountError::Unavailable(
+                "malformed saved accounts in Account response".to_owned()
+            ))
+        );
+        let down = port(Rec::down("connection refused"));
+        assert_eq!(
+            run(down.list_device_accounts()),
+            Err(AccountError::Unavailable("connection refused".to_owned()))
+        );
+    }
+
+    #[test]
+    fn device_initialize_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, &device_accounts_body());
+        let p = port(rec.clone());
+        let input = DeviceInitializeInput {
+            revision: Some(8),
+            key: key(),
+        };
+        assert_eq!(
+            run(p.initialize_device_accounts(&input)),
+            Ok(device_accounts_snapshot())
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/account/device-accounts/initialize"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(body, serde_json::json!({"revision": 8}));
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+        let rec2 = Rec::new(200, &device_accounts_body());
+        let p2 = port(rec2.clone());
+        assert!(
+            run(p2.initialize_device_accounts(&DeviceInitializeInput {
+                revision: None,
+                key: key(),
+            }))
+            .is_ok()
+        );
+        assert_eq!(rec2.calls()[0].body, "{}");
+        let blocked = Rec::new(200, &device_accounts_body());
+        let pb = port(blocked.clone());
+        assert_eq!(
+            run(pb.initialize_device_accounts(&DeviceInitializeInput {
+                revision: Some(-1),
+                key: key(),
+            })),
+            Err(AccountError::Invalid(
+                "Review your current saved accounts.".to_owned()
+            ))
+        );
+        assert_eq!(
+            run(pb.initialize_device_accounts(&DeviceInitializeInput {
+                revision: Some(8),
+                key: "x".to_owned(),
+            })),
+            Err(AccountError::Invalid("Review your request.".to_owned()))
+        );
+        assert!(blocked.calls().is_empty());
+    }
+
+    #[test]
+    fn device_active_posts_exact_route_body_and_headers() {
+        let rec = Rec::new(200, &device_accounts_body());
+        let p = port(rec.clone());
+        let input = DeviceSelection {
+            handle: "22222222-2222-4222-a222-222222222222".to_owned(),
+            revision: 8,
+            key: key(),
+        };
+        assert_eq!(
+            run(p.set_active_device(&input)),
+            Ok(device_accounts_snapshot())
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/account/device-accounts/active"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "handle": "22222222-2222-4222-a222-222222222222",
+                "revision": 8,
+            })
+        );
+        assert_eq!(
+            header(&calls[0].headers, "idempotency-key"),
+            Some(key().as_str())
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+        let stale = port(Rec::new(
+            409,
+            "{\"error\":{\"code\":\"DEVICE_ACCOUNTS_CHANGED\",\"message\":\"Your saved accounts changed. Review the current accounts and try again.\"}}",
+        ));
+        assert_eq!(
+            run(stale.set_active_device(&input)),
+            Err(AccountError::Conflict(
+                "Your saved accounts changed. Review the current accounts and try again."
+                    .to_owned()
+            ))
+        );
+        let blocked = Rec::new(200, &device_accounts_body());
+        let pb = port(blocked.clone());
+        assert_eq!(
+            run(pb.set_active_device(&DeviceSelection {
+                handle: "not-a-handle".to_owned(),
+                revision: 8,
+                key: key(),
+            })),
+            Err(AccountError::Invalid(
+                "Review your current saved accounts.".to_owned()
+            ))
+        );
+        assert_eq!(
+            run(pb.set_active_device(&DeviceSelection {
+                handle: "22222222-2222-4222-a222-222222222222".to_owned(),
+                revision: -1,
+                key: key(),
+            })),
+            Err(AccountError::Invalid(
+                "Review your current saved accounts.".to_owned()
+            ))
+        );
+        assert!(blocked.calls().is_empty());
     }
 
     fn verify_token_input() -> VerifyEmailTokenInput {
@@ -7005,6 +7608,116 @@ mod tests {
         assert_eq!(calls[0].headers, calls[1].headers);
     }
 
+    #[test]
+    fn work_context_rejects_stale_company_and_from_responses() {
+        let bodies = [
+            WORK_READY_BODY.replace(r#""companyId":"co-1""#, r#""companyId":"co-2""#),
+            WORK_READY_BODY.replace(
+                r#""context":{"userId":"user-1","companyId":"co-1""#,
+                r#""context":{"userId":"user-1","companyId":"co-2""#,
+            ),
+            WORK_READY_BODY.replace(
+                r#""current":{"kind":"branch","holdingSlug":"acme","companyId":"co-1""#,
+                r#""current":{"kind":"branch","holdingSlug":"acme","companyId":"co-2""#,
+            ),
+            WORK_READY_BODY.replace(
+                r#""from":"/holdings/acme/front""#,
+                r#""from":"/holdings/acme/other""#,
+            ),
+            WORK_ROLE_BODY.replace(
+                r#""current":{"kind":"holding","holdingSlug":"acme","companyId":"co-1""#,
+                r#""current":{"kind":"holding","holdingSlug":"acme","companyId":"co-2""#,
+            ),
+        ];
+        for body in &bodies {
+            let rec = Rec::new(200, body);
+            let got = run(port(rec).get_work_context(&work_query()));
+            assert!(
+                matches!(got, Err(AccountError::Unavailable(_))),
+                "{body}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn work_context_accepts_query_fragment_echo_and_platform_with_company() {
+        let echo = WORK_READY_BODY.replace(
+            r#""from":"/holdings/acme/front""#,
+            r#""from":"/holdings/acme/front?x=1#top""#,
+        );
+        let query = WorkContextQuery {
+            from: "/holdings/acme/front?x=1#top".to_owned(),
+            company_id: Some("co-1".to_owned()),
+        };
+        let got = run(port(Rec::new(200, &echo)).get_work_context(&query))
+            .expect("query fragment echo accepts");
+        assert_eq!(got.from, "/holdings/acme/front?x=1#top");
+        assert_eq!(got.status, "ready");
+        let got = run(port(Rec::new(200, WORK_READY_BODY)).get_work_context(&query))
+            .expect("path only pin accepts");
+        assert_eq!(got.from, "/holdings/acme/front");
+        let stale_path = echo.replace(
+            r#""from":"/holdings/acme/front?x=1#top""#,
+            r#""from":"/holdings/acme/other?x=1#top""#,
+        );
+        let got = run(port(Rec::new(200, &stale_path)).get_work_context(&query));
+        assert!(matches!(got, Err(AccountError::Unavailable(_))));
+        let query = WorkContextQuery {
+            from: "/platform/manage".to_owned(),
+            company_id: Some("co-1".to_owned()),
+        };
+        let got = run(port(Rec::new(200, WORK_PLATFORM_BODY)).get_work_context(&query))
+            .expect("platform ready with company accepts");
+        assert_eq!(got.current, Some(WorkCurrent::Platform));
+        assert_eq!(
+            got.context.as_ref().map(|reference| reference.company_id.as_str()),
+            Some("platform")
+        );
+        let stale_context = WORK_PLATFORM_BODY.replace(
+            r#""companyId":"platform""#,
+            r#""companyId":"co-2""#,
+        );
+        let got = run(port(Rec::new(200, &stale_context)).get_work_context(&query));
+        assert!(matches!(got, Err(AccountError::Unavailable(_))));
+        let requested_context = WORK_PLATFORM_BODY.replace(
+            r#""companyId":"platform""#,
+            r#""companyId":"co-1""#,
+        );
+        let got = run(port(Rec::new(200, &requested_context)).get_work_context(&query));
+        assert!(matches!(got, Err(AccountError::Unavailable(_))));
+        let on_holdings = WORK_PLATFORM_BODY.replace(
+            r#""from":"/platform/manage""#,
+            r#""from":"/holdings/acme/front""#,
+        );
+        let got = run(port(Rec::new(200, &on_holdings)).get_work_context(&work_query()));
+        assert!(matches!(got, Err(AccountError::Unavailable(_))));
+        let on_holdings_requested = on_holdings.replace(
+            r#""companyId":"platform""#,
+            r#""companyId":"co-1""#,
+        );
+        let got =
+            run(port(Rec::new(200, &on_holdings_requested)).get_work_context(&work_query()));
+        assert!(matches!(got, Err(AccountError::Unavailable(_))));
+        let forbidden = WORK_PLATFORM_BODY
+            .replace(r#""status":"ready""#, r#""status":"forbidden""#)
+            .replace(r#""sameWorkspace":true"#, r#""sameWorkspace":false"#)
+            .replace(r#""canUseWorkspace":true"#, r#""canUseWorkspace":false"#)
+            .replace(
+                r#""requiresWorkspaceSelection":false"#,
+                r#""requiresWorkspaceSelection":true"#,
+            )
+            .replace(
+                r#""context":{"userId":"user-1","companyId":"platform","assignmentId":"pa-1","revision":0}"#,
+                r#""problem":{"code":"FORBIDDEN","message":"Your account cannot open this workspace."},"context":null"#,
+            )
+            .replace(r#""assignmentId":"pa-1""#, r#""assignmentId":null"#);
+        let got = run(port(Rec::new(200, &forbidden)).get_work_context(&query))
+            .expect("platform forbidden without context accepts");
+        assert_eq!(got.status, "forbidden");
+        assert_eq!(got.current, Some(WorkCurrent::Platform));
+        assert!(got.context.is_none());
+    }
+
     fn grant_input() -> DirectoryGrantInput {
         DirectoryGrantInput {
             person_id: "person-1".to_owned(),
@@ -7131,6 +7844,46 @@ mod tests {
         };
         run(p2.invitation_action(&revoke)).expect("revoke invitation");
         assert!(rec2.calls()[0].url.ends_with("/invitations/inv-1/revoke"));
+    }
+
+    #[test]
+    fn invitation_action_rejects_wrong_or_partial_receipt() {
+        let retry = InvitationActionInput {
+            person_id: "person-1".to_owned(),
+            invitation_id: "inv-1".to_owned(),
+            retry: true,
+            key: key(),
+        };
+        for body in [
+            "{\"data\":{}}",
+            "{\"data\":{\"id\":\"inv-2\",\"status\":\"queued\"}}",
+            "{\"data\":{\"id\":\"inv-1\"}}",
+            "{\"data\":{\"id\":\"inv-1\",\"status\":\"revoked\"}}",
+            "{\"data\":{\"id\":\"inv-1\",\"status\":\"queued\",\"extra\":true}}",
+        ] {
+            let p = invite_port(Rec::new(200, body));
+            assert_eq!(
+                run(p.invitation_action(&retry)),
+                Err(AccountError::Unavailable(
+                    "malformed invitation result in Account response".to_owned()
+                )),
+                "{body}"
+            );
+        }
+        let revoke = InvitationActionInput {
+            retry: false,
+            ..retry
+        };
+        let p = invite_port(Rec::new(
+            200,
+            "{\"data\":{\"id\":\"inv-1\",\"status\":\"queued\"}}",
+        ));
+        assert_eq!(
+            run(p.invitation_action(&revoke)),
+            Err(AccountError::Unavailable(
+                "malformed invitation result in Account response".to_owned()
+            ))
+        );
     }
 
     #[test]
@@ -7276,5 +8029,233 @@ mod tests {
             );
             assert_eq!(rec.calls().len(), 1, "{case}");
         }
+    }
+
+    fn onboarding_input() -> OnboardingInput {
+        OnboardingInput {
+            company_name: " Acme Company ".to_owned(),
+            branch_name: " Main ".to_owned(),
+            slug: "acme".to_owned(),
+        }
+    }
+
+    #[test]
+    fn onboarding_view_reads_exact_envelope_and_slot() {
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"enabled\":true,\"slot\":{\"slug\":\"acme\",\"company_name\":\"Acme Company\",\"branch_name\":\"Main\",\"state\":\"provisioning\"}},\"context\":{\"userId\":\"user-1\"}}",
+        );
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.get_onboarding()),
+            Ok(OnboardingView {
+                enabled: true,
+                slot: Some(OnboardingSlot {
+                    state: "provisioning".to_owned(),
+                    slug: "acme".to_owned(),
+                    company_name: "Acme Company".to_owned(),
+                    branch_name: "Main".to_owned(),
+                }),
+            })
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "GET");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/onboarding"
+        );
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+    }
+
+    #[test]
+    fn onboarding_view_accepts_closed_without_slot() {
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"enabled\":false,\"slot\":null},\"context\":{\"userId\":\"user-1\"}}",
+        );
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.get_onboarding()),
+            Ok(OnboardingView {
+                enabled: false,
+                slot: None,
+            })
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn onboarding_view_rejects_malformed_slots_and_extra_fields() {
+        let slot = "{\"slug\":\"acme\",\"company_name\":\"Acme Company\",\"branch_name\":\"Main\",\"state\":\"provisioning\"}";
+        let cases = [
+            format!("{{\"data\":{{\"enabled\":true,\"slot\":{slot},\"extra\":1}},\"context\":{{}}}}"),
+            format!(
+                "{{\"data\":{{\"enabled\":\"true\",\"slot\":{slot}}},\"context\":{{}}}}"
+            ),
+            format!(
+                "{{\"data\":{{\"enabled\":true,\"slot\":{}}},\"context\":{{}}}}",
+                slot.replace(",\"state\":\"provisioning\"", "")
+            ),
+            format!(
+                "{{\"data\":{{\"enabled\":true,\"slot\":{}}},\"context\":{{}}}}",
+                slot.replace("provisioning", "done")
+            ),
+            format!(
+                "{{\"data\":{{\"enabled\":true,\"slot\":{}}},\"context\":{{}}}}",
+                slot.replace("\"slug\":\"acme\"", "\"slug\":\"Acme\"")
+            ),
+            format!(
+                "{{\"data\":{{\"enabled\":true,\"slot\":{}}},\"context\":{{}}}}",
+                slot.replace("Acme Company", " ")
+            ),
+            format!(
+                "{{\"data\":{{\"enabled\":true,\"slot\":{}}},\"context\":{{}}}}",
+                slot.replace("\"state\"", "\"holdingId\":\"holding-1\",\"state\"")
+            ),
+        ];
+        for case in &cases {
+            let rec = Rec::new(200, case);
+            let p = port(rec.clone());
+            assert_eq!(
+                run(p.get_onboarding()),
+                Err(AccountError::Unavailable(
+                    "malformed onboarding in Account response".to_owned()
+                )),
+                "{case}"
+            );
+            assert_eq!(rec.calls().len(), 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn onboarding_submit_posts_exact_body_and_returns_safe_href() {
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"state\":\"active\",\"href\":\"/holdings/acme/home\"},\"context\":{\"userId\":\"user-1\"}}",
+        );
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.submit_onboarding(&onboarding_input())),
+            Ok(Some("/holdings/acme/home".to_owned()))
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert_eq!(
+            calls[0].url,
+            "https://account.example.test/api/v1/onboarding"
+        );
+        let body: Value = serde_json::from_str(&calls[0].body).expect("json body");
+        assert_eq!(
+            body,
+            serde_json::json!({"companyName": "Acme Company", "branchName": "Main", "slug": "acme"})
+        );
+        assert_eq!(
+            header(&calls[0].headers, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(header(&calls[0].headers, "idempotency-key"), None);
+        assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+    }
+
+    #[test]
+    fn onboarding_submit_waitlist_returns_none() {
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"state\":\"waitlisted\",\"href\":null},\"context\":{\"userId\":\"user-1\"}}",
+        );
+        let p = port(rec.clone());
+        assert_eq!(run(p.submit_onboarding(&onboarding_input())), Ok(None));
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn onboarding_submit_rejects_unsafe_or_mismatched_href() {
+        let cases = [
+            "{\"data\":{\"state\":\"active\",\"href\":\"https://evil.example.test/holdings/acme/home\"},\"context\":{}}",
+            "{\"data\":{\"state\":\"active\",\"href\":\"/holdings/other/home\"},\"context\":{}}",
+            "{\"data\":{\"state\":\"active\",\"href\":\"//evil.example.test/holdings/acme/home\"},\"context\":{}}",
+            "{\"data\":{\"state\":\"active\",\"href\":null},\"context\":{}}",
+            "{\"data\":{\"state\":\"waitlisted\",\"href\":\"/holdings/acme/home\"},\"context\":{}}",
+            "{\"data\":{\"state\":\"provisioning\",\"href\":null},\"context\":{}}",
+            "{\"data\":{\"state\":\"active\",\"href\":\"/holdings/acme/home\",\"extra\":1},\"context\":{}}",
+        ];
+        for case in cases {
+            let rec = Rec::new(200, case);
+            let p = port(rec.clone());
+            assert_eq!(
+                run(p.submit_onboarding(&onboarding_input())),
+                Err(AccountError::Unavailable(
+                    "malformed onboarding in Account response".to_owned()
+                )),
+                "{case}"
+            );
+            assert_eq!(rec.calls().len(), 1, "{case}");
+        }
+    }
+
+    #[test]
+    fn onboarding_submit_rejects_invalid_input_before_wire() {
+        let cases = [
+            OnboardingInput {
+                slug: "Acme".to_owned(),
+                ..onboarding_input()
+            },
+            OnboardingInput {
+                slug: "ab".to_owned(),
+                ..onboarding_input()
+            },
+            OnboardingInput {
+                slug: "acme corp".to_owned(),
+                ..onboarding_input()
+            },
+            OnboardingInput {
+                company_name: " A ".to_owned(),
+                ..onboarding_input()
+            },
+            OnboardingInput {
+                branch_name: "Ma\u{0007}in".to_owned(),
+                ..onboarding_input()
+            },
+        ];
+        for case in &cases {
+            let rec = Rec::new(200, "{}");
+            let p = port(rec.clone());
+            assert_eq!(
+                run(p.submit_onboarding(case)),
+                Err(AccountError::Invalid(
+                    "Provide a company name, branch name and company URL.".to_owned()
+                ))
+            );
+            assert!(rec.calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn onboarding_unverified_identity_is_unauthorized_without_retry() {
+        let body = "{\"error\":{\"code\":\"VERIFY_EMAIL\",\"message\":\"Verify your email before opening a Company.\"}}";
+        let rec = Rec::new(403, body);
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.submit_onboarding(&onboarding_input())),
+            Err(AccountError::Unauthorized)
+        );
+        assert_eq!(rec.calls().len(), 1);
+        let rec = Rec::new(403, body);
+        let p = port(rec.clone());
+        assert_eq!(run(p.get_onboarding()), Err(AccountError::Unauthorized));
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn onboarding_submit_does_not_retry_transport_failure() {
+        let rec = Rec::down("connection refused");
+        let p = port(rec.clone());
+        assert_eq!(
+            run(p.submit_onboarding(&onboarding_input())),
+            Err(AccountError::Unavailable("connection refused".to_owned()))
+        );
+        assert_eq!(rec.calls().len(), 1);
     }
 }

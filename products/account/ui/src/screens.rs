@@ -8,7 +8,8 @@ use crate::port::{
     DeviceSelection,
     EmergencyAccessRow, EmergencyActivated, EmergencyInput, EmergencyRevoked, EmergencyStatus,
     Family, Invitation, InvitationActionInput, InvitationListItem, InvitationListScope, JoinInput,
-    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, PasswordChangeInput,
+    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, OnboardingInput,
+    OnboardingSlot, PasswordChangeInput,
     PasswordResetInput, PasswordResetRequest, Profile, ProfileImageUpdate, ProfileSave,
     ProviderChoice, ProviderContext, QuickAccess, QuickArea, QuickSave, RevokeInput, RevokeScope,
     Revoked, RoleSelected, RoleSelection, RoleVersion, Security, SessionReceipt, SessionInfo,
@@ -87,7 +88,7 @@ pub fn password_issue(existing_account: bool, password: &str, confirm: &str) -> 
     if !existing_account && password != confirm {
         return Some("Passwords must match.".to_owned());
     }
-    let len = password.chars().count();
+    let len = password.encode_utf16().count();
     let min = if existing_account { 1 } else { 12 };
     if len < min || len > 128 {
         return Some(format!("Use a password of {min} to 128 characters."));
@@ -136,6 +137,36 @@ pub fn home_denied_line(
         Some(Ok(Some(info))) if info.user_id.is_empty() => Some(SIGN_IN_TEXT.to_owned()),
         _ => None,
     }
+}
+
+pub fn home_no_workspace_line() -> String {
+    "No workspace is available to your account yet. Set up your company to continue.".to_owned()
+}
+
+pub fn home_onboarding_href(
+    session: &Option<Result<Option<SessionInfo>, AccountError>>,
+    no_links: bool,
+) -> Option<&'static str> {
+    (home_allows(session) && no_links).then_some("/onboarding")
+}
+
+pub fn home_manage_query(
+    session: &Option<Result<Option<SessionInfo>, AccountError>>,
+    no_links: bool,
+) -> Option<WorkContextQuery> {
+    (home_allows(session) && no_links).then_some(WorkContextQuery {
+        from: "/holdings/erpx/erpx-management".to_owned(),
+        company_id: None,
+    })
+}
+
+pub fn home_manage_href(
+    session: &Option<Result<Option<SessionInfo>, AccountError>>,
+    no_links: bool,
+    work: &Option<Result<WorkContext, AccountError>>,
+) -> Option<&'static str> {
+    let allowed = matches!(work, Some(Ok(ctx)) if ctx.can_manage_erpx);
+    (home_allows(session) && no_links && allowed).then_some("/holdings/erpx/erpx-management")
 }
 
 pub fn can_revoke(security: &Security) -> bool {
@@ -1106,6 +1137,19 @@ pub fn reset_error_line(error: &AccountError) -> String {
     }
 }
 
+pub fn forgot_error_line(error: &AccountError) -> String {
+    match error {
+        AccountError::Unauthorized => {
+            "This request was declined. Check your details and try again.".to_owned()
+        }
+        other => error_line(other),
+    }
+}
+
+pub fn forgot_clears_attempt(error: &AccountError) -> bool {
+    !retryable(error) || matches!(error, AccountError::Unauthorized)
+}
+
 pub fn signup_issue(
     name: &str,
     email: &str,
@@ -1326,6 +1370,97 @@ pub fn verify_link_error_line(error: &AccountError) -> String {
         }
         other => error_line(other),
     }
+}
+
+pub fn onboarding_issue(company_name: &str, branch_name: &str, slug: &str) -> Option<String> {
+    let name_ok = |value: &str| {
+        let trimmed = value.trim();
+        (2..=100).contains(&trimmed.chars().count())
+            && !trimmed.chars().any(char::is_control)
+            && value.chars().count() <= 4096
+    };
+    let slug_bytes = slug.as_bytes();
+    let slug_ok = (3..=40).contains(&slug_bytes.len())
+        && slug_bytes
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+        && slug_bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
+    if !name_ok(company_name) || !name_ok(branch_name) || !slug_ok {
+        return Some("Provide a company name, branch name and company URL.".to_owned());
+    }
+    None
+}
+
+pub fn onboarding_input(company_name: &str, branch_name: &str, slug: &str) -> OnboardingInput {
+    OnboardingInput {
+        company_name: company_name.trim().to_owned(),
+        branch_name: branch_name.trim().to_owned(),
+        slug: slug.to_owned(),
+    }
+}
+
+pub fn onboarding_slot_slug_ok(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+pub fn onboarding_active_href(slot: &OnboardingSlot) -> Option<String> {
+    if slot.state != "active" || !onboarding_slot_slug_ok(&slot.slug) {
+        return None;
+    }
+    let href = format!("/holdings/{}/home", slot.slug);
+    (valid_return_path(&href) && work_from_ok(&href)).then_some(href)
+}
+
+pub fn onboarding_submit_href(href: &str, slug: &str) -> Option<String> {
+    if href != format!("/holdings/{slug}/home") {
+        return None;
+    }
+    (valid_return_path(href) && work_from_ok(href)).then_some(href.to_owned())
+}
+
+pub fn onboarding_login_href() -> &'static str {
+    "/login?next=%2Fonboarding"
+}
+
+pub fn onboarding_intro_line() -> String {
+    "Start with your company and first branch, then invite your team. Your workspace starts empty."
+        .to_owned()
+}
+
+pub fn onboarding_unverified_line() -> String {
+    "Open the verification link in your email before continuing.".to_owned()
+}
+
+pub fn onboarding_unavailable_line() -> String {
+    "Company onboarding is temporarily unavailable. Try again shortly.".to_owned()
+}
+
+pub fn onboarding_closed_line() -> String {
+    "Public registration is closed.".to_owned()
+}
+
+pub fn onboarding_waitlist_line() -> String {
+    "The first 20 company spaces are full. You are on the waiting list.".to_owned()
+}
+
+pub fn onboarding_unknown_line() -> String {
+    "Your workspace status could not be confirmed. Refresh and try again.".to_owned()
+}
+
+pub fn onboarding_verified(
+    session: &Option<Result<Option<SessionInfo>, AccountError>>,
+) -> bool {
+    matches!(session, Some(Ok(Some(info))) if !info.user_id.is_empty() && info.email_verified)
 }
 
 fn head(title: &str) -> Element {
@@ -1799,6 +1934,20 @@ pub fn OrganizationsRecord(port: Arc<dyn AccountPort>) -> Element {
             (p, result)
         }
     });
+    let mut work_query = use_signal(|| None::<WorkContextQuery>);
+    let work = use_resource(move || {
+        let p = live.read().clone();
+        let query = work_query.read().clone();
+        async move {
+            let result = match &query {
+                Some(query) => p.get_work_context(query).await,
+                None => Err(AccountError::Invalid(
+                    "Use the current workspace page.".to_owned(),
+                )),
+            };
+            (p, query, result)
+        }
+    });
     let retry = Callback::new(move |_: ()| {
         let mut r = orgs;
         r.restart();
@@ -1810,11 +1959,30 @@ pub fn OrganizationsRecord(port: Arc<dyn AccountPort>) -> Element {
         r.restart();
         let mut s = session_res;
         s.restart();
+        let mut w = work;
+        w.restart();
     }
     let session_now = (*session_res.read())
         .clone()
         .filter(|pair| Arc::ptr_eq(&pair.0, &port))
         .map(|pair| pair.1);
+    let org_now = (*orgs.read())
+        .clone()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port))
+        .map(|pair| pair.1);
+    let no_links = matches!(
+        &org_now,
+        Some(Ok(ctx)) if organization_links(&ctx.workspaces).is_empty()
+    );
+    let query = home_manage_query(&session_now, no_links);
+    if work_query.read().clone() != query {
+        let mut w = work_query;
+        w.set(query);
+    }
+    let work_now = (*work.read())
+        .clone()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == *work_query.read())
+        .map(|pair| pair.2);
     if !home_allows(&session_now) {
         return rsx! {};
     }
@@ -1828,8 +1996,36 @@ pub fn OrganizationsRecord(port: Arc<dyn AccountPort>) -> Element {
         },
         View::Ready(ctx) => {
             let links = organization_links(&ctx.workspaces);
-            if links.is_empty() {
-                rsx! {}
+            if links.is_empty() && home_allows(&session_now) {
+                if let Some(href) = home_manage_href(&session_now, true, &work_now) {
+                    rsx! {
+                        section { class: "acc-card", aria_label: "No workspace yet",
+                            h2 { class: "acc-title", "No workspace yet" }
+                            p { class: "acc-muted", "{home_no_workspace_line()}" }
+                            div { class: "acc-tools",
+                                a { class: "acc-btn", href: "{href}", "Manage ERPX" }
+                            }
+                        }
+                    }
+                } else if work_now.is_none() {
+                    rsx! {
+                        section { class: "acc-card", aria_label: "No workspace yet",
+                            p { class: "acc-muted", "Loading…" }
+                        }
+                    }
+                } else if let Some(href) = home_onboarding_href(&session_now, true) {
+                    rsx! {
+                        section { class: "acc-card", aria_label: "No workspace yet",
+                            h2 { class: "acc-title", "No workspace yet" }
+                            p { class: "acc-muted", "{home_no_workspace_line()}" }
+                            div { class: "acc-tools",
+                                a { class: "acc-btn", href: "{href}", "Set up your company" }
+                            }
+                        }
+                    }
+                } else {
+                    rsx! {}
+                }
             } else {
                 rsx! {
                     section { class: "acc-card", aria_label: "Your organizations",
@@ -2444,9 +2640,14 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                 f.set(None);
             }
             Err(error) => {
-                if !retryable(&error) {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if clears_attempt(&error) {
                     let mut a = enroll_attempt;
                     a.set(None);
+                }
+                if conflict {
+                    let mut s = security;
+                    s.restart();
                 }
                 let mut f = enroll_failed;
                 f.set(Some(error));
@@ -2500,9 +2701,14 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                 sec.restart();
             }
             Err(error) => {
-                if !retryable(&error) {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if clears_attempt(&error) {
                     let mut a = verify_attempt;
                     a.set(None);
+                }
+                if conflict {
+                    let mut s = security;
+                    s.restart();
                 }
                 let mut f = verify_failed;
                 f.set(Some(error));
@@ -2570,9 +2776,14 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                 e.restart();
             }
             Err(error) => {
-                if !retryable(&error) {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if clears_attempt(&error) {
                     let mut a = em_attempt;
                     a.set(None);
+                }
+                if conflict {
+                    let mut e = emergency;
+                    e.restart();
                 }
                 let mut f = em_failed;
                 f.set(Some(error));
@@ -3260,7 +3471,18 @@ pub fn AssignmentDetailRecord(port: Arc<dyn AccountPort>, assignment_id: String)
             section { class: "acc-card", aria_label: "Assignment details",
                 match view(shown) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
+                    View::Fail(error) => {
+                        let href = my_access_login_href();
+                        rsx! {
+                            {fail_block(error, retry)}
+                            div { class: "acc-tools",
+                                a { class: "acc-btn acc-btn-ghost", href: "/my-access", "Open My access" }
+                                if matches!(error, AccountError::Unauthorized) {
+                                    a { class: "acc-btn", href: "{href}", "Sign in to continue" }
+                                }
+                            }
+                        }
+                    }
                     View::Ready(Some(assignment)) => {
                         let row = assignment_row(assignment);
                         let decisions = visible_decisions(assignment);
@@ -3423,9 +3645,14 @@ pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
                 r.restart();
             }
             Err(error) => {
-                if !retryable(&error) {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if clears_attempt(&error) {
                     let mut a = attempt;
                     a.set(None);
+                }
+                if conflict {
+                    let mut r = invitations;
+                    r.restart();
                 }
                 let mut f = failed;
                 f.set(Some(error));
@@ -3669,6 +3896,375 @@ pub fn WorkContextRecord(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OnboardingAttempt {
+    input: OnboardingInput,
+}
+
+#[allow(non_snake_case)]
+pub fn OnboardingRecord(port: Arc<dyn AccountPort>) -> Element {
+    let live = use_signal(|| port.clone());
+    let session_res = use_resource(move || {
+        async move {
+            let p = live.read().clone();
+            let result = p.get_current_session().await;
+            (p, result)
+        }
+    });
+    let view_res = use_resource(move || {
+        async move {
+            let p = live.read().clone();
+            let result = p.get_onboarding().await;
+            (p, result)
+        }
+    });
+    let attempt = use_signal(|| None::<OnboardingAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let ready_href = use_signal(|| None::<String>);
+    let company = use_signal(String::new);
+    let branch = use_signal(String::new);
+    let slug = use_signal(String::new);
+    let dirty = use_signal(|| false);
+    let write = use_resource(move || {
+        async move {
+            let p = live.read().clone();
+            let outcome = match attempt.read().clone() {
+                Some(current) => {
+                    Some((current.input.clone(), p.submit_onboarding(&current.input).await))
+                }
+                None => None,
+            };
+            (p, outcome)
+        }
+    });
+    use_effect(move || {
+        if attempt.read().is_some() || dirty.read().clone() {
+            return;
+        }
+        let live_port = live.read().clone();
+        let got = view_res.read();
+        let shown = (*got)
+            .as_ref()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live_port))
+            .map(|pair| &pair.1);
+        if let View::Ready(current) = view(shown) {
+            if let Some(slot) = &current.slot {
+                if company.read().clone() != slot.company_name {
+                    let mut c = company;
+                    c.set(slot.company_name.clone());
+                }
+                if branch.read().clone() != slot.branch_name {
+                    let mut b = branch;
+                    b.set(slot.branch_name.clone());
+                }
+                if slug.read().clone() != slot.slug {
+                    let mut s = slug;
+                    s.set(slot.slug.clone());
+                }
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came, result)))) = outcome else {
+            return;
+        };
+        if came != current.input {
+            return;
+        }
+        match result {
+            Ok(Some(href)) => match onboarding_submit_href(&href, &current.input.slug) {
+                Some(safe) => {
+                    let mut a = attempt;
+                    a.set(None);
+                    let mut h = ready_href;
+                    h.set(Some(safe));
+                    let mut f = failed;
+                    f.set(None);
+                    let mut n = notice;
+                    n.set(None);
+                }
+                None => {
+                    let mut a = attempt;
+                    a.set(None);
+                    let mut f = failed;
+                    f.set(None);
+                    let mut n = notice;
+                    n.set(Some(onboarding_unknown_line()));
+                    let mut v = view_res;
+                    v.restart();
+                }
+            },
+            Ok(None) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut f = failed;
+                f.set(None);
+                let mut n = notice;
+                n.set(Some(onboarding_waitlist_line()));
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if !retryable(&error) || conflict {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut v = view_res;
+                    v.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut h = ready_href;
+        h.set(None);
+        let mut c = company;
+        c.set(String::new());
+        let mut b = branch;
+        b.set(String::new());
+        let mut s = slug;
+        s.set(String::new());
+        let mut d = dirty;
+        d.set(false);
+        let mut sr = session_res;
+        sr.restart();
+        let mut v = view_res;
+        v.restart();
+        let mut w = write;
+        w.restart();
+    }
+    let session_now = (*session_res.read())
+        .clone()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port))
+        .map(|pair| pair.1);
+    let got = view_res.read();
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let ready_now = ready_href.read().clone();
+    let company_now = company.read().clone();
+    let branch_now = branch.read().clone();
+    let slug_now = slug.read().clone();
+    let submit = Callback::new(move |_: ()| {
+        if ready_href.read().clone().is_some() || attempt.read().is_some() {
+            return;
+        }
+        let input = onboarding_input(
+            &company.read().clone(),
+            &branch.read().clone(),
+            &slug.read().clone(),
+        );
+        if let Some(message) = onboarding_issue(
+            &input.company_name,
+            &input.branch_name,
+            &input.slug,
+        ) {
+            let mut f = failed;
+            f.set(Some(AccountError::Invalid(message)));
+            return;
+        }
+        let mut a = attempt;
+        a.set(Some(OnboardingAttempt { input }));
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = write;
+        w.restart();
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut sr = session_res;
+        sr.restart();
+        let mut v = view_res;
+        v.restart();
+    });
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Bring your team together")}
+            section { class: "acc-card", aria_label: "Company onboarding",
+                if let Some(line) = home_denied_line(&session_now) {
+                    p { class: "acc-error", role: "alert", "{line}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn", href: onboarding_login_href(), "Sign in to continue" }
+                        if matches!(session_now, Some(Err(_))) {
+                            button {
+                                class: "acc-btn acc-btn-ghost",
+                                onclick: move |_| retry_view.call(()),
+                                "Retry"
+                            }
+                        }
+                    }
+                } else if matches!(&session_now, Some(Ok(Some(info))) if !info.email_verified) {
+                    p { class: "acc-muted", "{onboarding_unverified_line()}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/verify-email", "Resend verification email" }
+                    }
+                } else if !onboarding_verified(&session_now) {
+                    p { class: "acc-muted", "Loading…" }
+                } else {
+                    match live_view(&*got, &port) {
+                        View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                        View::Fail(_) => rsx! {
+                            p { class: "acc-error", role: "alert", "{onboarding_unavailable_line()}" }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn",
+                                    onclick: move |_| retry_view.call(()),
+                                    "Retry"
+                                }
+                            }
+                        },
+                        View::Ready(current) => {
+                        let active_href = current.slot.as_ref().and_then(onboarding_active_href);
+                        let locked = current.slot.is_some();
+                        let submit_label = if busy {
+                            "Preparing your workspace…"
+                        } else if locked {
+                            "Resume setup"
+                        } else {
+                            "Create my workspace"
+                        };
+                        rsx! {
+                            if let Some(href) = active_href.clone().or_else(|| ready_now.clone()) {
+                                p { class: "acc-muted", role: "status", "Your workspace is ready." }
+                                div { class: "acc-tools",
+                                    a { class: "acc-btn", href: "{href}", "Open your workspace" }
+                                }
+                            } else if !current.enabled {
+                                p { class: "acc-muted", "{onboarding_closed_line()}" }
+                            } else {
+                                p { class: "acc-muted", "{onboarding_intro_line()}" }
+                                label { class: "acc-label", r#for: "acc-onboarding-company", "Company name" }
+                                input {
+                                    id: "acc-onboarding-company",
+                                    class: "acc-input",
+                                    r#type: "text",
+                                    autocomplete: "organization",
+                                    maxlength: "4096",
+                                    required: true,
+                                    disabled: busy || held || locked,
+                                    value: "{company_now}",
+                                    aria_label: "Company name",
+                                    oninput: move |e| {
+                                        let mut c = company;
+                                        c.set(e.value());
+                                        let mut d = dirty;
+                                        d.set(true);
+                                        let mut f = failed;
+                                        f.set(None);
+                                    },
+                                    onkeydown: move |e| {
+                                        if e.key() == Key::Named(NamedKey::Enter) {
+                                            e.prevent_default();
+                                            submit.call(());
+                                        }
+                                    },
+                                }
+                                label { class: "acc-label", r#for: "acc-onboarding-slug", "Company URL" }
+                                input {
+                                    id: "acc-onboarding-slug",
+                                    class: "acc-input",
+                                    r#type: "text",
+                                    maxlength: "40",
+                                    required: true,
+                                    disabled: busy || held || locked,
+                                    value: "{slug_now}",
+                                    aria_label: "Company URL",
+                                    oninput: move |e| {
+                                        let mut s = slug;
+                                        s.set(e.value());
+                                        let mut d = dirty;
+                                        d.set(true);
+                                        let mut f = failed;
+                                        f.set(None);
+                                    },
+                                    onkeydown: move |e| {
+                                        if e.key() == Key::Named(NamedKey::Enter) {
+                                            e.prevent_default();
+                                            submit.call(());
+                                        }
+                                    },
+                                }
+                                label { class: "acc-label", r#for: "acc-onboarding-branch", "First branch" }
+                                input {
+                                    id: "acc-onboarding-branch",
+                                    class: "acc-input",
+                                    r#type: "text",
+                                    maxlength: "4096",
+                                    required: true,
+                                    disabled: busy || held || locked,
+                                    value: "{branch_now}",
+                                    aria_label: "First branch",
+                                    oninput: move |e| {
+                                        let mut b = branch;
+                                        b.set(e.value());
+                                        let mut d = dirty;
+                                        d.set(true);
+                                        let mut f = failed;
+                                        f.set(None);
+                                    },
+                                    onkeydown: move |e| {
+                                        if e.key() == Key::Named(NamedKey::Enter) {
+                                            e.prevent_default();
+                                            submit.call(());
+                                        }
+                                    },
+                                }
+                                div { class: "acc-tools",
+                                    button {
+                                        class: "acc-btn",
+                                        disabled: busy || held,
+                                        onclick: move |_| submit.call(()),
+                                        "{submit_label}"
+                                    }
+                                    if held {
+                                        button {
+                                            class: "acc-btn acc-btn-ghost",
+                                            onclick: move |_| retry_write.call(()),
+                                            "Retry workspace setup"
+                                        }
+                                    }
+                                }
+                                if busy {
+                                    p { class: "acc-muted", role: "status", "Working…" }
+                                }
+                                if let Some(note) = &notice_now {
+                                    p { class: "acc-muted", role: "status", "{note}" }
+                                }
+                                if let Some(error) = &failed_now {
+                                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                                }
+                            }
+                        }
                         }
                     }
                 }
@@ -5404,7 +6000,7 @@ pub fn CurrentSessionRecord(port: Arc<dyn AccountPort>) -> Element {
                 f.set(None);
             }
             Err(error) => {
-                if !retryable(&error) {
+                if clears_attempt(&error) {
                     let mut a = attempt;
                     a.set(None);
                 }
@@ -5879,7 +6475,7 @@ pub fn ForgotPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
                 f.set(None);
             }
             Err(error) => {
-                if !retryable(&error) {
+                if forgot_clears_attempt(&error) {
                     let mut a = attempt;
                     a.set(None);
                 }
@@ -5893,6 +6489,12 @@ pub fn ForgotPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
     let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
     let done_now = done.read().clone();
     let email_now = email.read().clone();
+    let restart = Callback::new(move |_: ()| {
+        let mut d = done;
+        d.set(false);
+        let mut f = failed;
+        f.set(None);
+    });
     let submit = Callback::new(move |_: ()| {
         if done.read().clone() || attempt.read().is_some() {
             return;
@@ -5929,6 +6531,14 @@ pub fn ForgotPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
             section { class: "acc-card", aria_label: "Password reset",
                 if done_now {
                     p { class: "acc-muted", role: "status", "{reset_link_sent_line()}" }
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn acc-btn-ghost",
+                            onclick: move |_| restart.call(()),
+                            "Use a different email"
+                        }
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
+                    }
                 } else {
                     p { class: "acc-muted",
                         "Enter your work email and we will send you a secure link to continue."
@@ -5971,12 +6581,13 @@ pub fn ForgotPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
                                 "Retry reset request"
                             }
                         }
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
                     }
                     if busy {
                         p { class: "acc-muted", role: "status", "Working…" }
                     }
                     if let Some(error) = &failed_now {
-                        p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                        p { class: "acc-error", role: "alert", "{forgot_error_line(error)}" }
                     }
                 }
             }
@@ -6113,6 +6724,9 @@ pub fn ResetPasswordRecord(port: Arc<dyn AccountPort>, token: String) -> Element
                     }
                 } else if done_now {
                     p { class: "acc-muted", role: "status", "{password_changed_line()}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
+                    }
                 } else {
                     label { class: "acc-label", r#for: "acc-reset-password", "New password" }
                     input {
@@ -6192,6 +6806,9 @@ pub fn ResetPasswordRecord(port: Arc<dyn AccountPort>, token: String) -> Element
                             }
                         }
                     }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
+                    }
                 }
             }
         }
@@ -6258,7 +6875,7 @@ pub fn VerifyEmailRecord(port: Arc<dyn AccountPort>) -> Element {
                 f.set(None);
             }
             Err(error) => {
-                if !retryable(&error) {
+                if clears_attempt(&error) {
                     let mut a = attempt;
                     a.set(None);
                 }
@@ -6308,6 +6925,9 @@ pub fn VerifyEmailRecord(port: Arc<dyn AccountPort>) -> Element {
             section { class: "acc-card", aria_label: "Email verification",
                 if done_now {
                     p { class: "acc-muted", role: "status", "{verification_sent_line()}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
+                    }
                 } else {
                     p { class: "acc-muted",
                         "Request a fresh verification link for your account."
@@ -6350,6 +6970,7 @@ pub fn VerifyEmailRecord(port: Arc<dyn AccountPort>) -> Element {
                                 "Retry verification request"
                             }
                         }
+                        a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
                     }
                     if busy {
                         p { class: "acc-muted", role: "status", "Working…" }
@@ -6829,6 +7450,13 @@ pub fn ChangePasswordRecord(port: Arc<dyn AccountPort>) -> Element {
     let current = use_signal(String::new);
     let new_password = use_signal(String::new);
     let confirm = use_signal(String::new);
+    let load = use_resource(move || {
+        let p = live.read().clone();
+        async move {
+            let result = p.get_current_session().await;
+            (p, result)
+        }
+    });
     if !Arc::ptr_eq(&live.read(), &port) {
         let mut l = live;
         l.set(port.clone());
@@ -6844,6 +7472,8 @@ pub fn ChangePasswordRecord(port: Arc<dyn AccountPort>) -> Element {
         n.set(String::new());
         let mut cf = confirm;
         cf.set(String::new());
+        let mut ld = load;
+        ld.restart();
     }
     let write = use_resource(move || {
         let p = live.read().clone();
@@ -6928,11 +7558,31 @@ pub fn ChangePasswordRecord(port: Arc<dyn AccountPort>) -> Element {
         let mut w = write;
         w.restart();
     });
+    let got = load.read();
+    let retry_load = Callback::new(move |_: ()| {
+        let mut l = load;
+        l.restart();
+    });
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
             {head("Change password")}
             section { class: "acc-card", aria_label: "Change password",
+                match live_view(&*got, &port) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_load),
+                    View::Ready(info)
+                        if info.is_none()
+                            || info.as_ref().is_some_and(|value| value.user_id.is_empty()) =>
+                    {
+                        rsx! {
+                            div { class: "acc-empty",
+                                p { class: "acc-empty-title", "Not signed in" }
+                                p { class: "acc-muted", "Sign in to change your password." }
+                            }
+                        }
+                    }
+                    View::Ready(_) => rsx! {
                 if done_now {
                     p { class: "acc-muted", role: "status", "{password_changed_line()}" }
                     div { class: "acc-tools",
@@ -7038,6 +7688,8 @@ pub fn ChangePasswordRecord(port: Arc<dyn AccountPort>) -> Element {
                         p { class: "acc-error", role: "alert", "{password_change_error_line(error)}" }
                     }
                 }
+                    },
+                }
             }
         }
     }
@@ -7055,6 +7707,13 @@ pub fn VerifyPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| None::<SessionReceipt>);
     let password = use_signal(String::new);
+    let load = use_resource(move || {
+        let p = live.read().clone();
+        async move {
+            let result = p.get_current_session().await;
+            (p, result)
+        }
+    });
     if !Arc::ptr_eq(&live.read(), &port) {
         let mut l = live;
         l.set(port.clone());
@@ -7066,6 +7725,8 @@ pub fn VerifyPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
         d.set(None);
         let mut pw = password;
         pw.set(String::new());
+        let mut ld = load;
+        ld.restart();
     }
     let write = use_resource(move || {
         let p = live.read().clone();
@@ -7147,11 +7808,31 @@ pub fn VerifyPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
         let mut w = write;
         w.restart();
     });
+    let got = load.read();
+    let retry_load = Callback::new(move |_: ()| {
+        let mut l = load;
+        l.restart();
+    });
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
             {head("Confirm password")}
             section { class: "acc-card", aria_label: "Confirm password",
+                match live_view(&*got, &port) {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_load),
+                    View::Ready(info)
+                        if info.is_none()
+                            || info.as_ref().is_some_and(|value| value.user_id.is_empty()) =>
+                    {
+                        rsx! {
+                            div { class: "acc-empty",
+                                p { class: "acc-empty-title", "Not signed in" }
+                                p { class: "acc-muted", "Sign in to confirm your password." }
+                            }
+                        }
+                    }
+                    View::Ready(_) => rsx! {
                 if let Some(receipt) = &done_now {
                     p { class: "acc-muted", role: "status", "{password_verified_line(receipt)}" }
                 } else {
@@ -7203,6 +7884,8 @@ pub fn VerifyPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
                     if let Some(error) = &failed_now {
                         p { class: "acc-error", role: "alert", "{verify_password_error_line(error)}" }
                     }
+                }
+                    },
                 }
             }
         }
@@ -7438,6 +8121,7 @@ pub fn SignInRecord(
                     }
                     div { class: "acc-tools",
                         a { class: "acc-btn acc-btn-ghost", href: "/forgot-password", "Forgot password" }
+                        a { class: "acc-btn acc-btn-ghost", href: "/verify-email", "Verify email" }
                         a { class: "acc-btn acc-btn-ghost", href: "/signup", "Create account" }
                     }
                 }
@@ -8014,13 +8698,31 @@ pub fn invitation_action_line(receipt: &AccessReceipt, retry: bool) -> String {
 
 pub fn legal_enroll_href(base: &str, token: &str) -> Option<String> {
     let base = base.trim_end_matches('/');
-    if base.is_empty() || token.is_empty() || token.chars().count() > 512 {
+    if base.is_empty() || token.is_empty() || token.encode_utf16().count() > 8000 {
         return None;
     }
     Some(format!(
         "{base}#token={}",
         erpx_client::wire::escape(token)
     ))
+}
+
+pub fn legal_enroll_issue(token: &str, name: &str, password: &str) -> Option<String> {
+    if token.is_empty() || token.encode_utf16().count() > 8000 {
+        return Some("Open the complete invitation link from your email.".to_owned());
+    }
+    let name = name.trim();
+    if name.is_empty() || name.encode_utf16().count() > 100 {
+        return Some("Enter your name.".to_owned());
+    }
+    if !(12..=200).contains(&password.encode_utf16().count()) {
+        return Some("Use a password of 12 to 200 characters.".to_owned());
+    }
+    None
+}
+
+pub fn legal_enrolled_line() -> String {
+    "Check your invited email address to verify the account and return to the portal.".to_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8172,32 +8874,234 @@ pub fn LaunchRecord(port: Arc<dyn AccountPort>, next: Option<String>) -> Element
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LegalEnrollAttempt {
+    token: String,
+    name: String,
+    password: String,
+    key: String,
+}
+
 #[allow(non_snake_case)]
 pub fn LegalEnrollRecord(
-    _port: Arc<dyn AccountPort>,
+    port: Arc<dyn AccountPort>,
     legal_base: String,
     token: String,
 ) -> Element {
-    let href = legal_enroll_href(&legal_base, &token);
+    let link_ok = !token.is_empty() && token.encode_utf16().count() <= 8000;
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| token.clone());
+    let mut want_base = use_signal(|| legal_base.clone());
+    let attempt = use_signal(|| None::<LegalEnrollAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let done = use_signal(|| false);
+    let name = use_signal(String::new);
+    let password = use_signal(String::new);
+    let enroll_write = use_resource(move || {
+        let p = live.read().clone();
+        async move {
+            let outcome = match attempt.read().clone() {
+                Some(current) => Some((
+                    current.key.clone(),
+                    p.enroll_legal_invitation(
+                        &current.token,
+                        &current.name,
+                        &current.password,
+                        &current.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            };
+            (p, outcome)
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*enroll_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                let mut a = attempt;
+                a.set(None);
+                let mut d = done;
+                d.set(true);
+                let mut f = failed;
+                f.set(None);
+            }
+            Err(error) => {
+                if clears_attempt(&error) || matches!(error, AccountError::Unauthorized) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    if want.read().clone() != token
+        || want_base.read().clone() != legal_base
+        || !Arc::ptr_eq(&live.read(), &port)
+    {
+        let mut l = live;
+        l.set(port.clone());
+        let mut w = want;
+        w.set(token.clone());
+        let mut wb = want_base;
+        wb.set(legal_base.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut n = name;
+        n.set(String::new());
+        let mut pw = password;
+        pw.set(String::new());
+    }
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let done_now = done.read().clone();
+    let name_now = name.read().clone();
+    let password_now = password.read().clone();
+    let submit = {
+        let token = token.clone();
+        Callback::new(move |_: ()| {
+            if done.read().clone() || attempt.read().is_some() {
+                return;
+            }
+            if !link_ok {
+                return;
+            }
+            let current_name = name.read().clone();
+            let current_password = password.read().clone();
+            if let Some(message) =
+                legal_enroll_issue(&token, &current_name, &current_password)
+            {
+                let mut f = failed;
+                f.set(Some(AccountError::Invalid(message)));
+                return;
+            }
+            let Some(key) = mint_key("account-legal-enroll", &[&token]) else {
+                let mut f = failed;
+                f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                return;
+            };
+            let mut a = attempt;
+            a.set(Some(LegalEnrollAttempt {
+                token: token.clone(),
+                name: current_name.trim().to_owned(),
+                password: current_password,
+                key,
+            }));
+            let mut f = failed;
+            f.set(None);
+        })
+    };
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = enroll_write;
+        w.restart();
+    });
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
             {head("Legal Portal enrollment")}
             section { class: "acc-card", aria_label: "Legal Portal enrollment",
-                match &href {
-                    Some(href) => rsx! {
-                        p { class: "acc-muted",
-                            "Continue to the Legal Portal to finish enrollment with your verified invitation."
+                if !link_ok {
+                    p { class: "acc-error", role: "alert",
+                        "This enrollment link is unavailable. Ask the sender for a new invitation."
+                    }
+                } else if done_now {
+                    p { class: "acc-muted", role: "status", "{legal_enrolled_line()}" }
+                } else {
+                    p { class: "acc-muted",
+                        "Create an account for the email address that received this invitation. Verify that email before opening shared documents."
+                    }
+                    label { class: "acc-label", r#for: "acc-legal-enroll-name", "Your name" }
+                    input {
+                        id: "acc-legal-enroll-name",
+                        class: "acc-input",
+                        autocomplete: "name",
+                        maxlength: "100",
+                        required: true,
+                        disabled: busy || held,
+                        value: "{name_now}",
+                        aria_label: "Your name",
+                        oninput: move |e| {
+                            let mut n = name;
+                            n.set(e.value());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
+                    }
+                    label { class: "acc-label", r#for: "acc-legal-enroll-password", "Choose a password" }
+                    input {
+                        id: "acc-legal-enroll-password",
+                        class: "acc-input",
+                        r#type: "password",
+                        autocomplete: "new-password",
+                        minlength: "12",
+                        maxlength: "200",
+                        required: true,
+                        disabled: busy || held,
+                        value: "{password_now}",
+                        aria_label: "Choose a password",
+                        oninput: move |e| {
+                            let mut p = password;
+                            p.set(e.value());
+                            let mut f = failed;
+                            f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
+                    }
+                    div { class: "acc-tools",
+                        button {
+                            class: "acc-btn",
+                            disabled: busy || held,
+                            onclick: move |_| submit.call(()),
+                            "Create invited account and send verification"
                         }
-                        div { class: "acc-tools",
-                            a { class: "acc-btn", href: "{href}", "Continue to Legal Portal" }
+                        if held {
+                            button {
+                                class: "acc-btn acc-btn-ghost",
+                                onclick: move |_| retry_write.call(()),
+                                "Retry enrollment"
+                            }
                         }
-                    },
-                    None => rsx! {
-                        p { class: "acc-error", role: "alert",
-                            "This enrollment link is unavailable. Ask the sender for a new invitation."
-                        }
-                    },
+                    }
+                    if busy {
+                        p { class: "acc-muted", role: "status", "Working…" }
+                    }
+                    if let Some(error) = &failed_now {
+                        p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                    }
+                }
+                div { class: "acc-tools",
+                    a { class: "acc-btn acc-btn-ghost", href: "/login",
+                        "Already have an ERPX account? Sign in and open the portal link in your invitation."
+                    }
                 }
             }
         }
@@ -8342,7 +9246,7 @@ pub fn LegalContinueRecord(
 mod tests {
     use super::*;
     use crate::port::{
-        Fut, SwitcherContext, SwitcherUser, WorkChoiceBranch, WorkChoiceCompany,
+        Fut, OnboardingView, SwitcherContext, SwitcherUser, WorkChoiceBranch, WorkChoiceCompany,
         WorkChoiceDepartment, WorkContextRef, WorkContextUser, WorkProblem,
     };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
@@ -9063,6 +9967,85 @@ mod tests {
         assert_has(&rendered, "Reset your password");
         assert_has(&rendered, "Email");
         assert_has(&rendered, "Send reset link");
+        assert_has(&rendered, "Sign in");
+        assert_has(&rendered, "/login");
+    }
+
+    struct ForgotDeniedStub;
+
+    impl AccountPort for ForgotDeniedStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn request_password_reset<'a>(
+            &'a self,
+            _input: &'a PasswordResetRequest,
+        ) -> Fut<'a, ()> {
+            Box::pin(async move { Err(AccountError::Unauthorized) })
+        }
+    }
+
+    #[test]
+    fn forgot_denied_port_shows_form_with_sign_in_without_success() {
+        let rendered = render(
+            forgot,
+            P {
+                port: Arc::new(ForgotDeniedStub),
+            },
+        );
+        assert_has(&rendered, "Send reset link");
+        assert_has(&rendered, "Sign in");
+        assert_has(&rendered, "/login");
+        assert_lacks(&rendered, "Check your email for the next step.");
+        assert_lacks(&rendered, SIGN_IN_TEXT);
+    }
+
+    #[test]
+    fn forgot_denied_error_names_no_expired_session() {
+        assert_eq!(
+            forgot_error_line(&AccountError::Unauthorized),
+            "This request was declined. Check your details and try again."
+        );
+        assert_eq!(
+            forgot_error_line(&AccountError::Unavailable("down".to_owned())),
+            "down"
+        );
+        assert_eq!(
+            forgot_error_line(&AccountError::Invalid("bad email".to_owned())),
+            "bad email"
+        );
+    }
+
+    #[test]
+    fn forgot_denied_clears_attempt_so_email_can_be_corrected() {
+        assert!(forgot_clears_attempt(&AccountError::Unauthorized));
+        assert!(forgot_clears_attempt(&AccountError::Invalid(
+            "bad email".to_owned()
+        )));
+        assert!(forgot_clears_attempt(&AccountError::NotFound));
+        assert!(!forgot_clears_attempt(&AccountError::Unavailable(
+            "down".to_owned()
+        )));
+        assert!(!forgot_clears_attempt(&AccountError::Conflict(
+            "changed".to_owned()
+        )));
+        assert_ne!(
+            forgot_error_line(&AccountError::Unauthorized),
+            reset_link_sent_line()
+        );
     }
 
     #[test]
@@ -9091,6 +10074,7 @@ mod tests {
         assert_has(&rendered, "New password");
         assert_has(&rendered, "Confirm password");
         assert_has(&rendered, "Change password");
+        assert_has(&rendered, "/login");
         assert_lacks(&rendered, "Reset link unavailable");
     }
 
@@ -9099,6 +10083,8 @@ mod tests {
         let rendered = render(verify, P { port: stub_port() });
         assert_has(&rendered, "Verify your email");
         assert_has(&rendered, "Resend verification link");
+        assert_has(&rendered, "Sign in");
+        assert_has(&rendered, "/login");
     }
 
     #[test]
@@ -9167,6 +10153,58 @@ mod tests {
             Some("Use a password of 12 to 128 characters.".to_owned())
         );
         assert_eq!(
+            password_issue(false, &"\u{1f600}".repeat(6), &"\u{1f600}".repeat(6)),
+            None
+        );
+        assert_eq!(
+            password_issue(false, &"\u{1f600}".repeat(5), &"\u{1f600}".repeat(5)),
+            Some("Use a password of 12 to 128 characters.".to_owned())
+        );
+        assert_eq!(
+            password_issue(false, &"\u{1f600}".repeat(64), &"\u{1f600}".repeat(64)),
+            None
+        );
+        assert_eq!(
+            password_issue(false, &"\u{1f600}".repeat(65), &"\u{1f600}".repeat(65)),
+            Some("Use a password of 12 to 128 characters.".to_owned())
+        );
+        assert_eq!(
+            password_issue(true, &"\u{1f600}".repeat(65), ""),
+            Some("Use a password of 1 to 128 characters.".to_owned())
+        );
+        let mixed_min = format!("{}\u{1f600}", "\u{0e01}".repeat(10));
+        assert_eq!(password_issue(false, &mixed_min, &mixed_min), None);
+        let mixed_below = format!("{}\u{1f600}", "\u{0e01}".repeat(9));
+        assert_eq!(
+            password_issue(false, &mixed_below, &mixed_below),
+            Some("Use a password of 12 to 128 characters.".to_owned())
+        );
+        let mixed_max = format!("{}\u{1f600}", "\u{0e01}".repeat(126));
+        assert_eq!(password_issue(false, &mixed_max, &mixed_max), None);
+        let mixed_above = format!("{}\u{1f600}", "\u{0e01}".repeat(127));
+        assert_eq!(
+            password_issue(false, &mixed_above, &mixed_above),
+            Some("Use a password of 12 to 128 characters.".to_owned())
+        );
+        assert_eq!(
+            signup_issue(
+                "Ada",
+                "ada@example.test",
+                &"\u{1f600}".repeat(6),
+                &"\u{1f600}".repeat(6),
+                &token
+            ),
+            None
+        );
+        assert_eq!(
+            change_password_issue(
+                "old-password-1",
+                &"\u{1f600}".repeat(6),
+                &"\u{1f600}".repeat(6)
+            ),
+            None
+        );
+        assert_eq!(
             signup_issue(
                 "Ada",
                 "ada@example.test",
@@ -9225,7 +10263,12 @@ mod tests {
 
     #[test]
     fn change_password_shows_current_and_new_fields() {
-        let rendered = render(change_password, P { port: stub_port() });
+        let rendered = render(
+            change_password,
+            P {
+                port: session_gate_port(Ok(Some(sample_session_info(None)))),
+            },
+        );
         assert_has(&rendered, "Change password");
         assert_has(&rendered, "Current password");
         assert_has(&rendered, "Confirm new password");
@@ -9359,6 +10402,20 @@ mod tests {
             held_attempt = false;
         }
         assert!(!held_attempt);
+        let outcomes = [
+            (AccountError::Invalid("bad".to_owned()), false),
+            (AccountError::NotFound, false),
+            (AccountError::Conflict("changed".to_owned()), false),
+            (AccountError::Unauthorized, true),
+            (AccountError::Unavailable("down".to_owned()), true),
+        ];
+        for (error, held) in &outcomes {
+            let mut attempt_held = true;
+            if clears_attempt(error) {
+                attempt_held = false;
+            }
+            assert_eq!(attempt_held && retryable(error), *held);
+        }
     }
 
     #[derive(Clone)]
@@ -9448,6 +10505,8 @@ mod tests {
         assert_has(&rendered, "Password");
         assert_has(&rendered, "Remember me");
         assert_has(&rendered, "Forgot password");
+        assert_has(&rendered, "Verify email");
+        assert_has(&rendered, "/verify-email");
         assert_has(&rendered, "Create account");
     }
 
@@ -9672,7 +10731,12 @@ mod tests {
 
     #[test]
     fn verify_password_shows_password_field_and_submit() {
-        let rendered = render(verify_password, P { port: stub_port() });
+        let rendered = render(
+            verify_password,
+            P {
+                port: session_gate_port(Ok(Some(sample_session_info(None)))),
+            },
+        );
         assert_has(&rendered, "Confirm password");
         assert_has(&rendered, "Current password");
         assert_has(
@@ -9859,6 +10923,34 @@ mod tests {
         assert_lacks(&rendered, "Manage your authenticator and activate protected emergency access.");
         assert_lacks(&rendered, "Reload sessions");
         assert_lacks(&rendered, "Sign out all devices");
+    }
+
+    #[test]
+    fn security_load_failure_shows_error_without_controls() {
+        let rendered = render(
+            security_record,
+            P {
+                port: Arc::new(SecurityStub {
+                    security: None,
+                    error: Some(AccountError::Unavailable(
+                        "Account security is unavailable.".to_owned(),
+                    )),
+                    emergency: EmergencyStatus {
+                        access: Vec::new(),
+                        unavailable_scopes: Vec::new(),
+                    },
+                }),
+            },
+        );
+        assert_has(&rendered, "Account security is unavailable.");
+        assert_has(&rendered, "Retry");
+        assert_lacks(&rendered, "/login?next=%2Fsecurity");
+        assert_lacks(&rendered, "Manage your authenticator and activate protected emergency access.");
+        assert_lacks(&rendered, "View all my access");
+        assert_lacks(&rendered, "Set up authenticator");
+        assert_lacks(&rendered, "Reload sessions");
+        assert_lacks(&rendered, "Sign out all devices");
+        assert_lacks(&rendered, "Activate temporary access");
     }
 
     #[test]
@@ -10921,6 +12013,235 @@ mod tests {
         assert_eq!(*calls.lock().expect("calls lock"), 1);
     }
 
+    struct LegalEnrollStub {
+        calls: Arc<Mutex<Vec<(String, String, String, String)>>>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AccountPort for LegalEnrollStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, token: &'a str) -> Fut<'a, Invitation> {
+            self.seen.lock().expect("calls lock").push(token.to_owned());
+            let known = token != "garbage-token";
+            Box::pin(async move {
+                if known {
+                    Ok(Invitation {
+                        name: "Ada Lovelace".to_owned(),
+                        email: "ada@example.test".to_owned(),
+                        existing_account: false,
+                    })
+                } else {
+                    Err(AccountError::NotFound)
+                }
+            })
+        }
+
+        fn enroll_legal_invitation<'a>(
+            &'a self,
+            token: &'a str,
+            name: &'a str,
+            password: &'a str,
+            key: &'a str,
+        ) -> Fut<'a, ()> {
+            self.calls.lock().expect("calls lock").push((
+                token.to_owned(),
+                name.to_owned(),
+                password.to_owned(),
+                key.to_owned(),
+            ));
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct LegalEnrollP {
+        port: Arc<dyn AccountPort>,
+        legal_base: String,
+        token: String,
+    }
+
+    fn legal_enroll(p: LegalEnrollP) -> Element {
+        LegalEnrollRecord(p.port, p.legal_base, p.token)
+    }
+
+    fn legal_enroll_port() -> (
+        Arc<dyn AccountPort>,
+        Arc<Mutex<Vec<(String, String, String, String)>>>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        (
+            Arc::new(LegalEnrollStub {
+                calls: calls.clone(),
+                seen: seen.clone(),
+            }),
+            calls,
+            seen,
+        )
+    }
+
+    fn legal_enroll_props(port: Arc<dyn AccountPort>, token: String) -> LegalEnrollP {
+        LegalEnrollP {
+            port,
+            legal_base: "https://legal.example.test".to_owned(),
+            token,
+        }
+    }
+
+    #[test]
+    fn legal_enroll_valid_link_shows_form_without_inspect_or_enroll() {
+        let (port, calls, seen) = legal_enroll_port();
+        let rendered = render(
+            legal_enroll,
+            legal_enroll_props(port, "token-1".to_owned()),
+        );
+        assert_has(&rendered, "Your name");
+        assert_has(&rendered, "Choose a password");
+        assert_has(
+            &rendered,
+            "Create invited account and send verification",
+        );
+        assert_lacks(&rendered, "Ada Lovelace");
+        assert_lacks(&rendered, "ada@example.test");
+        assert_lacks(&rendered, "Continue to Legal Portal");
+        assert_lacks(&rendered, "#token=");
+        assert_lacks(
+            &rendered,
+            "This enrollment link is unavailable. Ask the sender for a new invitation.",
+        );
+        assert!(calls.lock().expect("calls lock").is_empty());
+        assert!(seen.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn legal_enroll_long_token_shows_form_without_inspect() {
+        let (port, calls, seen) = legal_enroll_port();
+        let token = "t".repeat(600);
+        let rendered = render(legal_enroll, legal_enroll_props(port, token));
+        assert_has(&rendered, "Your name");
+        assert_has(&rendered, "Choose a password");
+        assert!(calls.lock().expect("calls lock").is_empty());
+        assert!(seen.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn legal_enroll_empty_token_shows_unavailable_without_call() {
+        let (port, calls, seen) = legal_enroll_port();
+        let rendered = render(legal_enroll, legal_enroll_props(port, String::new()));
+        assert_has(
+            &rendered,
+            "This enrollment link is unavailable. Ask the sender for a new invitation.",
+        );
+        assert_has(
+            &rendered,
+            "Already have an ERPX account? Sign in and open the portal link in your invitation.",
+        );
+        assert_lacks(&rendered, "Your name");
+        assert_lacks(&rendered, "Choose a password");
+        assert!(calls.lock().expect("calls lock").is_empty());
+        assert!(seen.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn legal_enroll_garbage_token_shows_form_without_inspect_or_enroll() {
+        let (port, calls, seen) = legal_enroll_port();
+        let rendered = render(
+            legal_enroll,
+            legal_enroll_props(port, "garbage-token".to_owned()),
+        );
+        assert_has(&rendered, "Your name");
+        assert_has(&rendered, "Choose a password");
+        assert_lacks(&rendered, "ada@example.test");
+        assert_lacks(&rendered, "That record was not found.");
+        assert_lacks(
+            &rendered,
+            "This enrollment link is unavailable. Ask the sender for a new invitation.",
+        );
+        assert!(calls.lock().expect("calls lock").is_empty());
+        assert!(seen.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn legal_enroll_missing_base_shows_form_without_call() {
+        let (port, calls, seen) = legal_enroll_port();
+        let mut props = legal_enroll_props(port, "token-1".to_owned());
+        props.legal_base = String::new();
+        let rendered = render(legal_enroll, props);
+        assert_has(&rendered, "Your name");
+        assert_has(&rendered, "Choose a password");
+        assert_has(
+            &rendered,
+            "Already have an ERPX account? Sign in and open the portal link in your invitation.",
+        );
+        assert_lacks(
+            &rendered,
+            "This enrollment link is unavailable. Ask the sender for a new invitation.",
+        );
+        assert!(calls.lock().expect("calls lock").is_empty());
+        assert!(seen.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn legal_enroll_issue_mirrors_port_limits() {
+        let password = "p".repeat(12);
+        assert_eq!(legal_enroll_issue("token-1", " Ada ", &password), None);
+        assert_eq!(
+            legal_enroll_issue("", "Ada", &password),
+            Some("Open the complete invitation link from your email.".to_owned())
+        );
+        assert!(legal_enroll_issue(&"t".repeat(8001), "Ada", &password).is_some());
+        assert_eq!(legal_enroll_issue(&"t".repeat(8000), "Ada", &password), None);
+        assert_eq!(
+            legal_enroll_issue("token-1", "  ", &password),
+            Some("Enter your name.".to_owned())
+        );
+        assert!(legal_enroll_issue("token-1", &"n".repeat(101), &password).is_some());
+        assert_eq!(
+            legal_enroll_issue("token-1", "Ada", &"p".repeat(11)),
+            Some("Use a password of 12 to 200 characters.".to_owned())
+        );
+        assert!(legal_enroll_issue("token-1", "Ada", &"p".repeat(201)).is_some());
+        assert_eq!(
+            legal_enroll_issue("token-1", "Ada", &"\u{1f511}".repeat(6)),
+            None
+        );
+        assert_eq!(
+            legal_enrolled_line(),
+            "Check your invited email address to verify the account and return to the portal."
+        );
+    }
+
+    #[test]
+    fn legal_enroll_href_allows_tokens_up_to_route_cap() {
+        assert_eq!(
+            legal_enroll_href("https://legal.example.test/", "token-1"),
+            Some("https://legal.example.test#token=token-1".to_owned())
+        );
+        assert!(legal_enroll_href("https://legal.example.test", &"t".repeat(600)).is_some());
+        assert!(legal_enroll_href("https://legal.example.test", &"t".repeat(8000)).is_some());
+        assert_eq!(legal_enroll_href("https://legal.example.test", &"t".repeat(8001)), None);
+        assert!(legal_enroll_href("https://legal.example.test", &"\u{1f511}".repeat(4000)).is_some());
+        assert_eq!(
+            legal_enroll_href("https://legal.example.test", &"\u{1f511}".repeat(4001)),
+            None
+        );
+        assert_eq!(legal_enroll_href("https://legal.example.test", ""), None);
+        assert_eq!(legal_enroll_href("", "token-1"), None);
+        assert_eq!(legal_enroll_href("/", "token-1"), None);
+    }
+
     #[derive(Clone)]
     struct AppP {
         port: Arc<dyn AccountPort>,
@@ -10951,12 +12272,78 @@ mod tests {
         assert_has(&rendered, "Time settings");
     }
 
+    struct SessionGateStub {
+        session: Result<Option<SessionInfo>, AccountError>,
+    }
+
+    impl AccountPort for SessionGateStub {
+        fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            let session = self.session.clone();
+            Box::pin(async move { session })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move {
+                Ok(Security {
+                    account_key: "a".repeat(64),
+                    revision: "rev-1".to_owned(),
+                    mfa_enabled: true,
+                    mfa_fresh_until: Some(999),
+                    families: Vec::new(),
+                    legacy_sessions: 0,
+                })
+            })
+        }
+
+        fn list_sessions<'a>(&'a self) -> Fut<'a, Vec<ListedSession>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    fn session_gate_port(session: Result<Option<SessionInfo>, AccountError>) -> Arc<dyn AccountPort> {
+        Arc::new(SessionGateStub { session })
+    }
+
+    #[test]
+    fn password_forms_hide_without_session() {
+        let denied = session_gate_port(Ok(None));
+        let changed = render(change_password, P { port: denied.clone() });
+        assert_has(&changed, "Not signed in");
+        assert_lacks(
+            &changed,
+            "Use at least 12 characters. Changing your password signs you out everywhere.",
+        );
+        assert_lacks(&changed, "Confirm new password");
+        let verified = render(verify_password, P { port: denied });
+        assert_has(&verified, "Not signed in");
+        assert_lacks(
+            &verified,
+            "Enter your current Account password to continue.",
+        );
+    }
+
+    #[test]
+    fn password_forms_hide_on_session_failure() {
+        let failed = session_gate_port(Err(AccountError::Unavailable(
+            "session read failed".to_owned(),
+        )));
+        let changed = render(change_password, P { port: failed.clone() });
+        assert_has(&changed, "session read failed");
+        assert_lacks(&changed, "Confirm new password");
+        let verified = render(verify_password, P { port: failed });
+        assert_has(&verified, "session read failed");
+        assert_lacks(
+            &verified,
+            "Enter your current Account password to continue.",
+        );
+    }
+
     #[test]
     fn security_page_shows_password_and_session_controls() {
         let rendered = render(
             account_app,
             AppP {
-                port: stub_port(),
+                port: session_gate_port(Ok(Some(sample_session_info(None)))),
                 route: crate::routes::AccountRoute::Security,
             },
         );
@@ -11042,6 +12429,7 @@ mod tests {
     struct OrganizationsStub {
         workspaces: Vec<SwitcherWorkspace>,
         signed_in: bool,
+        can_manage: bool,
     }
 
     impl AccountPort for OrganizationsStub {
@@ -11092,6 +12480,18 @@ mod tests {
                 })
             })
         }
+
+        fn get_work_context<'a>(
+            &'a self,
+            _query: &'a WorkContextQuery,
+        ) -> Fut<'a, WorkContext> {
+            let can_manage = self.can_manage;
+            Box::pin(async move {
+                let mut data = sample_work_ready();
+                data.can_manage_erpx = can_manage;
+                Ok(data)
+            })
+        }
     }
 
     #[derive(Clone)]
@@ -11114,6 +12514,7 @@ mod tests {
                         org_workspace("Evil", "https://evil.test/holdings/evil"),
                     ],
                     signed_in: true,
+                    can_manage: false,
                 }),
             },
         );
@@ -11127,10 +12528,102 @@ mod tests {
                 port: Arc::new(OrganizationsStub {
                     workspaces: Vec::new(),
                     signed_in: true,
+                    can_manage: false,
                 }),
             },
         );
         assert_lacks(&rendered, "Your organizations");
+        assert_has(&rendered, "No workspace yet");
+        assert_has(&rendered, home_no_workspace_line().as_str());
+        assert_has(&rendered, "/onboarding");
+        assert_lacks(&rendered, "/holdings/erpx/erpx-management");
+        assert_lacks(&rendered, "Manage ERPX");
+        let denied = render(
+            organizations,
+            OrganizationsP {
+                port: Arc::new(OrganizationsStub {
+                    workspaces: Vec::new(),
+                    signed_in: false,
+                    can_manage: false,
+                }),
+            },
+        );
+        assert_lacks(&denied, "Your organizations");
+        assert_lacks(&denied, "No workspace yet");
+        assert_lacks(&denied, "/onboarding");
+        assert_eq!(
+            home_onboarding_href(&Some(Ok(None::<SessionInfo>)), true),
+            None
+        );
+        assert_eq!(
+            home_onboarding_href(&Some(Ok(Some(sample_session_info(None)))), true),
+            Some("/onboarding")
+        );
+        assert_eq!(
+            home_onboarding_href(&Some(Ok(Some(sample_session_info(None)))), false),
+            None
+        );
+        let managed = render(
+            organizations,
+            OrganizationsP {
+                port: Arc::new(OrganizationsStub {
+                    workspaces: Vec::new(),
+                    signed_in: true,
+                    can_manage: true,
+                }),
+            },
+        );
+        assert_has(&managed, "Manage ERPX");
+        assert_has(&managed, "/holdings/erpx/erpx-management");
+        assert_lacks(&managed, "/onboarding");
+        assert_lacks(&managed, "Your organizations");
+        let managed_denied = render(
+            organizations,
+            OrganizationsP {
+                port: Arc::new(OrganizationsStub {
+                    workspaces: Vec::new(),
+                    signed_in: false,
+                    can_manage: true,
+                }),
+            },
+        );
+        assert_lacks(&managed_denied, "Manage ERPX");
+        assert_lacks(&managed_denied, "/holdings/erpx/erpx-management");
+        assert_lacks(&managed_denied, "/onboarding");
+        let mut manage_ctx = sample_work_ready();
+        manage_ctx.can_manage_erpx = true;
+        let signed_in = Some(Ok(Some(sample_session_info(None))));
+        assert_eq!(
+            home_manage_href(&signed_in, true, &Some(Ok(manage_ctx.clone()))),
+            Some("/holdings/erpx/erpx-management")
+        );
+        assert_eq!(
+            home_manage_href(&Some(Ok(None::<SessionInfo>)), true, &Some(Ok(manage_ctx.clone()))),
+            None
+        );
+        assert_eq!(
+            home_manage_href(&signed_in, false, &Some(Ok(manage_ctx))),
+            None
+        );
+        assert_eq!(
+            home_manage_href(&signed_in, true, &Some(Ok(sample_work_ready()))),
+            None
+        );
+        assert_eq!(
+            home_manage_href(
+                &signed_in,
+                true,
+                &Some(Err(AccountError::Unauthorized))
+            ),
+            None
+        );
+        assert_eq!(home_manage_href(&signed_in, true, &None), None);
+        assert_eq!(home_manage_query(&Some(Ok(None::<SessionInfo>)), true), None);
+        assert_eq!(home_manage_query(&signed_in, false), None);
+        assert_eq!(
+            home_manage_query(&signed_in, true).map(|query| query.from),
+            Some("/holdings/erpx/erpx-management".to_owned())
+        );
     }
 
     fn stub_profile() -> Profile {
@@ -11224,6 +12717,14 @@ mod tests {
         assert_eq!(
             home_denied_line(&failed),
             Some("session down".to_owned())
+        );
+        let mut blank = sample_session_info(None);
+        blank.user_id = String::new();
+        let blank_identity = Some(Ok(Some(blank)));
+        assert!(!home_allows(&blank_identity));
+        assert_eq!(
+            home_denied_line(&blank_identity),
+            Some(SIGN_IN_TEXT.to_owned())
         );
     }
 
@@ -11323,6 +12824,40 @@ mod tests {
     }
 
     #[test]
+    fn product_entry_denied_hides_profile_and_organizations() {
+        let denied = render(
+            account_app,
+            AppP {
+                port: Arc::new(HomeGateStub {
+                    session: Ok(None),
+                    profile: Ok(stub_profile()),
+                    pending_profile: false,
+                }),
+                route: crate::routes::AccountRoute::ProductEntry,
+            },
+        );
+        assert_has(&denied, "Sign-in required");
+        assert_lacks(&denied, "ada@example.test");
+        assert_lacks(&denied, "Save profile");
+        assert_lacks(&denied, "Your organizations");
+        assert_lacks(&denied, "/holdings/acme/operations");
+        let allowed = render(
+            account_app,
+            AppP {
+                port: Arc::new(HomeGateStub {
+                    session: Ok(Some(sample_session_info(None))),
+                    profile: Ok(stub_profile()),
+                    pending_profile: false,
+                }),
+                route: crate::routes::AccountRoute::ProductEntry,
+            },
+        );
+        assert_has(&allowed, "Your organizations");
+        assert_has(&allowed, "/holdings/acme/operations");
+        assert_lacks(&allowed, "Sign-in required");
+    }
+
+    #[test]
     fn my_access_page_shows_activation_invitations() {
         let rendered = render(
             account_app,
@@ -11381,5 +12916,243 @@ mod tests {
         }
         assert!(Arc::ptr_eq(&attempt.port, &first));
         assert_eq!(attempt.input.key, "key-1");
+    }
+
+    #[test]
+    fn onboarding_helpers_mirror_port_rules() {
+        assert_eq!(onboarding_issue("Acme Ltd", "Head Office", "acme-1"), None);
+        assert_eq!(onboarding_issue(" Acme Ltd ", " Head Office ", "acme"), None);
+        assert!(onboarding_issue("A", "Head Office", "acme").is_some());
+        assert!(onboarding_issue(&"a".repeat(101), "Head Office", "acme").is_some());
+        assert!(onboarding_issue("Ac\u{0007}me", "Head Office", "acme").is_some());
+        assert!(onboarding_issue("Acme Ltd", "B", "acme").is_some());
+        assert!(onboarding_issue("Acme Ltd", "Head Office", "ab").is_some());
+        assert!(onboarding_issue("Acme Ltd", "Head Office", "Acme").is_some());
+        assert!(onboarding_issue("Acme Ltd", "Head Office", "1acme").is_some());
+        assert!(onboarding_issue("Acme Ltd", "Head Office", "-acme").is_some());
+        assert!(onboarding_issue("Acme Ltd", "Head Office", "acme_x").is_some());
+        assert_eq!(
+            onboarding_input(" Acme Ltd ", " Head Office ", "acme"),
+            OnboardingInput {
+                company_name: "Acme Ltd".to_owned(),
+                branch_name: "Head Office".to_owned(),
+                slug: "acme".to_owned(),
+            }
+        );
+        let slot = |state: &str, slug: &str| OnboardingSlot {
+            state: state.to_owned(),
+            slug: slug.to_owned(),
+            company_name: "Acme Ltd".to_owned(),
+            branch_name: "Head Office".to_owned(),
+        };
+        assert_eq!(
+            onboarding_active_href(&slot("active", "acme")),
+            Some("/holdings/acme/home".to_owned())
+        );
+        assert_eq!(onboarding_active_href(&slot("provisioning", "acme")), None);
+        assert_eq!(onboarding_active_href(&slot("available", "acme")), None);
+        assert_eq!(onboarding_active_href(&slot("active", "../evil")), None);
+        assert_eq!(onboarding_active_href(&slot("active", "")), None);
+        assert_eq!(
+            onboarding_submit_href("/holdings/acme/home", "acme"),
+            Some("/holdings/acme/home".to_owned())
+        );
+        assert_eq!(
+            onboarding_submit_href("https://evil.test/holdings/acme/home", "acme"),
+            None
+        );
+        assert_eq!(onboarding_submit_href("//evil.test/holdings/acme/home", "acme"), None);
+        assert_eq!(onboarding_submit_href("/holdings/other/home", "acme"), None);
+        assert_eq!(onboarding_submit_href("/holdings/acme/home?x=1", "acme"), None);
+        assert_eq!(onboarding_login_href(), "/login?next=%2Fonboarding");
+        assert_eq!(
+            onboarding_unverified_line(),
+            "Open the verification link in your email before continuing."
+        );
+        assert_eq!(
+            onboarding_unavailable_line(),
+            "Company onboarding is temporarily unavailable. Try again shortly."
+        );
+        assert_eq!(onboarding_closed_line(), "Public registration is closed.");
+        assert_eq!(
+            onboarding_waitlist_line(),
+            "The first 20 company spaces are full. You are on the waiting list."
+        );
+        assert!(onboarding_verified(&Some(Ok(Some(sample_session_info(None))))));
+        let mut unverified = sample_session_info(None);
+        unverified.email_verified = false;
+        assert!(!onboarding_verified(&Some(Ok(Some(unverified)))));
+        let mut unnamed = sample_session_info(None);
+        unnamed.user_id = String::new();
+        assert!(!onboarding_verified(&Some(Ok(Some(unnamed)))));
+        assert!(!onboarding_verified(&Some(Ok(None))));
+        assert!(!onboarding_verified(&None));
+    }
+
+    fn onboarding(p: P) -> Element {
+        OnboardingRecord(p.port)
+    }
+
+    struct OnboardingStub {
+        session: Option<SessionInfo>,
+        view: Result<OnboardingView, AccountError>,
+    }
+
+    impl AccountPort for OnboardingStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            let session = self.session.clone();
+            Box::pin(async move { Ok(session) })
+        }
+
+        fn get_onboarding<'a>(&'a self) -> Fut<'a, OnboardingView> {
+            let view = self.view.clone();
+            Box::pin(async move { view })
+        }
+    }
+
+    fn onboarding_stub(
+        session: Option<SessionInfo>,
+        view: Result<OnboardingView, AccountError>,
+    ) -> Arc<dyn AccountPort> {
+        Arc::new(OnboardingStub { session, view })
+    }
+
+    fn onboarding_view(enabled: bool, slot: Option<OnboardingSlot>) -> OnboardingView {
+        OnboardingView { enabled, slot }
+    }
+
+    fn onboarding_slot(state: &str) -> OnboardingSlot {
+        OnboardingSlot {
+            state: state.to_owned(),
+            slug: "acme".to_owned(),
+            company_name: "Acme Ltd".to_owned(),
+            branch_name: "Head Office".to_owned(),
+        }
+    }
+
+    #[test]
+    fn onboarding_anonymous_shows_sign_in_without_form() {
+        let rendered = render(
+            onboarding,
+            P {
+                port: onboarding_stub(None, Ok(onboarding_view(true, None))),
+            },
+        );
+        assert_has(&rendered, SIGN_IN_TEXT);
+        assert_has(&rendered, onboarding_login_href());
+        assert_lacks(&rendered, "Create my workspace");
+    }
+
+    #[test]
+    fn onboarding_unverified_shows_verification_line_without_form() {
+        let mut info = sample_session_info(None);
+        info.email_verified = false;
+        let rendered = render(
+            onboarding,
+            P {
+                port: onboarding_stub(Some(info), Ok(onboarding_view(true, None))),
+            },
+        );
+        assert_has(&rendered, &onboarding_unverified_line());
+        assert_has(&rendered, "/verify-email");
+        assert_lacks(&rendered, "Create my workspace");
+    }
+
+    #[test]
+    fn onboarding_view_failure_shows_unavailable_line() {
+        let rendered = render(
+            onboarding,
+            P {
+                port: onboarding_stub(
+                    Some(sample_session_info(None)),
+                    Err(AccountError::Unavailable("down".to_owned())),
+                ),
+            },
+        );
+        assert_has(&rendered, &onboarding_unavailable_line());
+        assert_lacks(&rendered, "Create my workspace");
+    }
+
+    #[test]
+    fn onboarding_closed_shows_closed_line_without_form() {
+        let rendered = render(
+            onboarding,
+            P {
+                port: onboarding_stub(
+                    Some(sample_session_info(None)),
+                    Ok(onboarding_view(false, None)),
+                ),
+            },
+        );
+        assert_has(&rendered, &onboarding_closed_line());
+        assert_lacks(&rendered, "Create my workspace");
+    }
+
+    #[test]
+    fn onboarding_enabled_shows_workspace_form() {
+        let rendered = render(
+            onboarding,
+            P {
+                port: onboarding_stub(
+                    Some(sample_session_info(None)),
+                    Ok(onboarding_view(true, None)),
+                ),
+            },
+        );
+        assert_has(&rendered, "Bring your team together");
+        assert_has(&rendered, &onboarding_intro_line());
+        assert_has(&rendered, "Company name");
+        assert_has(&rendered, "Company URL");
+        assert_has(&rendered, "First branch");
+        assert_has(&rendered, "Create my workspace");
+    }
+
+    #[test]
+    fn onboarding_active_slot_shows_safe_workspace_link() {
+        let rendered = render(
+            onboarding,
+            P {
+                port: onboarding_stub(
+                    Some(sample_session_info(None)),
+                    Ok(onboarding_view(true, Some(onboarding_slot("active")))),
+                ),
+            },
+        );
+        assert_has(&rendered, "/holdings/acme/home");
+        assert_has(&rendered, "Open your workspace");
+        assert_lacks(&rendered, "Create my workspace");
+    }
+
+    #[test]
+    fn onboarding_provisioning_slot_shows_resume_setup_with_slot_values() {
+        let rendered = render(
+            onboarding,
+            P {
+                port: onboarding_stub(
+                    Some(sample_session_info(None)),
+                    Ok(onboarding_view(true, Some(onboarding_slot("provisioning")))),
+                ),
+            },
+        );
+        assert_has(&rendered, "Resume setup");
+        assert_has(&rendered, "Acme Ltd");
+        assert_has(&rendered, "Head Office");
+        assert_lacks(&rendered, "/holdings/acme/home");
     }
 }

@@ -8,9 +8,10 @@ use crate::port::{
 };
 use crate::screens::{
     AccountShell, ActivateRecord, AssignmentDetailRecord, ChangePasswordRecord,
-    CurrentSessionRecord, DeviceAccountsRecord, ForgotPasswordRecord, InvitationListRecord,
+    CurrentSessionRecord, ForgotPasswordRecord, InvitationListRecord,
     JoinRecord, LaunchRecord, LegalContinueRecord, LegalEnrollRecord, MyAccess, NotFoundRecord,
-    ProfileImageRecord, ProfileRecord, QuickAccessShelf, ResetPasswordRecord, RoleContext,
+    OnboardingRecord, ProfileImageRecord, ProfileRecord, QuickAccessShelf, ResetPasswordRecord,
+    RoleContext,
     SecurityRecord, SessionsRecord, ShellCurrent, SignInRecord, SignUpRecord, SsoAuthorizeRecord,
     TimePreferenceRecord, VerifyEmailRecord, VerifyEmailTokenRecord, VerifyPasswordRecord,
     WorkContextRecord, error_line, home_allows, home_denied_line, retryable,
@@ -45,12 +46,13 @@ pub enum AccountRoute {
         revision: Option<i64>,
     },
     SignUp {
-        invitation_token: String,
+        invitation_token: Option<String>,
     },
     Join {
         holding: String,
         token: String,
     },
+    Onboarding,
     MyProfile,
     MyAccessList,
     AssignmentDetail {
@@ -147,9 +149,15 @@ fn revision_of(pairs: &[(String, String)]) -> Option<i64> {
 const SELF_PATHS: [&str; 3] = ["/my-access", "/security", "/my-profile"];
 const CREDENTIAL_KEYS: [&str; 5] = ["code", "state", "token", "session_token", "_rsc"];
 
+fn is_credential(key: &str) -> bool {
+    CREDENTIAL_KEYS
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(key))
+}
+
 fn raw_bad(value: &str) -> bool {
     value.chars().any(|character| {
-        matches!(character, '\\')
+        matches!(character, '\\' | '\u{feff}')
             || character.is_whitespace()
             || ('\u{0000}'..='\u{001f}').contains(&character)
             || character == '\u{007f}'
@@ -195,7 +203,7 @@ pub fn account_workspace_target(value: Option<&str>) -> Option<String> {
         .filter(|pair| {
             let key = pair.split('=').next().unwrap_or_default();
             let key = percent_decode(key, true).unwrap_or_default();
-            !CREDENTIAL_KEYS.contains(&key.as_str())
+            !is_credential(&key)
         })
         .collect();
     let mut out = path.to_owned();
@@ -204,8 +212,19 @@ pub fn account_workspace_target(value: Option<&str>) -> Option<String> {
         out.push_str(&kept.join("&"));
     }
     if let Some(fragment) = hash {
-        out.push('#');
-        out.push_str(fragment);
+        let kept: Vec<&str> = fragment
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .filter(|pair| {
+                let key = pair.split('=').next().unwrap_or_default();
+                let key = percent_decode(key, true).unwrap_or_default();
+                !is_credential(&key)
+            })
+            .collect();
+        if !kept.is_empty() {
+            out.push('#');
+            out.push_str(&kept.join("&"));
+        }
     }
     Some(out)
 }
@@ -222,7 +241,7 @@ pub fn account_workspace_login_return(value: Option<&str>) -> Option<String> {
             Some((head, tail)) => (head, Some(tail)),
             None => (value, None),
         };
-        if hash.is_none() && before_hash.starts_with("/account/launch?") {
+        if hash.unwrap_or_default().is_empty() && before_hash.starts_with("/account/launch?") {
             let query = &before_hash["/account/launch?".len()..];
             let pairs = query_pairs(query);
             let only_next = pairs.iter().all(|(key, _)| key == "next");
@@ -256,7 +275,10 @@ pub fn launch_outcome(target: Option<&str>, signed_in: bool) -> LaunchOutcome {
         return LaunchOutcome::Invalid;
     };
     if signed_in {
-        return LaunchOutcome::Go(target.to_owned());
+        return match account_workspace_target(Some(target)) {
+            Some(sanitized) => LaunchOutcome::Go(sanitized),
+            None => LaunchOutcome::Invalid,
+        };
     }
     match account_workspace_login_return(Some(target)) {
         Some(login_next) => LaunchOutcome::Login(format!(
@@ -277,6 +299,12 @@ pub fn safe_return_path(value: &str) -> Option<String> {
         None => (before_hash, None),
     };
     let decoded_path = percent_decode(path, false)?;
+    if decoded_path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return None;
+    }
     for prefix in ["/sso", "/api/auth", "/login", "/product-entry"] {
         if decoded_path == prefix || decoded_path.starts_with(&format!("{prefix}/")) {
             return None;
@@ -289,7 +317,7 @@ pub fn safe_return_path(value: &str) -> Option<String> {
         .filter(|pair| {
             let key = pair.split('=').next().unwrap_or_default();
             let key = percent_decode(key, true).unwrap_or_default();
-            !CREDENTIAL_KEYS.contains(&key.as_str())
+            !is_credential(&key)
         })
         .collect();
     let mut out = path.to_owned();
@@ -298,6 +326,26 @@ pub fn safe_return_path(value: &str) -> Option<String> {
         out.push_str(&kept.join("&"));
     }
     Some(out)
+}
+
+fn login_callback(value: &str) -> Option<String> {
+    if let Some(query) = value.strip_prefix("/sso/authorize?") {
+        let pairs = query_pairs(query);
+        let rebuilt = match (
+            single(&pairs, "transaction"),
+            single(&pairs, "state"),
+            single(&pairs, "challenge"),
+        ) {
+            (Some(Some(transaction)), Some(Some(state)), Some(Some(challenge))) => {
+                crate::screens::sso_authorize_href(transaction, state, challenge)
+            }
+            _ => None,
+        };
+        if rebuilt.as_deref() == Some(value) {
+            return rebuilt;
+        }
+    }
+    safe_return_path(value)
 }
 
 fn holding_segment(path: &str) -> Option<&str> {
@@ -345,12 +393,21 @@ pub fn account_launch_for(
     }
 }
 
+const DEVICE_RETURN_APPS: [&str; 16] = [
+    "apps", "admin", "pos", "pms", "finance", "people", "sales", "supply", "assets", "projects",
+    "recruit", "learn", "support", "service", "legal", "manufacturing",
+];
+
+fn device_return_app_ok(value: &str) -> bool {
+    DEVICE_RETURN_APPS.contains(&value)
+}
+
 pub fn device_return_target(
     app: Option<&str>,
     next: Option<&str>,
     holding: Option<&str>,
 ) -> Option<String> {
-    let app = app.filter(|value| legal_param_ok(value, 50))?;
+    let app = app.filter(|value| device_return_app_ok(value))?;
     if holding.is_some_and(|value| !legal_param_ok(value, 100)) {
         return None;
     }
@@ -397,7 +454,8 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
                 _ => None,
             };
             AccountRoute::Login {
-                next: sso_next.or_else(|| one("next")),
+                next: sso_next
+                    .or_else(|| one("next").and_then(|value| safe_return_path(&value))),
                 reason: one("reason"),
                 revision: revision_of(&pairs),
             }
@@ -420,20 +478,21 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
         "/verify-email" => match one("token") {
             Some(token) if !token.is_empty() => AccountRoute::VerifyEmailToken {
                 token,
-                next: one("next"),
+                next: one("next").and_then(|value| safe_return_path(&value)),
                 revision: revision_of(&pairs),
             },
             _ => AccountRoute::VerifyEmail,
         },
         "/signup" => AccountRoute::SignUp {
             invitation_token: one("invitation_token")
-                .or_else(|| one("token"))
-                .unwrap_or_default(),
+                .filter(|value| !value.is_empty())
+                .or_else(|| one("token").filter(|value| !value.is_empty())),
         },
         "/join" => AccountRoute::Join {
             holding: one("holding").unwrap_or_default(),
             token: one("token").unwrap_or_default(),
         },
+        "/onboarding" => AccountRoute::Onboarding,
         "/my-profile" => AccountRoute::MyProfile,
         "/my-access" => AccountRoute::MyAccessList,
         "/my-access/assignment" => AccountRoute::AssignmentDetail {
@@ -444,6 +503,9 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
             token: one("token").unwrap_or_default(),
         },
         "/legal-portal/continue" => {
+            let bare = raw_query.strip_suffix('#').unwrap_or(raw_query);
+            let pairs = query_pairs(bare);
+            let one = |key: &str| single(&pairs, key).flatten().map(str::to_owned);
             let only_legal = pairs
                 .iter()
                 .all(|(key, _)| key == "holding" || key == "share");
@@ -475,25 +537,31 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
             let closed = pairs
                 .iter()
                 .all(|(key, _)| matches!(key.as_str(), "app" | "next" | "holding"));
-            let app = one("app").filter(|value| legal_param_ok(value, 50));
+            let app = one("app").filter(|value| device_return_app_ok(value));
             let holding = one("holding").filter(|value| legal_param_ok(value, 100));
             let next = one("next").and_then(|value| safe_return_path(&value));
-            let valid = pairs.is_empty()
-                || (closed
-                    && single(&pairs, "app").is_some()
-                    && single(&pairs, "next").is_some()
-                    && single(&pairs, "holding").is_some()
-                    && app.is_some()
-                    && one("holding").is_none_or(|value| legal_param_ok(&value, 100)));
+            let valid = path.len() + 1 + raw_query.len() <= 4096
+                && closed
+                && matches!(single(&pairs, "app"), Some(Some(_)))
+                && single(&pairs, "next").is_some()
+                && single(&pairs, "holding").is_some()
+                && app.is_some()
+                && one("holding").is_none_or(|value| legal_param_ok(&value, 100));
             AccountRoute::DeviceReturn {
                 app: valid.then_some(app).flatten(),
-                next: valid.then_some(next).flatten(),
+                next: if valid {
+                    Some(next.unwrap_or_else(|| "/".to_owned()))
+                } else {
+                    None
+                },
                 holding: valid.then_some(holding).flatten(),
                 valid,
             }
         }
         "/work-role" => {
-            let from = one("from").filter(|value| quick_from_ok(QuickArea::WorkRole, Some(value)));
+            let from = one("from")
+                .and_then(|value| safe_return_path(&value))
+                .filter(|value| quick_from_ok(QuickArea::WorkRole, Some(value)));
             AccountRoute::WorkRole { from }
         }
         "/work-context" => {
@@ -634,7 +702,7 @@ pub fn AccountApp(
             revision,
             ..
         } => {
-            let callback = next.filter(|value| valid_return_path(value));
+            let callback = next.and_then(|value| login_callback(&value));
             SignInRecord(port, callback, revision)
         }
         AccountRoute::SsoAuthorize {
@@ -659,11 +727,14 @@ pub fn AccountApp(
             next,
             revision,
         } => {
-            let callback = next.filter(|value| valid_return_path(value));
+            let callback = next.and_then(|value| safe_return_path(&value));
             VerifyEmailTokenRecord(port, token, callback, revision)
         }
-        AccountRoute::SignUp { invitation_token } => SignUpRecord(port, invitation_token),
+        AccountRoute::SignUp { invitation_token } => {
+            SignUpRecord(port, invitation_token.unwrap_or_default())
+        }
         AccountRoute::Join { holding, token } => JoinRecord(port, holding, token),
+        AccountRoute::Onboarding => OnboardingRecord(port),
         AccountRoute::MyAccessList => rsx! {
             div {
                 {AccountShell(ShellCurrent::Access, locale.to_owned(), apps_href.clone())}
@@ -687,11 +758,26 @@ pub fn AccountApp(
         AccountRoute::LegalEnroll { token } => LegalEnrollRecord(port, legal_base, token),
         AccountRoute::LegalContinue { holding, share } => LegalContinueRecord(port, holding, share),
         AccountRoute::Launch { next } => LaunchRecord(port, next),
-        AccountRoute::DeviceReturn { valid, .. } => {
-            if valid {
-                DeviceAccountsRecord(port)
-            } else {
-                NotFoundRecord(port)
+        AccountRoute::DeviceReturn {
+            app,
+            next,
+            holding,
+            valid,
+        } => {
+            match device_return_target(app.as_deref(), next.as_deref(), holding.as_deref())
+                .filter(|_| valid)
+            {
+                Some(target) => rsx! {
+                    div { class: "acc-root",
+                        section { class: "acc-card", aria_label: "Device return",
+                            p { class: "acc-muted", role: "status", "Continue to your app." }
+                            div { class: "acc-tools",
+                                a { class: "acc-btn", href: "{target}", "Continue" }
+                            }
+                        }
+                    }
+                },
+                None => NotFoundRecord(port),
             }
         }
         AccountRoute::WorkContext { from, company_id } => {
@@ -726,9 +812,33 @@ mod tests {
             account_workspace_target(Some("/security#top")),
             Some("/security#top".to_owned())
         );
+        assert_eq!(
+            account_workspace_target(Some("/my-access?TOKEN=secret&widget=roles")),
+            Some("/my-access?widget=roles".to_owned())
+        );
+        assert_eq!(
+            account_workspace_target(Some("/my-access?Token=secret&Code=abc&State=x")),
+            Some("/my-access".to_owned())
+        );
+        assert_eq!(
+            account_workspace_target(Some("/security#token=secret")),
+            Some("/security".to_owned())
+        );
+        assert_eq!(
+            account_workspace_target(Some("/security#TOKEN=secret")),
+            Some("/security".to_owned())
+        );
+        assert_eq!(
+            account_workspace_target(Some("/security#top&token=secret")),
+            Some("/security#top".to_owned())
+        );
         assert_eq!(account_workspace_target(Some("/account/profile")), None);
         assert_eq!(account_workspace_target(Some("//evil.test/my-access")), None);
         assert_eq!(account_workspace_target(Some("/my-access%2f..%2fsecret")), None);
+        assert_eq!(
+            account_workspace_target(Some("/my-access?tab=inbox\u{feff}")),
+            None
+        );
         assert_eq!(account_workspace_target(Some("https://evil.test/my-access")), None);
         assert_eq!(account_workspace_target(None), None);
     }
@@ -743,6 +853,14 @@ mod tests {
             account_workspace_login_return(Some("/account/launch?next=%2Fsecurity")),
             Some("/account/launch?next=%2Fsecurity".to_owned())
         );
+        assert_eq!(
+            account_workspace_login_return(Some("/account/launch?next=%2Fsecurity#")),
+            Some("/account/launch?next=%2Fsecurity".to_owned())
+        );
+        assert_eq!(
+            account_workspace_login_return(Some("/account/launch?next=%2Fsecurity#top")),
+            None
+        );
         assert_eq!(account_workspace_login_return(Some("/login")), None);
         assert_eq!(account_workspace_login_return(Some("/account/launch?next=%2Flogin")), None);
         assert_eq!(
@@ -754,6 +872,42 @@ mod tests {
             LaunchOutcome::Login("/login?next=%2Faccount%2Flaunch%3Fnext%3D%252Fmy-access".to_owned())
         );
         assert_eq!(launch_outcome(None, true), LaunchOutcome::Invalid);
+        assert_eq!(
+            launch_outcome(Some("//evil.test/my-access"), true),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            launch_outcome(Some("https://evil.test/my-access"), true),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            launch_outcome(Some("https:evil.test/my-access"), true),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            launch_outcome(Some("/login?next=%2Fmy-access"), true),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            launch_outcome(Some("/my-access?token=secret"), true),
+            LaunchOutcome::Go("/my-access".to_owned())
+        );
+        assert_eq!(
+            launch_outcome(Some("/my-access?widget=roles&token=secret"), true),
+            LaunchOutcome::Go("/my-access?widget=roles".to_owned())
+        );
+        assert_eq!(
+            launch_outcome(Some("/my-access?TOKEN=secret&widget=roles"), true),
+            LaunchOutcome::Go("/my-access?widget=roles".to_owned())
+        );
+        assert_eq!(
+            launch_outcome(Some("/security#token=secret"), true),
+            LaunchOutcome::Go("/security".to_owned())
+        );
+        assert_eq!(
+            launch_outcome(Some("/holdings/acme/front"), true),
+            LaunchOutcome::Invalid
+        );
     }
 
     #[test]
@@ -768,6 +922,173 @@ mod tests {
         assert_eq!(safe_return_path("/product-entry"), None);
         assert_eq!(safe_return_path("//evil.test/holdings/acme"), None);
         assert_eq!(safe_return_path("https://evil.test/my-access"), None);
+        assert_eq!(safe_return_path("/x/../login"), None);
+        assert_eq!(safe_return_path("/holdings/acme/./front"), None);
+        assert_eq!(safe_return_path("/holdings/%2e%2e/login"), None);
+        assert_eq!(safe_return_path("/holdings/acme/%2E/front"), None);
+        assert_eq!(
+            safe_return_path("/holdings/acme/.../front"),
+            Some("/holdings/acme/.../front".to_owned())
+        );
+        assert_eq!(
+            safe_return_path("/my-access?token=secret"),
+            Some("/my-access".to_owned())
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/front?Token=secret&tab=inbox"),
+            Some("/holdings/acme/front?tab=inbox".to_owned())
+        );
+        assert_eq!(
+            safe_return_path("/my-access?TOKEN=secret&SESSION_TOKEN=x&_RSC=y"),
+            Some("/my-access".to_owned())
+        );
+    }
+
+    #[test]
+    fn login_and_verify_callbacks_strip_credentials_and_auth_prefixes() {
+        assert_eq!(
+            login_callback("/my-access?token=secret&widget=roles"),
+            Some("/my-access?widget=roles".to_owned())
+        );
+        assert_eq!(login_callback("/api/auth/session?token=secret"), None);
+        assert_eq!(login_callback("/x/../login"), None);
+        assert_eq!(
+            login_callback("/account/launch?next=%2Fsecurity"),
+            Some("/account/launch?next=%2Fsecurity".to_owned())
+        );
+        let authorize = format!(
+            "/sso/authorize?transaction=123e4567-e89b-42d3-a456-426614174000&state={}&challenge={}",
+            "s".repeat(43),
+            "c".repeat(43)
+        );
+        assert_eq!(login_callback(&authorize), Some(authorize.clone()));
+        assert_eq!(login_callback(&format!("{authorize}&extra=1")), None);
+        assert_eq!(
+            login_callback("/sso/authorize?transaction=x&state=y&challenge=z"),
+            None
+        );
+        assert_eq!(
+            parse_account_route("/login", "next=%2Fmy-access%3Ftoken%3Dsecret"),
+            AccountRoute::Login {
+                next: Some("/my-access".to_owned()),
+                reason: None,
+                revision: None
+            }
+        );
+        assert_eq!(
+            parse_account_route("/login", "next=%2Fapi%2Fauth%2Fsession"),
+            AccountRoute::Login {
+                next: None,
+                reason: None,
+                revision: None
+            }
+        );
+        assert_eq!(
+            parse_account_route(
+                "/verify-email",
+                "token=abc&next=%2Fmy-access%3Ftoken%3Dsecret"
+            ),
+            AccountRoute::VerifyEmailToken {
+                token: "abc".to_owned(),
+                next: Some("/my-access".to_owned()),
+                revision: None
+            }
+        );
+        assert_eq!(
+            parse_account_route("/verify-email", "token=abc&next=%2Flogin"),
+            AccountRoute::VerifyEmailToken {
+                token: "abc".to_owned(),
+                next: None,
+                revision: None
+            }
+        );
+    }
+
+    #[test]
+    fn parser_maps_signup_tokenless_and_invitation() {
+        assert_eq!(
+            parse_account_route("/signup", ""),
+            AccountRoute::SignUp {
+                invitation_token: None
+            }
+        );
+        assert_eq!(
+            parse_account_route("/signup", "token=abc"),
+            AccountRoute::SignUp {
+                invitation_token: Some("abc".to_owned())
+            }
+        );
+        assert_eq!(
+            parse_account_route("/signup", "invitation_token=xyz"),
+            AccountRoute::SignUp {
+                invitation_token: Some("xyz".to_owned())
+            }
+        );
+        assert_eq!(
+            parse_account_route("/signup", "invitation_token=&token=abc"),
+            AccountRoute::SignUp {
+                invitation_token: Some("abc".to_owned())
+            }
+        );
+        for query in [
+            "token=",
+            "token=a&token=b",
+            "invitation_token=a&invitation_token=b",
+        ] {
+            assert_eq!(
+                parse_account_route("/signup", query),
+                AccountRoute::SignUp {
+                    invitation_token: None
+                },
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn onboarding_callback_maps_to_onboarding_route() {
+        assert_eq!(
+            safe_return_path("/onboarding"),
+            Some("/onboarding".to_owned())
+        );
+        assert_eq!(login_callback("/onboarding"), Some("/onboarding".to_owned()));
+        assert_eq!(
+            parse_account_route("/login", "next=%2Fonboarding"),
+            AccountRoute::Login {
+                next: Some("/onboarding".to_owned()),
+                reason: None,
+                revision: None
+            }
+        );
+        assert_eq!(
+            parse_account_route("/onboarding", ""),
+            AccountRoute::Onboarding
+        );
+        assert_eq!(
+            parse_account_route("/onboarding", "next=%2Fmy-access"),
+            AccountRoute::Onboarding
+        );
+        for path in [
+            "/onboarding/",
+            "/onboarding/extra",
+            "/Onboarding",
+            "/onboardings",
+            "/onboardin",
+            "",
+        ] {
+            assert_eq!(
+                parse_account_route(path, ""),
+                AccountRoute::NotFound,
+                "{path}"
+            );
+        }
+        let out = render(AccountRoute::Onboarding);
+        assert!(out.has("Bring your team together"), "{:?}", out.texts);
+        assert!(!out.has("That page was not found."), "{:?}", out.texts);
+        let out = render(AccountRoute::NotFound);
+        assert!(out.has("That page was not found."), "{:?}", out.texts);
+        assert!(!out.has("Bring your team together"), "{:?}", out.texts);
+        assert!(!out.has("Save profile"), "{:?}", out.texts);
     }
 
     #[test]
@@ -834,6 +1155,19 @@ mod tests {
             device_return_target(Some("apps"), Some("/my-access"), Some("bad slug")),
             None
         );
+        for app in ["account", "booking", "portal", "legal-portal", "forms", "evilapp", ""] {
+            assert_eq!(
+                device_return_target(Some(app), Some("/my-access"), None),
+                None,
+                "{app}"
+            );
+        }
+        assert_eq!(
+            device_return_target(Some("admin"), Some("//evil.test/my-access"), Some("acme")),
+            Some(
+                "/account/device-return?app=admin&next=%2F&holding=acme".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -858,6 +1192,27 @@ mod tests {
                 app: None,
                 next: None,
                 holding: None,
+                valid: false
+            }
+        );
+        assert_eq!(
+            parse_account_route("/account/device-return", "app=finance"),
+            AccountRoute::DeviceReturn {
+                app: Some("finance".to_owned()),
+                next: Some("/".to_owned()),
+                holding: None,
+                valid: true
+            }
+        );
+        assert_eq!(
+            parse_account_route(
+                "/account/device-return",
+                "app=finance&next=%2F%2Fevil.test%2Fmy-access"
+            ),
+            AccountRoute::DeviceReturn {
+                app: Some("finance".to_owned()),
+                next: Some("/".to_owned()),
+                holding: None,
                 valid: true
             }
         );
@@ -879,6 +1234,16 @@ mod tests {
             "next=%2Fmy-access",
             "app=bad%20app&next=%2Fmy-access",
             "app=finance&next=%2Fmy-access&holding=bad%20slug",
+            "app=account&next=%2Fmy-access",
+            "app=booking&next=%2Fmy-access",
+            "app=portal&next=%2Fmy-access",
+            "app=legal-portal&next=%2Fmy-access",
+            "app=forms&next=%2Fmy-access",
+            "app=evilapp&next=%2Fmy-access",
+            "app=&next=%2Fmy-access",
+            "app=finance&next=%2Fmy-access&next=%2Fsecurity",
+            "app=finance&next=%2Fmy-access&holding=acme&holding=erpx",
+            "app=finance&next=%2Fmy-access&holding=",
         ] {
             assert_eq!(
                 parse_account_route("/account/device-return", query),
@@ -915,6 +1280,17 @@ mod tests {
                 holding: "acme".to_owned(),
                 share: "s1".to_owned()
             }
+        );
+        assert_eq!(
+            parse_account_route("/legal-portal/continue", "holding=acme&share=s1#"),
+            AccountRoute::LegalContinue {
+                holding: "acme".to_owned(),
+                share: "s1".to_owned()
+            }
+        );
+        assert_eq!(
+            parse_account_route("/legal-portal/continue", "holding=acme&share=s1#frag"),
+            AccountRoute::NotFound
         );
         assert_eq!(
             parse_account_route("/legal-portal/continue", "holding=acme&share=s1&extra=x"),
@@ -1014,6 +1390,57 @@ mod tests {
     }
 
     #[test]
+    fn device_return_route_preserves_params_without_client_auth() {
+        let route = parse_account_route(
+            "/account/device-return",
+            "app=finance&next=%2Fholdings%2Facme%2Ffront&holding=acme",
+        );
+        let target =
+            "/account/device-return?app=finance&next=%2Fholdings%2Facme%2Ffront&holding=acme";
+        for session in [
+            StubSession::SignedIn,
+            StubSession::Anonymous,
+            StubSession::Pending,
+        ] {
+            let out = render_with(route.clone(), "en", "system", session);
+            assert!(out.has_attr("href", target), "{target} {:?}", out.attrs);
+            assert!(out.has("Continue to your app."), "{:?}", out.texts);
+            assert!(!out.has("Loading…"), "{:?}", out.texts);
+            assert!(!out.has("Sign in to continue"), "{:?}", out.texts);
+        }
+        for denied in [
+            parse_account_route("/account/device-return", "app=evilapp&next=%2Fmy-access"),
+            parse_account_route("/account/device-return", ""),
+            AccountRoute::DeviceReturn {
+                app: Some("evilapp".to_owned()),
+                next: Some("/my-access".to_owned()),
+                holding: None,
+                valid: true,
+            },
+            AccountRoute::DeviceReturn {
+                app: Some("finance".to_owned()),
+                next: Some("/my-access".to_owned()),
+                holding: None,
+                valid: false,
+            },
+        ] {
+            let out = render(denied);
+            assert!(
+                out.has("That page was not found."),
+                "{:?}",
+                out.texts
+            );
+            assert!(
+                !out.attrs
+                    .iter()
+                    .any(|(key, value)| key == "href" && value.contains("device-return")),
+                "{:?}",
+                out.attrs
+            );
+        }
+    }
+
+    #[test]
     fn login_sso_route_reaches_sign_in_form() {
         let transaction = "123e4567-e89b-42d3-a456-426614174000";
         let query = format!(
@@ -1053,6 +1480,35 @@ mod tests {
             ),
             AccountRoute::WorkRole { from: None }
         );
+        assert_eq!(
+            parse_account_route(
+                "/work-role",
+                "from=%2Fholdings%2Facme%2Ffront%3Ftoken%3Dsecret%26tab%3Dinbox"
+            ),
+            AccountRoute::WorkRole {
+                from: Some("/holdings/acme/front?tab=inbox".to_owned())
+            }
+        );
+        assert_eq!(
+            parse_account_route(
+                "/work-role",
+                "from=%2Fholdings%2Facme%2Ffront%23token%3Dsecret"
+            ),
+            AccountRoute::WorkRole {
+                from: Some("/holdings/acme/front".to_owned())
+            }
+        );
+        for query in [
+            "from=%2Fholdings%2Facme%2F..%2Ffront",
+            "from=%2Fholdings%2F%252e%252e%2Ffront",
+            "from=%2Fholdings%2Facme%252Ffront",
+        ] {
+            assert_eq!(
+                parse_account_route("/work-role", query),
+                AccountRoute::WorkRole { from: None },
+                "{query}"
+            );
+        }
     }
 
     #[test]

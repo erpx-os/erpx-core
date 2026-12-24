@@ -41,7 +41,7 @@ pub use screens::{
     VerifyEmailTokenRecord, VerifyPasswordRecord, View, WorkContextRecord,
     all_signed_out_line, assignment_absent_line, assignment_id_issue, assignment_row,
     assignment_rows, can_remove_image, can_revoke, can_revoke_all, can_revoke_others, can_select_device,
-    can_sign_out, change_password_issue, clears_attempt, code_issue, continue_href, continue_label,
+    can_sign_out, change_password_issue, clears_attempt, code_issue, continue_href, continue_label, forgot_clears_attempt,
     current_session_row,
     decision_line, device_row, device_rows, directory_error_line, directory_issue,
     directory_mode_available, directory_signed_line, directory_unavailable_line,
