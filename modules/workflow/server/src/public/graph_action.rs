@@ -3,8 +3,8 @@ use crate::application::commands::{CommandActor, CommandEventScope};
 pub use crate::application::owner_catalogue::{
     INVOICE_POST_OPERATION, INVOICE_SETTLE_OPERATION, JOURNAL_POST_OPERATION, OwnerActionBinding,
     OwnerActionError, compile_owner_actions, compile_owner_actions_for_install,
-    invoice_post_action, invoice_settle_action,
-    journal_post_action, owner_actions, owner_catalogue, require_owner_action_invocable,
+    invoice_post_action, invoice_settle_action, journal_post_action, owner_actions,
+    owner_actions_for, owner_catalogue, owner_catalogue_for, require_owner_action_invocable,
 };
 use crate::domain::flow_command_target::FlowCommandTarget;
 pub use crate::domain::graph_action::SCHEMA_VERSION as GRAPH_ACTION_SCHEMA_VERSION;
@@ -74,10 +74,12 @@ fn require_canonical(
         return Ok(());
     }
     let catalogue = owner_catalogue().map_err(|_| GraphActionError::Invalid)?;
-    let published = catalogue.get(kind, action).ok_or_else(|| GraphActionError::Unknown {
-        owner: kind.as_str().to_owned(),
-        action: action.to_owned(),
-    })?;
+    let published = catalogue
+        .get(kind, action)
+        .ok_or_else(|| GraphActionError::Unknown {
+            owner: kind.as_str().to_owned(),
+            action: action.to_owned(),
+        })?;
     if supplied != published {
         return Err(GraphActionError::Stale {
             owner: kind.as_str().to_owned(),
@@ -95,17 +97,16 @@ pub fn compile_graph_actions(
     catalogue: &dyn ActionCataloguePort,
 ) -> Result<CompiledActions, ActionGateError> {
     for binding in bindings {
-        if let Some(kind) = FlowKind::parse(binding.owner) {
-            if matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
-                let supplied =
-                    catalogue
-                        .published(kind, binding.action)
-                        .ok_or_else(|| GraphActionError::Unknown {
-                            owner: binding.owner.to_owned(),
-                            action: binding.action.to_owned(),
-                        })?;
-                require_canonical(kind, binding.action, supplied)?;
-            }
+        if let Some(kind) = FlowKind::parse(binding.owner)
+            && matches!(kind, FlowKind::Journal | FlowKind::Invoice)
+        {
+            let supplied = catalogue.published(kind, binding.action).ok_or_else(|| {
+                GraphActionError::Unknown {
+                    owner: binding.owner.to_owned(),
+                    action: binding.action.to_owned(),
+                }
+            })?;
+            require_canonical(kind, binding.action, supplied)?;
         }
     }
     Ok(compile_actions(document, bindings, catalogue)?)
@@ -505,13 +506,11 @@ mod tests {
     #[test]
     fn generic_compile_rejects_weakened_canonical_settle() {
         let forged = ActionCatalogue::new(vec![], vec![weakened_settle()]).unwrap();
-        let error =
-            compile_graph_actions(&document(), &[settle_binding()], &forged).unwrap_err();
+        let error = compile_graph_actions(&document(), &[settle_binding()], &forged).unwrap_err();
         assert_eq!(error.code(), "GRAPH_ACTION_STALE");
         assert_eq!(error.business().kind, FailureKind::Conflict);
         let canonical = owner_catalogue().unwrap();
-        let compiled =
-            compile_graph_actions(&document(), &[settle_binding()], &canonical).unwrap();
+        let compiled = compile_graph_actions(&document(), &[settle_binding()], &canonical).unwrap();
         assert_eq!(compiled.get("t").unwrap().action(), "settle");
     }
 
@@ -544,15 +543,12 @@ mod tests {
     #[test]
     fn generic_invocation_rejects_forged_canonical_bound() {
         let forged = ActionCatalogue::new(vec![], vec![weakened_settle()]).unwrap();
-        let bound = crate::domain::graph_action::compile_actions(
-            &document(),
-            &[settle_binding()],
-            &forged,
-        )
-        .unwrap()
-        .get("t")
-        .unwrap()
-        .clone();
+        let bound =
+            crate::domain::graph_action::compile_actions(&document(), &[settle_binding()], &forged)
+                .unwrap()
+                .get("t")
+                .unwrap()
+                .clone();
         let installed = InstalledActions::new([(FlowKind::Invoice, "settle".to_owned())]);
         let error = require_bound_invocable(
             &bound,
@@ -586,10 +582,7 @@ mod tests {
         assert_eq!(settle.schema_version(), GRAPH_ACTION_SCHEMA_VERSION);
         assert_eq!(catalogue.get(FlowKind::Journal, "post").unwrap(), &journal);
         assert_eq!(catalogue.get(FlowKind::Invoice, "post").unwrap(), &post);
-        assert_eq!(
-            catalogue.get(FlowKind::Invoice, "settle").unwrap(),
-            &settle
-        );
+        assert_eq!(catalogue.get(FlowKind::Invoice, "settle").unwrap(), &settle);
     }
 
     #[test]
@@ -721,13 +714,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code(), "FLOW_ACTION_NOT_INSTALLED");
         assert!(
-            compile_owner_actions_for_install(
-                &document(),
-                &[journal],
-                &catalogue,
-                &journal_only,
-            )
-            .is_ok()
+            compile_owner_actions_for_install(&document(), &[journal], &catalogue, &journal_only,)
+                .is_ok()
         );
         let deployed = InstalledActions::new([
             (FlowKind::Journal, "post".to_owned()),
@@ -738,5 +726,46 @@ mod tests {
             compile_owner_actions_for_install(&document(), &[settle], &catalogue, &deployed)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn public_installed_discovery_never_returns_uninstalled_actions() {
+        assert!(owner_actions_for(&InstalledActions::default())
+            .unwrap()
+            .is_empty());
+        assert!(owner_catalogue_for(&InstalledActions::default()).is_err());
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let discovered = owner_actions_for(&journal_only).unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].owner(), FlowKind::Journal);
+        assert_eq!(discovered[0].name(), "post");
+        let catalogue = owner_catalogue_for(&journal_only).unwrap();
+        assert!(catalogue.get(FlowKind::Journal, "post").is_some());
+        assert!(catalogue.get(FlowKind::Invoice, "post").is_none());
+        assert!(catalogue.get(FlowKind::Invoice, "settle").is_none());
+        let stale = InstalledActions::new([
+            (FlowKind::Journal, "post".to_owned()),
+            (FlowKind::Journal, "reverse".to_owned()),
+            (FlowKind::Invoice, "void".to_owned()),
+            (FlowKind::Expense, "submit".to_owned()),
+        ]);
+        let discovered = owner_actions_for(&stale).unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].name(), "post");
+        assert!(
+            discovered
+                .iter()
+                .all(|action| action.schema_version() == GRAPH_ACTION_SCHEMA_VERSION)
+        );
+        assert!(owner_catalogue_for(&stale)
+            .unwrap()
+            .get(FlowKind::Journal, "reverse")
+            .is_none());
+        let deployed = InstalledActions::new([
+            (FlowKind::Journal, "post".to_owned()),
+            (FlowKind::Invoice, "post".to_owned()),
+            (FlowKind::Invoice, "settle".to_owned()),
+        ]);
+        assert_eq!(owner_actions_for(&deployed).unwrap(), owner_actions().unwrap());
     }
 }

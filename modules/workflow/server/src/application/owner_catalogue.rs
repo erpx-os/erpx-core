@@ -152,6 +152,21 @@ pub fn owner_catalogue() -> Result<ActionCatalogue, BusinessError> {
     ActionCatalogue::new(Vec::new(), owner_actions()?)
 }
 
+pub fn owner_actions_for(
+    installed: &InstalledActions,
+) -> Result<Vec<PublishedAction>, BusinessError> {
+    Ok(owner_actions()?
+        .into_iter()
+        .filter(|action| installed.contains(action.owner(), action.name()))
+        .collect())
+}
+
+pub fn owner_catalogue_for(
+    installed: &InstalledActions,
+) -> Result<ActionCatalogue, BusinessError> {
+    ActionCatalogue::new(Vec::new(), owner_actions_for(installed)?)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnerActionBinding<'a> {
     pub node_id: &'a str,
@@ -1166,5 +1181,40 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code(), "GRAPH_ACTION_STALE");
         assert_eq!(error.business().kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn discovery_bound_to_installed_set_never_returns_withdrawn_or_uninstalled() {
+        assert!(owner_actions_for(&InstalledActions::default())
+            .unwrap()
+            .is_empty());
+        assert!(owner_catalogue_for(&InstalledActions::default()).is_err());
+        let journal_only = InstalledActions::new([(FlowKind::Journal, "post".to_owned())]);
+        let discovered = owner_actions_for(&journal_only).unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].owner(), FlowKind::Journal);
+        assert_eq!(discovered[0].name(), "post");
+        let catalogue = owner_catalogue_for(&journal_only).unwrap();
+        assert!(catalogue.get(FlowKind::Journal, "post").is_some());
+        assert!(catalogue.get(FlowKind::Invoice, "post").is_none());
+        assert!(catalogue.get(FlowKind::Invoice, "settle").is_none());
+        let stale = InstalledActions::new([
+            (FlowKind::Journal, "post".to_owned()),
+            (FlowKind::Journal, "reverse".to_owned()),
+            (FlowKind::Invoice, "void".to_owned()),
+            (FlowKind::Expense, "submit".to_owned()),
+        ]);
+        let discovered = owner_actions_for(&stale).unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].name(), "post");
+        assert!(discovered
+            .iter()
+            .all(|action| action.schema_version() == SCHEMA_VERSION));
+        assert!(owner_catalogue_for(&stale)
+            .unwrap()
+            .get(FlowKind::Journal, "reverse")
+            .is_none());
+        let discovered = owner_actions_for(&deployment()).unwrap();
+        assert_eq!(discovered, owner_actions().unwrap());
     }
 }

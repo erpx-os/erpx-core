@@ -59,11 +59,8 @@ fn segments(value: &str) -> Vec<String> {
         }
         if ch.is_uppercase() && !cur.is_empty() {
             let prev = chars[index - 1];
-            let next_lower = chars
-                .get(index + 1)
-                .map_or(false, |next| next.is_lowercase());
-            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower)
-            {
+            let next_lower = chars.get(index + 1).is_some_and(|next| next.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_lower) {
                 out.push(cur.to_lowercase());
                 cur.clear();
             }
@@ -575,9 +572,7 @@ impl BoundAction {
                 action: self.action().to_owned(),
             });
         }
-        if published.schema_version() != self.published.schema_version
-            || published.output() != self.published.output()
-        {
+        if published != &self.published {
             return Err(GraphActionError::Stale {
                 owner: self.owner().as_str().to_owned(),
                 action: self.action().to_owned(),
@@ -587,7 +582,7 @@ impl BoundAction {
         }
         validate_output_bound(
             published,
-            &self.denied_fields,
+            catalogue.denied_fields(),
             Some(&self.output_fields),
             output,
         )
@@ -623,7 +618,7 @@ impl BoundAction {
         }
         require_invocable_bound(
             published,
-            &self.denied_fields,
+            catalogue.denied_fields(),
             Some(&self.fields),
             granted_permissions,
             actor_id,
@@ -724,7 +719,7 @@ fn require_invocable_bound(
     }
     if published.separate_approver {
         let separated =
-            requester_id.is_some_and(|requester| !requester.is_empty() && requester != actor_id);
+            requester_id.is_some_and(|requester| valid_id(requester) && requester != actor_id);
         if !separated {
             return Err(GraphActionError::SeparationDenied);
         }
@@ -1106,10 +1101,12 @@ mod tests {
         assert!(submit.input()[0].required());
         assert_eq!(submit.permissions(), ["expense.submit"]);
         assert!(!submit.requires_separate_approver());
-        assert!(parsed
-            .get(FlowKind::Expense, "approve")
-            .unwrap()
-            .requires_separate_approver());
+        assert!(
+            parsed
+                .get(FlowKind::Expense, "approve")
+                .unwrap()
+                .requires_separate_approver()
+        );
     }
 
     #[test]
@@ -1174,6 +1171,37 @@ mod tests {
             )
             .unwrap_err()
             .code,
+            "GRAPH_ACTION_INVALID"
+        );
+    }
+
+    #[test]
+    fn catalogue_rejects_duplicate_action_version_registration() {
+        assert_eq!(
+            ActionCatalogue::new(vec!["secret".to_owned()], vec![submit(1), submit(2)])
+                .unwrap_err()
+                .code,
+            "GRAPH_ACTION_INVALID"
+        );
+        let action = |version: u32| {
+            json!({
+                "owner": "expense",
+                "name": "submit",
+                "schemaVersion": version,
+                "input": [{ "name": "amount", "kind": "integer", "required": true }],
+                "output": [{ "name": "receipt", "kind": "text", "required": true }],
+                "permissions": ["expense.submit"],
+                "separateApprover": false,
+            })
+        };
+        let duplicated = json!({
+            "version": 1,
+            "deniedFields": ["secret"],
+            "actions": [action(1), action(2)],
+        })
+        .to_string();
+        assert_eq!(
+            ActionCatalogue::parse(&duplicated).unwrap_err().code,
             "GRAPH_ACTION_INVALID"
         );
     }
@@ -1425,9 +1453,10 @@ mod tests {
                 .code(),
             "GRAPH_ACTION_PERMISSION_DENIED"
         );
-        assert!(task
-            .require_invocable(&["expense.submit".to_owned()], "user-1", None, &amount(42),)
-            .is_ok());
+        assert!(
+            task.require_invocable(&["expense.submit".to_owned()], "user-1", None, &amount(42),)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1452,9 +1481,27 @@ mod tests {
             approval.require_invocable(&granted, "user-1", None, &input),
             Err(GraphActionError::SeparationDenied)
         );
-        assert!(approval
-            .require_invocable(&granted, "user-2", Some("user-1"), &input)
-            .is_ok());
+        assert!(
+            approval
+                .require_invocable(&granted, "user-2", Some("user-1"), &input)
+                .is_ok()
+        );
+        for requester in [" ", "user 1", "user\t1"] {
+            assert_eq!(
+                approval.require_invocable(&granted, "user-2", Some(requester), &input),
+                Err(GraphActionError::SeparationDenied)
+            );
+        }
+        assert_eq!(
+            approval.require_invocable_published(
+                &catalogue(),
+                &granted,
+                "user-2",
+                Some(" "),
+                &input,
+            ),
+            Err(GraphActionError::SeparationDenied)
+        );
     }
 
     #[test]
@@ -1774,16 +1821,18 @@ mod tests {
             kind: FieldKind::Text,
             required: true,
         };
-        assert!(PublishedAction::new(
-            FlowKind::Expense,
-            "nested",
-            1,
-            vec![nested_schema],
-            vec![],
-            vec!["expense.nested".to_owned()],
-            false,
-        )
-        .is_err());
+        assert!(
+            PublishedAction::new(
+                FlowKind::Expense,
+                "nested",
+                1,
+                vec![nested_schema],
+                vec![],
+                vec!["expense.nested".to_owned()],
+                false,
+            )
+            .is_err()
+        );
         let bindings = valid_bindings();
         let compiled = compile_actions(&doc, &bindings, &cat).unwrap();
         let task = compiled.get("t").unwrap();
@@ -1854,12 +1903,14 @@ mod tests {
             ("amount", ConditionValue::Integer(42)),
             ("note", ConditionValue::Text("memo".to_owned())),
         ]);
-        assert!(task
-            .require_invocable(&granted, "user-1", None, &with_note)
-            .is_ok());
-        assert!(task
-            .require_invocable(&granted, "user-1", None, &amount(42))
-            .is_ok());
+        assert!(
+            task.require_invocable(&granted, "user-1", None, &with_note)
+                .is_ok()
+        );
+        assert!(
+            task.require_invocable(&granted, "user-1", None, &amount(42))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1972,9 +2023,10 @@ mod tests {
         assert_eq!(task.owner(), FlowKind::Expense);
         assert_eq!(task.action(), "submit");
         assert_eq!(task.schema_version(), 1);
-        assert!(task
-            .require_invocable(&["expense.submit".to_owned()], "user-1", None, &amount(42),)
-            .is_ok());
+        assert!(
+            task.require_invocable(&["expense.submit".to_owned()], "user-1", None, &amount(42),)
+                .is_ok()
+        );
         assert_eq!(
             task.require_invocable(&["leave.submit".to_owned()], "user-1", None, &amount(42),),
             Err(GraphActionError::PermissionDenied {
@@ -2151,15 +2203,47 @@ mod tests {
     }
 
     #[test]
+    fn validate_output_rejects_stale_published_contract_drift() {
+        let cat = catalogue();
+        let bindings = valid_bindings();
+        let compiled = compile_actions(&document(), &bindings, &cat).unwrap();
+        let task = compiled.get("t").unwrap();
+        let good = record(&[("receipt", ConditionValue::Text("r-1".to_owned()))]);
+        assert!(task.validate_output_published(&cat, &good).is_ok());
+        let mut drifted = submit(1);
+        drifted.permissions = vec!["expense.other".to_owned()];
+        let drifted_port = SubstitutedPort {
+            published: drifted,
+            denied: vec!["secret".to_owned()],
+        };
+        assert_eq!(
+            task.validate_output_published(&drifted_port, &good),
+            Err(GraphActionError::Stale {
+                owner: "expense".to_owned(),
+                action: "submit".to_owned(),
+                bound: 1,
+                published: 1,
+            })
+        );
+        assert_eq!(
+            task.validate_output_published(&drifted_port, &good)
+                .unwrap_err()
+                .code(),
+            "GRAPH_ACTION_STALE"
+        );
+    }
+
+    #[test]
     fn invocation_published_rejects_revoked_and_stale_owner_version() {
         let cat = catalogue();
         let bindings = valid_bindings();
         let compiled = compile_actions(&document(), &bindings, &cat).unwrap();
         let task = compiled.get("t").unwrap();
         let granted = vec!["expense.submit".to_owned()];
-        assert!(task
-            .require_invocable_published(&cat, &granted, "user-1", None, &amount(42))
-            .is_ok());
+        assert!(
+            task.require_invocable_published(&cat, &granted, "user-1", None, &amount(42))
+                .is_ok()
+        );
         let revoked = ActionCatalogue::new(vec!["secret".to_owned()], vec![approve()]).unwrap();
         assert_eq!(
             task.require_invocable_published(&revoked, &granted, "user-1", None, &amount(42)),
@@ -2219,6 +2303,43 @@ mod tests {
                 owner: "expense".to_owned(),
                 action: "submit".to_owned(),
             })
+        );
+    }
+
+    #[test]
+    fn published_validation_uses_current_denied_fields() {
+        let bindings = [
+            bind("t", "submit", 1, &["amount", "note"]),
+            bind("a", "approve", 1, &["decision"]),
+        ];
+        let compiled = compile_actions(&document(), &bindings, &catalogue()).unwrap();
+        let task = compiled.get("t").unwrap();
+        let granted = vec!["expense.submit".to_owned()];
+        let with_note = record(&[
+            ("amount", ConditionValue::Integer(42)),
+            ("note", ConditionValue::Text("memo".to_owned())),
+        ]);
+        assert!(task.require_invocable(&granted, "user-1", None, &with_note).is_ok());
+        let denied_note = SubstitutedPort {
+            published: submit(1),
+            denied: vec!["secret".to_owned(), "note".to_owned()],
+        };
+        assert_eq!(
+            task.require_invocable_published(&denied_note, &granted, "user-1", None, &with_note),
+            Err(GraphActionError::DeniedField("note".to_owned()))
+        );
+        assert!(
+            task.require_invocable_published(&denied_note, &granted, "user-1", None, &amount(42))
+                .is_ok()
+        );
+        let denied_receipt = SubstitutedPort {
+            published: submit(1),
+            denied: vec!["secret".to_owned(), "receipt".to_owned()],
+        };
+        let output = record(&[("receipt", ConditionValue::Text("r-1".to_owned()))]);
+        assert_eq!(
+            task.validate_output_published(&denied_receipt, &output),
+            Err(GraphActionError::DeniedField("receipt".to_owned()))
         );
     }
 }
