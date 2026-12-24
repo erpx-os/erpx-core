@@ -26342,14 +26342,6 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
         }
         #[cfg(feature = "existing-business")]
-        let support_ticket_portal_target_keys: BTreeSet<(String, String)> =
-            support_ticket_portal_targets
-                .iter()
-                .map(|target| (target.host.clone(), target.holding_slug.clone()))
-                .collect();
-        #[cfg(not(feature = "existing-business"))]
-        let support_ticket_portal_target_keys: BTreeSet<(String, String)> = BTreeSet::new();
-        #[cfg(feature = "existing-business")]
         if !support_ticket_portal_targets.is_empty() {
             router = router.merge(
                 erpx_support_server::public::ticket_portal_http::ticket_portal_http_router(
@@ -28024,29 +28016,6 @@ if !finance_payment_export_stub_targets.is_empty() {
                     )
                     .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
                 );
-                let backend = Arc::new(
-                    erpx_people_payroll_server::public::native_r3_learning_worker_startup::PgWsPoolBackend::new(
-                        target.pool.clone(),
-                        target.control_pool.clone(),
-                        target.catalogue,
-                        target.holding_id.clone(),
-                    ),
-                );
-                let writes: Arc<
-                    dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupStorePort,
-                > = Arc::new(
-                    erpx_people_payroll_server::public::native_r3_project_worker_startup::PgWorkerStartupStore::new(
-                        target.pool.clone(),
-                    ),
-                );
-                let engine: Arc<
-                    dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupEnginePort,
-                > = Arc::new(
-                    erpx_people_payroll_server::public::native_r3_project_worker_startup::ProjectWorkerStartupEngine::new(
-                        backend,
-                        writes,
-                    ),
-                );
                 let authority: Arc<
                     dyn erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupAuthority,
                 > = Arc::new(ProjectWorkerStartupBackend {
@@ -28055,21 +28024,10 @@ if !finance_payment_export_stub_targets.is_empty() {
                     holding_id,
                     company,
                 });
-                project_worker_startup_authority_targets.push((
-                    erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupTarget {
-                        host: target.host.clone(),
-                        holding_slug: target.holding_slug.clone(),
-                        origin: target.origin.clone(),
-                    },
-                    erpx_people_payroll_server::public::native_r3_project_worker_startup::WorkerStartupPorts::with_pg(
-                        target.pool.clone(),
-                        engine,
-                    ),
-                    authority,
-                ));
+                project_worker_startup_authority_targets.push((target, authority));
             }
             router = router.merge(
-                erpx_people_payroll_server::public::native_r3_project_worker_startup::router_with_authority(
+                erpx_projects_server::public::project_worker_startup_http::project_worker_startup_router_for_holdings_without_people_with_authority(
                     project_worker_startup_authority_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
