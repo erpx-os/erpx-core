@@ -71,6 +71,14 @@ pub trait FormPort {
     ) -> impl std::future::Future<Output = Result<ValidatedMenuSubmission, WorkspaceFormError>>
     + Send
     + '_;
+    fn edit(
+        &mut self,
+        _request: &WorkspaceFormEditRequest,
+    ) -> impl std::future::Future<Output = Result<ValidatedMenuSubmission, WorkspaceFormError>>
+    + Send
+    + '_ {
+        std::future::ready(Err(unavailable().into()))
+    }
 }
 
 impl FormPort for PgWorkspaceForm<'_> {
@@ -90,6 +98,16 @@ impl FormPort for PgWorkspaceForm<'_> {
     + '_ {
         let request = request.clone();
         async move { PgWorkspaceForm::submit(self, &request).await }
+    }
+
+    fn edit(
+        &mut self,
+        request: &WorkspaceFormEditRequest,
+    ) -> impl std::future::Future<Output = Result<ValidatedMenuSubmission, WorkspaceFormError>>
+    + Send
+    + '_ {
+        let request = request.clone();
+        async move { PgWorkspaceForm::edit(self, &request).await }
     }
 }
 
@@ -190,6 +208,16 @@ pub(crate) async fn gated_submit<P: FormPort>(
     let submitted = port.submit(request).await?;
     response_admits(&permitted, &submitted)?;
     Ok(submitted)
+}
+
+pub(crate) async fn gated_edit<P: FormPort>(
+    port: &mut P,
+    request: &WorkspaceFormEditRequest,
+) -> Result<ValidatedMenuSubmission, WorkspaceFormError> {
+    let permitted = admit_values(port, &request.form, &request.submission).await?;
+    let edited = port.edit(request).await?;
+    response_admits(&permitted, &edited)?;
+    Ok(edited)
 }
 
 fn bounded(value: &str, max: usize) -> bool {
@@ -413,7 +441,7 @@ impl Service {
                     if let Some(fields) = approved {
                         port = port.with_approved_fields(&company_id, fields);
                     }
-                    port.edit(&request).await
+                    gated_edit(&mut port, &request).await
                 })
             })
             .await
@@ -1027,9 +1055,340 @@ mod tests {
         assert_eq!(fake.fields_calls, 3);
     }
 
+    struct EditFake {
+        fields_calls: usize,
+        submit_calls: usize,
+        submit_keys: Vec<String>,
+        submit_submissions: Vec<Value>,
+        edit_calls: usize,
+        edit_ids: Vec<i64>,
+        edit_submissions: Vec<Value>,
+        permitted: Vec<MenuField>,
+        denied: bool,
+        stale: bool,
+    }
+
+    impl FormPort for EditFake {
+        fn fields(
+            &mut self,
+            _request: &WorkspaceFormRequest,
+        ) -> impl std::future::Future<Output = Result<Vec<MenuField>, WorkspaceFormError>> + Send + '_
+        {
+            self.fields_calls += 1;
+            if self.stale {
+                return std::future::ready(Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "WORKSPACE_FORM_MENU_VERSION_MISMATCH",
+                    "Stale.",
+                )
+                .into()));
+            }
+            if self.denied {
+                return std::future::ready(Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "WORKSPACE_FORM_ACTOR_DENIED",
+                    "Denied.",
+                )
+                .into()));
+            }
+            std::future::ready(Ok(self.permitted.clone()))
+        }
+
+        fn submit(
+            &mut self,
+            request: &WorkspaceFormSubmitRequest,
+        ) -> impl std::future::Future<Output = Result<ValidatedMenuSubmission, WorkspaceFormError>>
+        + Send
+        + '_ {
+            self.submit_calls += 1;
+            self.submit_keys.push(request.idempotency_key.clone());
+            self.submit_submissions.push(request.submission.clone());
+            std::future::ready(Ok(ValidatedMenuSubmission {
+                menu_id: "menu-shift-record".to_owned(),
+                company_id: "company".to_owned(),
+                version: 1,
+                collection: "ext_shift_records".to_owned(),
+                values: BTreeMap::new(),
+                extension_values: BTreeMap::new(),
+            }))
+        }
+
+        fn edit(
+            &mut self,
+            request: &WorkspaceFormEditRequest,
+        ) -> impl std::future::Future<Output = Result<ValidatedMenuSubmission, WorkspaceFormError>>
+        + Send
+        + '_ {
+            self.edit_calls += 1;
+            self.edit_ids.push(request.submission_id);
+            self.edit_submissions.push(request.submission.clone());
+            let values: BTreeMap<String, MenuSubmissionValue> = request
+                .submission
+                .as_object()
+                .map(|object| {
+                    object
+                        .iter()
+                        .filter_map(|(name, value)| {
+                            let converted = match value {
+                                Value::String(text) => {
+                                    Some(MenuSubmissionValue::Text(text.clone()))
+                                }
+                                Value::Bool(flag) => Some(MenuSubmissionValue::Boolean(*flag)),
+                                Value::Number(number) => {
+                                    number.as_i64().map(MenuSubmissionValue::Number)
+                                }
+                                _ => None,
+                            };
+                            converted.map(|converted| (name.clone(), converted))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            std::future::ready(Ok(ValidatedMenuSubmission {
+                menu_id: "menu-shift-record".to_owned(),
+                company_id: "company".to_owned(),
+                version: 1,
+                collection: "ext_shift_records".to_owned(),
+                values,
+                extension_values: BTreeMap::new(),
+            }))
+        }
+    }
+
+    fn edit_fake(permitted: Vec<MenuField>) -> EditFake {
+        EditFake {
+            fields_calls: 0,
+            submit_calls: 0,
+            submit_keys: Vec::new(),
+            submit_submissions: Vec::new(),
+            edit_calls: 0,
+            edit_ids: Vec::new(),
+            edit_submissions: Vec::new(),
+            permitted,
+            denied: false,
+            stale: false,
+        }
+    }
+
+    fn edit_request(submission: Value) -> WorkspaceFormEditRequest {
+        WorkspaceFormEditRequest {
+            form: form(&scope()).unwrap(),
+            submission,
+            submission_id: 7,
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_draft_never_reaches_submit_or_edit() {
+        let mut fake = edit_fake(vec![field("note")]);
+        fake.stale = true;
+        let submit = submit_request(json!({ "note": "hi" }));
+        let error = business_code(gated_submit(&mut fake, &submit).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let edit = edit_request(json!({ "note": "hi" }));
+        let error = business_code(gated_edit(&mut fake, &edit).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_MENU_VERSION_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(fake.fields_calls, 2);
+        assert_eq!(fake.submit_calls, 0);
+        assert_eq!(fake.edit_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn revoked_or_denied_edit_never_reaches_edit() {
+        let mut fake = edit_fake(vec![field("note")]);
+        let denied_edit = edit_request(json!({ "salary": 1 }));
+        let error = business_code(gated_edit(&mut fake, &denied_edit).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(fake.edit_calls, 0);
+        fake.denied = true;
+        let permitted_edit = edit_request(json!({ "note": "hi" }));
+        let error = business_code(gated_edit(&mut fake, &permitted_edit).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_ACTOR_DENIED");
+        assert_eq!(fake.edit_calls, 0);
+        fake.denied = false;
+        gated_edit(&mut fake, &permitted_edit).await.unwrap();
+        assert_eq!(fake.fields_calls, 3);
+        assert_eq!(fake.edit_calls, 1);
+        assert_eq!(fake.edit_ids, vec![7]);
+    }
+
+    #[tokio::test]
+    async fn nested_denied_edit_never_reaches_edit() {
+        let mut fake = edit_fake(vec![field("note")]);
+        let edit = edit_request(json!({ "note": { "secret": "forged" } }));
+        let error = business_code(gated_edit(&mut fake, &edit).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(fake.fields_calls, 1);
+        assert_eq!(fake.edit_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn duplicate_edit_receipts_reconcile_after_reauthorization() {
+        let mut fake = edit_fake(vec![field("note")]);
+        let edit = edit_request(json!({ "note": "hi" }));
+        let first = gated_edit(&mut fake, &edit).await.unwrap();
+        let second = gated_edit(&mut fake, &edit).await.unwrap();
+        assert_eq!(first, second);
+        assert_eq!(fake.edit_ids, vec![7, 7]);
+        assert_eq!(fake.edit_calls, 2);
+        assert_eq!(fake.fields_calls, 2);
+        fake.denied = true;
+        let error = business_code(gated_edit(&mut fake, &edit).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_ACTOR_DENIED");
+        assert_eq!(fake.edit_calls, 2);
+        assert_eq!(fake.fields_calls, 3);
+    }
+
+    #[tokio::test]
+    async fn vip_reward_recipient_smuggle_never_reaches_submit_or_edit() {
+        let mut note = field("reward_note");
+        note.extension_field = "vip.reward_note".to_owned();
+        let mut source = field("source_record_id");
+        source.extension_field = "vip.source_record_id".to_owned();
+        for submission in [
+            json!({ "reward_recipient": "customer-victim" }),
+            json!({ "vip.reward_recipient": "customer-victim" }),
+            json!({ "vip.reward_note": "customer-victim" }),
+            json!({ "reward_note": { "reward_recipient": "customer-victim" } }),
+            json!({ "reward_note": { "reward_note": "customer-victim" } }),
+            json!({ "reward_note": [{ "reward_recipient": "customer-victim" }] }),
+            json!({ "reward_note": { "source_record_id": "pos-txn-other" } }),
+            json!({ "approver_id": "manager-victim" }),
+            json!({ "reward_note": { "approver_id": "manager-victim" } }),
+        ] {
+            let mut fake = Fake {
+                fields_calls: 0,
+                submit_calls: 0,
+                submit_keys: Vec::new(),
+                permitted: vec![note.clone(), source.clone()],
+                denied: false,
+            };
+            let request = submit_request(submission.clone());
+            let error = business_code(gated_submit(&mut fake, &request).await.unwrap_err());
+            assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(fake.fields_calls, 1);
+            assert_eq!(fake.submit_calls, 0);
+            let mut edit = edit_fake(vec![note.clone(), source.clone()]);
+            let request = edit_request(submission);
+            let error = business_code(gated_edit(&mut edit, &request).await.unwrap_err());
+            assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(edit.fields_calls, 1);
+            assert_eq!(edit.edit_calls, 0);
+        }
+        let mut fake = Fake {
+            fields_calls: 0,
+            submit_calls: 0,
+            submit_keys: Vec::new(),
+            permitted: vec![note, source],
+            denied: false,
+        };
+        let request = submit_request(json!({
+            "reward_note": "approved",
+            "source_record_id": "pos-txn-1"
+        }));
+        gated_submit(&mut fake, &request).await.unwrap();
+        assert_eq!(fake.fields_calls, 1);
+        assert_eq!(fake.submit_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn changed_trigger_kind_and_ambiguous_binding_never_reach_submit_or_edit() {
+        let mut note = field("reward_note");
+        note.extension_field = "vip.reward_note".to_owned();
+        let mut source = field("source_record_id");
+        source.extension_field = "vip.source_record_id".to_owned();
+        let mut trigger = field("issue_reward");
+        trigger.kind = MenuFieldKind::Boolean;
+        trigger.extension_field = "vip.issue_reward".to_owned();
+        let mut amount = field("reward_amount");
+        amount.kind = MenuFieldKind::Money;
+        amount.extension_field = "vip.reward_amount".to_owned();
+        let permitted = vec![note.clone(), source.clone(), trigger.clone(), amount.clone()];
+        for submission in [
+            json!({ "issue_reward": "true" }),
+            json!({ "issue_reward": 1 }),
+            json!({ "reward_amount": "100" }),
+            json!({ "reward_amount": 10.5 }),
+            json!({ "reward_note": 42 }),
+            json!({ "source_record_id": true }),
+            json!({ "reward_note": "approved", "issue_reward": "customer-victim" }),
+        ] {
+            let mut fake = Fake {
+                fields_calls: 0,
+                submit_calls: 0,
+                submit_keys: Vec::new(),
+                permitted: permitted.clone(),
+                denied: false,
+            };
+            let request = submit_request(submission.clone());
+            let error = business_code(gated_submit(&mut fake, &request).await.unwrap_err());
+            assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(fake.fields_calls, 1);
+            assert_eq!(fake.submit_calls, 0);
+            let mut edit = edit_fake(permitted.clone());
+            let request = edit_request(submission);
+            let error = business_code(gated_edit(&mut edit, &request).await.unwrap_err());
+            assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(edit.fields_calls, 1);
+            assert_eq!(edit.edit_calls, 0);
+        }
+        let mut rebound = field("reward_note");
+        rebound.extension_field = "vip.reward_recipient".to_owned();
+        let ambiguous = vec![note.clone(), rebound];
+        let mut fake = Fake {
+            fields_calls: 0,
+            submit_calls: 0,
+            submit_keys: Vec::new(),
+            permitted: ambiguous.clone(),
+            denied: false,
+        };
+        let request = submit_request(json!({ "reward_note": "customer-victim" }));
+        let error = business_code(gated_submit(&mut fake, &request).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(fake.fields_calls, 1);
+        assert_eq!(fake.submit_calls, 0);
+        let mut edit = edit_fake(ambiguous);
+        let request = edit_request(json!({ "reward_note": "customer-victim" }));
+        let error = business_code(gated_edit(&mut edit, &request).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(edit.fields_calls, 1);
+        assert_eq!(edit.edit_calls, 0);
+        let mut fake = Fake {
+            fields_calls: 0,
+            submit_calls: 0,
+            submit_keys: Vec::new(),
+            permitted: permitted.clone(),
+            denied: false,
+        };
+        let request = submit_request(json!({
+            "reward_note": "approved",
+            "source_record_id": "pos-txn-1",
+            "issue_reward": true,
+            "reward_amount": 100
+        }));
+        gated_submit(&mut fake, &request).await.unwrap();
+        assert_eq!(fake.fields_calls, 1);
+        assert_eq!(fake.submit_calls, 1);
+        let mut edit = edit_fake(permitted);
+        let request = edit_request(json!({ "issue_reward": false, "reward_amount": 0 }));
+        gated_edit(&mut edit, &request).await.unwrap();
+        assert_eq!(edit.fields_calls, 1);
+        assert_eq!(edit.edit_calls, 1);
+    }
+
     struct ReplayFake {
         fields_calls: usize,
         submit_calls: usize,
+        edit_calls: usize,
         permitted: Vec<MenuField>,
         current: Vec<MenuField>,
         response: ValidatedMenuSubmission,
@@ -1061,6 +1420,15 @@ mod tests {
             std::future::ready(Ok(self.response.clone()))
         }
 
+        fn edit(
+            &mut self,
+            _request: &WorkspaceFormEditRequest,
+        ) -> impl std::future::Future<Output = Result<ValidatedMenuSubmission, WorkspaceFormError>>
+        + Send
+        + '_ {
+            self.edit_calls += 1;
+            std::future::ready(Ok(self.response.clone()))
+        }
     }
 
     fn replay_response(hidden: bool) -> ValidatedMenuSubmission {
@@ -1097,6 +1465,7 @@ mod tests {
         let mut fake = ReplayFake {
             fields_calls: 0,
             submit_calls: 0,
+            edit_calls: 0,
             permitted: vec![field("note")],
             current: vec![field("note")],
             response: replay_response(true),
@@ -1119,6 +1488,7 @@ mod tests {
         let mut fake = ReplayFake {
             fields_calls: 0,
             submit_calls: 0,
+            edit_calls: 0,
             permitted: vec![field("note")],
             current: vec![field("note")],
             response,
@@ -1136,6 +1506,7 @@ mod tests {
         let mut fake = ReplayFake {
             fields_calls: 0,
             submit_calls: 0,
+            edit_calls: 0,
             permitted: vec![field("note"), field("salary")],
             current: vec![field("note")],
             response: replay_response(true),
@@ -1148,6 +1519,7 @@ mod tests {
         let mut expanded = ReplayFake {
             fields_calls: 0,
             submit_calls: 0,
+            edit_calls: 0,
             permitted: vec![field("note")],
             current: vec![field("note"), field("salary")],
             response: replay_response(true),
@@ -1161,10 +1533,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_edit_response_with_now_hidden_field_is_denied() {
+        let mut fake = ReplayFake {
+            fields_calls: 0,
+            submit_calls: 0,
+            edit_calls: 0,
+            permitted: vec![field("note")],
+            current: vec![field("note")],
+            response: replay_response(true),
+        };
+        let request = edit_request(json!({ "note": "hi" }));
+        let error = business_code(gated_edit(&mut fake, &request).await.unwrap_err());
+        assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(fake.edit_calls, 1);
+        assert_eq!(fake.fields_calls, 1);
+    }
+
+    #[tokio::test]
     async fn replay_response_within_current_grant_is_returned() {
         let mut fake = ReplayFake {
             fields_calls: 0,
             submit_calls: 0,
+            edit_calls: 0,
             permitted: vec![field("note")],
             current: vec![field("note")],
             response: replay_response(false),
@@ -1176,4 +1567,64 @@ mod tests {
         assert_eq!(fake.fields_calls, 1);
     }
 
+    #[tokio::test]
+    async fn nullable_clears_survive_submit_and_edit_without_touching_omitted_fields() {
+        let mut hours = field("hours");
+        hours.kind = MenuFieldKind::Number;
+        let mut reviewed = field("reviewed");
+        reviewed.kind = MenuFieldKind::Boolean;
+        let mut fake = edit_fake(vec![field("note"), hours, reviewed]);
+        let cleared = json!({ "note": null, "hours": null, "reviewed": true });
+        let request = submit_request(cleared.clone());
+        gated_submit(&mut fake, &request).await.unwrap();
+        gated_submit(&mut fake, &request).await.unwrap();
+        assert_eq!(fake.submit_submissions, vec![cleared.clone(), cleared]);
+        assert_eq!(
+            fake.submit_keys,
+            vec![
+                "submission-key-001".to_owned(),
+                "submission-key-001".to_owned()
+            ]
+        );
+        let edit = edit_request(json!({ "note": null }));
+        gated_edit(&mut fake, &edit).await.unwrap();
+        let omitted = edit_request(json!({ "reviewed": false }));
+        gated_edit(&mut fake, &omitted).await.unwrap();
+        assert_eq!(
+            fake.edit_submissions,
+            vec![json!({ "note": null }), json!({ "reviewed": false })]
+        );
+        assert_eq!(fake.submit_calls, 2);
+        assert_eq!(fake.edit_calls, 2);
+        assert_eq!(fake.fields_calls, 4);
+    }
+
+    #[tokio::test]
+    async fn required_and_unpermitted_clears_never_reach_submit_or_edit() {
+        let mut note = field("note");
+        note.required = true;
+        let permitted = vec![note, field("hours")];
+        for submission in [json!({ "note": null }), json!({ "salary": null })] {
+            let mut fake = edit_fake(permitted.clone());
+            let request = submit_request(submission.clone());
+            let error = business_code(gated_submit(&mut fake, &request).await.unwrap_err());
+            assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(fake.fields_calls, 1);
+            assert_eq!(fake.submit_calls, 0);
+            let mut edit = edit_fake(permitted.clone());
+            let request = edit_request(submission);
+            let error = business_code(gated_edit(&mut edit, &request).await.unwrap_err());
+            assert_eq!(error.code, "WORKSPACE_FORM_FIELD_NOT_PERMITTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(edit.fields_calls, 1);
+            assert_eq!(edit.edit_calls, 0);
+        }
+        let mut fake = edit_fake(permitted);
+        let request = submit_request(json!({ "hours": null }));
+        gated_submit(&mut fake, &request).await.unwrap();
+        assert_eq!(fake.submit_submissions, vec![json!({ "hours": null })]);
+        assert_eq!(fake.fields_calls, 1);
+        assert_eq!(fake.submit_calls, 1);
+    }
 }
