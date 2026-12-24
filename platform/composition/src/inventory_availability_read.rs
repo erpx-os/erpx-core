@@ -9,7 +9,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
@@ -348,9 +348,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryDetailReadHttpBackend
                 return Err(detail_not_found());
             }
             let (branch, department) = self.scopes.slugs(request.headers)?;
-            let header_company =
-                unique_request_header(request.headers, "x-erpx-context-company")?
-                    .map(str::to_owned);
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let expected_company = self.company.clone();
             let proof = inbound.into_proof();
             let holding = self.holding.clone();
@@ -364,23 +363,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryDetailReadHttpBackend
                     request.host,
                     proof,
                     move || {
-                        if header_company
-                            .as_deref()
-                            .is_some_and(|value| value != expected_company.as_str())
-                        {
-                            return Err(BusinessError::new(
-                                FailureKind::Forbidden,
-                                "INVENTORY_AVAILABILITY_SCOPE_REQUIRED",
-                                "Use the current Company.",
-                            ));
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: expected_company,
-                            branch_slug: branch,
-                            department_slug: department,
-                            expected: None,
-                            mutation: false,
-                        })
+                        let mut selected = captured.resolve_read(expected_company)?;
+                        selected.mutation = false;
+                        Ok(selected)
                     },
                     WorkAuthorizationRequest {
                         permission: "inventory.read".into(),
@@ -446,9 +431,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryDetailReadHttpBackend
                 return Err(detail_not_found());
             }
             let (branch, department) = self.scopes.slugs(request.headers)?;
-            let header_company =
-                unique_request_header(request.headers, "x-erpx-context-company")?
-                    .map(str::to_owned);
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let expected_company = self.company.clone();
             let proof = inbound.into_proof();
             let holding = self.holding.clone();
@@ -461,23 +445,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryDetailReadHttpBackend
                     request.host,
                     proof,
                     move || {
-                        if header_company
-                            .as_deref()
-                            .is_some_and(|value| value != expected_company.as_str())
-                        {
-                            return Err(BusinessError::new(
-                                FailureKind::Forbidden,
-                                "INVENTORY_MOVEMENT_SCOPE_REQUIRED",
-                                "Use the current Company.",
-                            ));
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: expected_company,
-                            branch_slug: branch,
-                            department_slug: department,
-                            expected: None,
-                            mutation: false,
-                        })
+                        let mut selected = captured.resolve_read(expected_company)?;
+                        selected.mutation = false;
+                        Ok(selected)
                     },
                     WorkAuthorizationRequest {
                         permission: "inventory.read".into(),
@@ -529,5 +499,80 @@ impl<C: Clock + Send + Sync + 'static> InventoryDetailReadHttpBackend
                 .await
                 .map_err(detail_business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(
+                axum::http::HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        map
+    }
+
+    fn resolve(
+        map: &HeaderMap,
+        branch: Option<&str>,
+        department: Option<&str>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        CapturedHoldingMutation::capture(
+            map,
+            branch.map(str::to_owned),
+            department.map(str::to_owned),
+        )
+        .resolve_read(CompanyId::new("company-1").unwrap())
+    }
+
+    #[test]
+    fn deep_link_without_cas_keeps_slugs_and_no_expected_selection() {
+        let selected = resolve(&HeaderMap::new(), Some("main"), None).unwrap();
+        assert_eq!(selected.company_id.as_str(), "company-1");
+        assert_eq!(selected.branch_slug.as_deref(), Some("main"));
+        assert_eq!(selected.department_slug, None);
+        assert!(selected.expected.is_none());
+        assert!(!selected.mutation);
+    }
+
+    #[test]
+    fn fresh_cas_after_mutation_is_honored() {
+        let map = headers(&[
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]);
+        let selected = resolve(&map, Some("main"), None).unwrap();
+        let expected = selected.expected.expect("complete CAS");
+        assert_eq!(expected.revision, 2);
+        assert_eq!(expected.assignment_id.as_str(), "assignment-1");
+        assert_eq!(expected.assignment_version, 3);
+        assert!(!selected.mutation);
+    }
+
+    #[test]
+    fn partial_or_foreign_cas_fails_closed_without_a_selection() {
+        let partial = headers(&[("x-erpx-context-company", "company-1")]);
+        assert_eq!(
+            resolve(&partial, None, None).unwrap_err().code,
+            "WORK_CONTEXT_CHANGED"
+        );
+        let foreign = headers(&[
+            ("x-erpx-context-company", "company-2"),
+            ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]);
+        assert_eq!(
+            resolve(&foreign, None, None).unwrap_err().code,
+            "WORK_CONTEXT_CHANGED"
+        );
     }
 }
