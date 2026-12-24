@@ -87,13 +87,35 @@ pub async fn rfq_detail<R: RfqReadRepository>(
         && actor.can_approve()
         && independent_rfq_reviewer(&rfq, &offers, |candidate| actor.same_person(candidate))
         && !blocked;
+    let settle_existing = match data.get("purchase") {
+        None => true,
+        Some(purchase) => purchase
+            .get("settleExisting")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let can_cancel = rfq_can_cancel(actor, &rfq, settle_existing);
     let version = current_request_version(&rfq, data.get("sourceState"), can_prepare);
     if let Some(object) = data.as_object_mut() {
         object.insert("canPrepare".into(), json!(can_prepare));
         object.insert("canApprove".into(), json!(can_approve));
+        object.insert("canCancel".into(), json!(can_cancel));
         object.insert("currentRequestVersion".into(), json!(version));
     }
     Ok(data)
+}
+
+fn rfq_can_cancel(actor: &RfqActor, rfq: &Value, settle_existing: bool) -> bool {
+    if !actor.can_purchase() || !settle_existing {
+        return false;
+    }
+    match row_text(rfq, "status").as_str() {
+        "collecting" | "review" => true,
+        "approved" => {
+            actor.can_approve() && !actor.same_person(&row_text(rfq, "created_by"))
+        }
+        _ => false,
+    }
 }
 
 /// Stored command receipt row, exactly as the retained replay reads it.
@@ -1260,7 +1282,8 @@ async fn act_transition<R: RfqWriteRepository, S: RfqWriteStaging<Error = R::Err
             }
             if status == "approved" {
                 actor.require_approve(now)?;
-                if actor.same_person(&row_text(rfq, "created_by")) {
+                let creator = row_text(rfq, "created_by");
+                if actor.same_person(&creator) {
                     return Err(BusinessError::new(
                         FailureKind::Forbidden,
                         "RFQ_INDEPENDENT_APPROVER_REQUIRED",
@@ -1419,6 +1442,7 @@ mod tests {
         let object = expected.as_object_mut().unwrap();
         object.insert("canPrepare".into(), json!(false));
         object.insert("canApprove".into(), json!(false));
+        object.insert("canCancel".into(), json!(false));
         object.insert("currentRequestVersion".into(), Value::Null);
         assert_eq!(data, expected);
     }
@@ -1430,6 +1454,7 @@ mod tests {
             "lines": [], "offerLines": [], "events": [], "current": [],
             "offers": [{"id": "offer-1", "supplier_id": "s1", "recorded_by": "recorder"}],
             "sourceBlocked": false,
+            "purchase": {"settleExisting": true},
             "sourceState": {"evidence_version": 2, "items_json": "[]", "version": 9}
         });
         let mut repo = Repo { value: detail, calls: 0 };
@@ -1437,17 +1462,59 @@ mod tests {
         let data = rfq_detail(&who, &mut repo, NOW, "rfq-1").await.unwrap();
         assert_eq!(data["canPrepare"], json!(true));
         assert_eq!(data["canApprove"], json!(true));
+        assert_eq!(data["canCancel"], json!(true));
         assert_eq!(data["currentRequestVersion"], json!(9));
         let mut own_repo = Repo { value: data.clone(), calls: 0 };
         let mut own = actor(&["commerce.read", "commerce.purchase", "commerce.approve"]);
         own.user_id = "maker".into();
         let denied = rfq_detail(&own, &mut own_repo, NOW, "rfq-1").await.unwrap();
         assert_eq!(denied["canApprove"], json!(false));
+        assert_eq!(denied["canCancel"], json!(false));
         let mut stale_repo = Repo { value: data, calls: 0 };
         let reader = actor(&["commerce.read"]);
         let read_only = rfq_detail(&reader, &mut stale_repo, NOW, "rfq-1").await.unwrap();
         assert_eq!(read_only["canPrepare"], json!(false));
+        assert_eq!(read_only["canCancel"], json!(false));
         assert_eq!(read_only["currentRequestVersion"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn detail_can_cancel_matches_the_cancel_act() {
+        fn detail(status: &str, created_by: &str, blocked: bool, settle: Option<bool>) -> Value {
+            let mut value = json!({
+                "rfq": {"id": "rfq-1", "status": status, "created_by": created_by},
+                "lines": [], "offers": [], "offerLines": [], "events": [], "current": [],
+                "sourceBlocked": blocked
+            });
+            if let Some(settle) = settle {
+                value.as_object_mut().unwrap().insert("purchase".into(), json!({"settleExisting": settle}));
+            }
+            value
+        }
+        async fn can_cancel(who: &RfqActor, value: Value) -> Value {
+            let mut repo = Repo { value, calls: 0 };
+            rfq_detail(who, &mut repo, NOW, "rfq-1").await.unwrap()["canCancel"].clone()
+        }
+        let buyer = actor(&["commerce.read", "commerce.purchase"]);
+        let manager = actor(&["commerce.read", "commerce.purchase", "commerce.approve"]);
+        let reader = actor(&["commerce.read"]);
+        assert_eq!(can_cancel(&buyer, detail("collecting", "owner", false, None)).await, json!(true));
+        assert_eq!(can_cancel(&buyer, detail("review", "owner", true, Some(true))).await, json!(true));
+        assert_eq!(can_cancel(&buyer, detail("approved", "maker", false, Some(true))).await, json!(false));
+        assert_eq!(can_cancel(&manager, detail("approved", "owner", false, Some(true))).await, json!(false));
+        assert_eq!(can_cancel(&manager, detail("approved", "maker", false, Some(true))).await, json!(true));
+        assert_eq!(can_cancel(&manager, detail("approved", "maker", false, None)).await, json!(true));
+        assert_eq!(can_cancel(&buyer, detail("ordered", "maker", false, Some(true))).await, json!(false));
+        assert_eq!(can_cancel(&buyer, detail("cancelled", "maker", false, Some(true))).await, json!(false));
+        assert_eq!(can_cancel(&reader, detail("collecting", "maker", false, Some(true))).await, json!(false));
+        assert_eq!(can_cancel(&buyer, detail("collecting", "maker", false, Some(false))).await, json!(false));
+        assert_eq!(can_cancel(&buyer, detail("collecting", "maker", false, Some(true))).await, json!(true));
+        let mut malformed = detail("collecting", "maker", false, Some(true));
+        malformed
+            .as_object_mut()
+            .unwrap()
+            .insert("purchase".into(), json!({"settleExisting": "true"}));
+        assert_eq!(can_cancel(&buyer, malformed).await, json!(false));
     }
 
     // --- Write-path fakes -------------------------------------------------
@@ -1823,6 +1890,21 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "RFQ_INDEPENDENT_APPROVER_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn act_cancel_allows_independent_manager_of_approved_award() {
+        let mut repo = WriteRepo::new();
+        repo.detail = Some(detail_value("approved"));
+        let mut stage = Stage::default();
+        let input = json!({
+            "action": "cancel", "expectedVersion": 4, "reason": "No longer needed"
+        });
+        let receipt = rfq_act(&purchase_actor(), &mut repo, &mut stage, "rfq-1", &input, "act-5", NOW)
+            .await
+            .unwrap();
+        assert_eq!(receipt.status.as_deref(), Some("cancelled"));
+        assert!(repo.calls.contains(&"apply_status".to_owned()));
     }
 
     #[tokio::test]
