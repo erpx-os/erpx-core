@@ -131,6 +131,8 @@ pub async fn claim(
         }))
 }
 
+const LIVE_SQL: &str = " AND e.processed_at IS NULL AND e.dead_letter_at IS NULL AND (";
+
 pub async fn eligible(
     c: &mut PgConnection,
     predicate: &str,
@@ -142,11 +144,13 @@ pub async fn eligible(
     q.push_bind(&event.id)
         .push(" AND e.lease_token=")
         .push_bind(&event.lease_token)
-        .push(" AND e.processed_at IS NULL AND (")
+        .push(LIVE_SQL)
         .push(predicate)
         .push("))");
     q.build_query_scalar().fetch_one(c).await
 }
+
+const CHECKPOINT_SQL: &str = "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) VALUES('work-items',$1,$2,$2) ON CONFLICT(projector) DO UPDATE SET last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,updated_at=excluded.updated_at WHERE projection_checkpoints.last_event_at IS NULL OR projection_checkpoints.last_event_at<=excluded.last_event_at";
 
 /// Projection receipt and checkpoint must be committed together on Holding read.
 pub async fn project(
@@ -161,7 +165,7 @@ pub async fn project(
     if !matches {
         return Err(sqlx::Error::RowNotFound);
     }
-    sqlx::query("INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) VALUES('work-items',$1,$2,$2) ON CONFLICT(projector) DO UPDATE SET last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,updated_at=excluded.updated_at")
+    sqlx::query(CHECKPOINT_SQL)
         .bind(&event.id).bind(now).execute(c).await?;
     Ok(())
 }
@@ -193,7 +197,7 @@ pub async fn renew(
 
 #[cfg(test)]
 mod tests {
-    use super::{js_trim, valid_retry_reason};
+    use super::{CHECKPOINT_SQL, LIVE_SQL, js_trim, valid_retry_reason};
 
     /// Each case is verified against ECMAScript `String.prototype.trim` +
     /// Zod code-point length semantics, not Rust `str::trim` + byte `len()`.
@@ -245,6 +249,16 @@ mod tests {
         assert!(valid_retry_reason(&emoji_2000));
         let emoji_2001 = "😀".repeat(2001);
         assert!(!valid_retry_reason(&emoji_2001));
+    }
+
+    #[test]
+    fn dead_lettered_claim_is_never_eligible() {
+        assert!(LIVE_SQL.contains("e.processed_at IS NULL AND e.dead_letter_at IS NULL"));
+    }
+
+    #[test]
+    fn checkpoint_upsert_never_regresses_last_event_at() {
+        assert!(CHECKPOINT_SQL.contains("WHERE projection_checkpoints.last_event_at IS NULL OR projection_checkpoints.last_event_at<=excluded.last_event_at"));
     }
 
     #[test]

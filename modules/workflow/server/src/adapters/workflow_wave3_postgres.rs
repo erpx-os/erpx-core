@@ -115,7 +115,9 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                     }
                     if numbers.iter().all(|number| {
                         number.as_i64().is_some()
-                            || number.as_u64().is_some_and(|unsigned| i64::try_from(unsigned).is_ok())
+                            || number
+                                .as_u64()
+                                .is_some_and(|unsigned| i64::try_from(unsigned).is_ok())
                     }) {
                         let ints: Vec<i64> = numbers
                             .iter()
@@ -149,9 +151,7 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
                     return Err(invalid());
                 }
             }
-            Value::Object(_) => arguments
-                .add(value.to_string())
-                .map_err(|_| invalid())?,
+            Value::Object(_) => arguments.add(value.to_string()).map_err(|_| invalid())?,
         }
     }
     Ok(arguments)
@@ -160,6 +160,49 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
 pub fn returns_rows(sql: &str) -> bool {
     let head = sql.trim_start().to_ascii_lowercase();
     head.starts_with("select") || head.starts_with("with")
+}
+
+fn executes_alone(sql: &str) -> bool {
+    let normalized = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let tokens: Vec<String> = normalized
+        .split(' ')
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    let mut index = 0;
+    while index < tokens.len() {
+        let target = match tokens[index].as_str() {
+            "insert" if tokens.get(index + 1).is_some_and(|next| next.as_str() == "into") => {
+                tokens.get(index + 2)
+            }
+            "delete" if tokens.get(index + 1).is_some_and(|next| next.as_str() == "from") => {
+                tokens.get(index + 2)
+            }
+            "update" if !tokens.get(index + 1).is_some_and(|next| next.as_str() == "of") => {
+                tokens.get(index + 1)
+            }
+            _ => None,
+        };
+        if let Some(target) = target {
+            let name = target
+                .split('(')
+                .next()
+                .unwrap_or_default()
+                .trim_matches(|character| character == '"' || character == ',');
+            if !matches!(name, "command_receipts" | "audit_events" | "outbox_events") {
+                return false;
+            }
+        }
+        index += 1;
+    }
+    true
+}
+
+fn caller_unit_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKFLOW_WAVE3_CALLER_UNIT_REQUIRED",
+        "Execute this Workflow transition on the caller's unit with its durable receipt, audit and outbox.",
+    )
 }
 
 fn cell(
@@ -297,6 +340,9 @@ impl PgWorkflowWave3Executor {
 
     pub async fn execute(&self, command: &WorkflowWave3Command) -> Result<Value, BusinessError> {
         let statement = plan_workflow_wave3(command)?;
+        if !executes_alone(&statement.sql) {
+            return Err(caller_unit_required());
+        }
         PgUnitOfWork::new(self.pool.clone())
             .run(TransactionOptions::default(), move |connection| {
                 let statement = statement.clone();
@@ -311,10 +357,7 @@ impl PgWorkflowWave3Executor {
     }
 }
 
-fn unique_header(
-    headers: &HeaderMap,
-    name: header::HeaderName,
-) -> Result<String, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: header::HeaderName) -> Result<String, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values
         .next()
@@ -406,10 +449,7 @@ fn command_of(request: &WorkflowWave3Request) -> WorkflowWave3Command {
 }
 
 impl WorkflowWave3Backend for PgWorkflowWave3Executor {
-    fn statement<'a>(
-        &'a self,
-        request: WorkflowWave3Request<'a>,
-    ) -> WorkflowWave3Future<'a> {
+    fn statement<'a>(&'a self, request: WorkflowWave3Request<'a>) -> WorkflowWave3Future<'a> {
         Box::pin(async move {
             scope_of(&request)?;
             actor_context_of(&request)?;
@@ -484,19 +524,21 @@ mod tests {
 
     #[test]
     fn bind_values_accept_scalars_and_owner_arrays() {
-        assert!(bind_values(&[
-            Value::Null,
-            Value::Bool(true),
-            json!(42),
-            json!(-7),
-            json!(1.5),
-            json!("company-1"),
-            json!(["a", "b"]),
-            json!([1, 2]),
-            json!([1.5, 2.5]),
-            json!({"a": 1}),
-        ])
-        .is_ok());
+        assert!(
+            bind_values(&[
+                Value::Null,
+                Value::Bool(true),
+                json!(42),
+                json!(-7),
+                json!(1.5),
+                json!("company-1"),
+                json!(["a", "b"]),
+                json!([1, 2]),
+                json!([1.5, 2.5]),
+                json!({"a": 1}),
+            ])
+            .is_ok()
+        );
     }
 
     #[test]
@@ -533,7 +575,7 @@ mod tests {
         for index in 1..=statement.values.len() {
             assert!(converted.contains(&format!("${index}")), "{converted}");
         }
-        assert_eq!(returns_rows(&statement.sql), false);
+        assert!(!returns_rows(&statement.sql));
     }
 
     #[test]
@@ -543,6 +585,29 @@ mod tests {
         assert!(returns_rows("WITH x AS (SELECT 1) SELECT * FROM x"));
         assert!(!returns_rows("UPDATE t SET x=1"));
         assert!(!returns_rows("INSERT INTO t VALUES(1) RETURNING id"));
+    }
+
+    #[test]
+    fn standalone_execution_allows_reads_and_durable_ledger_only() {
+        assert!(executes_alone(
+            "SELECT id FROM approval_instances WHERE company_id=?"
+        ));
+        assert!(executes_alone("LOCK TABLE approval_instances IN SHARE MODE"));
+        assert!(executes_alone(
+            "INSERT INTO command_receipts(command_id) VALUES(?)"
+        ));
+        assert!(executes_alone("INSERT INTO audit_events(id) VALUES(?)"));
+        assert!(executes_alone("INSERT INTO outbox_events(id) VALUES(?)"));
+        assert!(executes_alone(
+            "WITH candidates AS MATERIALIZED (SELECT id FROM outbox_events FOR UPDATE OF e SKIP LOCKED) UPDATE outbox_events SET claim_until=? RETURNING id"
+        ));
+        assert!(!executes_alone(
+            "UPDATE approval_instances SET state=? WHERE id=?"
+        ));
+        assert!(!executes_alone(
+            "INSERT INTO approval_decisions(id) VALUES(?)"
+        ));
+        assert!(!executes_alone("DELETE FROM approval_steps WHERE id=?"));
     }
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
@@ -573,9 +638,7 @@ mod tests {
     }
 
     fn dead_executor() -> PgWorkflowWave3Executor {
-        use erpx_platform_runtime_server::public::postgres::{
-            DatabaseConfig, connect_pool_lazy,
-        };
+        use erpx_platform_runtime_server::public::postgres::{DatabaseConfig, connect_pool_lazy};
         let config = DatabaseConfig::from_url("postgres://127.0.0.1:1/erpx").unwrap();
         let pool = connect_pool_lazy(
             &config,
@@ -596,7 +659,10 @@ mod tests {
             "company-1"
         );
         let holding = headers(&[("x-erpx-context-holding", "acme")]);
-        assert_eq!(scope_of(&request(&holding, "acme", &updater_command())).unwrap(), "acme");
+        assert_eq!(
+            scope_of(&request(&holding, "acme", &updater_command())).unwrap(),
+            "acme"
+        );
         assert!(scope_of(&request(&company, "acme", &updater_command())).is_err());
         let empty = headers(&[]);
         assert!(scope_of(&request(&empty, "", &updater_command())).is_err());
@@ -709,7 +775,8 @@ mod tests {
         let mut statement_request = request(&scoped, "acme", &other_company);
         statement_request.kind = crate::domain::workflow_wave3::WF_NATIVE_FLOW_ROUTES_BY_COMPANY;
         let error = <PgWorkflowWave3Executor as WorkflowWave3Backend>::statement(
-            &executor, statement_request,
+            &executor,
+            statement_request,
         )
         .await
         .unwrap_err();
@@ -728,9 +795,10 @@ mod tests {
             values: updater_command(),
             now: 42,
         };
-        let statement = <PgWorkflowWave3Executor as WorkflowWave3Port>::statement(&executor, &command)
-            .await
-            .unwrap();
+        let statement =
+            <PgWorkflowWave3Executor as WorkflowWave3Port>::statement(&executor, &command)
+                .await
+                .unwrap();
         let planned = plan_workflow_wave3(&command).unwrap();
         assert_eq!(statement.sql, planned.sql);
         assert_eq!(statement.values, planned.values);
@@ -748,6 +816,22 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "WORKFLOW_WAVE3_WRITE_INVALID");
+    }
+
+    #[tokio::test]
+    async fn execute_plan_refuses_transition_without_caller_unit_ledger() {
+        let executor = dead_executor();
+        let scoped = headers(&[
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]);
+        let transition = vec![json!(42), json!("expense"), json!("record-1")];
+        let mut transition_request = request(&scoped, "", &transition);
+        transition_request.kind = crate::domain::workflow_wave3::WF_OPENAPPROVAL;
+        let error = executor.execute_plan(transition_request).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "WORKFLOW_WAVE3_CALLER_UNIT_REQUIRED");
     }
 
     fn updater_command() -> Vec<Value> {

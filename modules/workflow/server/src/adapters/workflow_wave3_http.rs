@@ -2,9 +2,10 @@
 //! Typed kind, bounded positional values, one Idempotency-Key and exact
 //! registered Holding Host/Origin for browser writes. Company-keyed variant is
 //! a private-API route for callers without a browser WorkContext.
+use crate::application::workflow_wave3::{WorkflowWave3Command, plan_workflow_wave3};
 use crate::domain::workflow_wave3::{
     WF_NATIVE_LOCK_WORK_SETTLEMENT_SOURCES, WF_NATIVE_LOCK_WORK_TASK_SOURCES,
-    WorkflowWave3Statement, supported,
+    WorkflowWave3Statement, company_bind_indices, supported,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
@@ -41,9 +42,8 @@ pub struct WorkflowWave3Request<'a> {
     pub key: &'a str,
 }
 
-pub type WorkflowWave3ExecutePlanFuture<'a> = Pin<
-    Box<dyn Future<Output = Result<Option<Value>, BusinessError>> + Send + 'a>,
->;
+pub type WorkflowWave3ExecutePlanFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Value>, BusinessError>> + Send + 'a>>;
 
 pub trait WorkflowWave3Backend: Send + Sync {
     fn statement<'a>(&'a self, request: WorkflowWave3Request<'a>) -> WorkflowWave3Future<'a>;
@@ -101,13 +101,6 @@ fn invalid() -> BusinessError {
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
-fn unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "WORKFLOW_WAVE3_UNAVAILABLE",
-        "The native Workflow store is unavailable.",
-    )
-}
 fn configuration_invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::InvalidInput,
@@ -128,6 +121,209 @@ fn tenant_mismatch() -> BusinessError {
         "WORKFLOW_WAVE3_TENANT_MISMATCH",
         "The command belongs to another Company.",
     )
+}
+fn quoted_binds(sql: &str) -> Vec<usize> {
+    let bytes = sql.as_bytes();
+    let mut binds = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut position = 0usize;
+    while position < bytes.len() {
+        let byte = bytes[position];
+        match quote {
+            Some(active) => {
+                if byte == active {
+                    if bytes.get(position + 1) == Some(&active) {
+                        position += 1;
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte == b'?' => binds.push(position),
+            None => {}
+        }
+        position += 1;
+    }
+    binds
+}
+fn top_level_parts(sql: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let bytes = sql.as_bytes();
+    let mut parts = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut depth = 0usize;
+    let mut part = start;
+    let mut position = start;
+    while position < end {
+        let byte = bytes[position];
+        match quote {
+            Some(active) => {
+                if byte == active {
+                    if position + 1 < end && bytes.get(position + 1) == Some(&active) {
+                        position += 1;
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte == b'(' => depth += 1,
+            None if byte == b')' => depth = depth.saturating_sub(1),
+            None if byte == b',' && depth == 0 => {
+                parts.push((part, position));
+                part = position + 1;
+            }
+            None => {}
+        }
+        position += 1;
+    }
+    if end > start {
+        parts.push((part, end));
+    }
+    parts
+}
+fn matching_paren(sql: &str, open: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut depth = 0usize;
+    let mut position = open;
+    while position < bytes.len() {
+        let byte = bytes[position];
+        match quote {
+            Some(active) => {
+                if byte == active {
+                    if bytes.get(position + 1) == Some(&active) {
+                        position += 1;
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte == b'(' => depth += 1,
+            None if byte == b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(position);
+                }
+            }
+            None => {}
+        }
+        position += 1;
+    }
+    None
+}
+fn word_at(lower: &[u8], at: usize, word: &[u8]) -> bool {
+    let before_ok = at == 0 || !(lower[at - 1].is_ascii_alphanumeric() || lower[at - 1] == b'_');
+    let after_ok = match lower.get(at + word.len()) {
+        Some(byte) => !(byte.is_ascii_alphanumeric() || *byte == b'_'),
+        None => true,
+    };
+    before_ok && after_ok && lower.get(at..at + word.len()) == Some(word)
+}
+fn find_word(lower: &str, word: &str, from: usize) -> Option<usize> {
+    let bytes = lower.as_bytes();
+    let mut position = from;
+    while position + word.len() <= bytes.len() {
+        if word_at(bytes, position, word.as_bytes()) {
+            return Some(position);
+        }
+        position += 1;
+    }
+    None
+}
+fn insert_company_binds(sql: &str) -> Option<Vec<usize>> {
+    let lower = sql.to_ascii_lowercase();
+    let insert = lower.len() - lower.trim_start().len();
+    if !word_at(lower.as_bytes(), insert, b"insert") {
+        return Some(Vec::new());
+    }
+    let Some(into) = find_word(&lower, "into", insert + 6) else {
+        return Some(Vec::new());
+    };
+    let values_at = find_word(&lower, "values", into);
+    let paren = lower[into..].find('(').map(|offset| into + offset);
+    let open = match (paren, values_at) {
+        (Some(open), Some(values)) if open < values => open,
+        (Some(open), None) => open,
+        _ => return Some(Vec::new()),
+    };
+    let close = matching_paren(sql, open)?;
+    let columns: Vec<usize> = top_level_parts(sql, open + 1, close)
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, &(start, end))| {
+            let name = sql[start..end]
+                .trim()
+                .trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']');
+            name.eq_ignore_ascii_case("company_id").then_some(ordinal)
+        })
+        .collect();
+    if columns.is_empty() {
+        return Some(Vec::new());
+    }
+    let values = values_at?;
+    let binds = quoted_binds(sql);
+    let mut indices = Vec::new();
+    let mut tuple_open = lower[values..].find('(').map(|offset| values + offset)?;
+    loop {
+        let tuple_close = matching_paren(sql, tuple_open)?;
+        let parts = top_level_parts(sql, tuple_open + 1, tuple_close);
+        for ordinal in &columns {
+            if let Some(&(start, end)) = parts.get(*ordinal) {
+                for offset in quoted_binds(&sql[start..end]) {
+                    if let Some(bind) = binds.iter().position(|&at| at == start + offset) {
+                        indices.push(bind + 1);
+                    }
+                }
+            }
+        }
+        let bytes = sql.as_bytes();
+        let mut next = tuple_close + 1;
+        while bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
+            next += 1;
+        }
+        if bytes.get(next) != Some(&b',') {
+            break;
+        }
+        let mut inner = next + 1;
+        while bytes.get(inner).is_some_and(u8::is_ascii_whitespace) {
+            inner += 1;
+        }
+        if bytes.get(inner) != Some(&b'(') {
+            break;
+        }
+        tuple_open = inner;
+    }
+    Some(indices)
+}
+fn company_binds(sql: &str) -> Option<Vec<usize>> {
+    let mut indices = company_bind_indices(sql);
+    indices.extend(insert_company_binds(sql)?);
+    indices.sort_unstable();
+    indices.dedup();
+    Some(indices)
+}
+fn verify_execute_company_binds(
+    headers: &HeaderMap,
+    command: &WorkflowWave3Command,
+) -> Result<(), BusinessError> {
+    let statement = plan_workflow_wave3(command)?;
+    let indices = company_binds(&statement.sql).ok_or_else(tenant_mismatch)?;
+    if indices.is_empty() {
+        return Ok(());
+    }
+    let company = required_context_header(
+        headers,
+        header::HeaderName::from_static("x-erpx-context-company"),
+    )?;
+    for index in indices {
+        match statement.values.get(index - 1).and_then(Value::as_str) {
+            Some(bound) if bound == company => {}
+            _ => return Err(tenant_mismatch()),
+        }
+    }
+    Ok(())
 }
 fn required_context_header(
     headers: &HeaderMap,
@@ -260,17 +456,17 @@ async fn execute_write(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let backend = state
-            .execute_targets
-            .get(&holding_id)
-            .or(state.default_execute.as_ref())
-            .ok_or_else(missing)?;
         actor_context(&headers)?;
         require_scope_equals(
             &headers,
             header::HeaderName::from_static("x-erpx-context-holding"),
             &holding_id,
         )?;
+        let backend = state
+            .execute_targets
+            .get(&holding_id)
+            .or(state.default_execute.as_ref())
+            .ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -278,6 +474,14 @@ async fn execute_write(
             &to_bytes(request.into_body(), BODY_LIMIT)
                 .await
                 .map_err(|_| invalid())?,
+        )?;
+        verify_execute_company_binds(
+            &headers,
+            &WorkflowWave3Command {
+                kind: command.kind.clone(),
+                values: command.values.clone(),
+                now: command.now,
+            },
         )?;
         backend
             .execute(&command.kind, &command.values, command.now, key)
@@ -298,12 +502,6 @@ async fn browser_write(
     let headers = request.headers().clone();
     let result = async {
         let target = browser_target(&state, &headers, &slug)?;
-        actor_context(&headers)?;
-        require_scope_equals(
-            &headers,
-            header::HeaderName::from_static("x-erpx-context-holding"),
-            &target.holding_slug,
-        )?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -321,12 +519,24 @@ async fn browser_write(
             now: command.now,
             key,
         };
-        let value = target
-            .backend
-            .execute_plan(request)
-            .await?
-            .ok_or_else(unavailable)?;
-        Ok(value)
+        match target.backend.execute_plan(request).await? {
+            Some(value) => Ok(value),
+            None => {
+                let statement = target
+                    .backend
+                    .statement(WorkflowWave3Request {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &command.kind,
+                        values: &command.values,
+                        now: command.now,
+                        key,
+                    })
+                    .await?;
+                Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
+            }
+        }
     }
     .await;
     match result {
@@ -342,13 +552,12 @@ async fn holding_write(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let backend = state.holding_targets.get(&holding_id).ok_or_else(missing)?;
-        actor_context(&headers)?;
         require_scope_equals(
             &headers,
             header::HeaderName::from_static("x-erpx-context-holding"),
             &holding_id,
         )?;
+        let backend = state.holding_targets.get(&holding_id).ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -366,11 +575,23 @@ async fn holding_write(
             now: command.now,
             key,
         };
-        let value = backend
-            .execute_plan(request)
-            .await?
-            .ok_or_else(unavailable)?;
-        Ok(value)
+        match backend.execute_plan(request).await? {
+            Some(value) => Ok(value),
+            None => {
+                let statement = backend
+                    .statement(WorkflowWave3Request {
+                        host: "",
+                        holding_slug: &holding_id,
+                        headers: &headers,
+                        kind: &command.kind,
+                        values: &command.values,
+                        now: command.now,
+                        key,
+                    })
+                    .await?;
+                Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
+            }
+        }
     }
     .await;
     match result {
@@ -386,17 +607,16 @@ async fn company_write(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let backend = state
-            .company_targets
-            .get(&company_id)
-            .or(state.default_company.as_ref())
-            .ok_or_else(missing)?;
-        actor_context(&headers)?;
         require_scope_equals(
             &headers,
             header::HeaderName::from_static("x-erpx-context-company"),
             &company_id,
         )?;
+        let backend = state
+            .company_targets
+            .get(&company_id)
+            .or(state.default_company.as_ref())
+            .ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
             .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
@@ -414,11 +634,23 @@ async fn company_write(
             now: command.now,
             key,
         };
-        let value = backend
-            .execute_plan(request)
-            .await?
-            .ok_or_else(unavailable)?;
-        Ok(value)
+        match backend.execute_plan(request).await? {
+            Some(value) => Ok(value),
+            None => {
+                let statement = backend
+                    .statement(WorkflowWave3Request {
+                        host: "",
+                        holding_slug: "",
+                        headers: &headers,
+                        kind: &command.kind,
+                        values: &command.values,
+                        now: command.now,
+                        key,
+                    })
+                    .await?;
+                Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
+            }
+        }
     }
     .await;
     match result {
@@ -510,13 +742,66 @@ fn workflow_wave3_company_router_with_state(
         })))
 }
 
+/// Holding-keyed private-API system router for workers without a Company id.
+pub fn workflow_wave3_holding_router(
+    pairs: Vec<(String, Arc<dyn WorkflowWave3Backend>)>,
+) -> Result<Router, BusinessError> {
+    let mut holding_targets = BTreeMap::new();
+    for (holding, backend) in pairs {
+        if holding.is_empty() || holding_targets.insert(holding, backend).is_some() {
+            return Err(configuration_invalid());
+        }
+    }
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_id}/workflow/wave3-command-by-holding",
+            post(holding_write),
+        )
+        .with_state(Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets,
+            company_targets: BTreeMap::new(),
+            execute_targets: BTreeMap::new(),
+            default_company: None,
+            default_execute: None,
+        })))
+}
+
+/// Holding-keyed private-API router that EXECUTES owner writes in Rust.
+pub fn workflow_wave3_execute_router(
+    pairs: Vec<(String, Arc<dyn WorkflowWave3ExecuteBackend>)>,
+) -> Result<Router, BusinessError> {
+    let mut execute_targets = BTreeMap::new();
+    for (holding, backend) in pairs {
+        if holding.is_empty() || execute_targets.insert(holding, backend).is_some() {
+            return Err(configuration_invalid());
+        }
+    }
+    let default_execute = if execute_targets.len() == 1 {
+        execute_targets.values().next().cloned()
+    } else {
+        None
+    };
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_id}/workflow/wave3-execute",
+            post(execute_write),
+        )
+        .with_state(Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::new(),
+            execute_targets,
+            default_company: None,
+            default_execute,
+        })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use erpx_platform_runtime_server::public::http_support::body::Body;
 
-    const UNAVAILABLE_BODY: &str =
-        r#"{"error":{"code":"WORKFLOW_WAVE3_UNAVAILABLE","message":"The native Workflow store is unavailable."}}"#;
     const INVALID_BODY: &str = r#"{"error":{"code":"WORKFLOW_WAVE3_REQUEST_INVALID","message":"Use one bounded Customer Authority write request."}}"#;
     const NOT_FOUND_BODY: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
     const ORIGIN_BODY: &str = r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the registered application origin."}}"#;
@@ -575,10 +860,7 @@ mod tests {
         }
     }
     impl WorkflowWave3Backend for ExecutingBackend {
-        fn statement<'a>(
-            &'a self,
-            _request: WorkflowWave3Request<'a>,
-        ) -> WorkflowWave3Future<'a> {
+        fn statement<'a>(&'a self, _request: WorkflowWave3Request<'a>) -> WorkflowWave3Future<'a> {
             *self.statements.lock().unwrap() += 1;
             Box::pin(async move {
                 Ok(WorkflowWave3Statement {
@@ -703,7 +985,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_write_plan_only_backend_fails_closed() {
+    async fn browser_write_plan_only_backend_falls_back_to_statement() {
         let response = browser_write(
             State(browser_state()),
             Path("acme".into()),
@@ -714,10 +996,14 @@ mod tests {
             ),
         )
         .await;
+        let (status, body) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
-            body_text(response).await,
-            (StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY.to_owned())
+            value["data"]["sql"],
+            "UPDATE customer_access_bindings SET version=version+1"
         );
+        assert_eq!(value["data"]["values"], serde_json::json!([1]));
     }
 
     #[tokio::test]
@@ -778,7 +1064,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn company_write_plan_only_backend_fails_closed_and_error_branches_pin_exact_bodies() {
+    async fn company_write_plan_only_backend_falls_back_to_statement_and_error_branches_pin_exact_bodies() {
         let state = company_state();
         let response = company_write(
             State(state.clone()),
@@ -786,10 +1072,14 @@ mod tests {
             request(None, Some("workflow-key-0001"), COMMAND),
         )
         .await;
+        let (status, body) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
-            body_text(response).await,
-            (StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY.to_owned())
+            value["data"]["sql"],
+            "UPDATE customer_access_bindings SET version=version+1"
         );
+        assert_eq!(value["data"]["values"], serde_json::json!([1]));
         let response = company_write(
             State(state.clone()),
             Path("unknown-company".into()),
@@ -798,7 +1088,7 @@ mod tests {
         .await;
         assert_eq!(
             body_text(response).await,
-            (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
+            (StatusCode::FORBIDDEN, TENANT_MISMATCH_BODY.to_owned())
         );
         let response = company_write(
             State(state),
@@ -817,7 +1107,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn holding_write_plan_only_backend_fails_closed() {
+    async fn holding_write_plan_only_backend_falls_back_to_statement() {
         let state = Arc::new(AppState {
             targets: BTreeMap::new(),
             holding_targets: BTreeMap::from([(
@@ -835,10 +1125,14 @@ mod tests {
             request(None, Some("workflow-key-0001"), COMMAND),
         )
         .await;
+        let (status, body) = body_text(response).await;
+        assert_eq!(status, StatusCode::OK);
+        let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
-            body_text(response).await,
-            (StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE_BODY.to_owned())
+            value["data"]["sql"],
+            "UPDATE customer_access_bindings SET version=version+1"
         );
+        assert_eq!(value["data"]["values"], serde_json::json!([1]));
     }
 
     #[test]
@@ -892,7 +1186,11 @@ mod tests {
         let response = browser_write(
             State(state.clone()),
             Path("acme".into()),
-            browser_request(Some("https://evil.test"), Some("workflow-key-0001"), COMMAND),
+            browser_request(
+                Some("https://evil.test"),
+                Some("workflow-key-0001"),
+                COMMAND,
+            ),
         )
         .await;
         assert_eq!(
@@ -967,7 +1265,7 @@ mod tests {
         .await;
         assert_eq!(
             body_text(missing).await,
-            (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
+            (StatusCode::FORBIDDEN, TENANT_MISMATCH_BODY.to_owned())
         );
         assert_eq!(
             backend.seen.lock().unwrap().as_slice(),
@@ -980,12 +1278,7 @@ mod tests {
     }
 
     fn browser_request(origin: Option<&str>, key: Option<&str>, body: &str) -> Request {
-        let mut browser = request(origin, key, body);
-        browser.headers_mut().insert(
-            "x-erpx-context-holding",
-            header::HeaderValue::from_static("acme"),
-        );
-        browser
+        request(origin, key, body)
     }
 
     fn bare_request(origin: Option<&str>, key: Option<&str>, body: &str) -> Request {
@@ -1003,7 +1296,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_and_company_writes_require_actor_context() {
+    async fn planner_routes_skip_actor_check_but_keep_company_scope() {
         let backend = Arc::new(ExecutingBackend::new());
         let state = executing_browser_state(backend.clone());
         let response = browser_write(
@@ -1016,11 +1309,29 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(
-            body_text(response).await,
-            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
+        backend.seen.lock().unwrap().clear();
+        let mut scoped = bare_request(None, Some("workflow-key-0001"), COMMAND);
+        scoped.headers_mut().insert(
+            "x-erpx-context-company",
+            header::HeaderValue::from_static("company-1"),
         );
-        assert!(backend.seen.lock().unwrap().is_empty());
+        let scoped_company = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                backend.clone() as Arc<dyn WorkflowWave3Backend>,
+            )]),
+            execute_targets: BTreeMap::new(),
+            default_company: None,
+            default_execute: None,
+        });
+        let response = company_write(State(scoped_company), Path("company-1".into()), scoped).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
+        backend.seen.lock().unwrap().clear();
         let company = Arc::new(AppState {
             targets: BTreeMap::new(),
             holding_targets: BTreeMap::new(),
@@ -1079,7 +1390,8 @@ mod tests {
             company_targets: BTreeMap::new(),
             execute_targets: BTreeMap::from([(
                 "holding-1".to_owned(),
-                Arc::new(ExecuteFake { seen: seen.clone() }) as Arc<dyn WorkflowWave3ExecuteBackend>,
+                Arc::new(ExecuteFake { seen: seen.clone() })
+                    as Arc<dyn WorkflowWave3ExecuteBackend>,
             )]),
             default_company: None,
             default_execute: None,
@@ -1098,7 +1410,164 @@ mod tests {
         let response = execute_write(
             State(state),
             Path("holding-1".into()),
-            request(None, Some("workflow-key-0001"), COMMAND),
+            request(
+                None,
+                Some("workflow-key-0001"),
+                r#"{"kind":"wf_command_receipt","values":[1,2,3,4,5,6,7,8],"now":1}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(*seen.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn company_binds_map_predicates_and_insert_values() {
+        assert_eq!(
+            company_binds("UPDATE t SET a=? WHERE company_id=? AND b=?"),
+            Some(vec![2])
+        );
+        assert_eq!(
+            company_binds("INSERT INTO t(a,company_id,b) VALUES(?,?,?) ON CONFLICT DO NOTHING"),
+            Some(vec![2])
+        );
+        assert_eq!(
+            company_binds("INSERT INTO t(a,company_id,b) VALUES(?,?,'x'),(?,?,?)"),
+            Some(vec![2, 4])
+        );
+        assert_eq!(
+            company_binds("INSERT INTO t(id,company_id) VALUES(?,?)"),
+            Some(vec![2])
+        );
+        assert_eq!(company_binds("INSERT INTO t(a,b) VALUES(?,?)"), Some(vec![]));
+        assert_eq!(company_binds("INSERT INTO t VALUES(?,?)"), Some(vec![]));
+        assert_eq!(company_binds("UPDATE t SET a=? WHERE id=?"), Some(vec![]));
+        assert_eq!(
+            company_binds("INSERT INTO t(a,company_id) SELECT ?,? FROM u"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_write_rejects_absent_or_mismatched_company_bind() {
+        const BOUND: &str = r#"{"kind":"wf_flow_stageassignflowprimaryeffect2","values":["{}","company-1","order","record-1"],"now":1}"#;
+        let seen = Arc::new(std::sync::Mutex::new(0usize));
+        let state = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::new(),
+            execute_targets: BTreeMap::from([(
+                "holding-1".to_owned(),
+                Arc::new(ExecuteFake { seen: seen.clone() })
+                    as Arc<dyn WorkflowWave3ExecuteBackend>,
+            )]),
+            default_company: None,
+            default_execute: None,
+        });
+        let mut absent = bare_request(None, Some("workflow-key-0001"), BOUND);
+        for (name, value) in [
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-holding", "holding-1"),
+        ] {
+            absent
+                .headers_mut()
+                .insert(name, header::HeaderValue::from_static(value));
+        }
+        let response = execute_write(
+            State(state.clone()),
+            Path("holding-1".into()),
+            absent,
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        );
+        assert_eq!(*seen.lock().unwrap(), 0);
+        let mut mismatched = request(None, Some("workflow-key-0001"), BOUND);
+        mismatched.headers_mut().insert(
+            "x-erpx-context-company",
+            header::HeaderValue::from_static("company-2"),
+        );
+        let response = execute_write(
+            State(state.clone()),
+            Path("holding-1".into()),
+            mismatched,
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::FORBIDDEN, TENANT_MISMATCH_BODY.to_owned())
+        );
+        assert_eq!(*seen.lock().unwrap(), 0);
+        let response = execute_write(
+            State(state),
+            Path("holding-1".into()),
+            request(None, Some("workflow-key-0001"), BOUND),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(*seen.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn execute_write_verifies_insert_company_bind() {
+        const INSERT: &str = r#"{"kind":"wf_openapproval2","values":["instance-1","company-2","branch-1","dept-1","record_type","record-1","phase","1","user-1","user-2","pending","1","1"],"now":1}"#;
+        let seen = Arc::new(std::sync::Mutex::new(0usize));
+        let state = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            holding_targets: BTreeMap::new(),
+            company_targets: BTreeMap::new(),
+            execute_targets: BTreeMap::from([(
+                "holding-1".to_owned(),
+                Arc::new(ExecuteFake { seen: seen.clone() })
+                    as Arc<dyn WorkflowWave3ExecuteBackend>,
+            )]),
+            default_company: None,
+            default_execute: None,
+        });
+        let mut absent = bare_request(None, Some("workflow-key-0001"), INSERT);
+        for (name, value) in [
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-holding", "holding-1"),
+        ] {
+            absent
+                .headers_mut()
+                .insert(name, header::HeaderValue::from_static(value));
+        }
+        let response = execute_write(
+            State(state.clone()),
+            Path("holding-1".into()),
+            absent,
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        );
+        assert_eq!(*seen.lock().unwrap(), 0);
+        let response = execute_write(
+            State(state.clone()),
+            Path("holding-1".into()),
+            request(None, Some("workflow-key-0001"), INSERT),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::FORBIDDEN, TENANT_MISMATCH_BODY.to_owned())
+        );
+        assert_eq!(*seen.lock().unwrap(), 0);
+        let mut matching = request(None, Some("workflow-key-0001"), INSERT);
+        matching.headers_mut().insert(
+            "x-erpx-context-company",
+            header::HeaderValue::from_static("company-2"),
+        );
+        let response = execute_write(
+            State(state),
+            Path("holding-1".into()),
+            matching,
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -1134,59 +1603,77 @@ mod tests {
         );
         assert_eq!(*backend.statements.lock().unwrap(), 0);
     }
-}
 
-/// Holding-keyed private-API system router for workers without a Company id.
-pub fn workflow_wave3_holding_router(
-    pairs: Vec<(String, Arc<dyn WorkflowWave3Backend>)>,
-) -> Result<Router, BusinessError> {
-    let mut holding_targets = BTreeMap::new();
-    for (holding, backend) in pairs {
-        if holding.is_empty() || holding_targets.insert(holding, backend).is_some() {
-            return Err(configuration_invalid());
-        }
-    }
-    Ok(Router::new()
-        .route(
-            "/api/v1/holdings/{holding_id}/workflow/wave3-command-by-holding",
-            post(holding_write),
+    #[tokio::test]
+    async fn unauthenticated_unknown_tenant_is_not_disclosed() {
+        let response = company_write(
+            State(company_state()),
+            Path("unknown-company".into()),
+            bare_request(None, Some("workflow-key-0001"), COMMAND),
         )
-        .with_state(Arc::new(AppState {
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        );
+        let holding_state = Arc::new(AppState {
             targets: BTreeMap::new(),
-            holding_targets,
+            holding_targets: BTreeMap::from([(
+                "holding-1".to_owned(),
+                Arc::new(FakeBackend) as Arc<dyn WorkflowWave3Backend>,
+            )]),
             company_targets: BTreeMap::new(),
             execute_targets: BTreeMap::new(),
             default_company: None,
             default_execute: None,
-        })))
-}
-
-/// Holding-keyed private-API router that EXECUTES owner writes in Rust.
-pub fn workflow_wave3_execute_router(
-    pairs: Vec<(String, Arc<dyn WorkflowWave3ExecuteBackend>)>,
-) -> Result<Router, BusinessError> {
-    let mut execute_targets = BTreeMap::new();
-    for (holding, backend) in pairs {
-        if holding.is_empty() || execute_targets.insert(holding, backend).is_some() {
-            return Err(configuration_invalid());
-        }
-    }
-    let default_execute = if execute_targets.len() == 1 {
-        execute_targets.values().next().cloned()
-    } else {
-        None
-    };
-    Ok(Router::new()
-        .route(
-            "/api/v1/holdings/{holding_id}/workflow/wave3-execute",
-            post(execute_write),
+        });
+        let response = holding_write(
+            State(holding_state),
+            Path("unknown-holding".into()),
+            bare_request(None, Some("workflow-key-0001"), COMMAND),
         )
-        .with_state(Arc::new(AppState {
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        );
+        let seen = Arc::new(std::sync::Mutex::new(0usize));
+        let execute_state = Arc::new(AppState {
             targets: BTreeMap::new(),
             holding_targets: BTreeMap::new(),
             company_targets: BTreeMap::new(),
-            execute_targets,
+            execute_targets: BTreeMap::from([(
+                "holding-1".to_owned(),
+                Arc::new(ExecuteFake { seen: seen.clone() })
+                    as Arc<dyn WorkflowWave3ExecuteBackend>,
+            )]),
             default_company: None,
-            default_execute,
-        })))
+            default_execute: None,
+        });
+        let response = execute_write(
+            State(execute_state),
+            Path("unknown-holding".into()),
+            bare_request(None, Some("workflow-key-0001"), COMMAND),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNAUTHORIZED, UNAUTHENTICATED_BODY.to_owned())
+        );
+        assert_eq!(*seen.lock().unwrap(), 0);
+        let response = browser_write(
+            State(browser_state()),
+            Path("unknown".into()),
+            bare_request(
+                Some("https://acme.example.test"),
+                Some("workflow-key-0001"),
+                COMMAND,
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::NOT_FOUND, NOT_FOUND_BODY.to_owned())
+        );
+    }
 }

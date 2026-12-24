@@ -62,6 +62,8 @@ fn plan_work_context_guards(
     actor: &CommandActor,
     key: &str,
 ) -> Result<Vec<WorkflowWave3Statement>, BusinessError> {
+    actor.validate()?;
+    crate::adapters::postgres_commands::validate_key(key)?;
     let Some(authority) = present(&actor.authority) else {
         return Ok(Vec::new());
     };
@@ -245,8 +247,42 @@ mod tests {
     fn missing_authority_stages_nothing() {
         let mut actor = actor();
         actor.authority = CommandField::Null;
-        assert!(plan_work_context_guards(&actor, "key").unwrap().is_empty());
+        assert!(plan_work_context_guards(&actor, "key-guard").unwrap().is_empty());
         actor.authority = CommandField::Omitted;
-        assert!(plan_work_context_guards(&actor, "key").unwrap().is_empty());
+        assert!(plan_work_context_guards(&actor, "key-guard").unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_actor_context_is_rejected_before_staging() {
+        let mut bad = actor();
+        bad.authority = CommandField::Value(WorkAuthority {
+            session_id: "session".into(),
+            revision: 0,
+            assignment_version: 3,
+        });
+        assert_eq!(
+            plan_work_context_guards(&bad, "key-guard").unwrap_err().code,
+            "COMMAND_ACTOR_INVALID"
+        );
+        let mut bad = actor();
+        bad.authority = CommandField::Value(WorkAuthority {
+            session_id: String::new(),
+            revision: 2,
+            assignment_version: 3,
+        });
+        assert_eq!(
+            plan_work_context_guards(&bad, "key-guard").unwrap_err().code,
+            "COMMAND_ACTOR_INVALID"
+        );
+    }
+
+    #[test]
+    fn invalid_command_key_is_rejected_before_staging() {
+        for key in ["", "key", "bad key!"] {
+            assert_eq!(
+                plan_work_context_guards(&actor(), key).unwrap_err().code,
+                "COMMAND_KEY_REQUIRED"
+            );
+        }
     }
 }

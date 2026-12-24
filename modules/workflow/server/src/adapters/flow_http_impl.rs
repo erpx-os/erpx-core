@@ -27,7 +27,7 @@ use crate::application::flow_resolution::{
 use crate::adapters::routing_attention_ports::RoutingFlowAccessPort;
 use crate::domain::flow_http::AssignFlowInput;
 use crate::domain::routing_attention::FlowKind;
-use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -153,6 +153,19 @@ where
         self.access = Some(access);
         self
     }
+
+    async fn require_access(
+        &self,
+        connection: &mut PgConnection,
+        context: &FlowHttpContext,
+        kind: FlowKind,
+        id: &str,
+    ) -> Result<(), PgTransactionError<BusinessError>> {
+        let access = self.access.as_ref().ok_or_else(flow_access_unbound)?;
+        access
+            .require_flow_access(connection, &context.actor, kind, id, now())
+            .await
+    }
 }
 
 impl<I, W, J, G, F, V, S, E, FE, RF, A, P> FlowHttpPort
@@ -179,10 +192,7 @@ where
         id: &'a str,
     ) -> PgWorkFuture<'a, Value, BusinessError> {
         Box::pin(async move {
-            let access = self.access.as_ref().ok_or_else(flow_access_unbound)?;
-            access
-                .require_flow_access(connection, &context.actor, kind, id, now())
-                .await?;
+            self.require_access(connection, context, kind, id).await?;
             self.resolver
                 .resolve_flow_view(connection, &context.actor, kind, id, now())
                 .await
@@ -199,6 +209,7 @@ where
         key: &'a str,
     ) -> PgWorkFuture<'a, Value, BusinessError> {
         Box::pin(async move {
+            self.require_access(connection, context, kind, id).await?;
             let event_id = Uuid::new_v4().to_string();
             let notification_id = Uuid::new_v4().to_string();
             assign_flow_primary(
@@ -256,6 +267,7 @@ mod tests {
         ExpenseRouteFact, FlowResolutionActor, InvoiceRequestFact, OrderFlowFacts, PurchasedAccess,
     };
     use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+    use std::sync::Mutex;
     #[derive(Clone)]
     struct InvG(&'static str);
     #[derive(Clone)]
@@ -537,6 +549,59 @@ mod tests {
         assert!(now().get() > 0);
     }
 
+    struct AllowAccess;
+
+    impl RoutingFlowAccessPort for AllowAccess {
+        fn require_flow_access<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _actor: &'a FlowResolutionActor,
+            _kind: FlowKind,
+            _id: &'a str,
+            _now: TimestampMillis,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct RecordingSpecial {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn special_result() -> SpecialFlowResult {
+        SpecialFlowResult {
+            data: serde_json::json!({"special": true}),
+            command: None,
+            headers: Vec::new(),
+        }
+    }
+
+    impl FlowSpecialPort for RecordingSpecial {
+        fn resolve_special<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _context: &'a FlowHttpContext,
+            _kind: FlowKind,
+            _id: &'a str,
+        ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError> {
+            self.seen.lock().unwrap().push("resolve_special".into());
+            Box::pin(async { Ok(Some(special_result())) })
+        }
+
+        fn assign_special<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _context: &'a FlowHttpContext,
+            _kind: FlowKind,
+            _id: &'a str,
+            _input: &'a AssignFlowInput,
+            _key: &'a str,
+        ) -> PgWorkFuture<'a, Option<SpecialFlowResult>, BusinessError> {
+            self.seen.lock().unwrap().push("assign_special".into());
+            Box::pin(async { Ok(Some(special_result())) })
+        }
+    }
+
     struct DenyAccess;
 
     impl RoutingFlowAccessPort for DenyAccess {
@@ -647,5 +712,246 @@ mod tests {
         };
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "FLOW_ACCESS_DENIED");
+    }
+
+    fn assign_input() -> AssignFlowInput {
+        AssignFlowInput {
+            step_key: "primary".into(),
+            user_id: "user-2".into(),
+            expected_version: 1,
+            record_version: 1,
+            reason: "Reassign.".into(),
+            save_default: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn assign_without_access_port_fails_closed() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let port = FlowHttpPortImpl::new(guards(), (), false);
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let input = assign_input();
+        let error = port
+            .assign(
+                &mut connection,
+                &context(),
+                FlowKind::Expense,
+                "expense-1",
+                &input,
+                "assign-key-1",
+            )
+            .await
+            .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "FLOW_ACCESS_PORT_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn assign_propagates_access_denial_before_assigning() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let port =
+            FlowHttpPortImpl::new(guards(), (), false).with_flow_access(Arc::new(DenyAccess));
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let input = assign_input();
+        let error = port
+            .assign(
+                &mut connection,
+                &context(),
+                FlowKind::Order,
+                "order-1",
+                &input,
+                "assign-key-1",
+            )
+            .await
+            .unwrap_err();
+        let PgTransactionError::Business(error) = error else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FLOW_ACCESS_DENIED");
+    }
+
+    fn special_port(
+        seen: Arc<Mutex<Vec<String>>>,
+        access: Option<Arc<dyn RoutingFlowAccessPort>>,
+    ) -> FlowHttpPortImpl<
+        InvG,
+        WfG,
+        JournalG,
+        OrderG,
+        OrderFactsG,
+        InvoiceG,
+        InvoiceFactsG,
+        ExpenseG,
+        ExpenseFactsG,
+        RequestFactsG,
+        (),
+        (),
+    > {
+        let port = FlowHttpPortImpl::new(guards(), (), false)
+            .with_special(Arc::new(RecordingSpecial { seen }));
+        match access {
+            Some(access) => port.with_flow_access(access),
+            None => port,
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_special_delegates_without_access_port() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = special_port(seen.clone(), None);
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let result = port
+            .resolve_special(
+                &mut connection,
+                &context(),
+                FlowKind::Journal,
+                "journal-1",
+            )
+            .await
+            .unwrap();
+        assert!(result.is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap()[0], "resolve_special");
+    }
+
+    #[tokio::test]
+    async fn resolve_special_delegates_despite_access_denial() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = special_port(seen.clone(), Some(Arc::new(DenyAccess)));
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let result = port
+            .resolve_special(
+                &mut connection,
+                &context(),
+                FlowKind::Journal,
+                "journal-1",
+            )
+            .await
+            .unwrap();
+        assert!(result.is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap()[0], "resolve_special");
+    }
+
+    #[tokio::test]
+    async fn assign_special_delegates_despite_access_denial() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = special_port(seen.clone(), Some(Arc::new(DenyAccess)));
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let input = assign_input();
+        let result = port
+            .assign_special(
+                &mut connection,
+                &context(),
+                FlowKind::Invoice,
+                "invoice-1",
+                &input,
+                "assign-key-1",
+            )
+            .await
+            .unwrap();
+        assert!(result.is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap()[0], "assign_special");
+    }
+
+    #[tokio::test]
+    async fn resolve_special_delegates_after_access_allows() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = special_port(seen.clone(), Some(Arc::new(AllowAccess)));
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let result = port
+            .resolve_special(
+                &mut connection,
+                &context(),
+                FlowKind::Journal,
+                "journal-1",
+            )
+            .await
+            .unwrap();
+        assert!(result.is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap()[0], "resolve_special");
+    }
+
+    #[tokio::test]
+    async fn assign_special_delegates_after_access_allows() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = special_port(seen.clone(), Some(Arc::new(AllowAccess)));
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let input = assign_input();
+        let result = port
+            .assign_special(
+                &mut connection,
+                &context(),
+                FlowKind::Invoice,
+                "invoice-1",
+                &input,
+                "assign-key-1",
+            )
+            .await
+            .unwrap();
+        assert!(result.is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap()[0], "assign_special");
+    }
+
+    #[tokio::test]
+    async fn resolve_special_without_special_falls_through() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        let port =
+            FlowHttpPortImpl::new(guards(), (), false).with_flow_access(Arc::new(DenyAccess));
+        let Some(mut connection) = lazy_connection().await else {
+            return;
+        };
+        let result = port
+            .resolve_special(
+                &mut connection,
+                &context(),
+                FlowKind::Journal,
+                "journal-1",
+            )
+            .await
+            .unwrap();
+        assert!(result.is_none());
     }
 }

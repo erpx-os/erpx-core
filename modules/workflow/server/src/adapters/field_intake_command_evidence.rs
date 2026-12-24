@@ -218,6 +218,17 @@ pub struct FieldIntakeReceiptAnchor {
     pub audit_id: String,
     pub outbox_id: String,
 }
+fn origin_anchor(
+    receipt_hash: Option<String>,
+    audit_id: &str,
+    outbox_id: &str,
+) -> Result<FieldIntakeReceiptAnchor, Error> {
+    Ok(FieldIntakeReceiptAnchor {
+        receipt_hash: receipt_hash.ok_or_else(changed)?,
+        audit_id: audit_id.to_owned(),
+        outbox_id: outbox_id.to_owned(),
+    })
+}
 pub struct FieldIntakeOriginFacts<'a> {
     pub key: &'a str,
     pub company: &'a str,
@@ -260,12 +271,8 @@ impl PlannedFieldIntakeCommandEvidence {
             return Err(changed());
         }
         let expected = serde_json::json!({"command_id":self.key,"operation":self.operation,"actor_id":self.actor,"request_hash":self.hash,"record_id":self.record,"result_json":self.result,"created_at":self.now,"authority_json":self.authority});
-        let receipt_hash: Option<String>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') END FROM command_receipts r WHERE r.command_id=$1").bind(&self.key).bind(expected).fetch_optional(c).await?.flatten();
-        Ok(FieldIntakeReceiptAnchor {
-            receipt_hash: receipt_hash.ok_or_else(changed)?,
-            audit_id: self.audit_id.clone(),
-            outbox_id: self.outbox_id.clone(),
-        })
+        let receipt_hash: Option<String>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') END FROM command_receipts r WHERE r.command_id=$1").bind(&self.key).bind(expected).fetch_optional(&mut *c).await?.flatten();
+        origin_anchor(receipt_hash, &self.audit_id, &self.outbox_id)
     }
     /// Check all planned values and exact row counts before retaining any image.
     pub async fn retain(
@@ -300,7 +307,7 @@ impl PlannedFieldIntakeCommandEvidence {
         }
         let receipt = serde_json::json!({"command_id":self.key,"operation":self.operation,"actor_id":self.actor,"request_hash":self.hash,"record_id":self.record,"result_json":self.result,"created_at":self.now,"authority_json":self.authority});
         let audit_expected = serde_json::json!({"id":audit,"command_id":self.key,"actor_id":self.actor,"assignment_id":self.assignment,"action":self.operation,"record_type":self.aggregate,"record_id":self.record,"record_version":self.version,"purpose":self.operation,"created_at":self.now,"authority_json":self.authority});
-        let outbox_expected = serde_json::json!({"id":outbox,"command_id":self.key,"event_type":self.operation,"aggregate_type":self.aggregate,"aggregate_id":self.record,"aggregate_version":self.version,"payload_json":self.payload,"created_at":self.now,"published_at":null,"claim_until":null,"attempts":0,"processed_at":null,"next_attempt_at":0,"lease_token":null,"last_error":null,"dead_letter_at":null});
+        let outbox_expected = serde_json::json!({"id":outbox,"command_id":self.key,"event_type":self.operation,"aggregate_type":self.aggregate,"aggregate_id":self.record,"aggregate_version":self.version,"payload_json":self.payload,"created_at":self.now,"published_at":null,"claim_until":null,"attempts":0,"processed_at":null,"next_attempt_at":0,"lease_token":null,"last_error":null,"dead_letter_at":null,"graph_claim_token":null,"graph_claim_until":null,"graph_claim_fence":0,"graph_uncertain_at":null});
         let r:Option<String>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN to_jsonb(r)::text END FROM command_receipts r WHERE command_id=$1").bind(&self.key).bind(receipt).fetch_optional(&mut *c).await?.flatten();
         let a:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(a)::text)<=2097152 AND to_jsonb(a)=$2::jsonb THEN to_jsonb(a)::text END FROM audit_events a WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(audit_expected).fetch_all(&mut *c).await?;
         let o:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(o)::text)<=2097152 AND to_jsonb(o)=$2::jsonb THEN to_jsonb(o)::text END FROM outbox_events o WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(outbox_expected).fetch_all(c).await?;
@@ -423,4 +430,19 @@ pub async fn verify_historical_field_intake_command(
         return Err(changed());
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_receipt_issues_no_anchor() {
+        assert!(origin_anchor(None, "audit", "outbox").is_err());
+    }
+    #[test]
+    fn current_evidence_issues_planned_anchor() {
+        let anchor = origin_anchor(Some("h".to_owned()), "audit", "outbox").unwrap();
+        assert_eq!(anchor.receipt_hash, "h");
+        assert_eq!(anchor.audit_id, "audit");
+        assert_eq!(anchor.outbox_id, "outbox");
+    }
 }

@@ -167,6 +167,7 @@ pub async fn project_message(
     production: bool,
     now: i64,
 ) -> Result<ProjectionResult, BusinessError> {
+    validate_message_scope(message)?;
     if !known_holding {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,
@@ -190,6 +191,7 @@ pub async fn project_event(
     message: &EventMessage,
     now: i64,
 ) -> Result<ProjectionResult, BusinessError> {
+    validate_message_scope(message)?;
     let flags = event_work(message);
     if !flags.any() {
         return Ok(ProjectionResult::Unhandled);
@@ -222,8 +224,11 @@ pub async fn project_event(
     }
 
     let work = projection_work(flags, state.as_deref());
+    if work.is_some() {
+        validate_work_scope(&company_id)?;
+    }
 
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO projection_receipts(event_id,aggregate_id,aggregate_version,applied_at) \
          VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
     )
@@ -233,30 +238,69 @@ pub async fn project_event(
     .bind(now)
     .execute(&mut *connection)
     .await
-    .map_err(projection_write_failed)?;
+    .map_err(projection_write_failed)?
+    .rows_affected()
+        == 1;
+    let mut skip_work = false;
+    if !inserted {
+        let existing: Option<(String, i64)> = sqlx::query_as(
+            "SELECT aggregate_id,aggregate_version FROM projection_receipts WHERE event_id=$1",
+        )
+        .bind(&message.id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(projection_write_failed)?;
+        if !receipt_matches(
+            existing.as_ref().map(|(id, version)| (id.as_str(), *version)),
+            &message.aggregate_id,
+            message.aggregate_version,
+        ) {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PROJECTION_WRITE_FAILED",
+                "The Workflow projection could not be written.",
+            ));
+        }
+        if let Some(work) = work {
+            let applied: Option<i64> = sqlx::query_scalar(
+                "SELECT source_version FROM work_items WHERE source_type=$1 AND source_id=$2",
+            )
+            .bind(work.source_type)
+            .bind(&message.aggregate_id)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(projection_write_failed)?;
+            if already_applied(applied, version) {
+                skip_work = true;
+            }
+        }
+    }
 
     if let Some(work) = work {
-        commit_work(
-            connection,
-            message,
-            work,
-            &ProjectionWorkFacts {
-                version,
-                state: state.as_deref(),
-                company_id: &company_id,
-                branch_id: branch_id.as_deref(),
-                department_id: department_id.as_deref(),
-                now,
-            },
-        )
-        .await?;
+        if !skip_work {
+            commit_work(
+                connection,
+                message,
+                work,
+                &ProjectionWorkFacts {
+                    version,
+                    state: state.as_deref(),
+                    company_id: &company_id,
+                    branch_id: branch_id.as_deref(),
+                    department_id: department_id.as_deref(),
+                    now,
+                },
+            )
+            .await?;
+        }
     }
 
     sqlx::query(
         "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) \
          VALUES('work-items',$1,$2,$3) ON CONFLICT(projector) DO UPDATE SET \
          last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,\
-         updated_at=excluded.updated_at",
+         updated_at=excluded.updated_at WHERE projection_checkpoints.last_event_at IS NULL \
+         OR projection_checkpoints.last_event_at<=excluded.last_event_at",
     )
     .bind(&message.id)
     .bind(now)
@@ -309,6 +353,40 @@ async fn commit_work(
     Ok(())
 }
 
+fn invalid_event_scope() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "PROJECTION_EVENT_INVALID",
+        "The Workflow projection event has no required subject or scope.",
+    )
+}
+
+fn validate_message_scope(message: &EventMessage) -> Result<(), BusinessError> {
+    if message.holding_id.is_empty() || message.id.is_empty() || message.aggregate_id.is_empty() {
+        return Err(invalid_event_scope());
+    }
+    Ok(())
+}
+
+fn validate_work_scope(company_id: &str) -> Result<(), BusinessError> {
+    if company_id.is_empty() {
+        return Err(invalid_event_scope());
+    }
+    Ok(())
+}
+
+fn receipt_matches(
+    existing: Option<(&str, i64)>,
+    aggregate_id: &str,
+    aggregate_version: i64,
+) -> bool {
+    matches!(existing, Some((id, version)) if id == aggregate_id && version == aggregate_version)
+}
+
+fn already_applied(work_version: Option<i64>, version: i64) -> bool {
+    matches!(work_version, Some(applied) if applied >= version)
+}
+
 fn source_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -333,5 +411,59 @@ fn projection_write_failed(error: sqlx::Error) -> BusinessError {
             "PROJECTION_WRITE_FAILED",
             "The Workflow projection could not be written.",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::job_projector::EventPayload;
+
+    fn msg(holding: &str, id: &str, aggregate: &str) -> EventMessage {
+        EventMessage {
+            holding_id: holding.into(),
+            id: id.into(),
+            event_type: "leave.submit".into(),
+            aggregate_id: aggregate.into(),
+            aggregate_version: 2,
+            payload: EventPayload {
+                id: aggregate.into(),
+                state: Some("pending_approval".into()),
+                version: 2,
+                company_id: "company".into(),
+                branch_id: None,
+                department_id: None,
+            },
+        }
+    }
+
+    #[test]
+    fn scope_rejects_missing_subject_or_scope() {
+        assert!(validate_message_scope(&msg("h", "e", "a")).is_ok());
+        for m in [msg("", "e", "a"), msg("h", "", "a"), msg("h", "e", "")] {
+            let err = validate_message_scope(&m).unwrap_err();
+            assert_eq!(err.code, "PROJECTION_EVENT_INVALID");
+        }
+        assert_eq!(
+            validate_work_scope("").unwrap_err().code,
+            "PROJECTION_EVENT_INVALID"
+        );
+        assert!(validate_work_scope("company").is_ok());
+    }
+
+    #[test]
+    fn replay_with_work_at_or_after_version_is_already_applied() {
+        assert!(already_applied(Some(8), 8));
+        assert!(already_applied(Some(11), 10));
+        assert!(!already_applied(Some(5), 10));
+        assert!(!already_applied(None, 10));
+    }
+
+    #[test]
+    fn receipt_match_requires_same_aggregate_and_version() {
+        assert!(receipt_matches(Some(("a", 2)), "a", 2));
+        assert!(!receipt_matches(Some(("a", 3)), "a", 2));
+        assert!(!receipt_matches(Some(("b", 2)), "a", 2));
+        assert!(!receipt_matches(None, "a", 2));
     }
 }

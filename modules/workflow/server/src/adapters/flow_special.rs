@@ -43,7 +43,13 @@ pub fn is_field_journal_source(label: Option<Option<String>>) -> Result<bool, Er
     match label {
         None => Ok(false),
         Some(None) => Err(unsupported()),
-        Some(Some(source)) => Ok(source == FIELD_JOURNAL_SOURCE),
+        Some(Some(source)) => {
+            if source.len() > 64 {
+                Err(unsupported())
+            } else {
+                Ok(source == FIELD_JOURNAL_SOURCE)
+            }
+        }
     }
 }
 
@@ -66,7 +72,7 @@ pub async fn read_journal_source_pg(
     id: &str,
 ) -> Result<Option<Option<String>>, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT CASE WHEN char_length(source_type)<=64 THEN source_type END FROM finance_journals WHERE company_id=$1 AND id=$2 FOR SHARE",
+        "SELECT CASE WHEN octet_length(source_type)<=64 THEN source_type END FROM finance_journals WHERE company_id=$1 AND id=$2 FOR SHARE",
     )
     .bind(company_id)
     .bind(id)
@@ -121,31 +127,29 @@ mod tests {
 
     #[test]
     fn journal_source_classify_matches_finance_label() {
-        assert_eq!(is_field_journal_source(None).unwrap(), false);
-        assert_eq!(
-            is_field_journal_source(Some(Some(FIELD_JOURNAL_SOURCE.into()))).unwrap(),
-            true
-        );
-        assert_eq!(
-            is_field_journal_source(Some(Some("manual".into()))).unwrap(),
-            false
-        );
+        assert!(!is_field_journal_source(None).unwrap());
+        assert!(is_field_journal_source(Some(Some(FIELD_JOURNAL_SOURCE.into()))).unwrap());
+        assert!(!is_field_journal_source(Some(Some("manual".into()))).unwrap());
         let error = business(is_field_journal_source(Some(None)).unwrap_err());
         assert_eq!(error.code, "FINANCE_JOURNAL_SOURCE_UNSUPPORTED");
         assert_eq!(error.kind, FailureKind::Forbidden);
     }
 
     #[test]
+    fn journal_overlong_source_fails_closed_not_generic_fallback() {
+        for source in ["é".repeat(33), "a".repeat(65)] {
+            let error = business(is_field_journal_source(Some(Some(source))).unwrap_err());
+            assert_eq!(error.code, "FINANCE_JOURNAL_SOURCE_UNSUPPORTED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+        assert!(!is_field_journal_source(Some(Some("a".repeat(64)))).unwrap());
+    }
+
+    #[test]
     fn invoice_source_classify_matches_field_service_row() {
-        assert_eq!(is_field_invoice_source(None).unwrap(), false);
-        assert_eq!(is_field_invoice_source(Some(None)).unwrap(), false);
-        assert_eq!(
-            is_field_invoice_source(Some(Some(FIELD_INVOICE_SOURCE.into()))).unwrap(),
-            true
-        );
-        assert_eq!(
-            is_field_invoice_source(Some(Some("standalone".into()))).unwrap(),
-            false
-        );
+        assert!(!is_field_invoice_source(None).unwrap());
+        assert!(!is_field_invoice_source(Some(None)).unwrap());
+        assert!(is_field_invoice_source(Some(Some(FIELD_INVOICE_SOURCE.into()))).unwrap());
+        assert!(!is_field_invoice_source(Some(Some("standalone".into()))).unwrap());
     }
 }

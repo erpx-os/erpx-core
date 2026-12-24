@@ -2099,7 +2099,13 @@ async fn resolve_document_inner(
             .bind(id)
             .fetch_optional(&mut *connection)
             .await?;
+            let mut instance_state = String::new();
             if let Some(instance) = instance {
+                instance_state = instance
+                    .try_get::<Option<String>, _>("state")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 inputs.has_instance = true;
                 inputs.instance_phase = instance
                     .try_get::<Option<String>, _>("phase")
@@ -2180,6 +2186,13 @@ async fn resolve_document_inner(
                         personal_approver,
                     });
                 }
+            }
+            if matches!(kind, FlowKind::Leave | FlowKind::Expense)
+                && inputs.has_instance
+                && instance_state == "pending"
+                && inputs.approval_steps.is_empty()
+            {
+                return Err(flow_document_invalid().into());
             }
             if kind == FlowKind::StaffTask {
                 inputs.delegation_user_id = sqlx::query_scalar::<_, String>(
@@ -3711,12 +3724,7 @@ async fn people_request_route(
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
     use super::*;
 
     #[test]
@@ -3915,7 +3923,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -4114,6 +4122,17 @@ mod tests {
              ('inst-leave-blocked','company','leave','leave-blocked-instance','request',1,'fin-user','blocked',0,'Ask HR to set your reporting manager.',1,1);\
              INSERT INTO approval_steps(id,instance_id,ordinal,approver_user_id,authority,state,stage) VALUES \
              ('step-lb','inst-leave-blocked',0,'mgr-user','named','pending',NULL);\
+             INSERT INTO leave_requests(id,number,employee_id,person_id,engagement_id,company_id,branch_id,start_date,days,state,created_by,created_at,updated_at) VALUES \
+             ('leave-stepless','L10','emp-1','p-fin','e-fin','company','branch-1','2026-02-01',2,'pending_approval','fin-user',1,1);\
+             INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,state,current_step,created_at,updated_at) VALUES \
+             ('inst-leave-stepless','company','leave','leave-stepless','request',1,'fin-user','pending',0,1,1);\
+             INSERT INTO leave_requests(id,number,employee_id,person_id,engagement_id,company_id,branch_id,start_date,days,state,created_by,created_at,updated_at) VALUES \
+             ('leave-approved-stepless','L11','emp-1','p-owner','e-owner','company','branch-1','2026-02-01',2,'approved','owner-user',1,1),\
+             ('leave-blocked-stepless','L12','emp-1','p-owner','e-owner','company','branch-1','2026-02-01',2,'pending_approval','owner-user',1,1);\
+             INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,state,current_step,created_at,updated_at) VALUES \
+             ('inst-leave-approved-stepless','company','leave','leave-approved-stepless','request',1,'owner-user','approved',0,1,1);\
+             INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,state,current_step,blocked_reason,created_at,updated_at) VALUES \
+             ('inst-leave-blocked-stepless','company','leave','leave-blocked-stepless','request',1,'owner-user','blocked',0,'Ask HR to set your reporting manager.',1,1);\
              INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES \
              ('wh-1','company','branch-1','WH1','Source warehouse'),\
              ('wh-2','company','branch-2','WH2','Target warehouse');\
@@ -4194,6 +4213,17 @@ mod tests {
              ('step-e2','inst-exp-1',1,'prep-user','named','pending','accounts_review','[\"prep-user\"]','{}'),\
              ('step-e3','inst-exp-2',0,'mgr-user','department','approved','department_approval',NULL,'{}'),\
              ('step-e4','inst-exp-2',1,'prep-user','named','pending','accounts_review','[\"prep-user\"]','{}');\
+             INSERT INTO finance_expenses(id,company_id,status,workflow_version,workflow_stage,created_by,prepared_by,created_at,updated_at) VALUES \
+             ('exp-stepless','company','in_review',1,'draft','owner-user','creator-user',1,1);\
+             INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,state,current_step,created_at,updated_at) VALUES \
+             ('inst-exp-stepless','company','expense','exp-stepless','request',1,'owner-user','pending',0,1,1);\
+             INSERT INTO finance_expenses(id,company_id,status,workflow_version,workflow_stage,created_by,prepared_by,created_at,updated_at) VALUES \
+             ('exp-approved-stepless','company','approved',1,'draft','owner-user','creator-user',1,1),\
+             ('exp-blocked-stepless','company','in_review',1,'draft','owner-user','creator-user',1,1);\
+             INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,state,current_step,created_at,updated_at) VALUES \
+             ('inst-exp-approved-stepless','company','expense','exp-approved-stepless','request',1,'owner-user','approved',0,1,1);\
+             INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,state,current_step,blocked_reason,created_at,updated_at) VALUES \
+             ('inst-exp-blocked-stepless','company','expense','exp-blocked-stepless','request',1,'owner-user','blocked',0,'No eligible department manager.',1,1);\
              INSERT INTO employee_requests(id,company_id,kind,category,title,requester_user_id,created_by,state,team_id,assignee_user_id,approval_json,created_at,updated_at) VALUES \
              ('req-purchase','company','purchase','it','Laptops','owner-user','creator-user','awaiting_approval',NULL,NULL,'{}',1,1),\
              ('req-saved','company','equipment','it','Laptop','owner-user','creator-user','awaiting_approval',NULL,NULL,'{\"route\":{\"steps\":[{\"stage\":\"department_approval\",\"userId\":\"mgr-user\",\"snapshot\":{\"departmentPolicyVersion\":1}},{\"stage\":\"accounts_review\",\"userId\":\"prep-user\",\"snapshot\":{\"spendingPolicy\":1}}]},\"decisions\":[{\"stage\":\"department_approval\",\"userId\":\"mgr-user\"}],\"currentStep\":1}',1,1),\
@@ -4215,7 +4245,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -4257,7 +4287,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_INELIGIBLE_PRIMARY)
@@ -4571,7 +4601,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_NO_ELIGIBLE)
@@ -4603,7 +4633,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(fact.has_current, false);
+            assert!(!fact.has_current);
             assert_eq!(fact.blocker, None);
             let fact = resolver
                 .resolve_flow_item(
@@ -4634,7 +4664,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_NO_ELIGIBLE)
@@ -4667,7 +4697,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, false);
+            assert!(!fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_REPAIR)
@@ -4684,7 +4714,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(fact.blocker, None);
 
             // Batch alignment over the real resolver + authority read.
@@ -4784,7 +4814,7 @@ mod tests {
             match self {
                 GuardScript::Access(access) => Ok(*access),
                 GuardScript::Business(kind, code, message) => {
-                    Err(BusinessError::new(kind.clone(), code, message).into())
+                    Err(BusinessError::new(*kind, code, message).into())
                 }
             }
         }
@@ -4958,7 +4988,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -5068,7 +5098,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.manage_blocked, false);
+            assert!(!fact.manage_blocked);
             assert_eq!(fact.blocker, None);
             // Submitted: company-wide target scope pools multiple
             // finance candidates with no selection, and settle denial
@@ -5083,12 +5113,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_SELECT_PRIMARY)
             );
-            assert_eq!(fact.manage_blocked, true);
+            assert!(fact.manage_blocked);
             // Posted is terminal.
             let fact = inventory
                 .resolve_flow_item(
@@ -5100,7 +5130,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, false);
+            assert!(!fact.has_current);
             assert_eq!(fact.blocker, None);
             // Guard denial propagates as Forbidden at resolver level.
             let error = inventory
@@ -5380,7 +5410,7 @@ mod tests {
             id: &'a str,
             _now: TimestampMillis,
         ) -> PgWorkFuture<'a, Option<OrderFlowFacts>, BusinessError> {
-            let facts = self.scripted.get(id).cloned().unwrap_or_else(|| {
+            let facts = self.scripted.get(id).cloned().unwrap_or({
                 Some(OrderFlowFacts {
                     has_service_lines: true,
                     fulfillment_pending: false,
@@ -5551,7 +5581,6 @@ mod tests {
         routes: std::collections::HashMap<String, ExpenseRouteFact>,
         pools: std::collections::HashMap<(String, i64), Vec<String>>,
         spending: std::collections::HashMap<String, Vec<String>>,
-        route_calls: Mutex<Vec<String>>,
     }
 
     impl FakeExpenseFacts {
@@ -5561,10 +5590,6 @@ mod tests {
         }
         fn pool(mut self, id: &str, ordinal: i64, users: Vec<String>) -> Self {
             self.pools.insert((id.to_owned(), ordinal), users);
-            self
-        }
-        fn spending(mut self, role: &str, users: Vec<String>) -> Self {
-            self.spending.insert(role.to_owned(), users);
             self
         }
     }
@@ -5667,9 +5692,7 @@ mod tests {
             let key = excluded.first().copied().unwrap_or_default().to_owned();
             let result = match self.purchase.get(&key) {
                 Some(Ok(fact)) => Ok(fact.clone()),
-                Some(Err((kind, code, message))) => {
-                    Err(BusinessError::new(kind.clone(), code, message))
-                }
+                Some(Err((kind, code, message))) => Err(BusinessError::new(*kind, code, message)),
                 None => Ok(ExpenseRouteFact::default()),
             };
             Box::pin(async move { result.map_err(PgTransactionError::from) })
@@ -5715,7 +5738,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -5796,7 +5819,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, false);
+            assert!(!fact.has_current);
             assert_eq!(fact.blocker, None);
             let fact = leave
                 .resolve_flow_item(
@@ -5808,7 +5831,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(fact.blocker, None);
             // Saved instance steps win: the fin-user requester has no
             // manager, so deriving a route would fail MANAGER_REQUIRED.
@@ -5916,6 +5939,49 @@ mod tests {
                 }
                 PgTransactionError::Persistence(_) => panic!("business error must stay business"),
             }
+            let error = leave
+                .resolve_flow_item(
+                    &mut transaction,
+                    &actor("a-owner"),
+                    FlowKind::Leave,
+                    "leave-stepless",
+                    now(),
+                )
+                .await
+                .unwrap_err();
+            match error {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.kind, FailureKind::Unavailable);
+                    assert_eq!(error.code, "FLOW_DOCUMENT_INVALID");
+                }
+                PgTransactionError::Persistence(_) => panic!("business error must stay business"),
+            }
+            let fact = leave
+                .resolve_flow_item(
+                    &mut transaction,
+                    &actor("a-owner"),
+                    FlowKind::Leave,
+                    "leave-approved-stepless",
+                    now(),
+                )
+                .await
+                .unwrap();
+            assert!(!fact.has_current);
+            assert_eq!(fact.blocker, None);
+            let enriched = leave
+                .resolve_enriched_item(
+                    &mut transaction,
+                    &actor("a-owner"),
+                    FlowKind::Leave,
+                    "leave-blocked-stepless",
+                    now(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                enriched.route_blocked_reason.as_deref(),
+                Some("Ask HR to set your reporting manager.")
+            );
             // Guard denial propagates as Forbidden at resolver level.
             let error = leave
                 .resolve_flow_item(
@@ -5945,9 +6011,9 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(fact.blocker, None);
-            assert_eq!(fact.manage_blocked, true);
+            assert!(fact.manage_blocked);
             // Unknown leave record is the document 404.
             let error = leave
                 .resolve_flow_item(
@@ -6054,7 +6120,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -6102,12 +6168,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_SELECT_PRIMARY)
             );
-            assert_eq!(fact.manage_blocked, false);
+            assert!(!fact.manage_blocked);
             // Delivery journal: the linked order's saved stock-GL
             // primary (fin3-user) is preferred into the draft step.
             let fact = journal
@@ -6160,7 +6226,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_SELECT_PRIMARY)
@@ -6175,7 +6241,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, false);
+            assert!(!fact.has_current);
             assert_eq!(fact.blocker, None);
             // Legacy fence refusal is Unavailable (whole-read failure).
             let error = journal
@@ -6287,7 +6353,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -6366,12 +6432,12 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_SELECT_PRIMARY)
             );
-            assert_eq!(fact.manage_blocked, false);
+            assert!(!fact.manage_blocked);
             // in_review remaps to the draft step.
             let fact = invoice
                 .resolve_flow_item(
@@ -6383,7 +6449,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_SELECT_PRIMARY)
@@ -6419,7 +6485,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_NO_ELIGIBLE)
@@ -6437,7 +6503,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_NO_ELIGIBLE)
@@ -6473,7 +6539,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_NO_ELIGIBLE)
@@ -6499,7 +6565,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(fact.blocker, None);
             for id in ["invoice-paid", "invoice-voided", "invoice-posted-zero"] {
                 let fact = invoice
@@ -6512,7 +6578,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert_eq!(fact.has_current, false, "{id}");
+                assert!(!fact.has_current, "{id}");
                 assert_eq!(fact.blocker, None, "{id}");
             }
             // Legacy fence refusal is Unavailable (503-class, fails
@@ -6660,7 +6726,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -6752,7 +6818,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_SELECT_PRIMARY)
@@ -6769,7 +6835,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some("Supplier invoice matching requires independent review or supplier correction before AP preparation.")
@@ -6786,7 +6852,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert_eq!(fact.has_current, false, "{id}");
+                assert!(!fact.has_current, "{id}");
                 assert_eq!(fact.blocker, None, "{id}");
             }
             // Partially fulfilled remaps to confirmed (empty pool).
@@ -6800,7 +6866,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(
                 fact.blocker.as_deref(),
                 Some(crate::domain::flow_resolution::BLOCKER_NO_ELIGIBLE)
@@ -6817,7 +6883,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.manage_blocked, true);
+            assert!(fact.manage_blocked);
             assert_eq!(fact.blocker, None);
             let fact = order
                 .resolve_flow_item(
@@ -6829,7 +6895,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.manage_blocked, false);
+            assert!(!fact.manage_blocked);
             // Guard denial propagates Forbidden at resolver level;
             // absent facts resolve as FLOW_NOT_FOUND.
             let error = order
@@ -6948,7 +7014,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             // A finance-preparer pool member for the invoicing step.
             sqlx::raw_sql(
@@ -7065,7 +7131,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -7217,7 +7283,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(fact.blocker, None);
             // Saved pool candidates revalidate the accounts step.
             let fact = expense
@@ -7230,7 +7296,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(fact.blocker, None);
             // Decoration reads the row status (in_review), not the
             // workflow stage (draft): settle denial blocks manage.
@@ -7244,8 +7310,8 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
-            assert_eq!(fact.manage_blocked, true);
+            assert!(fact.has_current);
+            assert!(fact.manage_blocked);
             // Guard denial propagates Forbidden at resolver level.
             let error = expense
                 .resolve_flow_item(
@@ -7264,6 +7330,49 @@ mod tests {
                 }
                 PgTransactionError::Persistence(_) => panic!("business error must stay business"),
             }
+            let error = expense
+                .resolve_flow_item(
+                    &mut transaction,
+                    &actor("a-owner"),
+                    FlowKind::Expense,
+                    "exp-stepless",
+                    now(),
+                )
+                .await
+                .unwrap_err();
+            match error {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.kind, FailureKind::Unavailable);
+                    assert_eq!(error.code, "FLOW_DOCUMENT_INVALID");
+                }
+                PgTransactionError::Persistence(_) => panic!("business error must stay business"),
+            }
+            let enriched = expense
+                .resolve_enriched_item(
+                    &mut transaction,
+                    &actor("a-owner"),
+                    FlowKind::Expense,
+                    "exp-approved-stepless",
+                    now(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(enriched.state.as_deref(), Some("approved"));
+            assert_eq!(enriched.route_blocked_reason, None);
+            let enriched = expense
+                .resolve_enriched_item(
+                    &mut transaction,
+                    &actor("a-owner"),
+                    FlowKind::Expense,
+                    "exp-blocked-stepless",
+                    now(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                enriched.route_blocked_reason.as_deref(),
+                Some("No eligible department manager.")
+            );
             // Missing expense is the document 404 after the guard passes.
             let error = expense
                 .resolve_flow_item(
@@ -7359,7 +7468,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -7387,9 +7496,9 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.has_current, true);
+            assert!(fact.has_current);
             assert_eq!(fact.blocker, None);
-            assert_eq!(fact.manage_blocked, true);
+            assert!(fact.manage_blocked);
 
             // Enforced without history: the whole read is refused.
             let history_denied = PgPayrollFlowResolver::new(make_guard(true, false));
@@ -7429,7 +7538,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(fact.manage_blocked, false);
+            assert!(!fact.manage_blocked);
             assert_eq!(fact.blocker, None);
 
             // Batch alignment: settle denial zeroes can_manage only.
@@ -7497,7 +7606,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -7703,7 +7812,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup_flow(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();

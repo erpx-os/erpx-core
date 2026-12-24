@@ -85,12 +85,7 @@ pub async fn read_work_review_flow<
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
     use super::*;
     use crate::adapters::flow_resolution::{
         PgCombinedFlowResolvers, PgExpenseFlowResolver, PgInventoryFlowResolver,
@@ -438,7 +433,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -471,6 +466,18 @@ mod tests {
                 Some("Start / complete assigned work")
             );
             assert_eq!(facts.next, None);
+
+            let replayed = read_work_review_flow(
+                &mut transaction,
+                &resolver,
+                &actor("company"),
+                "staff_task",
+                "task-ready",
+                now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(replayed, facts);
 
             // Missing and foreign-company records stay FLOW_NOT_FOUND.
             for (company, id) in [("company", "task-missing"), ("other-company", "task-ready")] {

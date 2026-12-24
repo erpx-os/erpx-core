@@ -435,4 +435,33 @@ mod tests {
             PgDefaultWorkflowSelectionStore
         );
     }
+
+    #[test]
+    fn customized_origin_only_revision_is_not_replaceable() {
+        let company = company();
+        let customized = selection_from_stored(
+            &company,
+            "finance",
+            "company-1",
+            "finance",
+            "approve",
+            2,
+            "published",
+        )
+        .unwrap();
+        assert_eq!(customized.origin, Origin::Published);
+        let successor = Selection {
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 3,
+            origin: Origin::Default,
+        };
+        let error = business(replaceable(&customized, &successor).unwrap_err());
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert!(
+            REPLACE.contains("workflow=$6 AND version=$7 AND origin='default'"),
+            "{REPLACE}"
+        );
+    }
 }
