@@ -101,11 +101,13 @@ impl SupportAuthorityPort for PgSupportAuthority {
     }
 }
 
+pub struct TicketPage {
+    pub rows: Vec<SupportTicketWorkspaceRow>,
+    pub fetched: usize,
+}
+
 pub trait SupportTicketRead: Send + Sync {
-    fn workspace<'a>(
-        &'a self,
-        scope: SupportReadScope,
-    ) -> Fut<'a, Vec<SupportTicketWorkspaceRow>>;
+    fn workspace<'a>(&'a self, scope: SupportReadScope) -> Fut<'a, TicketPage>;
 }
 
 pub trait SupportSourceVisibility: Send + Sync {
@@ -131,6 +133,8 @@ pub struct PgSupportTicketRead<C: Clock + Send + Sync + 'static> {
     clock: Arc<C>,
     visibility: Arc<dyn SupportSourceVisibility>,
 }
+
+const OWNER_ROW_CAP: usize = 200;
 
 const FIELDS: &[&str] = &[
     "id",
@@ -180,6 +184,21 @@ fn ticket_val(row: &SupportTicketWorkspaceRow, field: &str) -> Result<Val, Busin
     })
 }
 
+fn same_scope(left: &SupportReadScope, right: &SupportReadScope) -> bool {
+    left.company_id.as_str() == right.company_id.as_str()
+        && left.branch_id == right.branch_id
+        && left.department_id == right.department_id
+        && left.user_id == right.user_id
+        && left.assignment_id == right.assignment_id
+        && left.role == right.role
+        && left.support_read == right.support_read
+        && left.records_read == right.records_read
+        && left.support_create == right.support_create
+        && left.support_work == right.support_work
+        && left.support_manage == right.support_manage
+        && left.commerce_read == right.commerce_read
+}
+
 fn scope_ok(scope: &SupportReadScope, admitted: &Admitted) -> bool {
     valid_id(&scope.assignment_id)
         && scope.assignment_id == admitted.assignment_id
@@ -190,14 +209,8 @@ fn scope_ok(scope: &SupportReadScope, admitted: &Admitted) -> bool {
         && scope.company_id.as_str() == admitted.company_id
         && scope.user_id == admitted.user_id
         && admitted.roles.iter().any(|role| role == &scope.role)
-        && admitted
-            .branch_id
-            .as_deref()
-            .is_none_or(|branch| scope.branch_id.as_deref() == Some(branch))
-        && admitted
-            .department_id
-            .as_deref()
-            .is_none_or(|department| scope.department_id.as_deref() == Some(department))
+        && scope.branch_id == admitted.branch_id
+        && scope.department_id == admitted.department_id
 }
 
 impl SupportOwnerQuery {
@@ -218,7 +231,8 @@ impl SupportOwnerQuery {
         scopes: Arc<dyn SupportScopePort>,
         visibility: Arc<dyn SupportSourceVisibility>,
     ) -> Self {
-        Self::new(
+        let holding_id = holding.as_str().to_owned();
+        let mut owner = Self::new(
             Arc::new(PgSupportTicketRead::new(
                 pool,
                 holding,
@@ -227,7 +241,9 @@ impl SupportOwnerQuery {
                 visibility,
             )),
             scopes,
-        )
+        );
+        owner.holding_id = Some(holding_id);
+        owner
     }
 
     pub fn production<C: Clock + Send + Sync + 'static>(
@@ -308,10 +324,7 @@ impl<C: Clock + Send + Sync + 'static> PgSupportTicketRead<C> {
 }
 
 impl<C: Clock + Send + Sync + 'static> SupportTicketRead for PgSupportTicketRead<C> {
-    fn workspace<'a>(
-        &'a self,
-        scope: SupportReadScope,
-    ) -> Fut<'a, Vec<SupportTicketWorkspaceRow>> {
+    fn workspace<'a>(&'a self, scope: SupportReadScope) -> Fut<'a, TicketPage> {
         Box::pin(async move {
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
@@ -348,6 +361,7 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketRead for PgSupportTicketRead
                             drop(reader);
                             let rows =
                                 read_ticket_workspace(&mut *connection, &scope).await?;
+                            let fetched = rows.len();
                             let mut visible = Vec::with_capacity(rows.len());
                             for row in rows {
                                 if visibility
@@ -361,7 +375,10 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketRead for PgSupportTicketRead
                                     visible.push(row);
                                 }
                             }
-                            Ok(visible)
+                            Ok(TicketPage {
+                                rows: visible,
+                                fetched,
+                            })
                         })
                     },
                 )
@@ -806,7 +823,7 @@ impl OwnerQuery for SupportOwnerQuery {
                 || admitted.prepared_at <= 0
                 || admitted.limit == 0
                 || admitted.limit > MAX_LIMIT
-                || admitted.offset != 0
+                || admitted.offset > MAX_OFFSET
                 || admitted.fields.is_empty()
                 || admitted.fields.iter().any(|plan| !valid_field(&plan.field))
             {
@@ -821,7 +838,29 @@ impl OwnerQuery for SupportOwnerQuery {
             if admitted.agg.is_some() {
                 return Err(agg_denied());
             }
-            if !admitted.filters.is_empty() || !admitted.sorts.is_empty() {
+            if !admitted.filters.is_empty() {
+                return Err(invalid());
+            }
+            let sort_ok = admitted.sorts.is_empty()
+                || (admitted.sorts.len() == 1
+                    && admitted.sorts[0].field == "updated_at"
+                    && admitted.sorts[0].descending
+                    && admitted
+                        .fields
+                        .iter()
+                        .any(|plan| plan.field == "updated_at"));
+            if !sort_ok {
+                return Err(invalid());
+            }
+            if admitted.fields.len() > MAX_FIELDS {
+                return Err(invalid());
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            if admitted
+                .fields
+                .iter()
+                .any(|plan| !seen.insert(plan.field.as_str()))
+            {
                 return Err(invalid());
             }
             if admitted
@@ -891,9 +930,29 @@ impl OwnerQuery for SupportOwnerQuery {
                     return Err(record_denied());
                 }
             }
-            let rows = self.read.workspace(scope).await?;
+            let mut page = self.read.workspace(scope.clone()).await?;
+            let fresh = match self.scopes.scope(admitted).await {
+                Ok(Some(fresh)) => fresh,
+                Ok(None) => return Err(record_denied()),
+                Err(_) => return Err(owner_down()),
+            };
+            if !scope_ok(&fresh, admitted) || !same_scope(&scope, &fresh) {
+                return Err(record_denied());
+            }
+            page.rows.sort_by(|left, right| {
+                right
+                    .updated_at
+                    .cmp(&left.updated_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            let end = (admitted.offset as usize)
+                .checked_add(admitted.limit as usize)
+                .ok_or_else(|| invalid())?;
+            if page.fetched >= OWNER_ROW_CAP && page.rows.len() < end {
+                return Err(invalid());
+            }
             let mut out = Vec::new();
-            for row in rows
+            for row in page.rows
                 .iter()
                 .skip(admitted.offset as usize)
                 .take(admitted.limit as usize)
@@ -917,6 +976,8 @@ impl OwnerQuery for SupportOwnerQuery {
 mod tests {
     use super::*;
     use erpx_platform_shared_server::public::CompanyId;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Waker};
 
@@ -1003,13 +1064,11 @@ mod tests {
     }
 
     impl SupportTicketRead for FakeRead {
-        fn workspace<'a>(
-            &'a self,
-            _scope: SupportReadScope,
-        ) -> Fut<'a, Vec<SupportTicketWorkspaceRow>> {
+        fn workspace<'a>(&'a self, _scope: SupportReadScope) -> Fut<'a, TicketPage> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            let fetched = self.rows.len();
             let rows = self.rows.clone();
-            Box::pin(async move { Ok(rows) })
+            Box::pin(async move { Ok(TicketPage { rows, fetched }) })
         }
     }
 
@@ -1022,6 +1081,36 @@ mod tests {
             let scope = self.scope.clone();
             Box::pin(async move { Ok(scope) })
         }
+    }
+
+    struct SeqPort {
+        scopes: Mutex<VecDeque<Option<SupportReadScope>>>,
+    }
+
+    impl SupportScopePort for SeqPort {
+        fn scope<'a>(&'a self, _admitted: &'a Admitted) -> Fut<'a, Option<SupportReadScope>> {
+            let scope = self.scopes.lock().unwrap().pop_front().unwrap_or(None);
+            Box::pin(async move { Ok(scope) })
+        }
+    }
+
+    fn owner_seq(
+        scopes: Vec<Option<SupportReadScope>>,
+        rows: Vec<SupportTicketWorkspaceRow>,
+    ) -> (SupportOwnerQuery, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (
+            SupportOwnerQuery::new(
+                Arc::new(FakeRead {
+                    rows,
+                    calls: calls.clone(),
+                }),
+                Arc::new(SeqPort {
+                    scopes: Mutex::new(scopes.into()),
+                }),
+            ),
+            calls,
+        )
     }
 
     fn owner(
@@ -1185,6 +1274,34 @@ mod tests {
     }
 
     #[test]
+    fn scope_narrower_than_admitted_selection_fails_before_reader() {
+        let mut branch_scope = scope();
+        branch_scope.department_id = Some("d1".to_owned());
+        let (branch_owner, calls) = owner(vec![ticket("t1", "First")], Some(branch_scope));
+        let error =
+            block_on(branch_owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut holding_scope = scope();
+        let (holding_owner, calls) = owner(vec![ticket("t1", "First")], Some(holding_scope.clone()));
+        let mut holding = admitted(vec![("id", false)]);
+        holding.assignment_scope = WorkScopeKind::Holding;
+        holding.org_wide = true;
+        holding.branch_id = None;
+        holding.assignment_scope_node_id = None;
+        let error = block_on(holding_owner.query(&holding)).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        holding_scope.branch_id = None;
+        let (valid_owner, valid_calls) = owner(vec![ticket("t1", "First")], Some(holding_scope));
+        let reply = block_on(valid_owner.query(&holding)).unwrap();
+        let OwnerReply::Rows(_) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(valid_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn wrong_assignment_or_scope_fails_before_reader() {
         let mut wrong_assignment = scope();
         wrong_assignment.assignment_id = "a2".to_owned();
@@ -1203,12 +1320,6 @@ mod tests {
         wrong_kind.assignment_scope = WorkScopeKind::Holding;
         let error = block_on(owner.query(&wrong_kind)).unwrap_err();
         assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
-        let mut paged = admitted(vec![("id", false)]);
-        paged.offset = 1;
-        assert_eq!(
-            code(block_on(owner.query(&paged)).unwrap_err()),
-            "WORKSPACE_QUERY_INVALID"
-        );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
@@ -1327,6 +1438,214 @@ mod tests {
             "WORKSPACE_QUERY_AGGREGATE_DENIED"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn permission_or_role_change_after_read_fails_before_projection() {
+        let mut revoked = scope();
+        revoked.support_read = false;
+        revoked.records_read = true;
+        let (owner, _) = owner_seq(
+            vec![Some(scope()), Some(revoked)],
+            vec![ticket("t1", "First")],
+        );
+        let error = block_on(owner.query(&admitted(vec![("issue", false)]))).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        let mut role_changed = scope();
+        role_changed.role = "support_manager".to_owned();
+        let (owner, _) = owner_seq(
+            vec![Some(scope()), Some(role_changed)],
+            vec![ticket("t1", "First")],
+        );
+        let mut both_roles = admitted(vec![("id", false)]);
+        both_roles.roles = vec!["support_agent".to_owned(), "support_manager".to_owned()];
+        let error = block_on(owner.query(&both_roles)).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        let (owner, _) = owner_seq(
+            vec![Some(scope()), None],
+            vec![ticket("t1", "First")],
+        );
+        let error = block_on(owner.query(&admitted(vec![("id", false)]))).unwrap_err();
+        assert_eq!(code(error), "WORKSPACE_QUERY_RECORD_DENIED");
+        let (owner, calls) = owner_seq(
+            vec![Some(scope()), Some(scope())],
+            vec![ticket("t1", "First")],
+        );
+        let reply = block_on(owner.query(&admitted(vec![("issue", false)]))).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["issue"], Val::Text("Broken".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn paginated_requery_projects_page_and_denies_after_scope_change() {
+        let (page_owner, calls) = owner(
+            vec![ticket("t1", "First"), ticket("t2", "Second")],
+            Some(scope()),
+        );
+        let mut second_page = admitted(vec![("id", false), ("title", false)]);
+        second_page.limit = 1;
+        second_page.offset = 1;
+        let reply = block_on(page_owner.query(&second_page)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], Val::Text("t2".to_owned()));
+        assert_eq!(rows[0]["title"], Val::Text("Second".to_owned()));
+        let mut beyond = admitted(vec![("id", false)]);
+        beyond.offset = 2;
+        let reply = block_on(page_owner.query(&beyond)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert!(rows.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let (owner, calls) = owner(vec![ticket("t1", "First")], Some(scope()));
+        let mut oversized = admitted(vec![("id", false)]);
+        oversized.offset = MAX_OFFSET + 1;
+        assert_eq!(
+            code(block_on(owner.query(&oversized)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (owner, calls) = owner_seq(
+            vec![Some(scope()), Some(scope()), None],
+            vec![ticket("t1", "First"), ticket("t2", "Second")],
+        );
+        let mut first_page = admitted(vec![("id", false)]);
+        first_page.limit = 1;
+        let reply = block_on(owner.query(&first_page)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        let mut next_page = admitted(vec![("id", false)]);
+        next_page.limit = 1;
+        next_page.offset = 1;
+        assert_eq!(
+            code(block_on(owner.query(&next_page)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut role_changed = scope();
+        role_changed.role = "support_manager".to_owned();
+        let (owner, calls) = owner_seq(
+            vec![
+                Some(scope()),
+                Some(scope()),
+                Some(scope()),
+                Some(role_changed),
+            ],
+            vec![ticket("t1", "First"), ticket("t2", "Second")],
+        );
+        let mut both_roles = admitted(vec![("id", false)]);
+        both_roles.roles = vec!["support_agent".to_owned(), "support_manager".to_owned()];
+        both_roles.limit = 1;
+        let reply = block_on(owner.query(&both_roles)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        both_roles.offset = 1;
+        assert_eq!(
+            code(block_on(owner.query(&both_roles)).unwrap_err()),
+            "WORKSPACE_QUERY_RECORD_DENIED"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn page_order_is_updated_at_desc_then_id_asc_regardless_of_owner_order() {
+        let mut newest = ticket("t2", "Second");
+        newest.updated_at = 30;
+        let mut tied_b = ticket("t3", "Third");
+        tied_b.updated_at = 20;
+        let mut tied_a = ticket("t1", "First");
+        tied_a.updated_at = 20;
+        let (owner, calls) = owner(vec![tied_b, tied_a, newest], Some(scope()));
+        let mut first = admitted(vec![("id", false), ("updated_at", false)]);
+        first.limit = 2;
+        first.sorts = vec![Sort {
+            field: "updated_at".to_owned(),
+            descending: true,
+        }];
+        let reply = block_on(owner.query(&first)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows[0]["id"], Val::Text("t2".to_owned()));
+        assert_eq!(rows[1]["id"], Val::Text("t1".to_owned()));
+        let mut second = admitted(vec![("id", false)]);
+        second.limit = 1;
+        second.offset = 2;
+        let reply = block_on(owner.query(&second)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows[0]["id"], Val::Text("t3".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn window_beyond_bounded_owner_rows_fails_closed() {
+        let items: Vec<SupportTicketWorkspaceRow> = (0..OWNER_ROW_CAP)
+            .map(|index| ticket(&format!("t{index}"), "T"))
+            .collect();
+        let (owner, calls) = owner(items, Some(scope()));
+        let mut within = admitted(vec![("id", false)]);
+        within.limit = 10;
+        let reply = block_on(owner.query(&within)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 10);
+        let mut beyond = admitted(vec![("id", false)]);
+        beyond.offset = OWNER_ROW_CAP as u32;
+        beyond.limit = 1;
+        assert_eq!(
+            code(block_on(owner.query(&beyond)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut partial = admitted(vec![("id", false)]);
+        partial.offset = (OWNER_ROW_CAP - 10) as u32;
+        partial.limit = 20;
+        assert_eq!(
+            code(block_on(owner.query(&partial)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn updated_at_desc_sort_and_duplicate_fields_project_or_fail_closed() {
+        let (owner, calls) = owner(vec![ticket("t1", "First")], Some(scope()));
+        let mut sorted = admitted(vec![("id", false), ("updated_at", false)]);
+        sorted.sorts = vec![Sort {
+            field: "updated_at".to_owned(),
+            descending: true,
+        }];
+        let reply = block_on(owner.query(&sorted)).unwrap();
+        let OwnerReply::Rows(rows) = reply else {
+            panic!("rows expected");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["updated_at"], Val::Int(20));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        sorted.sorts[0].descending = false;
+        assert_eq!(
+            code(block_on(owner.query(&sorted)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let duplicated = admitted(vec![("id", false), ("id", false)]);
+        assert_eq!(
+            code(block_on(owner.query(&duplicated)).unwrap_err()),
+            "WORKSPACE_QUERY_INVALID"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
