@@ -37832,6 +37832,30 @@ struct FieldDependencyRetry {
     dead_at: i64,
     reason: String,
 }
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\u{0009}'..='\u{000d}'
+                | '\u{0020}'
+                | '\u{00a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    })
+}
+fn valid_retry_reason(reason: &str) -> bool {
+    (3..=2000).contains(&js_trim(reason).chars().count())
+}
+fn valid_retry_event(event: &str) -> bool {
+    !event.is_empty() && event.chars().count() <= 180
+}
 /// Operator-only process entry, admitted by the same private configuration,
 /// enforced Holding registry and migration checks as the native worker.
 pub async fn retry_field_dependency_worker_file(
@@ -37842,11 +37866,7 @@ pub async fn retry_field_dependency_worker_file(
     reason: &str,
 ) -> Result<(), &'static str> {
     let holding = HoldingId::new(holding).map_err(|_| "FIELD_RETRY_HOLDING_INVALID")?;
-    if event.is_empty()
-        || event.len() > 180
-        || reason.trim().chars().count() < 3
-        || reason.len() > 2000
-    {
+    if !valid_retry_event(event) || !valid_retry_reason(reason) {
         return Err("FIELD_RETRY_INPUT_INVALID");
     }
     run_outbox_worker_file(
@@ -37862,6 +37882,38 @@ pub async fn retry_field_dependency_worker_file(
         Profile::Development,
     )
     .await
+}
+#[cfg(test)]
+mod field_retry_tests {
+    use super::*;
+    #[test]
+    fn retry_reason_uses_js_trimmed_code_points() {
+        assert!(!valid_retry_reason("  ok  "));
+        assert!(valid_retry_reason("  abc  "));
+        assert!(!valid_retry_reason("\u{feff}\u{feff}ab"));
+        assert!(valid_retry_reason("\u{feff}abc\u{feff}"));
+        assert!(valid_retry_reason("\u{0085}\u{0085}ab"));
+        assert!(valid_retry_reason("\u{0085}ab"));
+        assert!(!valid_retry_reason("\u{2028}ab\u{2028}"));
+        assert!(valid_retry_reason("\u{00a0}abc\u{3000}"));
+        assert!(valid_retry_reason("\u{200b}ab"));
+        assert!(!valid_retry_reason("😀😀"));
+        assert!(valid_retry_reason("😀😀😀"));
+        let thai_2000 = "ก".repeat(2000);
+        assert!(valid_retry_reason(&thai_2000));
+        assert!(!valid_retry_reason(&"ก".repeat(2001)));
+        assert!(valid_retry_reason(&format!("  {}  ", thai_2000)));
+        assert!(valid_retry_reason(&"😀".repeat(2000)));
+        assert!(!valid_retry_reason(&"😀".repeat(2001)));
+    }
+    #[test]
+    fn retry_event_uses_code_points() {
+        assert!(!valid_retry_event(""));
+        assert!(valid_retry_event(&"e".repeat(180)));
+        assert!(!valid_retry_event(&"e".repeat(181)));
+        assert!(valid_retry_event(&"ก".repeat(180)));
+        assert!(!valid_retry_event(&"ก".repeat(181)));
+    }
 }
 async fn run_outbox_worker_file(
     path: &Path,
