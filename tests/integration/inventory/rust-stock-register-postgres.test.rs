@@ -953,6 +953,21 @@ mod transfer_landed_reorder_pg {
                 _ => panic!("stale-version post was accepted"),
             }
             assert_eq!(landed_counts(&pool).await, (1, 1, 1, 2));
+            match landed_transition(&pool, LandedCostAction::Post, 2, "preparer", false, None, Some("rt-post"), 209, Some("landed-journal")).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "INDEPENDENT_FINANCE_REQUIRED");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+                }
+                _ => panic!("changed-user retry posted the approved landed cost"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 2));
+            let stock: (i64, i64) = sqlx::query_as(
+                "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(stock, (3_000, 3_000));
 
             let posted = landed_transition(&pool, LandedCostAction::Post, 2, "approver", false, None, Some("rt-post"), 102, Some("landed-journal")).await.unwrap();
             assert_eq!(posted.status, "posted");

@@ -485,7 +485,11 @@ async fn inventory_availability_detail_http_route_matches_list_row() {
             ))
             .await
             .unwrap();
-        assert_eq!(forged.status(), 403);
+        assert_eq!(forged.status(), 409);
+        let forged_body = to_bytes(forged.into_body(), 128 * 1024).await.unwrap();
+        let forged_value: serde_json::Value = serde_json::from_slice(&forged_body).unwrap();
+        assert_eq!(forged_value["error"]["code"], "WORK_CONTEXT_CHANGED");
+        assert!(forged_value.get("data").is_none());
     })
     .await;
 }

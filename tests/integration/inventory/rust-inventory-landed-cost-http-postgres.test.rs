@@ -114,6 +114,12 @@ async fn linked_person_cannot_review_but_can_cancel_original_landed_cost() {
             assert_eq!(conflict["error"]["code"], "IDEMPOTENCY_CONFLICT");
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_landed_costs WHERE id='landed-create-landed-alias'").fetch_one(pool.raw()).await.unwrap();
             assert_eq!(count, 1);
+            let (status, foreign) = post(&router, &p, "fixture-b", "/api/v1/holdings/acme/landed-costs", "create-landed-alias", create_body).await;
+            assert_eq!(status, StatusCode::CONFLICT, "foreign create replay: {foreign}");
+            assert_eq!(foreign["error"]["code"], "IDEMPOTENCY_CONFLICT");
+            assert!(foreign.get("data").is_none(), "foreign replay disclosed result: {foreign}");
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_landed_costs WHERE id='landed-create-landed-alias'").fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(count, 1);
             sqlx::raw_sql("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) VALUES('person','fixture-b','company','Reviewer','TH','fixture-b',0,0);
               INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy) VALUES('company','fixture-a','local:fixture-a','person','active','local') ON CONFLICT(company_id,user_id) DO UPDATE SET person_id=EXCLUDED.person_id")
                 .execute(pool.raw()).await.unwrap();
@@ -136,6 +142,16 @@ async fn linked_person_cannot_review_but_can_cancel_original_landed_cost() {
             let (status, replay) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/cancel"), "alias-cancel", r#"{"expectedVersion":1,"reason":"Cancel original freight"}"#).await;
             assert_eq!(status, StatusCode::OK, "native cancel replay: {replay}");
             assert_eq!(replay, cancelled);
+            sqlx::query("UPDATE assignments SET revoked_at=$1 WHERE id='finance-fixture-b'")
+                .bind(p.system.scenario.clock.now().get())
+                .execute(pool.raw()).await.unwrap();
+            let (status, revoked) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/cancel"), "alias-cancel", r#"{"expectedVersion":1,"reason":"Cancel original freight"}"#).await;
+            assert_ne!(status, StatusCode::OK, "revoked replay: {revoked}");
+            assert!(revoked.get("data").is_none(), "revoked replay disclosed result: {revoked}");
+            let state: (String,i64) = sqlx::query_as("SELECT status,version FROM inventory_landed_costs WHERE id=$1").bind(id).fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(state, ("cancelled".into(),2));
+            let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id='alias-cancel'").fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(receipts, 1);
         }).await;
     }
 }
