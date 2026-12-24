@@ -46911,9 +46911,7 @@ mod tests {
             &'a self,
         ) -> erpx_learn_product_ui::port::Fut<'a, erpx_learn_product_ui::CoursePage> {
             Box::pin(async move {
-                Err(erpx_learn_product_ui::LearnError::Unavailable(
-                    "malformed course row".into(),
-                ))
+                Ok(erpx_learn_product_ui::CoursePage { items: Vec::new() })
             })
         }
 
