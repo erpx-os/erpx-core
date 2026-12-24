@@ -26,7 +26,9 @@
 use crate::domain::work_card_availability::{WorkItemFact, WorkItemPresentation, WorkQueue};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
-use erpx_workflow_server::public::flow_work::{EnrichedFlowFact, flow_work_action_kind};
+use erpx_workflow_server::public::flow_work::{
+    EnrichedFlowFact, flow_participant as workflow_flow_participant, flow_work_action_kind,
+};
 use sqlx::PgConnection;
 
 type Error = PgTransactionError<BusinessError>;
@@ -158,28 +160,16 @@ pub fn other_flow_skipped(row: &OtherFlowWorkRow) -> bool {
             && row.source_type.as_deref() == Some("expense_claim"))
 }
 
-/// Retained participation (`flow-work.ts` line 36), mirroring the
-/// Workflow domain predicate field-for-field: any step primary is
-/// the actor, or any history actor **name** equals the actor user id
-/// (the retained comparison binds the name column to the user id —
-/// preserved exactly, quirk included) until the workflow public
-/// surface re-exports its domain predicate.
+/// Retained participation, delegated to the Workflow domain predicate.
 pub fn other_flow_participant(fact: &EnrichedFlowFact, actor_user_id: &str) -> bool {
-    fact.step_primary_user_ids
-        .iter()
-        .any(|id| id == actor_user_id)
-        || fact
-            .history_actor_names
-            .iter()
-            .any(|name| name == actor_user_id)
+    workflow_flow_participant(fact, actor_user_id)
 }
 
-/// Retained admission gate (`flow-work.ts` line 37):
-/// `own || participant || (canManage && blocker)`, with JS
-/// truthiness on the blocker string.
+/// Retained admission gate (`flow-work.ts` line 37).
 pub fn other_flow_admits(own: bool, fact: &EnrichedFlowFact, actor_user_id: &str) -> bool {
-    own || other_flow_participant(fact, actor_user_id)
-        || (fact.can_manage && fact.blocker.as_deref().is_some_and(|b| !b.is_empty()))
+    own || workflow_flow_participant(fact, actor_user_id)
+        || (fact.can_manage
+            && fact.blocker.as_deref().is_some_and(|blocker| !blocker.is_empty()))
 }
 
 /// Retained queue derivation (`flow-work.ts` line 39).
@@ -365,6 +355,13 @@ where
         let facts = probe
             .other_flow_facts(connection, actor, now, &refs)
             .await?;
+        if facts.len() != survivors.len() {
+            return Err(PgTransactionError::Business(BusinessError::new(
+                FailureKind::Unavailable,
+                "WORK_PROJECTION_OTHER_FLOW_FACTS_INCOMPLETE",
+                "The Work Projection probe returned fewer resolved flows than requested.",
+            )));
+        }
         for (row, resolved) in survivors.iter().zip(facts.iter()) {
             if let Some(item) = other_flow_item(row, resolved, &actor.user_id) {
                 items.push(item);
@@ -498,6 +495,24 @@ mod tests {
         assert!(!other_flow_admits(false, &f, "other"));
         // Own always admits.
         assert!(other_flow_admits(true, &f, "other"));
+        for key in ["submitted", "in_review", "payment_draft"] {
+            let mut p = fact();
+            p.current_key = Some(key.to_owned());
+            p.can_act = false;
+            assert!(other_flow_admits(false, &p, "user-1"), "{key}");
+            assert!(!other_flow_admits(false, &p, "other"), "{key}");
+            assert!(other_flow_admits(true, &p, "user-1"), "{key}");
+            p.can_act = true;
+            assert!(other_flow_admits(false, &p, "user-1"), "{key}");
+            p.can_act = false;
+            p.can_manage = true;
+            p.blocker = Some("setup".into());
+            assert!(other_flow_admits(false, &p, "user-1"), "{key}");
+        }
+        let mut p = fact();
+        p.current_key = Some("review".to_owned());
+        p.can_act = false;
+        assert!(other_flow_admits(false, &p, "user-1"));
     }
 
     #[test]
@@ -549,6 +564,7 @@ mod tests {
         rows_by_kind: Vec<(OtherFlowKind, Result<Vec<OtherFlowWorkRow>, BusinessError>)>,
         reads: AtomicUsize,
         facts_calls: AtomicUsize,
+        facts_short: bool,
         access_calls: AtomicUsize,
         access_error: Option<BusinessError>,
     }
@@ -562,6 +578,7 @@ mod tests {
                     .collect(),
                 reads: AtomicUsize::new(0),
                 facts_calls: AtomicUsize::new(0),
+                facts_short: false,
                 access_calls: AtomicUsize::new(0),
                 access_error: None,
             }
@@ -601,7 +618,12 @@ mod tests {
             Box::pin(async move {
                 self.facts_calls.fetch_add(1, Ordering::SeqCst);
                 assert!(refs.iter().all(|(_, id)| id == "row-1"));
-                Ok(refs.iter().map(|_| resolved()).collect())
+                let mut facts: Vec<OtherFlowResolved> =
+                    refs.iter().map(|_| resolved()).collect();
+                if self.facts_short {
+                    facts.truncate(facts.len().saturating_sub(1));
+                }
+                Ok(facts)
             })
         }
 
@@ -673,6 +695,15 @@ mod tests {
                 .unwrap();
             assert!(items.is_empty());
             assert_eq!(stub.facts_calls.load(Ordering::SeqCst), 0);
+
+            // A short fact list fails the source instead of dropping rows.
+            let mut stub = Stub::new();
+            stub.facts_short = true;
+            assert!(matches!(
+                other_flow_work(&mut connection, &stub, &actor(false), now, false).await,
+                Err(PgTransactionError::Business(ref error))
+                    if matches!(error.kind, FailureKind::Unavailable)
+            ));
         })
         .await;
     }

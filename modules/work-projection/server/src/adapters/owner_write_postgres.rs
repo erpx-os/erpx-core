@@ -167,7 +167,7 @@ impl<'c> PgOwnerWrite<'c> {
                 "INSERT INTO work_items(id,source_type,source_id,source_version,title,subtitle,queue,company_id,branch_id,department_id,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(source_type,source_id) DO UPDATE SET source_version=excluded.source_version,subtitle=excluded.subtitle,queue=excluded.queue,company_id=excluded.company_id,branch_id=excluded.branch_id,department_id=excluded.department_id,updated_at=excluded.updated_at WHERE work_items.source_version<excluded.source_version"
             }
             WP_PROJECTION_CHECKPOINT => {
-                "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) VALUES('work-items',$1,$2,$3) ON CONFLICT(projector) DO UPDATE SET last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,updated_at=excluded.updated_at"
+                "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) VALUES('work-items',$1,$2,$3) ON CONFLICT(projector) DO UPDATE SET last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,updated_at=excluded.updated_at WHERE projection_checkpoints.last_event_at IS NULL OR projection_checkpoints.last_event_at<=excluded.last_event_at"
             }
             WP_INBOX_STAFF_NOTIFICATION_READ => STAFF_NOTIFICATION_READ_SQL,
             WP_INBOX_DELIVERY_NATIVE_OWNED => INBOX_DELIVERY_NATIVE_OWNED_SQL,
@@ -648,6 +648,14 @@ mod tests {
         assert_eq!(
             PgOwnerWrite::sql(WP_INBOX_DELIVERY_NATIVE_OWNED).unwrap(),
             INBOX_DELIVERY_NATIVE_OWNED_SQL
+        );
+    }
+
+    #[test]
+    fn projection_checkpoint_is_monotonic() {
+        assert_eq!(
+            PgOwnerWrite::sql(WP_PROJECTION_CHECKPOINT).unwrap(),
+            "INSERT INTO projection_checkpoints(projector,last_event_id,last_event_at,updated_at) VALUES('work-items',$1,$2,$3) ON CONFLICT(projector) DO UPDATE SET last_event_id=excluded.last_event_id,last_event_at=excluded.last_event_at,updated_at=excluded.updated_at WHERE projection_checkpoints.last_event_at IS NULL OR projection_checkpoints.last_event_at<=excluded.last_event_at"
         );
     }
 
