@@ -124,12 +124,14 @@ impl AgentQuotaHttpBackend for AgentQuotaBackend {
 pub fn agent_quota_router(
     host: impl Into<String>,
     holding_slug: impl Into<String>,
+    holding_id: impl Into<String>,
     origin: impl Into<String>,
     backend: std::sync::Arc<dyn AgentQuotaHttpBackend>,
 ) -> Result<Router, BusinessError> {
     agent_quota_http_router(vec![AgentQuotaHttpTarget {
         host: host.into(),
         holding_slug: holding_slug.into(),
+        holding_id: holding_id.into(),
         origin: origin.into(),
         backend,
     }])
