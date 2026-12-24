@@ -11,6 +11,10 @@ use erpx_service_product_ui::{
 
 use erpx_service_product_ui::screens::ServiceSettingsScreen;
 
+use crate::role_choice::{
+    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleOption, RolePort, RoleWrap, go,
+    launch_path, pick_still_valid, role_query, roles_revoked, selected_still_valid, visible_options,
+};
 use crate::select::{Gate, gate, record_section_from_raw, record_section_query_ok};
 
 #[derive(Clone)]
@@ -44,6 +48,8 @@ enum Screen {
     InitialCount,
     Inbox,
     Settings,
+    RoleChoice,
+    Launch,
 }
 
 impl Screen {
@@ -94,6 +100,8 @@ impl Screen {
             Screen::InitialCount => "svc-initial-count",
             Screen::Inbox => "svc-inbox",
             Screen::Settings => "svc-settings",
+            Screen::RoleChoice => "svc-role-choice",
+            Screen::Launch => "svc-launch",
         }
     }
 
@@ -119,6 +127,8 @@ impl Screen {
             Screen::InitialCount => "Initial stock count",
             Screen::Inbox => "Inbox",
             Screen::Settings => "Settings",
+            Screen::RoleChoice => "Work role",
+            Screen::Launch => "Launch",
         }
     }
 }
@@ -200,6 +210,8 @@ enum Link {
     Exception(String),
     Support(String),
     InitialCount(String),
+    RoleChoice(RoleEntry),
+    Launch(RoleEntry),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,11 +222,72 @@ enum Entry {
     Unavailable,
 }
 
+fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
+    let Some(query) = query else {
+        return Entry::Unavailable;
+    };
+    let Some(role) = role_query(&format!("?{query}")) else {
+        return Entry::Unavailable;
+    };
+    if role.next.split('/').nth(2) != Some(slug) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::RoleChoice(role))
+}
+
+fn launch_entry_for(slug: &str, query: Option<&str>) -> Entry {
+    let Some(query) = query else {
+        return Entry::Unavailable;
+    };
+    let Some(role) = role_query(&format!("?{query}")) else {
+        return Entry::Unavailable;
+    };
+    if role.next.split('/').nth(2) != Some(slug) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::Launch(role))
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let head = raw.split('#').next().unwrap_or_default();
+    let query = head.split_once('?').map(|(_, query)| query);
+    if path == "/launch" || path.starts_with("/launch/") {
+        if path != "/launch" {
+            return Entry::Unavailable;
+        }
+        return launch_entry_for(slug, query);
+    }
+    if path == "/choose-work-role" || path.starts_with("/choose-work-role/") {
+        if path != "/choose-work-role" {
+            return Entry::Unavailable;
+        }
+        return role_entry_for(slug, query);
+    }
+    if path.starts_with("/holdings/") {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() >= 4 && parts[3] == "launch" {
+            if parts[2] != slug || parts.len() != 4 {
+                return Entry::Unavailable;
+            }
+            return launch_entry_for(slug, query);
+        }
+        if parts.len() >= 4 && parts[3] == "choose-work-role" {
+            if parts[2] != slug || parts.len() != 4 {
+                return Entry::Unavailable;
+            }
+            return role_entry_for(slug, query);
+        }
+    }
+    if path
+        .split('/')
+        .any(|segment| segment == "choose-work-role" || segment == "launch")
+    {
+        return Entry::Unavailable;
+    }
     if let Some(rest) = path.strip_prefix("/field-service/") {
         let mut parts = rest.split('/');
         let raw_id = parts.next().unwrap_or_default();
@@ -646,6 +719,8 @@ fn screen_for(entry: &Entry) -> Screen {
         Entry::Link(Link::Exception(_)) => Screen::Exception,
         Entry::Link(Link::Support(_)) => Screen::Support,
         Entry::Link(Link::InitialCount(_)) => Screen::InitialCount,
+        Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
+        Entry::Link(Link::Launch(_)) => Screen::Launch,
         Entry::List(list) => *list,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     }
@@ -665,6 +740,8 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::Exception(_) => Screen::Exception,
                 Link::Support(_) => Screen::Support,
                 Link::InitialCount(_) => Screen::InitialCount,
+                Link::RoleChoice(_) => Screen::RoleChoice,
+                Link::Launch(_) => Screen::Launch,
             },
             Some(link.clone()),
         )),
@@ -702,6 +779,161 @@ fn raw_route(slug: &str) -> Option<String> {
             return Some(route);
         }
         synthesized_route(slug)
+    }
+}
+
+fn return_to() -> Option<String> {
+    location_path()
+}
+
+fn login_path(raw: Option<&str>) -> bool {
+    raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/login")
+}
+
+fn pct_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push(high * 16 + low);
+                    index += 3;
+                }
+                _ => {
+                    out.push(bytes[index]);
+                    index += 1;
+                }
+            }
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_key(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                match (hex_value(bytes[index + 1]), hex_value(bytes[index + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push(high * 16 + low);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(bytes[index]);
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(raw: &str, key: &str) -> Option<String> {
+    let query = raw.split('#').next()?.split_once('?')?.1;
+    let mut found: Option<String> = None;
+    for pair in query.split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, value),
+            None => (pair, ""),
+        };
+        if decode_key(name) == key {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(pct_decode(value));
+        }
+    }
+    found
+}
+
+fn login_next(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return Some(raw.to_owned());
+    }
+    query_param(raw, "next").filter(|value| !value.is_empty())
+}
+
+fn login_expired(raw: Option<&str>) -> Option<bool> {
+    let raw = raw?;
+    if !login_path(Some(raw)) {
+        return None;
+    }
+    (query_param(raw, "reason").as_deref() == Some("sign_in")).then_some(true)
+}
+
+fn pct_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn has_credential_param(value: &str) -> bool {
+    let query = match value
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+    {
+        Some((_, query)) => query,
+        None => return false,
+    };
+    query.split('&').any(|pair| {
+        let name = decode_key(pair.split('=').next().unwrap_or(pair));
+        let name = name.trim();
+        ["code", "state", "token", "session_token", "error", "_rsc"]
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
+    })
+}
+
+fn account_login_href(next: Option<String>) -> String {
+    let origin = crate::select::ACCOUNT_ORIGIN;
+    match next.filter(|value| {
+        if !erpx_ui::valid_return_path(value) || has_credential_param(value) {
+            return false;
+        }
+        let decoded = pct_decode(
+            value
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split('?')
+                .next()
+                .unwrap_or_default(),
+        );
+        decoded != "/login"
+            && !matches!(
+                decoded.split('/').nth(1),
+                Some("sso" | "api" | "login" | "product-entry")
+            )
+    }) {
+        Some(next) => format!("{origin}/login?next={}", pct_encode(&next)),
+        None => format!("{origin}/login"),
     }
 }
 
@@ -942,25 +1174,261 @@ fn SettingsView(port: Port, slug: String) -> Element {
     ServiceSettingsScreen(port.0, slug)
 }
 
+fn launch_key(port_key: &str, role: &RoleEntry) -> String {
+    format!(
+        "{}-{port_key}\u{1f}{}\u{1f}{}\u{1f}{}",
+        Screen::Launch.key(),
+        role.company,
+        role.next,
+        role.changed
+    )
+}
+
+fn role_row_key(company: &str, option: &RoleOption) -> String {
+    format!(
+        "{company}\u{1f}{}\u{1f}{}\u{1f}{}",
+        option.id, option.version, option.href
+    )
+}
+
+#[component]
+fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) -> Element {
+    let first = port.0.clone();
+    let confirm_port = port.0.clone();
+    let confirm_company = company.clone();
+    let confirm_next = next.clone();
+    let mut epoch = use_signal(|| 0u64);
+    let mut pick = use_signal(|| None::<RoleOption>);
+    let mut revision = use_signal(|| 0i64);
+    let mut failure = use_signal(String::new);
+    let mut done = use_signal(|| None::<String>);
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let got = list.read().clone();
+    let company_key = company.clone();
+    use_effect(move || {
+        if let Some(Ok(list)) = &*list.read() {
+            let held_pick = pick.read().clone();
+            if held_pick.is_some() && !pick_still_valid(list, &company_key, held_pick.as_ref()) {
+                pick.set(None);
+            }
+        }
+    });
+    let shown_options = match &got {
+        Some(Ok(list)) => visible_options(list, &company),
+        _ => Vec::new(),
+    };
+    let revoked = match &got {
+        Some(Ok(list)) => roles_revoked(list, &company),
+        _ => false,
+    };
+    let stamp = match &got {
+        Some(Ok(list)) => list.revision,
+        _ => 0,
+    };
+    let selected = pick.read().clone();
+    let pick_valid = match &got {
+        Some(Ok(list)) => pick_still_valid(list, &company, selected.as_ref()),
+        _ => false,
+    };
+    rsx! {
+        div { class: "svc-root",
+            section { class: "svc-card", aria_label: "Choose a work role",
+                h2 { class: "svc-h2", "Choose a work role" }
+                p { class: "svc-muted", "Choose the role to use in this workspace." }
+                if changed || revoked {
+                    p { class: "svc-muted", role: "alert", "{CHANGED}" }
+                }
+                if !failure.read().is_empty() {
+                    p { class: "svc-muted", role: "alert", "{failure.read().clone()}" }
+                }
+                match got {
+                    None => rsx! { p { class: "svc-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "svc-muted", role: "alert", "{error}" }
+                        button {
+                            class: "svc-btn svc-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = *epoch.read();
+                                epoch.set(next.wrapping_add(1));
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(_)) if shown_options.is_empty() => rsx! {
+                        p { class: "svc-muted", role: "alert", "{NO_ROLE}" }
+                    },
+                    Some(Ok(_)) => rsx! {
+                        for option in shown_options.clone() {
+                            div { key: "{role_row_key(&company, &option)}", class: "svc-form",
+                                strong { "{option.label}" }
+                                button {
+                                    class: "svc-btn svc-btn-ghost",
+                                    type: "button",
+                                    aria_label: "Choose {option.label}",
+                                    onclick: move |_| {
+                                        revision.set(stamp);
+                                        pick.set(Some(option.clone()));
+                                        failure.set(String::new());
+                                        done.set(None);
+                                    },
+                                    "Choose"
+                                }
+                            }
+                        }
+                    },
+                }
+                if let Some(option) = &selected {
+                    strong { "{option.label}" }
+                    if let Some(path) = done.read().clone() {
+                        a { class: "svc-btn", href: "{path}", "Open workspace" }
+                    } else {
+                        button {
+                            class: "svc-btn",
+                            type: "button",
+                            onclick: move |_| {
+                                let picked = match pick.read().clone() {
+                                    Some(picked) => picked,
+                                    None => return,
+                                };
+                                if !pick_valid {
+                                    failure.set(CHANGED.to_owned());
+                                    let next = *epoch.read();
+                                    epoch.set(next.wrapping_add(1));
+                                    pick.set(None);
+                                    return;
+                                }
+                                failure.set(String::new());
+                                match confirm_port.select(&picked.id, picked.version, *revision.read()) {
+                                    Ok(_) => {
+                                        let path = launch_path(&confirm_company, &confirm_next);
+                                        go(&path);
+                                        done.set(Some(path));
+                                    }
+                                    Err(RoleError::Conflict(_)) => {
+                                        failure.set(CHANGED.to_owned());
+                                        let next = *epoch.read();
+                                        epoch.set(next.wrapping_add(1));
+                                        pick.set(None);
+                                    }
+                                    Err(_) => failure.set(FAIL.to_owned()),
+                                }
+                            },
+                            "Use this role"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LaunchView(port: RoleWrap, company: String, next: String, changed: bool) -> Element {
+    let first = port.0.clone();
+    let mut epoch = use_signal(|| 0u64);
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let got = list.read().clone();
+    let ready = matches!(&got, Some(Ok(list)) if selected_still_valid(list, &company));
+    let revoked = matches!(&got, Some(Ok(list)) if roles_revoked(list, &company));
+    let company_effect = company.clone();
+    let next_effect = next.clone();
+    use_effect(move || {
+        if let Some(Ok(list)) = &*list.read() {
+            if selected_still_valid(list, &company_effect) {
+                go(&next_effect);
+            }
+        }
+    });
+    rsx! {
+        div { class: "svc-root",
+            section { class: "svc-card", aria_label: "Open Service workspace",
+                h2 { class: "svc-h2", "Open workspace" }
+                match got {
+                    None => rsx! { p { class: "svc-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "svc-muted", role: "alert", "{error}" }
+                        button {
+                            class: "svc-btn svc-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next_epoch = epoch.read().wrapping_add(1);
+                                epoch.set(next_epoch);
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(_)) if ready => rsx! {
+                        p { class: "svc-muted", "Opening your workspace…" }
+                        a { class: "svc-btn", href: "{next}", "Open workspace" }
+                    },
+                    Some(Ok(_)) => rsx! {
+                        RoleChoiceView { port: port.clone(), company: company.clone(), next: next.clone(), changed: changed || revoked }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn sign_in_required() -> Element {
+    let front =
+        crate::select::account_origin().and_then(|origin| erpx_ui::live_front_access(&origin));
+    let raw = return_to();
+    let next = login_next(raw.as_deref());
+    let expired = login_expired(raw.as_deref());
+    match front {
+        Some(port) => rsx! {
+            div { class: "svc-root",
+                erpx_ui::Login {
+                    port: port,
+                    next: next,
+                    forgot_href: None,
+                    verify_href: None,
+                    session_expired: expired,
+                }
+            }
+        },
+        None => {
+            let href = account_login_href(next);
+            rsx! {
+                div { class: "svc-root",
+                    section { class: "svc-card", aria_label: "Service sign in required",
+                        h2 { class: "svc-h2", "Sign in required" }
+                        p { class: "svc-muted", "Sign in and choose a company workspace to open Service." }
+                        a { class: "svc-btn", href: "{href}", "Sign in to Account" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn ServiceStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let stand = crate::select::stand("SERVICE");
     let fallback = crate::select::context("SERVICE");
+    let raw = raw_route(&stand.slug);
+    if login_path(raw.as_deref()) {
+        return sign_in_required();
+    }
     let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
     let held_context = crate::select::resolve_context(held_context, fallback, denied)
         .ok()
         .flatten();
     let Gate::Open(context) = gate(held_context) else {
-        return rsx! {
-            div { class: "svc-root",
-                section { class: "svc-card", aria_label: "Service sign in required",
-                    h2 { class: "svc-h2", "Sign in required" }
-                    p { class: "svc-muted", "Sign in and choose a company workspace to open Service." }
-                }
-            }
-        };
+        return sign_in_required();
     };
+    let role_company = context.company().to_owned();
     let stamp = detail_stamp(&context, held_user.as_deref());
     let key = port_key(&stand.base, &stand.slug, &stand.headers, &context, held_user.as_deref());
     let mut port_memo = use_signal({
@@ -983,6 +1451,23 @@ pub fn ServiceStandalone() -> Element {
         port_memo.set((key.clone(), Some(built)));
     }
     let port = port_memo.read().clone().1.expect("memoized service port");
+    let mut role_memo = use_signal({
+        let key = key.clone();
+        move || (key, None::<Arc<dyn RolePort>>)
+    });
+    let role_current = role_memo.read().clone();
+    if role_current.0 != key || role_current.1.is_none() {
+        let built: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
+            stand.base.clone(),
+            stand.slug.clone(),
+            stand.headers.clone(),
+            role_company.clone(),
+            erpx_ui::live_transport(),
+        ));
+        role_memo.set((key.clone(), Some(built)));
+    }
+    let role_port: Arc<dyn RolePort> =
+        role_memo.read().clone().1.expect("memoized role port");
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
     let linked_screen = screen_for(&entry);
@@ -1004,6 +1489,14 @@ pub fn ServiceStandalone() -> Element {
     };
     let linked_init = match &entry {
         Entry::Link(Link::InitialCount(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let role_now = match &entry {
+        Entry::Link(Link::RoleChoice(role)) => Some(role.clone()),
+        _ => None,
+    };
+    let launch_now = match &entry {
+        Entry::Link(Link::Launch(role)) => Some(role.clone()),
         _ => None,
     };
     let mut screen = use_signal(|| linked_screen);
@@ -1053,6 +1546,8 @@ pub fn ServiceStandalone() -> Element {
                     let cur = *init_attempt.read();
                     init_attempt.set(next_attempt(cur));
                 }
+                Some(Link::RoleChoice(_)) => {}
+                Some(Link::Launch(_)) => {}
                 None => {}
             }
         }
@@ -1355,6 +1850,40 @@ pub fn ServiceStandalone() -> Element {
                 SettingsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::RoleChoice => rsx! {
+            match &role_now {
+                Some(role) if role.company == role_company => rsx! {
+                    div { key: "{Screen::RoleChoice.key()}-{key}-{role.company}-{role.next}-{role.changed}",
+                        RoleChoiceView { port: RoleWrap(role_port.clone()), company: role.company.clone(), next: role.next.clone(), changed: role.changed }
+                    }
+                },
+                _ => rsx! {
+                    div { key: "{Screen::RoleChoice.key()}",
+                        section { class: "svc-card", aria_label: "Service work role link unavailable",
+                            h2 { class: "svc-h2", "Work role link unavailable" }
+                            p { class: "svc-muted", "This work role link is unavailable for the signed-in workspace. Return to Apps to choose a workspace." }
+                        }
+                    }
+                },
+            }
+        },
+        Screen::Launch => rsx! {
+            match &launch_now {
+                Some(launch) if launch.company == role_company => rsx! {
+                    div { key: "{launch_key(&key, launch)}",
+                        LaunchView { port: RoleWrap(role_port.clone()), company: launch.company.clone(), next: launch.next.clone(), changed: launch.changed }
+                    }
+                },
+                _ => rsx! {
+                    div { key: "{Screen::Launch.key()}",
+                        section { class: "svc-card", aria_label: "Service work role link unavailable",
+                            h2 { class: "svc-h2", "Work role link unavailable" }
+                            p { class: "svc-muted", "This work role link is unavailable for the signed-in workspace. Return to Apps to choose a workspace." }
+                        }
+                    }
+                },
+            }
+        },
     };
     rsx! {
         nav { class: "svc-actions", aria_label: "Service screens",
@@ -1376,8 +1905,10 @@ pub fn ServiceStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, clean_id, detail_stamp, entry_for, follow, gate, id_ok,
-        job_section_for, next_attempt, port_key, screen_for, section_ok, services_index_links,
+        Entry, Gate, Link, RoleEntry, Screen, account_login_href, clean_id, detail_stamp,
+        entry_for, follow, gate, id_ok, job_section_for, launch_key, login_expired, login_next,
+        login_path, next_attempt, port_key, role_row_key, screen_for, section_ok,
+        services_index_links,
     };
 
     #[test]
@@ -1911,6 +2442,174 @@ mod tests {
     }
 
     #[test]
+    fn login_alias_is_exact_and_reaches_the_form_without_a_scope() {
+        assert!(login_path(Some("/login")));
+        assert!(login_path(Some("/login?reason=sign_in")));
+        assert!(login_path(Some("/login?next=%2Fservice%2Facme%2Fjob%2Fjob-1#top")));
+        assert!(login_path(Some("/login?connection=not-a-directory")));
+        for route in [
+            "/login/",
+            "/loginx",
+            "/LOGIN",
+            "/login/extra",
+            "/service/acme/login",
+            "/service/other/login",
+            "",
+            "/",
+        ] {
+            assert!(!login_path(Some(route)), "{route}");
+        }
+        assert!(!login_path(None));
+        assert_eq!(
+            entry_for("acme", Some("/service/other/job/job-1".to_owned())),
+            Entry::Unavailable
+        );
+        let source = include_str!("service.rs");
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let login_at = mount.find("login_path(raw.as_deref())").expect("login alias");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port = mount.find("HttpServicePort::new").expect("port");
+        assert!(login_at < gate_at && gate_at < port);
+        assert!(mount.contains("return sign_in_required();"));
+        assert!(source.contains("erpx_ui::Login"));
+        assert!(source.contains("live_front_access"));
+        assert!(source.contains("account_origin()"));
+        assert!(source.contains("next: next,"));
+        assert!(source.contains("session_expired: expired,"));
+        assert!(source.contains("login_next(raw.as_deref())"));
+        assert!(source.contains("account_login_href(next)"));
+    }
+
+    #[test]
+    fn login_alias_unwraps_next_and_marks_session_expired() {
+        let signed_in = "/login?reason=sign_in&next=%2Fservice%2Facme%2Fjob%2Fjob-1";
+        assert_eq!(
+            login_next(Some(signed_in)).as_deref(),
+            Some("/service/acme/job/job-1")
+        );
+        assert_eq!(login_expired(Some(signed_in)), Some(true));
+        assert_eq!(
+            login_next(Some("/login?next=%2Fservice%2Facme&reason=sign_in")).as_deref(),
+            Some("/service/acme")
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Fservice%2Facme#top")).as_deref(),
+            Some("/service/acme")
+        );
+        assert_eq!(
+            login_next(Some("/login?n%65xt=%2Fservice%2Facme")).as_deref(),
+            Some("/service/acme")
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Fservice%2Facme%23top")).as_deref(),
+            Some("/service/acme#top")
+        );
+        assert_eq!(
+            login_next(Some("/login?next=%2Fservice%2Facme%3Ftab%3Dvisits")).as_deref(),
+            Some("/service/acme?tab=visits")
+        );
+        assert_eq!(
+            login_next(Some("/service/acme/job/job-1")).as_deref(),
+            Some("/service/acme/job/job-1")
+        );
+        assert_eq!(login_expired(Some("/service/acme?reason=sign_in")), None);
+        assert_eq!(login_next(Some("/login")), None);
+        assert_eq!(login_next(Some("/login?reason=sign_in")), None);
+        assert_eq!(login_next(Some("/login?next=")), None);
+        assert_eq!(login_next(Some("/login#next=%2Fservice%2Facme")), None);
+        assert_eq!(
+            login_next(Some("/login?next=%2Fservice%2Facme&next=%2Flogin")),
+            None
+        );
+        assert_eq!(
+            login_expired(Some("/login?reason=sign_in&reason=other&next=%2Fservice%2Facme")),
+            None
+        );
+        assert_eq!(login_expired(Some("/login?reason=other")), None);
+        assert_eq!(login_expired(Some("/login")), None);
+        assert_eq!(login_next(None), None);
+        assert_eq!(login_expired(None), None);
+        let evil = login_next(Some("/login?next=https%3A%2F%2Fevil.example%2Flogin"))
+            .expect("decoded next");
+        assert_eq!(evil, "https://evil.example/login");
+        assert!(!erpx_ui::valid_return_path(&evil));
+        let blocked = login_next(Some("/login?next=%2Flogin%3Fnext%3D%252Fservice%252Facme"))
+            .expect("decoded next");
+        assert_eq!(blocked, "/login?next=%2Fservice%2Facme");
+        assert_eq!(
+            account_login_href(Some(blocked)),
+            "https://account-dev-erpx.jesadakorn.com/login"
+        );
+    }
+
+    #[test]
+    fn account_login_href_carries_only_validated_service_returns() {
+        let origin = crate::select::ACCOUNT_ORIGIN;
+        assert_eq!(
+            account_login_href(Some("/service/acme/job/job-1".to_owned())),
+            format!("{origin}/login?next=/service/acme/job/job-1")
+        );
+        assert_eq!(
+            account_login_href(Some("/service/acme/job/job-1?tab=visits".to_owned())),
+            format!("{origin}/login?next=/service/acme/job/job-1%3Ftab%3Dvisits")
+        );
+        assert_eq!(
+            account_login_href(login_next(Some(
+                "/login?next=%2Fservice%2Facme%2Fjob%2Fjob-1"
+            ))),
+            format!("{origin}/login?next=/service/acme/job/job-1")
+        );
+        for rejected in [
+            None,
+            Some(String::new()),
+            Some("https://evil.example/login".to_owned()),
+            Some("//evil.example/login".to_owned()),
+            Some("/login".to_owned()),
+            Some("/login?next=%2Fservice%2Facme".to_owned()),
+            Some("/sso/authorize".to_owned()),
+            Some("/api/auth/sign-in".to_owned()),
+            Some("/product-entry".to_owned()),
+            Some("/%6cogin".to_owned()),
+            Some("/login%2fextra".to_owned()),
+            Some("/%73so/authorize".to_owned()),
+            Some("/service/acme/job/job-1?token=secret".to_owned()),
+            Some("/service/acme/job/job-1?code=secret".to_owned()),
+            Some("/service/acme/job/job-1?state=secret".to_owned()),
+            Some("/service/acme/job/job-1?session_token=secret".to_owned()),
+            Some("/service/acme/job/job-1?error=secret".to_owned()),
+            Some("/service/acme/job/job-1?%74oken=secret".to_owned()),
+            Some("/service/acme/job/job-1?Token=secret".to_owned()),
+            Some("/has space".to_owned()),
+            Some("relative/path".to_owned()),
+        ] {
+            assert_eq!(
+                account_login_href(rejected.clone()),
+                format!("{origin}/login"),
+                "{rejected:?}"
+            );
+        }
+        assert_eq!(account_login_href(Some("/".to_owned())), format!("{origin}/login?next=/"));
+    }
+
+    #[test]
+    fn return_path_accepts_service_paths_and_rejects_open_redirects() {
+        assert!(erpx_ui::valid_return_path("/"));
+        assert!(erpx_ui::valid_return_path("/service/acme"));
+        assert!(erpx_ui::valid_return_path("/service/acme/job/job-1?tab=visits"));
+        assert!(!erpx_ui::valid_return_path("https://evil.example/login"));
+        assert!(!erpx_ui::valid_return_path("//evil.example/login"));
+        assert!(!erpx_ui::valid_return_path("/\\evil.example"));
+        assert!(!erpx_ui::valid_return_path("/%2f%2fevil.example"));
+        assert!(!erpx_ui::valid_return_path("/%5cevil.example"));
+        assert!(!erpx_ui::valid_return_path("relative/path"));
+        assert!(!erpx_ui::valid_return_path("/has space"));
+        assert!(!erpx_ui::valid_return_path("/service/acme/job/has space"));
+    }
+
+    #[test]
     fn detail_stamp_changes_with_role_or_user_and_is_stable_otherwise() {
         let base = erpx_client::Context::new(
             "co-acme",
@@ -2392,7 +3091,7 @@ mod tests {
         assert!(!mount.contains("key: \"{Screen::Home.key()}\","));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
-        assert!(mount.contains("Sign in required"));
+        assert!(source.contains("Sign in required"));
     }
 
     #[test]
@@ -3248,5 +3947,330 @@ mod tests {
             let view_at = mount.find(view).expect("view");
             assert!(gate_at < view_at, "{view}");
         }
+    }
+
+    #[test]
+    fn choose_work_role_deep_link_validates_company_and_slug_before_reads() {
+        let next = "%2Fholdings%2Facme%2Fservices%2Ffield-service%2Fjobs";
+        let role = Entry::Link(Link::RoleChoice(RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/services/field-service/jobs".to_owned(),
+            changed: false,
+        }));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/choose-work-role?companyId=co-acme&next={next}"))
+            ),
+            role.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/choose-work-role?companyId=co-acme&next={next}&notice=access-changed"
+                ))
+            ),
+            Entry::Link(Link::RoleChoice(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/services/field-service/jobs".to_owned(),
+                changed: true,
+            }))
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some(
+                    "/choose-work-role?companyId=co-northstar&next=%2Fholdings%2Fnorthstar%2Fhome"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::RoleChoice(RoleEntry {
+                company: "co-northstar".to_owned(),
+                next: "/holdings/northstar/home".to_owned(),
+                changed: false,
+            }))
+        );
+        for raw in [
+            "/choose-work-role".to_owned(),
+            "/choose-work-role?companyId=co-acme".to_owned(),
+            "/choose-work-role?next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            format!("/choose-work-role/extra?companyId=co-acme&next={next}"),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co%20acme&next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fchoose-work-role".to_owned(),
+            "/holdings/other/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome"
+                .to_owned(),
+            format!("/holdings/acme/choose-work-role/extra?companyId=co-acme&next={next}"),
+            "/holdings/acme/choose-work-role".to_owned(),
+            format!("/holdings/%61cme/choose-work-role?companyId=co-acme&next={next}"),
+            format!("/service/acme/choose-work-role?companyId=co-acme&next={next}"),
+            format!(
+                "/holdings/acme/services/field-service/choose-work-role?companyId=co-acme&next={next}"
+            ),
+            format!(
+                "/holdings/acme/@record/services/field-service/choose-work-role?companyId=co-acme&next={next}"
+            ),
+            format!("/field-service/choose-work-role?companyId=co-acme&next={next}"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "foreign or malformed work role link must fail closed: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/choose-work-role?companyId=co-acme&next={next}&extra=1#frag"
+                ))
+            ),
+            role.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/choose-work-role?companyId=co-northstar&next=%2Fholdings%2Fnorthstar%2Fhome"
+                        .to_owned()
+                )
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(screen_for(&role), Screen::RoleChoice);
+        assert_eq!(
+            follow(&Entry::Nav, &role),
+            Some((
+                Screen::RoleChoice,
+                Some(Link::RoleChoice(RoleEntry {
+                    company: "co-acme".to_owned(),
+                    next: "/holdings/acme/services/field-service/jobs".to_owned(),
+                    changed: false,
+                }))
+            ))
+        );
+        assert_eq!(follow(&role, &role), None);
+        let foreign = entry_for(
+            "acme",
+            Some("/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome".to_owned()),
+        );
+        assert_eq!(follow(&role, &foreign), None);
+        assert!(!Screen::all().contains(&Screen::RoleChoice));
+        assert_eq!(Screen::RoleChoice.key(), "svc-role-choice");
+        assert_eq!(Screen::RoleChoice.label(), "Work role");
+        let option = crate::role_choice::RoleOption {
+            id: "as-1".to_owned(),
+            version: 2,
+            label: "Owner".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        assert_ne!(
+            role_row_key("co-acme", &option),
+            role_row_key("co-other", &option)
+        );
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("role_query(&format!(\"?{query}\"))"));
+        assert!(production.contains("role.next.split('/').nth(2) != Some(slug)"));
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("role.company == role_company"));
+        assert!(mount.contains("RoleChoiceView"));
+        assert!(mount.contains("HttpRolePort::new"));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let role_at = mount.find("role.company == role_company").expect("role gate");
+        assert!(gate_at < role_at);
+    }
+
+    #[test]
+    fn role_choice_context_switch_remounts_instead_of_reusing_pending_state() {
+        let first = Entry::Link(Link::RoleChoice(RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/services/field-service/jobs".to_owned(),
+            changed: false,
+        }));
+        let second_role = RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/home".to_owned(),
+            changed: false,
+        };
+        let second = Entry::Link(Link::RoleChoice(second_role.clone()));
+        assert_eq!(
+            follow(&first, &second),
+            Some((Screen::RoleChoice, Some(Link::RoleChoice(second_role))))
+        );
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains(
+            "key: \"{Screen::RoleChoice.key()}-{key}-{role.company}-{role.next}-{role.changed}\""
+        ));
+        assert!(!mount.contains(
+            "key: \"{Screen::RoleChoice.key()}-{stamp}-{role.company}-{role.next}-{role.changed}\""
+        ));
+        assert!(mount.contains("let stamp = detail_stamp(&context, held_user.as_deref());"));
+    }
+
+    #[test]
+    fn role_choice_port_key_is_collision_free_across_stamp_boundaries() {
+        let collide_a = erpx_client::Context::new(
+            "co-x",
+            "a-1",
+            2,
+            5,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let collide_b = erpx_client::Context::new(
+            "co-x",
+            "a",
+            1,
+            2,
+            Some("5-main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        assert_eq!(
+            detail_stamp(&collide_a, Some("u1")),
+            detail_stamp(&collide_b, Some("u1"))
+        );
+        assert_ne!(
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &[],
+                &collide_a,
+                Some("u1"),
+            ),
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &[],
+                &collide_b,
+                Some("u1"),
+            )
+        );
+    }
+
+    #[test]
+    fn launch_deep_link_validates_company_slug_and_safe_next() {
+        let next = "%2Fholdings%2Facme%2Fservices%2Ffield-service%2Fjobs";
+        let launch = Entry::Link(Link::Launch(RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/services/field-service/jobs".to_owned(),
+            changed: false,
+        }));
+        assert_eq!(
+            entry_for("acme", Some(format!("/launch?companyId=co-acme&next={next}"))),
+            launch.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/holdings/acme/launch?companyId=co-acme&next={next}"))
+            ),
+            launch.clone()
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/launch?companyId=co-acme&next={next}&notice=access-changed"
+                ))
+            ),
+            Entry::Link(Link::Launch(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/services/field-service/jobs".to_owned(),
+                changed: true,
+            }))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Flaunch".to_owned())
+            ),
+            Entry::Link(Link::Launch(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: "/holdings/acme/home".to_owned(),
+                changed: false,
+            }))
+        );
+        for raw in [
+            "/launch".to_owned(),
+            "/launch?companyId=co-acme".to_owned(),
+            "/launch?next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            format!("/launch/extra?companyId=co-acme&next={next}"),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome".to_owned(),
+            "/launch?companyId=co%20acme&next=%2Fholdings%2Facme%2Fhome".to_owned(),
+            "/launch?companyId=co-acme&next=https%3A%2F%2Fevil.example%2Fhome".to_owned(),
+            "/launch?companyId=co-acme&next=%2F%2Fevil.example%2Fhome".to_owned(),
+            "/holdings/other/launch?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome"
+                .to_owned(),
+            format!("/holdings/acme/launch/extra?companyId=co-acme&next={next}"),
+            format!("/holdings/%61cme/launch?companyId=co-acme&next={next}"),
+            format!("/service/acme/launch?companyId=co-acme&next={next}"),
+            format!("/field-service/launch?companyId=co-acme&next={next}"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "foreign or malformed launch link must fail closed: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some(format!("/launch?companyId=co-acme&next={next}"))),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &launch),
+            Some((
+                Screen::Launch,
+                Some(Link::Launch(RoleEntry {
+                    company: "co-acme".to_owned(),
+                    next: "/holdings/acme/services/field-service/jobs".to_owned(),
+                    changed: false,
+                }))
+            ))
+        );
+        assert_eq!(follow(&launch, &launch), None);
+        assert_eq!(
+            follow(&launch, &entry_for("acme", Some("/service/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        assert!(!Screen::all().contains(&Screen::Launch));
+        assert_eq!(Screen::Launch.key(), "svc-launch");
+        assert_eq!(Screen::Launch.label(), "Launch");
+        let role = RoleEntry {
+            company: "co-acme".to_owned(),
+            next: "/holdings/acme/home".to_owned(),
+            changed: false,
+        };
+        assert_ne!(launch_key("port", &role), launch_key("other-port", &role));
+        let changed_role = RoleEntry {
+            changed: true,
+            ..role.clone()
+        };
+        assert_ne!(launch_key("port", &role), launch_key("port", &changed_role));
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("fn launch_entry_for(slug: &str, query: Option<&str>) -> Entry"));
+        assert!(production.contains("fn LaunchView"));
+        assert!(production.contains("selected_still_valid(list, &company)"));
+        assert!(production.contains("go(&next_effect)"));
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("launch.company == role_company"));
+        assert!(mount.contains("LaunchView"));
+        assert!(mount.contains("HttpRolePort::new"));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let launch_at = mount
+            .find("launch.company == role_company")
+            .expect("launch gate");
+        assert!(gate_at < launch_at);
     }
 }
