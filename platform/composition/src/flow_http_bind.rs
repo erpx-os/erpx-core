@@ -611,11 +611,11 @@ mod tests {
     use super::*;
     use erpx_platform_runtime_server::public::http_support::HeaderValue;
 
-    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
             map.insert(
-                HeaderName::from_static(name),
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
                 HeaderValue::from_str(value).unwrap(),
             );
         }
@@ -629,6 +629,7 @@ mod tests {
             ("x-erpx-context-assignment", "assignment-1"),
             ("x-erpx-context-assignment-version", "3"),
             ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-role", "role-1"),
             ("x-erpx-context-permissions", permissions),
             ("x-erpx-context-branch-id", "branch-1"),
             ("x-erpx-context-department-id", "-"),
