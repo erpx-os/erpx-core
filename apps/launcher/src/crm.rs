@@ -169,8 +169,134 @@ enum Link {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
     Nav,
+    List(Screen),
     Link(Link),
     Unavailable,
+}
+
+fn decode_part(value: &str) -> Result<String, ()> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = |byte: u8| match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                b'A'..=b'F' => Some(byte - b'A' + 10),
+                _ => None,
+            };
+            let high = bytes.get(index + 1).copied().and_then(hex).ok_or(())?;
+            let low = bytes.get(index + 2).copied().and_then(hex).ok_or(())?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn legacy_reports(raw: &str) -> Result<bool, ()> {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((_, query)) = head.split_once('?') else {
+        return Ok(false);
+    };
+    let mut seen = [false; 2];
+    let mut reports = false;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let slot = match decode_part(key)?.as_str() {
+            "from" => 0,
+            "to" => 1,
+            _ => continue,
+        };
+        if seen[slot] {
+            return Err(());
+        }
+        seen[slot] = true;
+        if !decode_part(value)?.is_empty() {
+            reports = true;
+        }
+    }
+    Ok(reports)
+}
+
+fn slug_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+fn scope_ok(scope: &[&str]) -> bool {
+    let core = match scope.last() {
+        Some(&"@record") => &scope[..scope.len() - 1],
+        _ => scope,
+    };
+    match core {
+        [] => true,
+        ["branches", branch] => slug_ok(branch),
+        ["departments", department] => slug_ok(department),
+        ["branches", branch, "departments", department] => {
+            slug_ok(branch) && slug_ok(department)
+        }
+        _ => false,
+    }
+}
+
+fn entry_for_holding(slug: &str, path: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[1] != "holdings" {
+        return Entry::Nav;
+    }
+    let Some(root) = (3..parts.len()).find(|&index| {
+        parts[index] == "customers-sales" && scope_ok(&parts[3..index])
+    }) else {
+        return if parts[3..].contains(&"customers-sales") {
+            Entry::Unavailable
+        } else {
+            Entry::Nav
+        };
+    };
+    let at_record = root > 3 && parts[root - 1] == "@record";
+    if parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    if parts.len() == root + 1 {
+        return Entry::Nav;
+    }
+    let activities = raw.split('#').nth(1).is_some_and(|hash| hash == "crm-activities");
+    let lead = |id: &str| {
+        if id.contains('%') || id.trim() != id || !id_ok(id) || !lead_query_ok(raw) {
+            Entry::Unavailable
+        } else if activities {
+            Entry::Link(Link::Activities(id.to_owned()))
+        } else {
+            Entry::Link(Link::Lead(id.to_owned()))
+        }
+    };
+    match (parts[root + 1], parts.get(root + 2).copied()) {
+        ("sales", Some("pipeline")) => match (at_record, parts.len()) {
+            (false, len) if len == root + 3 => Entry::List(Screen::Leads),
+            (_, len) if len == root + 4 => lead(parts[root + 3]),
+            (_, len) if len == root + 5 && parts[root + 4] == "overview" => lead(parts[root + 3]),
+            _ => Entry::Unavailable,
+        },
+        ("customers", Some("prospects")) => {
+            if !at_record && parts.len() == root + 3 {
+                Entry::Link(Link::Identities)
+            } else {
+                Entry::Unavailable
+            }
+        }
+        _ => Entry::Nav,
+    }
 }
 
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
@@ -178,6 +304,16 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("/holdings/") {
+        return entry_for_holding(slug, path, &raw);
+    }
+    if path == "/crm" {
+        return match legacy_reports(&raw) {
+            Ok(true) => Entry::List(Screen::Reports),
+            Ok(false) => Entry::List(Screen::Leads),
+            Err(()) => Entry::Unavailable,
+        };
+    }
     if !path.starts_with("/crm/") {
         return Entry::Nav;
     }
@@ -188,7 +324,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let activities = raw.split('#').nth(1).is_some_and(|hash| hash == "crm-activities");
     if parts.len() == 3 && parts[1] == "crm" {
         let id = parts[2];
-        if id.trim() != id || !id_ok(id) || !lead_query_ok(&raw) {
+        if id.contains('%') || id.trim() != id || !id_ok(id) || !lead_query_ok(&raw) {
             return Entry::Unavailable;
         }
         return Entry::Link(if activities {
@@ -204,7 +340,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Unavailable;
     }
     let id = parts[4];
-    if id.trim() != id || !id_ok(id) {
+    if id.contains('%') || id.trim() != id || !id_ok(id) {
         return Entry::Unavailable;
     }
     match parts[3] {
@@ -224,6 +360,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
     }
     match next {
         Entry::Nav => Some((Screen::Home, None)),
+        Entry::List(screen) => Some((*screen, None)),
         Entry::Unavailable => None,
         Entry::Link(link) => Some((
             match link {
@@ -234,6 +371,17 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
             },
             Some(link.clone()),
         )),
+    }
+}
+
+fn linked(entry: &Entry) -> (Screen, Option<String>, Option<String>) {
+    match entry {
+        Entry::Link(Link::Lead(id)) => (Screen::Lead, Some(id.clone()), None),
+        Entry::Link(Link::Activities(id)) => (Screen::Activities, Some(id.clone()), None),
+        Entry::Link(Link::Activity(id)) => (Screen::Activity, None, Some(id.clone())),
+        Entry::Link(Link::Identities) => (Screen::Identities, None, None),
+        Entry::List(screen) => (*screen, None, None),
+        Entry::Nav | Entry::Unavailable => (Screen::Home, None, None),
     }
 }
 
@@ -371,21 +519,7 @@ pub fn CrmStandalone() -> Element {
     stamp(&mut tenant, scope.user.as_deref().unwrap_or_default());
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let linked_screen = match &entry {
-        Entry::Link(Link::Lead(_)) => Screen::Lead,
-        Entry::Link(Link::Activities(_)) => Screen::Activities,
-        Entry::Link(Link::Activity(_)) => Screen::Activity,
-        Entry::Link(Link::Identities) => Screen::Identities,
-        Entry::Nav | Entry::Unavailable => Screen::Home,
-    };
-    let linked_lead = match &entry {
-        Entry::Link(Link::Lead(id)) | Entry::Link(Link::Activities(id)) => Some(id.clone()),
-        _ => None,
-    };
-    let linked_activity = match &entry {
-        Entry::Link(Link::Activity(id)) => Some(id.clone()),
-        _ => None,
-    };
+    let (linked_screen, linked_lead, linked_activity) = linked(&entry);
     let mut screen = use_signal(|| linked_screen);
     let mut lead_text = use_signal(|| linked_lead.clone().unwrap_or_default());
     let mut lead_id = use_signal(|| linked_lead.clone());
@@ -394,32 +528,39 @@ pub fn CrmStandalone() -> Element {
     let mut lead_attempt = use_signal(|| 0u64);
     let mut activity_attempt = use_signal(|| 0u64);
     let mut seen_entry = use_signal(|| entry.clone());
+    let mut seen_tenant = use_signal(|| tenant.clone());
     let _seen_route = route_tick;
-    let effect_entry = entry.clone();
-    use_effect(move || {
-        let prev = seen_entry.read().clone();
-        if prev != effect_entry {
-            seen_entry.set(effect_entry.clone());
-            if let Some((target, link)) = follow(&prev, &effect_entry) {
-                screen.set(target);
-                match link {
-                    Some(Link::Lead(id)) | Some(Link::Activities(id)) => {
-                        lead_text.set(id.clone());
-                        lead_id.set(Some(id));
-                        let cur = *lead_attempt.read();
-                        lead_attempt.set(next_attempt(cur));
-                    }
-                    Some(Link::Activity(id)) => {
-                        activity_text.set(id.clone());
-                        activity_id.set(Some(id));
-                        let cur = *activity_attempt.read();
-                        activity_attempt.set(next_attempt(cur));
-                    }
-                    Some(Link::Identities) | None => {}
+    let prev_entry = seen_entry.read().clone();
+    let stale_tenant = seen_tenant.read().clone() != tenant;
+    if stale_tenant {
+        seen_tenant.set(tenant.clone());
+        seen_entry.set(entry.clone());
+        screen.set(linked_screen);
+        lead_text.set(linked_lead.clone().unwrap_or_default());
+        lead_id.set(linked_lead.clone());
+        activity_text.set(linked_activity.clone().unwrap_or_default());
+        activity_id.set(linked_activity.clone());
+    } else if prev_entry != entry {
+        seen_entry.set(entry.clone());
+        if let Some((target, link)) = follow(&prev_entry, &entry) {
+            screen.set(target);
+            match link {
+                Some(Link::Lead(id)) | Some(Link::Activities(id)) => {
+                    lead_text.set(id.clone());
+                    lead_id.set(Some(id));
+                    let cur = *lead_attempt.read();
+                    lead_attempt.set(next_attempt(cur));
                 }
+                Some(Link::Activity(id)) => {
+                    activity_text.set(id.clone());
+                    activity_id.set(Some(id));
+                    let cur = *activity_attempt.read();
+                    activity_attempt.set(next_attempt(cur));
+                }
+                Some(Link::Identities) | None => {}
             }
         }
-    });
+    }
     let active = *screen.read();
     let lead_value = lead_text.read().clone();
     let open_lead = lead_id.read().clone();
@@ -683,7 +824,7 @@ fn ActivityView(port: Port, slug: String, id: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, clean_id, detail_key, entry_for, follow, gate, id_ok,
+        Entry, Gate, Link, Screen, clean_id, detail_key, entry_for, follow, gate, id_ok, linked,
         next_attempt, port_scope, tenant_key,
     };
 
@@ -798,6 +939,27 @@ mod tests {
     }
 
     #[test]
+    fn entry_fails_closed_on_percent_encoded_path_ids() {
+        for raw in [
+            "/crm/acme/lead/lead%2D1",
+            "/crm/acme/lead/has%20space",
+            "/crm/acme/activity/act%zz",
+            "/crm/acme/activity/activity%2D1#crm-activities",
+            "/crm/lead%2D1",
+            "/crm/lead%201",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let valid = entry_for("acme", Some("/crm/acme/lead/lead-1".to_owned()));
+        let encoded = entry_for("acme", Some("/crm/acme/lead/lead%2D1".to_owned()));
+        assert_eq!(follow(&valid, &encoded), None);
+    }
+
+    #[test]
     fn entry_opens_legacy_product_links_and_activities_fragment() {
         assert_eq!(
             entry_for("acme", Some("/crm/lead-1".to_owned())),
@@ -830,6 +992,231 @@ mod tests {
         assert_eq!(
             entry_for("acme", Some(format!("/crm/{}", "x".repeat(201)))),
             Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn entry_opens_holding_pipeline_prospects_and_record_panel_links() {
+        let list = "/holdings/acme/customers-sales/sales/pipeline";
+        assert_eq!(entry_for("acme", Some(list.to_owned())), Entry::List(Screen::Leads));
+        for raw in [
+            "/holdings/acme/customers-sales/sales/pipeline/lead-1",
+            "/holdings/acme/customers-sales/sales/pipeline/lead-1/overview",
+            "/holdings/acme/@record/customers-sales/sales/pipeline/lead-1",
+            "/holdings/acme/@record/customers-sales/sales/pipeline/lead-1/overview",
+            "/holdings/acme/customers-sales/sales/pipeline/lead-1?recordSection=overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Lead("lead-1".to_owned())),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/sales/pipeline/lead-1#crm-activities".to_owned())
+            ),
+            Entry::Link(Link::Activities("lead-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/customers/prospects".to_owned())
+            ),
+            Entry::Link(Link::Identities)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/customers-sales".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/sales/documents/quote/q-1".to_owned())
+            ),
+            Entry::Nav
+        );
+        for raw in [
+            "/holdings/other/customers-sales/sales/pipeline",
+            "/holdings/other/customers-sales/sales/pipeline/lead-1",
+            "/holdings/other/customers-sales/customers/prospects",
+            "/holdings/acme/@record/customers-sales/sales/pipeline",
+            "/holdings/acme/@record/customers-sales/customers/prospects",
+            "/holdings/acme/customers-sales/customers/prospects/extra",
+            "/holdings/acme/customers-sales/sales/pipeline/lead-1/history",
+            "/holdings/acme/customers-sales/sales/pipeline/lead-1/overview/extra",
+            "/holdings/acme/customers-sales/sales/pipeline/has%20space",
+            "/holdings/acme/customers-sales/sales/pipeline/lead-1?recordSection=history",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let record = entry_for(
+            "acme",
+            Some("/holdings/acme/customers-sales/sales/pipeline/lead-2".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &record),
+            Some((Screen::Lead, Some(Link::Lead("lead-2".to_owned()))))
+        );
+        assert_eq!(
+            follow(&record, &entry_for("acme", Some(list.to_owned()))),
+            Some((Screen::Leads, None))
+        );
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/customers-sales/sales/pipeline/lead-2".to_owned()),
+        );
+        assert_eq!(follow(&record, &foreign), None);
+    }
+
+    #[test]
+    fn entry_opens_scoped_holding_pipeline_and_activity_links() {
+        for raw in [
+            "/holdings/acme/branches/main/customers-sales/sales/pipeline/lead-1",
+            "/holdings/acme/departments/ops/customers-sales/sales/pipeline/lead-1/overview",
+            "/holdings/acme/branches/main/departments/ops/customers-sales/sales/pipeline/lead-1",
+            "/holdings/acme/branches/main/@record/customers-sales/sales/pipeline/lead-1/overview",
+            "/holdings/acme/departments/ops/@record/customers-sales/sales/pipeline/lead-1?recordSection=overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Lead("lead-1".to_owned())),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/branches/main/customers-sales/sales/pipeline/lead-1#crm-activities",
+            "/holdings/acme/departments/ops/customers-sales/sales/pipeline/lead-1/overview#crm-activities",
+            "/holdings/acme/branches/main/departments/ops/customers-sales/sales/pipeline/lead-1#crm-activities",
+            "/holdings/acme/branches/main/@record/customers-sales/sales/pipeline/lead-1#crm-activities",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Activities("lead-1".to_owned())),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/branches/main/customers-sales/sales/pipeline".to_owned())
+            ),
+            Entry::List(Screen::Leads)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/branches/main/customers-sales/customers/prospects".to_owned())
+            ),
+            Entry::Link(Link::Identities)
+        );
+        let scoped = entry_for(
+            "acme",
+            Some(
+                "/holdings/acme/branches/main/customers-sales/sales/pipeline/lead-2#crm-activities"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &scoped),
+            Some((
+                Screen::Activities,
+                Some(Link::Activities("lead-2".to_owned()))
+            ))
+        );
+        for raw in [
+            "/holdings/other/branches/main/customers-sales/sales/pipeline/lead-1#crm-activities",
+            "/holdings/other/departments/ops/customers-sales/sales/pipeline/lead-1",
+            "/holdings/acme/branches//customers-sales/sales/pipeline/lead-1#crm-activities",
+            "/holdings/acme/branches/Main/customers-sales/sales/pipeline/lead-1",
+            "/holdings/acme/branches/main/departments//customers-sales/sales/pipeline/lead-1",
+            "/holdings/acme/bogus/customers-sales/sales/pipeline/lead-1#crm-activities",
+            "/holdings/acme/branches/main/@record/customers-sales/sales/pipeline",
+            "/holdings/acme/branches/main/@record/customers-sales/customers/prospects",
+            "/holdings/acme/branches/main/customers-sales/sales/pipeline/lead-1/history",
+            "/holdings/acme/branches/main/customers-sales/sales/pipeline/lead-1?recordSection=history",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let foreign = entry_for(
+            "acme",
+            Some(
+                "/holdings/other/branches/main/customers-sales/sales/pipeline/lead-2#crm-activities"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(follow(&scoped, &foreign), None);
+    }
+
+    #[test]
+    fn legacy_crm_list_opens_pipeline_or_reports_with_date_filters() {
+        assert_eq!(entry_for("acme", Some("/crm".to_owned())), Entry::List(Screen::Leads));
+        assert_eq!(
+            entry_for("acme", Some("/crm?from=".to_owned())),
+            Entry::List(Screen::Leads)
+        );
+        for raw in ["/crm?from=2026-01-01", "/crm?to=2026-02-01", "/crm?view=x&from=2026-01-01#top"] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::List(Screen::Reports),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &Entry::List(Screen::Home),
+                &entry_for("acme", Some("/crm?from=2026-01-01".to_owned()))
+            ),
+            Some((Screen::Reports, None))
+        );
+        for raw in [
+            "/crm?from=2026-01-01&to=2026-02-01",
+            "/crm?to=&from=2026-01-01",
+            "/crm?%66rom=2026-01-01",
+            "/crm?from=%32",
+            "/holdings/acme/customers-sales/sales/pipeline?from=2026-01-01",
+        ] {
+            let want = if raw.starts_with("/holdings/") {
+                Entry::List(Screen::Leads)
+            } else {
+                Entry::List(Screen::Reports)
+            };
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want, "{raw}");
+        }
+        for raw in [
+            "/crm?from=2026-01-01&from=2026-02-01",
+            "/crm?from=2026-01-01&from=2026-01-01",
+            "/crm?to=2026-01-01&to=2026-02-01",
+            "/crm?from=2026-01-01&%66rom=2026-02-01",
+            "/crm?from=%zz",
+            "/crm?from=2026-01-01&to=%zz",
+            "/crm?%zz=1&from=2026-01-01",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &Entry::List(Screen::Leads),
+                &entry_for("acme", Some("/crm?from=2026-01-01&from=2026-02-01".to_owned()))
+            ),
+            None
         );
     }
 
@@ -945,7 +1332,7 @@ mod tests {
         let mount = &source[start..tests_at];
         assert!(mount.contains("ActivityRecord(port.0, slug, id)"));
         assert!(mount.contains("key: \"{activity_key}\""));
-        assert!(mount.contains("Entry::Link(Link::Activity(_)) => Screen::Activity"));
+        assert!(source.contains("Entry::Link(Link::Activity(id)) => (Screen::Activity, None, Some(id.clone()))"));
     }
 
     #[test]
@@ -1017,6 +1404,45 @@ mod tests {
         assert_ne!(tenant_key(&acme), tenant_key(&northstar));
         assert_eq!(gate(Some(northstar.clone())), Gate::Open(northstar));
         assert_eq!(gate(None), Gate::SignInRequired);
+    }
+
+    #[test]
+    fn scope_switch_clears_stale_detail_and_keeps_only_url_linked_record() {
+        assert_eq!(linked(&Entry::Nav), (Screen::Home, None, None));
+        assert_eq!(linked(&Entry::Unavailable), (Screen::Home, None, None));
+        assert_eq!(linked(&Entry::List(Screen::Leads)), (Screen::Leads, None, None));
+        assert_eq!(
+            linked(&Entry::Link(Link::Lead("lead-1".to_owned()))),
+            (Screen::Lead, Some("lead-1".to_owned()), None)
+        );
+        assert_eq!(
+            linked(&Entry::Link(Link::Activities("lead-1".to_owned()))),
+            (Screen::Activities, Some("lead-1".to_owned()), None)
+        );
+        assert_eq!(
+            linked(&Entry::Link(Link::Activity("activity-1".to_owned()))),
+            (Screen::Activity, None, Some("activity-1".to_owned()))
+        );
+        let acme = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("acme");
+        let other =
+            erpx_client::Context::new("co-other", "as-7", 4, 2, None, None).expect("other");
+        assert_ne!(
+            detail_key("crm-lead", &tenant_key(&acme), "lead-1", 0),
+            detail_key("crm-lead", &tenant_key(&other), "lead-1", 0)
+        );
+        let source = include_str!("crm.rs");
+        let start = source.find("pub fn CrmStandalone").expect("mount");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("let mut seen_tenant = use_signal(|| tenant.clone());"));
+        assert!(mount.contains("let stale_tenant = seen_tenant.read().clone() != tenant;"));
+        assert!(mount.contains("seen_tenant.set(tenant.clone())"));
+        assert!(mount.contains("lead_id.set(linked_lead.clone())"));
+        assert!(mount.contains("activity_id.set(linked_activity.clone())"));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let reset_at = mount.find("if stale_tenant {").expect("scope reset");
+        let active_at = mount.find("let active = *screen.read();").expect("active");
+        assert!(gate_at < reset_at && reset_at < active_at);
     }
 
     #[test]
@@ -1115,8 +1541,8 @@ mod tests {
         assert!(mount.contains(".with_context(scope.context.clone())"));
         assert!(mount.contains(".with_context_user(user_id.clone())"));
         assert!(mount.contains("Sign in required"));
-        assert!(mount.contains("Entry::Link(Link::Lead(_)) => Screen::Lead"));
-        assert!(mount.contains("Entry::Link(Link::Identities) => Screen::Identities"));
+        assert!(source.contains("Entry::Link(Link::Lead(id)) => (Screen::Lead, Some(id.clone()), None)"));
+        assert!(source.contains("Entry::Link(Link::Identities) => (Screen::Identities, None, None)"));
     }
 
     #[test]
@@ -1299,6 +1725,39 @@ mod tests {
     }
 
     #[test]
+    fn back_forward_reconciles_entry_during_render_not_in_an_effect() {
+        let first = entry_for("acme", Some("/crm/acme/lead/lead-1".to_owned()));
+        let moved = entry_for("acme", Some("/crm/acme/lead/lead-2".to_owned()));
+        assert_eq!(
+            follow(&first, &moved),
+            Some((Screen::Lead, Some(Link::Lead("lead-2".to_owned()))))
+        );
+        assert_ne!(
+            detail_key("crm-lead", "tenant", "lead-1", 0),
+            detail_key("crm-lead", "tenant", "lead-2", 0)
+        );
+        let source = include_str!("crm.rs");
+        let start = source.find("pub fn CrmStandalone").expect("mount");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let mount = &source[start..tests_at];
+        assert!(
+            !mount.contains("use_effect(move || {"),
+            "navigation sync must not wait on an effect that never reads the route"
+        );
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let sync_at = mount.find("if prev_entry != entry").expect("render sync");
+        let active_at = mount.find("let active = *screen.read();").expect("active");
+        assert!(gate_at < sync_at && sync_at < active_at);
+        assert_eq!(mount.matches("lead_attempt.set(next_attempt(cur))").count(), 5);
+        assert_eq!(
+            mount.matches("activity_attempt.set(next_attempt(cur))").count(),
+            4
+        );
+        assert!(!mount.contains("next_attempt(*lead_attempt.read())"));
+        assert!(!mount.contains("next_attempt(*activity_attempt.read())"));
+    }
+
+    #[test]
     fn port_scope_stable_until_actor_header_slug_or_context_changes() {
         let ctx =
             |company: &str, assignment: &str, revision: u64, version: u64, branch: Option<&str>, department: Option<&str>| {
@@ -1425,7 +1884,7 @@ mod tests {
         assert!(
             mount.contains("stamp(&mut tenant, scope.user.as_deref().unwrap_or_default())")
         );
-        assert_eq!(mount.matches("use_signal").count(), 9);
+        assert_eq!(mount.matches("use_signal").count(), 10);
         let helper = source.find("fn tenant_key").expect("tenant helper");
         let scope_at = source.find("struct Scope").expect("scope struct");
         let helper_body = &source[helper..scope_at];
