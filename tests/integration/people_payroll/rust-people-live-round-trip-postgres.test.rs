@@ -441,4 +441,83 @@ async fn people_live_payroll_round_trip_and_denied_role() {
     .await;
 }
 
+fn relationships_router(p: &review::Prepared) -> axum::Router {
+    let service = Arc::new(
+        erpx_platform_composition::identity_access::IdentityAccessService::new(
+            p.authorizer.clone(),
+            erpx_platform_composition::identity_access::IdentityAccessConfiguration::new(
+                erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+                erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+            ),
+            p.system.scenario.clock.clone(),
+            p.system.control.clone(),
+        ),
+    );
+    let backend = Arc::new(
+        erpx_platform_composition::identity_access::IdentityAccessBackend::new(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            service,
+        ),
+    );
+    let backend: Arc<
+        dyn erpx_identity_access_server::public::people_access_http::PeopleRelationshipsHttpBackend,
+    > = backend;
+    erpx_identity_access_server::public::people_access_http::people_relationships_http_router(
+        vec![
+            erpx_identity_access_server::public::people_access_http::PeopleRelationshipsHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend,
+            },
+        ],
+    )
+    .unwrap()
+}
 
+#[tokio::test]
+async fn people_relationships_snapshot_stamped_read_and_fail_closed_denies() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &["people.relationships.manage", "module.people_payroll.read"],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(relationships_router(&p)).await;
+        let path = "/api/v1/holdings/acme/iam/people-relationships";
+
+        let (status, snapshot) = call(addr, "GET", path, hdrs(&p, "4", None), None).await;
+        assert_eq!(status, 200, "{snapshot}");
+        assert_eq!(snapshot["context"]["companyId"], "company", "{snapshot}");
+        assert!(snapshot.get("data").is_some(), "{snapshot}");
+
+        let mut unstamped: Vec<(String, String)> = hdrs(&p, "4", None)
+            .into_iter()
+            .filter(|(name, _)| name != "x-erpx-context-revision")
+            .collect();
+        let (status, unstamped) = call(addr, "GET", path, unstamped, None).await;
+        assert_eq!(status, 409, "{unstamped}");
+        assert_eq!(unstamped["error"]["code"], "WORK_CONTEXT_CHANGED", "{unstamped}");
+        assert!(unstamped.get("data").is_none(), "{unstamped}");
+
+        let signed_out = vec![(
+            "origin".to_owned(),
+            "https://acme.example.test".to_owned(),
+        )];
+        let (status, signed_out) = call(addr, "GET", path, signed_out, None).await;
+        assert_ne!(status, 200, "{signed_out}");
+        assert!(signed_out.get("data").is_none(), "{signed_out}");
+        assert!(signed_out["error"]["code"].is_string(), "{signed_out}");
+
+        grant(&p, 3, &["module.people_payroll.read"], 5).await;
+        let (status, denied) = call(addr, "GET", path, hdrs(&p, "5", None), None).await;
+        assert_eq!(status, 403, "{denied}");
+        assert!(denied.get("data").is_none(), "{denied}");
+    })
+    .await;
+}
