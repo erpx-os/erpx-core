@@ -1,3 +1,8 @@
+pub use crate::application::graph_compensation::plan as plan_compensation;
+pub use crate::application::graph_compensation::{
+    CompFuture, CompensationCommand, CompensationOutcome, CompensationPorts, CompensationScope,
+    ManualReview, dispatch_reviews, manual_items, run,
+};
 pub use crate::domain::graph_recovery::MAX_ACTIONS as GRAPH_RECOVERY_MAX_ACTIONS;
 pub use crate::domain::graph_recovery::MAX_BYTES as GRAPH_RECOVERY_MAX_BYTES;
 pub use crate::domain::graph_recovery::MAX_DELAY_MS as GRAPH_RECOVERY_MAX_DELAY_MS;
@@ -5,10 +10,6 @@ pub use crate::domain::graph_recovery::MAX_ID_CHARS as GRAPH_RECOVERY_MAX_ID_CHA
 pub use crate::domain::graph_recovery::MAX_KEY_CHARS as GRAPH_RECOVERY_MAX_KEY_CHARS;
 pub use crate::domain::graph_recovery::MAX_RETRY_ATTEMPTS as GRAPH_RECOVERY_MAX_RETRY_ATTEMPTS;
 pub use crate::domain::graph_recovery::SCHEMA_VERSION as GRAPH_RECOVERY_SCHEMA_VERSION;
-pub use crate::application::graph_compensation::plan as plan_compensation;
-pub use crate::application::graph_compensation::{
-    CompensationCommand, CompensationOutcome, CompensationScope, ManualReview,
-};
 pub use crate::domain::graph_recovery::{
     ActionRecord, BlockedAction, CompensationPlan, CompensationStep, ManualItem, ManualItemReason,
     Outcome, ProbeResult, RecoveryDecision, RecoveryState, RetryPolicy,

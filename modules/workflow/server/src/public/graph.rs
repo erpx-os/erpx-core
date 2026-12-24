@@ -1,11 +1,11 @@
 pub use crate::domain::graph_condition::{
-    ConditionFieldPolicy, ConditionLimits, GraphCondition, GraphConditionError,
+    ConditionFieldPolicy, ConditionLimits, GraphCondition, GraphConditionError, condition_holds,
     validate_condition,
 };
+use crate::domain::graph_document::MAX_ID_CHARS;
 pub use crate::domain::graph_document::{
     EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind, SubflowPin,
 };
-use crate::domain::graph_document::MAX_ID_CHARS;
 use erpx_platform_shared_server::public::BusinessError;
 use std::collections::{HashMap, HashSet};
 
@@ -419,8 +419,13 @@ mod tests {
 
     #[test]
     fn compile_graph_validates_document_before_conditions() {
-        let compiled =
-            compile_graph(&raw(&valid()), &[bind("route-1", AMT)], &policy(), &limits()).unwrap();
+        let compiled = compile_graph(
+            &raw(&valid()),
+            &[bind("route-1", AMT)],
+            &policy(),
+            &limits(),
+        )
+        .unwrap();
         assert_eq!(compiled.document(), &valid());
         assert_eq!(
             compiled.condition("route-1"),
@@ -519,7 +524,12 @@ mod tests {
         );
         for id in ["", "has space", "tab\tid"] {
             assert_eq!(
-                code(compile_graph(&bytes, &[bind(id, AMT)], &policy(), &limits())),
+                code(compile_graph(
+                    &bytes,
+                    &[bind(id, AMT)],
+                    &policy(),
+                    &limits()
+                )),
                 "GRAPH_CONDITION_BINDING_INVALID",
                 "{id:?}"
             );
@@ -592,7 +602,12 @@ mod tests {
             )))
         );
         assert_eq!(
-            code(compile_graph(&bytes, &[bind("route-1", AMT)], &policy(), &under)),
+            code(compile_graph(
+                &bytes,
+                &[bind("route-1", AMT)],
+                &policy(),
+                &under
+            )),
             "GRAPH_CONDITION_INVALID"
         );
     }
@@ -657,10 +672,7 @@ mod tests {
         assert_eq!(parsed.subflow_pin("ghost"), None);
         let compiled = compile_graph(&raw(&document), &[], &policy(), &limits()).unwrap();
         assert_eq!(compiled.document(), &document);
-        assert_eq!(
-            compiled.document().subflow_pin("sub"),
-            Some(expected_pin())
-        );
+        assert_eq!(compiled.document().subflow_pin("sub"), Some(expected_pin()));
     }
 
     #[test]
