@@ -1,8 +1,11 @@
+use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use dioxus::dioxus_vdom::{Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 
 use erpx_admin_product_ui::port::{
@@ -10,22 +13,33 @@ use erpx_admin_product_ui::port::{
     AdminError, AdminPort, Agent, AgentAction, AgentChange,
     AgentVersion, Assignment, AssignmentChange, BillingAccount, BillingAudit, BillingCost,
     BillingCostDraft,
-    BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan, BillingWorkspace,
+    BillingEnrollment, BillingInvoice, BillingJob, BillingLine, BillingPeriod, BillingPlan,
+    BillingWorkspace,
     BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity, BrandLock, BrandMedia,
-    BrandVersion, BrandWorkspace, EvidenceWorkspace, ExecutiveUsage, Fut,
+    BrandVersion, BrandWorkspace, CompanySection, EvidenceWorkspace, ExecutiveUsage, Fut,
     GovernanceWorkspace, HttpAdminPort,
-    IamAssignment, IamChange, IamReviewDecision, IamReviewDraft, IamReviewReceipt, IamRole,
+    IamAssignment, IamChange, IamGroup, IamReviewDecision, IamReviewDraft, IamReviewReceipt,
+    IamRole,
     IamRoleDraft, IamRoleSaveReceipt, IamUserAction, IamUserChange, IamWorkspace, Invocation,
-    InviteDraft, InviteReceipt, InvitationReceipt, KINDS, Pool, PoolAction,
+    InviteDraft, InviteReceipt, InvitationReceipt, KINDS, PlatformProvisionRow, Pool, PoolAction,
     PoolChange, PreviewEmployee, ProvisioningChange, ProvisioningDraft, ProvisioningPreview,
     ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate, ReadinessInputs,
     ReadinessRelease, ReadinessReviewDraft, ReadinessReviewState, ReadinessRevokeDraft,
     ReadinessScope, ReadinessSubmitDraft, ReadinessWorkspace,
     RecordDetail, RecordKind, Session, SessionAction, SessionChange, TechnologyApplication,
+    company_record, iam_group_record, iam_record,
     TechnologyOperation, TechnologyWorkspace, VersionAction, VersionChange,
 };
 use erpx_admin_product_ui::screens::{
-    AssignmentRecordSection, agent_action_key, agent_action_note, agent_create_key,
+    AdminEntry, AdminSection, AssignmentRecordSection, BillingCostRecord,
+    BillingLineRecordSection, BillingSourceRecordSection, BillingStatementRecordSection,
+    BrandDraftRecordSection, BrandVersionRecordSection,
+    IamGroupRecordSection, InvocationRecordSection,
+    PoolRecordSection, SessionRecord, TechnologyWorkspaceScreen,
+    VersionRecordSection,
+    agent_action_key,
+    agent_action_note,
+    agent_create_key,
     agent_create_ready, agent_row,
     assignment_action_key, assignment_action_note, billing_complete_key, billing_complete_note,
     billing_cost_note, billing_cost_row, billing_delete_key, billing_invoice_row, billing_money,
@@ -43,10 +57,12 @@ use erpx_admin_product_ui::screens::{
     invite_draft, invite_key, invite_line, invite_ready, invitation_change_line,
     invitation_manage_note, invitation_note, invitation_retry_key, invitation_retry_note,
     invitation_revoke_key, invitation_revoke_note, invitation_row, invitation_rows,
-    automation_boundary_rows, automation_manage_note, iam_user_note, iam_user_restore_key,
+    approvals_link_rows, approvals_read_note, automation_boundary_rows, automation_manage_note,
+    iam_user_note, iam_user_restore_key,
     iam_user_rows, iam_user_sessions_key,
-    iam_user_suspend_key, iam_user_version, invocation_row, pool_action_key, pool_action_note,
-    pool_create_key, pool_create_note, pool_create_ready, pool_members, pool_row, replay_held,
+    iam_user_suspend_key, iam_user_version, invocation_row, ops_provision_rows, pool_action_key,
+    pool_action_note, pool_create_key, pool_create_note, pool_create_ready, pool_members, pool_row,
+    replay_held,
     readiness_review_key, readiness_review_note, readiness_revoke_key, readiness_revoke_note,
     readiness_submit_key, readiness_submit_note,
     retryable, section_detail, session_action_key, session_action_note, session_reason_ready,
@@ -177,8 +193,140 @@ fn http(transport: Rec) -> HttpAdminPort<Rec> {
     )
 }
 
+#[derive(Clone)]
+struct Routed {
+    log: Arc<Mutex<Vec<Call>>>,
+    route: Arc<dyn Fn(&str) -> (u16, String) + Send + Sync>,
+}
+
+impl Routed {
+    fn new(route: impl Fn(&str) -> (u16, String) + Send + Sync + 'static) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            route: Arc::new(route),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Routed {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        let (status, body) = (self.route)(url);
+        Ok(TransportResponse { status, body })
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("post is not used by reads".to_owned())
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by reads".to_owned())
+    }
+}
+
+fn http_routed(transport: Routed) -> HttpAdminPort<Routed> {
+    HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+}
+
+#[derive(Clone)]
+struct SeqPost {
+    log: Arc<Mutex<Vec<Call>>>,
+    replies: Arc<Mutex<std::collections::VecDeque<Result<(u16, String), String>>>>,
+}
+
+impl SeqPost {
+    fn new(replies: Vec<Result<(u16, String), String>>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for SeqPost {
+    fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        Err("get is not used by sequenced posts".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self
+            .replies
+            .lock()
+            .expect("replies lock")
+            .pop_front()
+            .expect("sequenced post reply")
+        {
+            Ok((status, reply)) => Ok(TransportResponse {
+                status,
+                body: reply,
+            }),
+            Err(message) => Err(message),
+        }
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by sequenced posts".to_owned())
+    }
+}
+
 fn ctx() -> Context {
     Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+}
+
+fn ctx_admin() -> Context {
+    Context::new("co1", "asg-admin", 7, 3, Some("bkk".to_owned()), None).expect("context")
 }
 
 struct Mock;
@@ -465,6 +613,9 @@ fn http_unsupported_kinds_fail_closed_without_transport() {
             || kind.brand_kind()
             || kind.billing_kind()
             || kind == RecordKind::IamAssignment
+            || kind == RecordKind::IamGroup
+            || kind == RecordKind::PlatformProvision
+            || kind == RecordKind::Person
         {
             continue;
         }
@@ -477,6 +628,12 @@ fn http_unsupported_kinds_fail_closed_without_transport() {
             ))
         );
     }
+    let err = run(port.get_record(RecordKind::Person, "any-1"))
+        .expect_err("person kind must dispatch");
+    assert_eq!(
+        err,
+        AdminError::Invalid("Company context is required for technology organization.".into())
+    );
     assert!(rec.calls().is_empty());
 }
 
@@ -1225,6 +1382,42 @@ fn mock_evidence_workspace_fails_closed_not_fabricated() {
 }
 
 #[test]
+fn http_evidence_workspace_allows_context_company_and_rejects_foreign_company() {
+    let body = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1")],
+        &[ws_session("s-1")],
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone()).with_context(ctx());
+    assert_eq!(
+        run(port.get_evidence_workspace()).expect("local workspace"),
+        sample_workspace()
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence"
+    );
+    let foreign = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1").replace(r#""company_id":"co1""#, r#""company_id":"co2""#)],
+        &[ws_session("s-1").replace(r#""company_id":"co1""#, r#""company_id":"co2""#)],
+    );
+    assert_ne!(foreign, body);
+    let rec = Rec::new(200, &foreign);
+    let port = http(rec.clone()).with_context(ctx());
+    assert_eq!(
+        run(port.get_evidence_workspace())
+            .expect_err("foreign workspace must fail"),
+        AdminError::Unavailable("company mismatch in agent evidence workspace".into())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
 fn workspace_rows_map_both_lists_and_empty_workspace() {
     let workspace = sample_workspace();
     let (invocations, sessions) = workspace_rows(&workspace);
@@ -1257,6 +1450,8 @@ fn manage_access() -> Access {
         directory_manage: true,
         iam_roles_manage: true,
         iam_review: true,
+        iam_self: false,
+        manage_erpx_access: false,
         automation_cross_company_manage: false,
         modules: Vec::new(),
         scope_kind: None,
@@ -1276,6 +1471,8 @@ fn access_manage_gates_split_ai_and_iam() {
         directory_manage: false,
         iam_roles_manage: false,
         iam_review: false,
+        iam_self: false,
+        manage_erpx_access: false,
         automation_cross_company_manage: false,
         modules: Vec::new(),
         scope_kind: None,
@@ -1291,6 +1488,8 @@ fn access_manage_gates_split_ai_and_iam() {
         directory_manage: false,
         iam_roles_manage: false,
         iam_review: false,
+        iam_self: false,
+        manage_erpx_access: false,
         automation_cross_company_manage: false,
         modules: Vec::new(),
         scope_kind: None,
@@ -1650,6 +1849,8 @@ fn http_access_is_captured_from_the_context_envelope() {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            iam_self: false,
+            manage_erpx_access: false,
             automation_cross_company_manage: false,
             modules: Vec::new(),
             scope_kind: None,
@@ -1674,6 +1875,8 @@ fn http_access_is_captured_from_the_context_envelope() {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            iam_self: false,
+            manage_erpx_access: false,
             automation_cross_company_manage: false,
             modules: Vec::new(),
             scope_kind: None,
@@ -1810,6 +2013,8 @@ fn session_action_notes_gate_by_role_and_state() {
                     directory_manage: false,
                     iam_roles_manage: false,
                     iam_review: false,
+                    iam_self: false,
+                    manage_erpx_access: false,
                     automation_cross_company_manage: false,
                     modules: Vec::new(),
                     scope_kind: None,
@@ -2199,6 +2404,40 @@ fn http_get_record_reads_governance_kinds_from_workspace() {
     let err = run(port.get_pool("")).expect_err("empty id must fail");
     assert_eq!(err, AdminError::Invalid("record id is required".into()));
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_pool_record_rejects_foreign_company_response() {
+    let mismatch =
+        AdminError::Unavailable("company mismatch in agent governance workspace".into());
+    let foreign_pool = POOL_JSON.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    assert_ne!(foreign_pool, POOL_JSON);
+    let body = gov_body(&[foreign_pool.as_str()], &[], &[]);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone()).with_context(ctx());
+    assert_eq!(
+        run(port.get_pool("pool-1")).expect_err("foreign pool must fail"),
+        mismatch
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let port = http(Rec::new(200, &body)).with_context(ctx());
+    assert_eq!(
+        run(port.get_record(RecordKind::AgentPool, "pool-1"))
+            .expect_err("foreign pool record must fail"),
+        mismatch
+    );
+    let body = gov_body(&[POOL_JSON], &[], &[]);
+    let port = http(Rec::new(200, &body)).with_context(ctx());
+    assert_eq!(
+        run(port.get_record(RecordKind::AgentPool, "pool-1")).expect("local pool"),
+        Some(RecordDetail::Pool(sample_pool()))
+    );
 }
 
 #[test]
@@ -3659,7 +3898,7 @@ const IAM_ROLE_ROW: &str = r#"{"id":"employee","name":"Employee","companyId":"co
 
 fn iam_workspace_body() -> String {
     format!(
-        "{{\"data\":{{\"assignments\":[{IAM_ASSIGNMENT_ROW},{IAM_REVOKED_ROW}],\"roles\":[{IAM_ROLE_ROW}],\"evaluatedAt\":1730002000000,\"currentAssignmentId\":\"asg-admin\",\"currentUserId\":\"admin-1\",\"scopeKind\":\"holding\",\"scopeNodeId\":null}},\"context\":{{\"permissions\":[\"iam.read\",\"iam.manage\",\"iam.roles.manage\",\"iam.review\"],\"role\":\"it_admin\"}}}}"
+        "{{\"data\":{{\"assignments\":[{IAM_ASSIGNMENT_ROW},{IAM_REVOKED_ROW}],\"roles\":[{IAM_ROLE_ROW}],\"companyId\":\"co1\",\"groups\":[{{\"connection_id\":\"conn-1\",\"external_id\":\"ext-9\",\"name\":\"Operations\"}}],\"evaluatedAt\":1730002000000,\"currentAssignmentId\":\"asg-admin\",\"currentUserId\":\"admin-1\",\"scopeKind\":\"holding\",\"scopeNodeId\":null}},\"context\":{{\"permissions\":[\"iam.read\",\"iam.manage\",\"iam.roles.manage\",\"iam.review\"],\"role\":\"it_admin\"}}}}"
     )
 }
 
@@ -3681,6 +3920,16 @@ fn sample_iam_assignment() -> IamAssignment {
     }
 }
 
+fn sample_iam_group() -> IamGroup {
+    IamGroup {
+        id: "conn-1:ext-9".into(),
+        connection_id: "conn-1".into(),
+        external_id: "ext-9".into(),
+        name: "Operations".into(),
+        company_id: "co1".into(),
+    }
+}
+
 fn sample_iam_workspace() -> IamWorkspace {
     let mut revoked = sample_iam_assignment();
     revoked.id = "iam-asg-2".into();
@@ -3699,6 +3948,7 @@ fn sample_iam_workspace() -> IamWorkspace {
             status: "active".into(),
             revision: 3,
         }],
+        groups: vec![sample_iam_group()],
         evaluated_at: 1730002000000,
         current_assignment_id: "asg-admin".into(),
         current_user_id: "admin-1".into(),
@@ -3711,7 +3961,7 @@ fn sample_iam_workspace() -> IamWorkspace {
 fn http_get_iam_workspace_reads_assignments_and_roles() {
     let body = iam_workspace_body();
     let rec = Rec::new(200, &body);
-    let port = http(rec.clone()).with_context(ctx());
+    let port = http(rec.clone()).with_context(ctx_admin());
     let got = run(port.get_iam_workspace()).expect("iam workspace read");
     assert_eq!(got, sample_iam_workspace());
     let calls = rec.calls();
@@ -3731,6 +3981,8 @@ fn http_get_iam_workspace_reads_assignments_and_roles() {
             directory_manage: false,
             iam_roles_manage: true,
             iam_review: true,
+            iam_self: false,
+            manage_erpx_access: false,
             automation_cross_company_manage: false,
             modules: Vec::new(),
             scope_kind: None,
@@ -3752,6 +4004,108 @@ fn http_get_iam_workspace_reads_assignments_and_roles() {
         run(port.get_iam_assignment("iam-missing")).expect("missing assignment"),
         None
     );
+    let rec = Rec::new(200, &body);
+    let port = http(rec).with_context(ctx_admin());
+    assert_eq!(
+        run(port.get_iam_group("conn-1:ext-9")).expect("iam group read"),
+        Some(sample_iam_group())
+    );
+    assert_eq!(
+        run(port.get_record(RecordKind::IamGroup, "conn-1:ext-9")).expect("group record read"),
+        Some(RecordDetail::IamGroup(sample_iam_group()))
+    );
+    assert_eq!(
+        run(port.get_iam_group("conn-1:gone")).expect("missing group"),
+        None
+    );
+}
+
+#[test]
+fn http_iam_assignment_record_rejects_foreign_company() {
+    let mismatch = AdminError::Unavailable("company mismatch in iam assignment workspace".into());
+    let body = iam_workspace_body();
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone()).with_context(ctx_admin());
+    assert_eq!(
+        run(port.get_iam_assignment("iam-asg-1")).expect("local iam assignment"),
+        Some(sample_iam_assignment())
+    );
+    assert_eq!(
+        run(port.get_iam_assignment("iam-missing")).expect("missing iam assignment"),
+        None
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET"
+            && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    }));
+    let foreign_row = IAM_ASSIGNMENT_ROW.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    assert_ne!(foreign_row, IAM_ASSIGNMENT_ROW);
+    let foreign = body.replace(IAM_ASSIGNMENT_ROW, &foreign_row);
+    assert_ne!(foreign, body);
+    let rec = Rec::new(200, &foreign);
+    let port = http(rec.clone()).with_context(ctx_admin());
+    assert_eq!(
+        run(port.get_iam_assignment("iam-asg-1")).expect_err("foreign iam assignment must fail"),
+        mismatch
+    );
+    assert_eq!(
+        run(port.get_record(RecordKind::IamAssignment, "iam-asg-1"))
+            .expect_err("foreign iam record must fail"),
+        mismatch
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET"
+            && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    }));
+}
+
+#[test]
+fn http_iam_workspace_role_rejects_foreign_company_under_context() {
+    let mismatch = AdminError::Unavailable("company mismatch in iam assignment workspace".into());
+    let body = iam_workspace_body();
+    let port = http(Rec::new(200, &body)).with_context(ctx_admin());
+    let got = run(port.get_iam_workspace()).expect("local iam roles");
+    assert_eq!(got.roles.len(), 1);
+    assert_eq!(got.roles[0].id, "employee");
+    let wildcard_row = IAM_ROLE_ROW.replace(r#""companyId":"co1""#, r#""companyId":"*""#);
+    assert_ne!(wildcard_row, IAM_ROLE_ROW);
+    let wildcard = body.replace(IAM_ROLE_ROW, &wildcard_row);
+    assert_ne!(wildcard, body);
+    let port = http(Rec::new(200, &wildcard)).with_context(ctx_admin());
+    let got = run(port.get_iam_workspace()).expect("wildcard iam role");
+    assert_eq!(got.roles.len(), 1);
+    assert_eq!(got.roles[0].id, "employee");
+    let foreign_row = IAM_ROLE_ROW.replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+    assert_ne!(foreign_row, IAM_ROLE_ROW);
+    let foreign = body.replace(IAM_ROLE_ROW, &foreign_row);
+    assert_ne!(foreign, body);
+    let rec = Rec::new(200, &foreign);
+    let port = http(rec.clone()).with_context(ctx_admin());
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("foreign iam role must fail"),
+        mismatch
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    );
+    let roles_only_foreign = foreign.replace(
+        &format!("\"assignments\":[{IAM_ASSIGNMENT_ROW},{IAM_REVOKED_ROW}]"),
+        "\"assignments\":[]",
+    );
+    assert_ne!(roles_only_foreign, foreign);
+    let port = http(Rec::new(200, &roles_only_foreign)).with_context(ctx_admin());
+    assert_eq!(
+        run(port.get_iam_workspace()).expect_err("foreign iam role without assignments must fail"),
+        mismatch
+    );
 }
 
 #[test]
@@ -3761,6 +4115,7 @@ fn http_iam_workspace_empty_lists_are_ready() {
     let got = run(port.get_iam_workspace()).expect("empty iam workspace");
     assert!(got.assignments.is_empty());
     assert!(got.roles.is_empty());
+    assert!(got.groups.is_empty());
     assert_eq!(got.current_user_id, "admin-1");
 }
 
@@ -4054,6 +4409,8 @@ fn iam_helpers_gate_by_role_and_state_and_key_is_deterministic() {
                 directory_manage: false,
                 iam_roles_manage: false,
                 iam_review: false,
+                iam_self: false,
+                manage_erpx_access: false,
                 automation_cross_company_manage: false,
                 modules: Vec::new(),
                 scope_kind: None,
@@ -4100,6 +4457,7 @@ fn iam_helpers_gate_by_role_and_state_and_key_is_deterministic() {
     let empty = IamWorkspace {
         assignments: Vec::new(),
         roles: Vec::new(),
+        groups: Vec::new(),
         evaluated_at: 0,
         current_assignment_id: "asg-admin".into(),
         current_user_id: "admin-1".into(),
@@ -4109,6 +4467,37 @@ fn iam_helpers_gate_by_role_and_state_and_key_is_deterministic() {
     let (assignments, roles) = iam_rows(&empty);
     assert!(assignments.is_empty());
     assert!(roles.is_empty());
+    assert!(empty.groups.is_empty());
+    let mut scoped = manage_access();
+    scoped.manage_erpx_access = true;
+    let workspace = sample_iam_workspace();
+    let record = iam_record(&workspace, &scoped, Some("groups")).expect("group iam record");
+    assert_eq!(record.group_ids, vec!["conn-1:ext-9".to_owned()]);
+    assert_eq!(record.scope_kind, "holding");
+    let mut directory = manage_access();
+    directory.iam_manage = false;
+    assert!(
+        iam_group_record(
+            &workspace.groups,
+            &directory,
+            "holding",
+            None,
+            "conn-1:ext-9",
+            "overview",
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        iam_group_record(
+            &workspace.groups,
+            &directory,
+            "branch",
+            Some("branch-9"),
+            "conn-1:ext-9",
+            "overview",
+        ),
+        Err(AdminError::Forbidden)
+    );
 }
 
 #[test]
@@ -5167,6 +5556,117 @@ fn http_get_record_reads_billing_kinds_from_workspace() {
         .all(|call| call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"));
 }
 
+#[test]
+fn http_get_billing_cost_allows_record_and_rejects_wrong_id() {
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port = http(rec.clone());
+    let cost = run(port.get_billing_cost("bc-1")).expect("allowed billing cost");
+    assert_eq!(cost, Some(sample_billing_cost()));
+    let missing = run(port.get_billing_cost("gone")).expect("wrong billing cost id");
+    assert_eq!(missing, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET"
+            && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    }));
+    let err = run(port.get_billing_cost("")).expect_err("empty billing cost id must fail");
+    assert_eq!(err, AdminError::Invalid("record id is required".into()));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_billing_statement_allows_record_and_rejects_wrong_id() {
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port = http(rec.clone());
+    let expected = sample_billing_workspace().invoices[0].clone();
+    let statement =
+        run(port.get_billing_statement("inv-1")).expect("allowed billing statement");
+    assert_eq!(statement, Some(expected));
+    let missing = run(port.get_billing_statement("gone")).expect("wrong billing statement id");
+    assert_eq!(missing, None);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET"
+            && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    }));
+    let err = run(port.get_billing_statement("")).expect_err("empty billing statement id must fail");
+    assert_eq!(err, AdminError::Invalid("record id is required".into()));
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_get_billing_line_reads_invoice_lines_json_by_index() {
+    let good = billing_workspace_body(BILLING_ADMIN_CONTEXT);
+    let body = good.replace(
+        r#""lines_json":"[{\"label\":\"support\"},{\"label\":\"hosting\"}]""#,
+        r#""lines_json":"[{\"description\":\"November hosting\",\"amount\":12500,\"start\":1730000000000,\"end\":1731000000000,\"costId\":\"bc-1\"},{\"description\":\"Support\",\"amount\":9900,\"start\":1730000000000,\"end\":1733000000000,\"simulated\":true}]""#,
+    );
+    assert_ne!(body, good);
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let first = run(port.get_billing_line("inv-1:0")).expect("first billing line");
+    assert_eq!(
+        first,
+        Some(BillingLine {
+            id: "inv-1:0".into(),
+            invoice_id: "inv-1".into(),
+            description: "November hosting".into(),
+            amount_satang: 12500,
+            service_start: 1730000000000,
+            service_end: 1731000000000,
+            cost_id: Some("bc-1".into()),
+            simulated: false,
+        })
+    );
+    let second = run(port.get_record(RecordKind::BillingLine, "inv-1:1"))
+        .expect("second billing line");
+    assert_eq!(
+        second,
+        Some(RecordDetail::BillingLine(BillingLine {
+            id: "inv-1:1".into(),
+            invoice_id: "inv-1".into(),
+            description: "Support".into(),
+            amount_satang: 9900,
+            service_start: 1730000000000,
+            service_end: 1733000000000,
+            cost_id: None,
+            simulated: true,
+        }))
+    );
+    for id in ["inv-1:9", "inv-2:0"] {
+        assert_eq!(
+            run(port.get_billing_line(id)).expect("mismatched billing line id"),
+            None,
+            "{id}"
+        );
+    }
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET"
+            && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    }));
+    let port = http(Rec::new(200, &good));
+    assert_eq!(
+        run(port.get_billing_line("inv-1:0")).expect_err("label-only lines must fail"),
+        AdminError::Unavailable("malformed billing line row".into())
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_billing_line("")).expect_err("empty billing line id must fail"),
+        AdminError::Invalid("record id is required".into())
+    );
+    assert!(rec.calls().is_empty());
+    let port = http(Rec::new(403, DENIED_BODY));
+    assert_eq!(
+        run(port.get_billing_line("inv-1:0")).expect_err("denied billing line read must fail"),
+        AdminError::Forbidden
+    );
+}
+
 const BILLING_KEY: &str = "billing-cmd-key-0001";
 
 fn billing_reason() -> &'static str {
@@ -5505,7 +6005,7 @@ fn workspaces_reject_company_mismatch_and_mixed_rows() {
         iam_err.clone()
     );
     let foreign = iam_workspace_body().replace("co1", "co2");
-    let port = http(Rec::new(200, &foreign)).with_context(ctx());
+    let port = http(Rec::new(200, &foreign)).with_context(ctx_admin());
     assert_eq!(
         run(port.get_iam_workspace()).expect_err("foreign iam company must fail"),
         iam_err
@@ -5613,6 +6113,8 @@ fn http_get_technology_workspace_reads_applications_and_operations() {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            iam_self: false,
+            manage_erpx_access: false,
             automation_cross_company_manage: false,
             modules: Vec::new(),
             scope_kind: None,
@@ -5928,6 +6430,527 @@ fn http_retry_provisioning_posts_and_parses() {
     assert!(sent.contains(r#""expectedVersion":2"#), "{sent}");
 }
 
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    on: Vec<String>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+impl El {
+    fn blank(tag: &str) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            text: String::new(),
+            attrs: Vec::new(),
+            on: Vec::new(),
+            kids: Vec::new(),
+            parent: None,
+        }
+    }
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El::blank("#root")],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            on: src.on.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El::blank(&tag));
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    let mut el = El::blank("");
+                    el.text = value;
+                    self.els.push(el);
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    let at = self
+                        .els[self.els[anchor].parent.expect("insert anchor parent")]
+                        .kids
+                        .iter()
+                        .position(|kid| *kid == anchor)
+                        .expect("insert anchor")
+                        + 1;
+                    let parent = self.els[anchor].parent.expect("insert anchor parent");
+                    self.insert(parent, at, &items);
+                }
+
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                    let kids = std::mem::take(&mut self.els[node].kids);
+                    for kid in kids {
+                        self.els[kid].parent = None;
+                    }
+                }
+                Mutation::NewEventListener { name } => {
+                    let node = self.top();
+                    if !self.els[node].on.contains(&name) {
+                        self.els[node].on.push(name);
+                    }
+                }
+                Mutation::RemoveEventListener { name } => {
+                    let node = self.top();
+                    self.els[node].on.retain(|on| *on != name);
+                }
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut out = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            out.push_str(&self.text_of(kid));
+        }
+        out
+    }
+
+    fn id_of(&self, idx: usize) -> Option<ElementId> {
+        self.by_id
+            .iter()
+            .find(|(_, node)| **node == idx)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+    }
+}
+
+fn live_idx(tree: &Tree) -> Vec<usize> {
+    fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+        out.push(idx);
+        for kid in tree.els[idx].kids.clone() {
+            walk(tree, kid, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, 0, &mut out);
+    out
+}
+
+fn btn_idx(tree: &Tree, needle: &str) -> usize {
+    live_idx(tree)
+        .into_iter()
+        .find(|idx| tree.els[*idx].tag == "button" && tree.text_of(*idx).contains(needle))
+        .expect("button not found")
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_conv() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct TechRetryProps {
+    port: SectionPort,
+    holding_slug: String,
+}
+
+fn tech_retry_root(props: TechRetryProps) -> Element {
+    TechnologyWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+struct TechLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl TechLive {
+    fn start(port: Arc<dyn AdminPort>) -> Self {
+        install_conv();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                tech_retry_root,
+                TechRetryProps {
+                    port: SectionPort(port),
+                    holding_slug: "acme".to_owned(),
+                },
+            ),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn click_btn(&mut self, needle: &str) {
+        let idx = btn_idx(&self.tree, needle);
+        let id = self.tree.id_of(idx).expect("button element id");
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+        self.settle();
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+
+    fn disabled(&self, needle: &str) -> bool {
+        let idx = btn_idx(&self.tree, needle);
+        self.tree.els[idx]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "disabled" && value != "false")
+    }
+}
+
+struct TechRetryFake {
+    page: TechnologyWorkspace,
+    grant: Access,
+    calls: Arc<Mutex<Vec<(String, i64, String)>>>,
+}
+
+impl AdminPort for TechRetryFake {
+    fn get_technology_workspace<'a>(&'a self) -> Fut<'a, TechnologyWorkspace> {
+        Box::pin(async move { Ok(self.page.clone()) })
+    }
+
+    fn access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move { Ok(self.grant.clone()) })
+    }
+
+    fn retry_provisioning<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, ProvisioningChange> {
+        Box::pin(async move {
+            let mut calls = self.calls.lock().expect("retry calls lock");
+            calls.push((id.to_owned(), expected_version, key.to_owned()));
+            if calls.len() == 1 {
+                Err(AdminError::Unavailable("connection refused".into()))
+            } else {
+                Ok(ProvisioningChange {
+                    id: id.to_owned(),
+                    status: "queued".into(),
+                    reviews: Vec::new(),
+                })
+            }
+        })
+    }
+}
+
+#[test]
+fn tech_retry_after_failure_reuses_key_and_keeps_selection_across_permission_change() {
+    let row = sample_technology_operation();
+    let manage = manage_access();
+    let denied = Access::none();
+    let retry_perm = "Your role can view Technology provisioning but cannot resume operations. Resuming an operation needs the iam.directory.apply permission.";
+    let key = tech_retry_key(&row.id, row.version);
+    let kept = (row.id.clone(), row.version);
+    assert_eq!(tech_retry_note(&manage, &row), None);
+    assert_eq!(tech_retry_note(&denied, &row).as_deref(), Some(retry_perm));
+    assert_eq!(tech_operation_row(&row).id, kept.0);
+    let calls: Arc<Mutex<Vec<(String, i64, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let denied_fake = TechRetryFake {
+        page: sample_technology_workspace(),
+        grant: Access::none(),
+        calls: Arc::clone(&calls),
+    };
+    let mut live = TechLive::start(Arc::new(denied_fake));
+    assert!(live.showing(retry_perm), "denied note must render");
+    assert!(live.disabled("Retry operation"), "denied retry must be disabled");
+    live.click_btn("Retry operation");
+    assert!(
+        calls.lock().expect("retry calls lock").is_empty(),
+        "denied click must submit nothing"
+    );
+    assert!(live.showing(&kept.0), "selected operation must stay listed");
+    let page = sample_technology_workspace();
+    let held = page
+        .operations
+        .iter()
+        .find(|op| (op.id.as_str(), op.version) == (kept.0.as_str(), kept.1))
+        .expect("selected operation after reload");
+    assert_eq!(held, &row);
+    assert_eq!(tech_retry_key(&held.id, held.version), key);
+    let manage_fake = TechRetryFake {
+        page,
+        grant: manage_access(),
+        calls: Arc::clone(&calls),
+    };
+    let mut live = TechLive::start(Arc::new(manage_fake));
+    assert!(!live.disabled("Retry operation"), "allowed retry must enable");
+    assert!(!live.showing(retry_perm), "allowed retry must drop the note");
+    live.click_btn("Retry operation");
+    {
+        let sent = calls.lock().expect("retry calls lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0], (kept.0.clone(), kept.1, key.clone()));
+    }
+    assert!(live.showing("connection refused"), "first failure must render");
+    live.click_btn("Retry operation");
+    {
+        let sent = calls.lock().expect("retry calls lock");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], sent[1]);
+    }
+    assert!(live.showing("saved"), "retry receipt must render");
+    let seq = SeqPost::new(vec![
+        Err("connection refused".to_owned()),
+        Ok((200, TECH_RETRY_BODY.to_owned())),
+    ]);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        seq.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.retry_provisioning(&row.id, row.version, &key))
+        .expect_err("first retry must fail");
+    assert_eq!(err, AdminError::Unavailable("connection refused".into()));
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
+    let got = run(port.retry_provisioning(&row.id, row.version, &key))
+        .expect("retry after failure");
+    assert_eq!(
+        got,
+        ProvisioningChange {
+            id: "op-1".into(),
+            status: "queued".into(),
+            reviews: Vec::new(),
+        }
+    );
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/technology/provisioning/retry"
+    );
+    for (_, _, headers) in &calls {
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == &key));
+    }
+}
+
 #[test]
 fn http_provisioning_validation_fails_without_transport() {
     let mut cases: Vec<(ProvisioningDraft, AdminError)> = Vec::new();
@@ -6174,6 +7197,8 @@ fn tech_helpers_gate_by_role_and_state_and_key_is_deterministic() {
             directory_manage: true,
             iam_roles_manage: false,
             iam_review: false,
+            iam_self: false,
+            manage_erpx_access: false,
             automation_cross_company_manage: false,
             modules: Vec::new(),
             scope_kind: None,
@@ -6441,7 +7466,7 @@ fn http_revoke_iam_user_sessions_posts_empty_object_and_parses() {
     assert_eq!(calls[0].0, "POST {}");
 }
 
-const IAM_ROLE_SAVE_BODY: &str = r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":["u-1","u-2"]}}"#;
+const IAM_ROLE_SAVE_BODY: &str = r#"{"data":{"id":"iam-review-iam-role-save-key-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":["u-1","u-2"]}}"#;
 const IAM_REVIEW_APPROVE_BODY: &str = r#"{"data":{"id":"iam-review-role-1","status":"approved"}}"#;
 const IAM_REVIEW_REJECT_BODY: &str = r#"{"data":{"id":"iam-review-role-1","status":"rejected"}}"#;
 
@@ -6466,7 +7491,7 @@ fn http_save_iam_role_posts_and_parses() {
     assert_eq!(
         got,
         IamRoleSaveReceipt {
-            review_id: "iam-review-role-1".into(),
+            review_id: "iam-review-iam-role-save-key-1".into(),
             role_id: "custom_fields".into(),
             revision: 1,
         }
@@ -6505,13 +7530,13 @@ fn http_save_iam_role_edit_posts_id_and_expected_version() {
         permissions: vec!["people.read".into(), "people.write".into()],
         ..sample_iam_role_draft()
     };
-    let body = r#"{"data":{"id":"iam-review-role-2","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":3,"affected":[]}}"#;
+    let body = r#"{"data":{"id":"iam-review-iam-role-save-key-2","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":3,"affected":[]}}"#;
     let rec = Rec::posting(200, body);
     let port = http(rec.clone());
     let got = run(port.save_iam_role(&draft, "iam-role-save-key-2")).expect("iam role edit");
     assert_eq!(got.role_id, "custom_fields");
     assert_eq!(got.revision, 3);
-    assert_eq!(got.review_id, "iam-review-role-2");
+    assert_eq!(got.review_id, "iam-review-iam-role-save-key-2");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     let sent = calls[0].0.strip_prefix("POST ").expect("post body");
@@ -6684,11 +7709,11 @@ fn http_iam_role_validation_fails_without_transport() {
 fn http_iam_role_receipt_mismatches_fail_closed() {
     let draft = sample_iam_role_draft();
     let save_bodies = [
-        r#"{"data":{"id":"iam-review-role-1","status":"approved","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":[]}}"#,
-        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Different message.","roleId":"custom_fields","revision":1,"affected":[]}}"#,
-        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"employee","revision":1,"affected":[]}}"#,
-        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":0,"affected":[]}}"#,
-        r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1}}"#,
+        r#"{"data":{"id":"iam-review-iam-role-save-key-1","status":"approved","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-iam-role-save-key-1","status":"pending","message":"Different message.","roleId":"custom_fields","revision":1,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-iam-role-save-key-1","status":"pending","message":"Submitted for independent review.","roleId":"employee","revision":1,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-iam-role-save-key-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":0,"affected":[]}}"#,
+        r#"{"data":{"id":"iam-review-iam-role-save-key-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1}}"#,
     ];
     for body in save_bodies {
         let rec = Rec::posting(200, body);
@@ -6699,6 +7724,13 @@ fn http_iam_role_receipt_mismatches_fail_closed() {
             AdminError::Unavailable(_)
         ));
     }
+    let wrong_review = r#"{"data":{"id":"iam-review-role-1","status":"pending","message":"Submitted for independent review.","roleId":"custom_fields","revision":1,"affected":[]}}"#;
+    let port = http(Rec::posting(200, wrong_review));
+    assert_eq!(
+        run(port.save_iam_role(&draft, "iam-role-save-key-1"))
+            .expect_err("wrong review id must fail"),
+        AdminError::Unavailable("iam role save review mismatch".into())
+    );
     let review = IamReviewDraft {
         expected_version: 1,
         decision: IamReviewDecision::Approve,
@@ -8177,5 +9209,1642 @@ fn assignment_record_section_invalid_denies_before_fetching() {
         let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
         let _ = section_texts(port, section);
         assert!(!rec.calls().is_empty(), "{section}");
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SessionProps {
+    port: SectionPort,
+    holding_slug: String,
+    id: String,
+}
+
+fn session_record_root(props: SessionProps) -> Element {
+    SessionRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn session_texts(port: Arc<dyn AdminPort>, id: &str) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(
+        session_record_root,
+        SessionProps {
+            port: SectionPort(port),
+            holding_slug: "acme".to_owned(),
+            id: id.to_owned(),
+        },
+    );
+    let mut texts = Vec::new();
+    collect_texts(&dom.rebuild_to_vec(), &mut texts);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_texts(&mutations, &mut texts);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+#[test]
+fn session_record_renders_local_and_rejects_foreign_and_wrong_id() {
+    let rec = Rec::new(200, SESSION_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = session_texts(port, "s-1");
+    assert!(texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "asg1"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/session/s-1"
+    );
+    let foreign = SESSION_BODY.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    assert_ne!(foreign, SESSION_BODY);
+    let rec = Rec::new(200, &foreign);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = session_texts(port, "s-1");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("company mismatch in Agent evidence response")),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 1);
+    let mismatched = SESSION_BODY.replace(r#""id":"s-1""#, r#""id":"s-9""#);
+    assert_ne!(mismatched, SESSION_BODY);
+    let rec = Rec::new(200, &mismatched);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = session_texts(port, "s-1");
+    assert!(
+        texts.iter().any(|text| text.contains("session id mismatch")),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/session/s-1"
+    );
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct BillingCostProps {
+    port: SectionPort,
+    holding_slug: String,
+    id: String,
+}
+
+fn billing_cost_record_root(props: BillingCostProps) -> Element {
+    BillingCostRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn billing_cost_texts(port: Arc<dyn AdminPort>, slug: &str, id: &str) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(
+        billing_cost_record_root,
+        BillingCostProps {
+            port: SectionPort(port),
+            holding_slug: slug.to_owned(),
+            id: id.to_owned(),
+        },
+    );
+    let mut texts = Vec::new();
+    collect_texts(&dom.rebuild_to_vec(), &mut texts);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_texts(&mutations, &mut texts);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+#[test]
+fn billing_cost_record_renders_allowed_and_rejects_wrong_id_and_tenant() {
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = billing_cost_texts(port, "acme", "bc-1");
+    assert!(texts.iter().any(|text| text == "November hosting"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "125.00"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Remove this cost"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    );
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = billing_cost_texts(port, "acme", "gone");
+    assert!(
+        texts.iter().any(|text| text == "Billing cost not found"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "November hosting"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Remove this cost"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    );
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let tenantless = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    );
+    let port: Arc<dyn AdminPort> = Arc::new(tenantless);
+    let texts = billing_cost_texts(port, "acme", "bc-1");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("holding slug is required")),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "November hosting"), "{texts:?}");
+    assert!(rec.calls().is_empty());
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct PlatformProvisionProps {
+    port: SectionPort,
+    holding_slug: String,
+    id: String,
+}
+
+fn platform_provision_root(props: PlatformProvisionProps) -> Element {
+    AdminEntry(
+        props.port.0,
+        props.holding_slug,
+        Some("platform_provision".to_owned()),
+        Some(props.id),
+    )
+}
+
+fn platform_provision_texts(port: Arc<dyn AdminPort>, slug: &str, id: &str) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(
+        platform_provision_root,
+        PlatformProvisionProps {
+            port: SectionPort(port),
+            holding_slug: slug.to_owned(),
+            id: id.to_owned(),
+        },
+    );
+    let mut texts = Vec::new();
+    collect_texts(&dom.rebuild_to_vec(), &mut texts);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_texts(&mutations, &mut texts);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+struct WrongProvisionId;
+
+impl AdminPort for WrongProvisionId {
+    fn get_record<'a>(&'a self, _kind: RecordKind, _id: &'a str) -> Fut<'a, Option<RecordDetail>> {
+        Box::pin(async move {
+            Ok(Some(RecordDetail::PlatformProvision(PlatformProvisionRow {
+                id: "prov-2".into(),
+                holding_id: "h004".into(),
+                slug: "northstar".into(),
+                display_name: "Northstar".into(),
+                status: "active".into(),
+                version: 2,
+                error: None,
+            })))
+        })
+    }
+}
+
+struct WrongProvisionKind;
+
+impl AdminPort for WrongProvisionKind {
+    fn get_record<'a>(&'a self, _kind: RecordKind, _id: &'a str) -> Fut<'a, Option<RecordDetail>> {
+        Box::pin(async move { Ok(Some(RecordDetail::Session(sample_session()))) })
+    }
+}
+
+#[test]
+fn platform_provision_record_route_renders_allowed_and_fails_closed() {
+    let body = r#"{"data":{"provisioning":{"rows":[{"id":"prov-1","holdingId":"h004","slug":"northstar","displayName":"Northstar","status":"active","version":2,"error":null}],"availableSlots":[]},"operations":{"generatedAt":10,"actorRole":"platform_admin","holdings":[{"id":"h004","slug":"northstar","displayName":"Northstar","status":"attention","pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0,"error":null,"deadLetters":[],"migrations":{"track":"holding-write","applied":7,"pending":[],"latestApplied":"0006_y","error":null}}],"totals":{"holdings":1,"pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0}}}}"#;
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone());
+    let workspace = run(port.get_operations_workspace()).expect("platform operations");
+    assert_eq!(workspace.provision_rows.len(), 1);
+    assert_eq!(
+        workspace.provision_rows[0],
+        PlatformProvisionRow {
+            id: "prov-1".into(),
+            holding_id: "h004".into(),
+            slug: "northstar".into(),
+            display_name: "Northstar".into(),
+            status: "active".into(),
+            version: 2,
+            error: None,
+        }
+    );
+    assert!(
+        workspace
+            .provision_rows
+            .iter()
+            .find(|row| row.id == "prov-9")
+            .is_none()
+    );
+    let rows = ops_provision_rows(&workspace);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "prov-1");
+    assert_eq!(rows[0].title, "Northstar");
+    assert!(
+        rows[0].sub.contains("northstar")
+            && rows[0].sub.contains("active")
+            && rows[0].sub.contains("h004"),
+        "{}",
+        rows[0].sub
+    );
+    assert_eq!(rows[0].amount, "v2");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/platform/operations"
+    );
+    let provision = PlatformProvisionRow {
+        id: "prov-1".into(),
+        holding_id: "h004".into(),
+        slug: "northstar".into(),
+        display_name: "Northstar".into(),
+        status: "active".into(),
+        version: 2,
+        error: None,
+    };
+    let port = http(Rec::new(200, body));
+    assert_eq!(
+        run(port.get_platform_provision("prov-1")).expect("provision detail"),
+        Some(provision.clone())
+    );
+    let port = http(Rec::new(200, body));
+    assert_eq!(
+        run(port.get_record(RecordKind::PlatformProvision, "prov-1")).expect("provision record"),
+        Some(RecordDetail::PlatformProvision(provision))
+    );
+    let port = http(Rec::new(200, body));
+    assert_eq!(
+        run(port.get_platform_provision("prov-9")).expect("missing provision"),
+        None
+    );
+    let port = http(Rec::new(403, DENIED_BODY));
+    assert_eq!(
+        run(port.get_platform_provision("prov-1")).expect_err("denied provision must fail"),
+        AdminError::Forbidden
+    );
+    assert_eq!(
+        run(WrongProvisionId.get_platform_provision("prov-1"))
+            .expect_err("mismatched provision id must fail"),
+        AdminError::Unavailable("platform provision id mismatch".into())
+    );
+    assert_eq!(
+        run(WrongProvisionKind.get_platform_provision("prov-1"))
+            .expect_err("mismatched provision kind must fail"),
+        AdminError::Unavailable("record kind mismatch in Platform operations response".into())
+    );
+    for slug in ["acme", "northstar"] {
+        let rec = Rec::new(200, body);
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = platform_provision_texts(port, slug, "prov-1");
+        assert!(
+            texts.iter().any(|text| text.contains("Northstar")),
+            "{slug} prov-1 allowed: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("not found")),
+            "{slug} prov-1 allowed: {texts:?}"
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "{slug} prov-1 allowed");
+        assert_eq!(calls[0].0, "GET", "{slug} prov-1 allowed");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/platform/operations",
+            "{slug} prov-1 allowed"
+        );
+    }
+    let rec = Rec::new(200, body);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = platform_provision_texts(port, "acme", "prov-9");
+    assert!(
+        texts.iter().any(|text| text.contains("not found")),
+        "prov-9 missing: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("Northstar")),
+        "prov-9 missing: {texts:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1, "prov-9 missing");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/platform/operations",
+        "prov-9 missing"
+    );
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = platform_provision_texts(port, "acme", "prov-1");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("permission") || text.contains("not available")),
+        "prov-1 denied: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("Northstar")),
+        "prov-1 denied: {texts:?}"
+    );
+    assert_eq!(rec.calls().len(), 1, "prov-1 denied");
+    let rec = Rec::new(200, body);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = platform_provision_texts(port, "acme", "");
+    assert!(
+        texts.iter().any(|text| text.contains("not found")),
+        "empty id: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("Northstar")),
+        "empty id: {texts:?}"
+    );
+    assert!(rec.calls().is_empty(), "empty id");
+    let port: Arc<dyn AdminPort> = Arc::new(WrongProvisionId);
+    let texts = platform_provision_texts(port, "acme", "prov-1");
+    assert!(
+        !texts.iter().any(|text| text.contains("Northstar")),
+        "prov-1 mismatched: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| {
+            text.contains("mismatch") || text.contains("not available") || text.contains("not found")
+        }),
+        "prov-1 mismatched: {texts:?}"
+    );
+}
+
+fn company_org_body() -> String {
+    r#"{"data":{"positions":[{"id":"pos-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Clerk","level_id":"lvl-6","level_number":6,"reports_to_position_id":null,"is_ceo":0,"roster_required":1,"active":1,"version":3}],"people":[{"person_id":"person-1","user_id":"u-1","legal_name":"Ada Lovelace","email":null,"engagement_id":"eng-1","engagement_version":1,"person_version":2,"company_id":"co1","branch_id":null,"department_id":null,"position_id":"pos-1","manager_person_id":null,"level_id":"lvl-6","level_number":6,"level_name":"Staff","status":"active","person_status":"active","start_date":"2026-01-05","end_date":null,"job_title":"Clerk","issues":[]}],"nodes":[{"id":"co1","kind":"company","slug":"acme-co","display_name":"Acme Co","branch_id":null,"status":"active","hierarchy_revision":1},{"id":"co2","kind":"company","slug":"foreign-co","display_name":"Foreign Co","branch_id":null,"status":"active","hierarchy_revision":1}],"levels":[{"id":"lvl-6","name":"Staff","level_number":6}],"canManage":true,"canMovePeople":false,"actorId":"u-1"}}"#.to_owned()
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct CompanyProps {
+    port: SectionPort,
+    holding_slug: String,
+    kind: Option<RecordKind>,
+    id: Option<String>,
+}
+
+fn company_admin_root(props: CompanyProps) -> Element {
+    AdminSection(props.port.0, props.holding_slug, props.kind, props.id)
+}
+
+fn company_admin_texts(port: Arc<dyn AdminPort>, id: &str) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(
+        company_admin_root,
+        CompanyProps {
+            port: SectionPort(port),
+            holding_slug: "acme".to_owned(),
+            kind: Some(RecordKind::Company),
+            id: Some(id.to_owned()),
+        },
+    );
+    let mut texts = Vec::new();
+    collect_texts(&dom.rebuild_to_vec(), &mut texts);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_texts(&mutations, &mut texts);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+#[test]
+fn company_record_route_renders_exact_scoped_company_and_refuses_cross_tenant() {
+    let rec = Rec::new(200, &company_org_body());
+    let port: Arc<dyn AdminPort> = Arc::new(
+        http(rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1"),
+    );
+    let texts = company_admin_texts(port, "co1");
+    assert!(texts.iter().any(|text| text == "Acme Co"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "acme-co"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Foreign Co" || text == "foreign-co"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("not found")),
+        "{texts:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/access"
+    );
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "x-erpx-context-user" && value == "u-1"));
+    let rec = Rec::new(200, &company_org_body());
+    let port: Arc<dyn AdminPort> = Arc::new(
+        http(rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1"),
+    );
+    let texts = company_admin_texts(port, "co2");
+    assert!(
+        texts.iter().any(|text| text.contains("not found")),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "Acme Co" || text == "Foreign Co"),
+        "{texts:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/access"
+    );
+    let rec = Rec::new(200, &company_org_body());
+    let port = http(rec.clone())
+        .with_context(ctx())
+        .with_context_user("u-1");
+    let workspace = run(port.get_technology_organization()).expect("technology organization");
+    let read = Access {
+        iam_read: true,
+        ..Access::none()
+    };
+    let got = company_record(&workspace, &read, "co1", None).expect("default section");
+    assert_eq!(got.id, "co1");
+    assert_eq!(got.section, CompanySection::Policies);
+    assert_eq!(got.section.screen_section(), "policies");
+    let got = company_record(&workspace, &read, "co1", Some("delivery"))
+        .expect("delivery section");
+    assert_eq!(got.id, "co1");
+    assert_eq!(got.display_name, "Acme Co");
+    assert_eq!(got.slug, "acme-co");
+    assert_eq!(got.section, CompanySection::Delivery);
+    assert_eq!(got.section.as_str(), "delivery");
+    assert_eq!(got.section.screen_section(), "operations");
+    for section in ["unknown", "", "Policies", " overview", "delivery "] {
+        assert_eq!(
+            company_record(&workspace, &read, "co1", Some(section))
+                .expect_err("malformed section must fail"),
+            AdminError::NotFound,
+            "{section}"
+        );
+    }
+    assert_eq!(
+        company_record(&workspace, &read, "co2", None)
+            .expect_err("foreign company must fail"),
+        AdminError::NotFound
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct EntryProps {
+    port: SectionPort,
+    holding_slug: String,
+    kind: String,
+    id: String,
+}
+
+fn entry_root(props: EntryProps) -> Element {
+    AdminEntry(
+        props.port.0,
+        props.holding_slug,
+        Some(props.kind),
+        Some(props.id),
+    )
+}
+
+fn entry_texts(port: Arc<dyn AdminPort>, kind: &str, id: &str) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(
+        entry_root,
+        EntryProps {
+            port: SectionPort(port),
+            holding_slug: "acme".to_owned(),
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+        },
+    );
+    let mut texts = Vec::new();
+    collect_texts(&dom.rebuild_to_vec(), &mut texts);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_texts(&mutations, &mut texts);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct RecordSectionProps {
+    port: SectionPort,
+    holding_slug: String,
+    kind: String,
+    id: String,
+    section: String,
+}
+
+fn record_section_root(props: RecordSectionProps) -> Element {
+    match props.kind.as_str() {
+        "agent_pool" => {
+            PoolRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+        }
+        "agent_version" => {
+            VersionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+        }
+        "agent_invocation" => InvocationRecordSection(
+            props.port.0,
+            props.holding_slug,
+            props.id,
+            props.section,
+        ),
+        "brand_draft" => {
+            BrandDraftRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+        }
+        "brand_version" => {
+            BrandVersionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+        }
+        "iam_group" => {
+            IamGroupRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+        }
+        "billing_source" => BillingSourceRecordSection(
+            props.port.0,
+            props.holding_slug,
+            props.id,
+            props.section,
+        ),
+        "billing_statement" => BillingStatementRecordSection(
+            props.port.0,
+            props.holding_slug,
+            props.id,
+            props.section,
+        ),
+        "billing_line" => BillingLineRecordSection(
+            props.port.0,
+            props.holding_slug,
+            props.id,
+            props.section,
+        ),
+        _ => AssignmentRecordSection(props.port.0, props.holding_slug, props.id, props.section),
+    }
+}
+
+fn record_section_texts(
+    port: Arc<dyn AdminPort>,
+    kind: &str,
+    id: &str,
+    section: &str,
+) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(
+        record_section_root,
+        RecordSectionProps {
+            port: SectionPort(port),
+            holding_slug: "acme".to_owned(),
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            section: section.to_owned(),
+        },
+    );
+    let mut texts = Vec::new();
+    collect_texts(&dom.rebuild_to_vec(), &mut texts);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_texts(&mutations, &mut texts);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+#[test]
+fn record_alias_entry_renders_exact_record_for_each_kind() {
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_invocation", "ai-1");
+    assert!(texts.iter().any(|text| text == "succeeded"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == DIGEST), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "t-1"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/invocation/ai-1"
+    );
+    let rec = Rec::new(200, SESSION_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = entry_texts(port, "agent_session", "s-1");
+    assert!(texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "asg1"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/session/s-1"
+    );
+    let rec = Rec::new(200, &gov_body(&[POOL_JSON], &[], &[]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_pool", "pool-1");
+    assert!(texts.iter().any(|text| text == "Support agents"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let rec = Rec::new(200, &gov_body(&[], &[ASSIGNMENT_JSON], &[]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_assignment", "asg-1");
+    assert!(texts.iter().any(|text| text == "Desk assistant"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "/finance/invoices"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let rec = Rec::new(200, &gov_body(&[], &[], &[VERSION_JSON]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_version", "ver-1");
+    assert!(texts.iter().any(|text| text == "approved"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "v3"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Desk assistant"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    );
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_draft", "bd-1");
+    assert!(texts.iter().any(|text| text == "Acme New"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Draft tagline"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET" && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/brand"
+    }));
+}
+
+#[test]
+fn record_alias_wrong_id_and_navigation_never_show_previous_record() {
+    let ws = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1")],
+        &[ws_session("s-1")],
+    );
+    let rec = Routed::new(move |url| {
+        if url.ends_with("/evidence/invocation/gone") {
+            (404, NOT_FOUND_BODY.to_owned())
+        } else {
+            (200, ws.clone())
+        }
+    });
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = entry_texts(port, "agent_invocation", "gone");
+    assert!(texts.iter().any(|text| text == "Agent evidence"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Invocations"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "ai-1"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Agent invocation not found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == DIGEST), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "succeeded"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/invocation/gone"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence"
+    );
+    let rec = Rec::new(404, NOT_FOUND_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = entry_texts(port, "agent_session", "gone");
+    assert!(!texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/session/gone"
+    );
+    let rec = Rec::new(200, &gov_body(&[], &[ASSIGNMENT_JSON], &[]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_pool", "pool-1");
+    assert!(texts.iter().any(|text| text == "Desk assistant"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Support agents"), "{texts:?}");
+    let rec = Rec::new(200, &gov_body(&[POOL_JSON], &[ASSIGNMENT_JSON], &[]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_version", "ver-1");
+    assert!(
+        texts.iter().any(|text| text == "Agent version not found"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "approved"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "v3"), "{texts:?}");
+    let rec = Rec::new(200, &gov_body(&[POOL_JSON], &[], &[VERSION_JSON]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_assignment", "asg-1");
+    assert!(
+        texts.iter().any(|text| text == "Agent assignment not found"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "/finance/invoices"), "{texts:?}");
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_draft", "gone");
+    assert!(!texts.iter().any(|text| text == "Draft tagline"), "{texts:?}");
+    let rec = Rec::new(200, &gov_body(&[POOL_JSON], &[], &[VERSION_JSON]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_pool", "pool-1");
+    assert!(texts.iter().any(|text| text == "Support agents"), "{texts:?}");
+    let rec = Rec::new(200, &gov_body(&[POOL_JSON], &[], &[VERSION_JSON]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_version", "ver-1");
+    assert!(texts.iter().any(|text| text == "approved"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Support agents"), "{texts:?}");
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_draft", "bd-1");
+    assert!(texts.iter().any(|text| text == "Acme New"), "{texts:?}");
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_invocation", "ai-1");
+    assert!(texts.iter().any(|text| text == "succeeded"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Acme New"), "{texts:?}");
+}
+
+#[test]
+fn record_alias_forbidden_fallback_never_leaks_record() {
+    let cases: [(&str, &str, &str, &str); 6] = [
+        ("agent_invocation", "ai-1", "succeeded", ""),
+        ("agent_session", "s-1", "conv-1", ""),
+        ("agent_pool", "pool-1", "Support agents", ""),
+        ("agent_assignment", "asg-1", "Desk assistant", "/finance/invoices"),
+        ("agent_version", "ver-1", "approved", ""),
+        ("brand_draft", "bd-1", "Acme New", "Draft tagline"),
+    ];
+    for (kind, id, leak, leak_second) in cases {
+        let rec = Rec::new(403, DENIED_BODY);
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = entry_texts(port, kind, id);
+        assert!(
+            texts.iter().any(|text| text == "No permission"),
+            "{kind}: {texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text == leak), "{kind}: {texts:?}");
+        if !leak_second.is_empty() {
+            assert!(
+                !texts.iter().any(|text| text == leak_second),
+                "{kind}: {texts:?}"
+            );
+        }
+        assert!(!rec.calls().is_empty(), "{kind}");
+    }
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "agent_invocation", "ai-1");
+    assert!(!texts.iter().any(|text| text == DIGEST), "{texts:?}");
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/invocation/ai-1"
+    );
+}
+
+#[test]
+fn record_alias_overview_section_visible_and_unknown_section_denied_before_fetch() {
+    let cases: [(&str, &str, &str, &str); 4] = [
+        ("agent_pool", "pool-1", "Support agents", "Agent pool not found"),
+        (
+            "agent_version",
+            "ver-1",
+            "approved",
+            "Agent version not found",
+        ),
+        (
+            "agent_invocation",
+            "ai-1",
+            "succeeded",
+            "Agent invocation not found",
+        ),
+        ("brand_draft", "bd-1", "Acme New", "Brand draft not found"),
+    ];
+    for (kind, id, marker, missing_title) in cases {
+        let (status, body) = match kind {
+            "agent_pool" => (200, gov_body(&[POOL_JSON], &[], &[])),
+            "agent_version" => (200, gov_body(&[], &[], &[VERSION_JSON])),
+            "brand_draft" => (200, brand_body()),
+            _ => (200, INVOCATION_BODY.to_owned()),
+        };
+        let rec = Rec::new(status, &body);
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = record_section_texts(port, kind, id, "overview");
+        assert!(texts.iter().any(|text| text == marker), "{kind}: {texts:?}");
+        assert!(!rec.calls().is_empty(), "{kind}");
+        for section in ["history", "", "Overview", " overview", "overview "] {
+            let rec = Rec::new(200, "{}");
+            let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+            let texts = record_section_texts(port, kind, id, section);
+            assert!(
+                texts.iter().any(|text| text == missing_title),
+                "{kind} {section}: {texts:?}"
+            );
+            assert!(rec.calls().is_empty(), "{kind} {section}");
+        }
+    }
+}
+
+#[test]
+fn brand_version_record_alias_renders_exact_version_and_falls_back_safely() {
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_version", "bv-1");
+    assert!(texts.iter().any(|text| text == "Acme"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Approved goods"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "bd-0"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "1720000000000"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Acme Two"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/brand"
+    );
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_version", "bv-2");
+    assert!(texts.iter().any(|text| text == "Acme Two"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "1730002000000"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Acme"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "1720000000000"), "{texts:?}");
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_version", "gone");
+    assert!(
+        texts.iter().any(|text| text == "Published versions"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "bd-0"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Approved goods"), "{texts:?}");
+    assert!(
+        rec.calls()
+            .iter()
+            .all(|call| call.0 == "GET"
+                && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/brand"),
+        "{:?}",
+        rec.calls()
+    );
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_version", "bv-1");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "bd-0"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Approved goods"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "1720000000000"), "{texts:?}");
+    assert!(!rec.calls().is_empty());
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = entry_texts(port, "brand_draft", "bd-1");
+    assert!(texts.iter().any(|text| text == "Acme New"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Approved goods"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "1720000000000"), "{texts:?}");
+}
+
+#[test]
+fn brand_version_record_section_overview_visible_and_unknown_denied_before_fetch() {
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "brand_version", "bv-1", "overview");
+    assert!(texts.iter().any(|text| text == "Acme"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Approved goods"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "bd-0"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "1720000000000"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/brand"
+    );
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "brand_version", "gone", "overview");
+    assert!(
+        texts.iter().any(|text| text == "Published versions"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "bd-0"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Approved goods"), "{texts:?}");
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "brand_version", "bv-1", "overview");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "bd-0"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Approved goods"), "{texts:?}");
+    assert!(!rec.calls().is_empty());
+    for section in ["history", "", "Overview", " overview", "overview "] {
+        let rec = Rec::new(200, "{}");
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = record_section_texts(port, "brand_version", "bv-1", section);
+        assert!(
+            texts.iter().any(|text| text == "Brand version not found"),
+            "{section}: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "That record was not found."),
+            "{section}: {texts:?}"
+        );
+        assert!(rec.calls().is_empty(), "{section}");
+    }
+}
+
+#[test]
+fn assignment_record_section_overview_and_empty_render_exact_assignment() {
+    for section in ["overview", ""] {
+        let rec = Rec::new(200, &gov_body(&[], &[ASSIGNMENT_JSON], &[]));
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = section_texts(port, section);
+        assert!(
+            texts.iter().any(|text| text == "Desk assistant"),
+            "{section}: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "/finance/invoices"),
+            "{section}: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Agent assignment not found"),
+            "{section}: {texts:?}"
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "{section}");
+        assert_eq!(calls[0].0, "GET", "{section}");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agents",
+            "{section}"
+        );
+    }
+}
+
+#[test]
+fn record_alias_missing_section_and_session_fallbacks() {
+    let rec = Rec::new(200, &gov_body(&[], &[], &[VERSION_JSON]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "agent_version", "ver-1", "overview");
+    assert!(texts.iter().any(|text| text == "approved"), "{texts:?}");
+    let rec = Rec::new(200, &gov_body(&[], &[], &[VERSION_JSON]));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "agent_version", "gone", "overview");
+    assert!(texts.iter().any(|text| text == "Agent governance"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Agent versions"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Desk assistant"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Agent version not found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "approved"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "v3"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET" && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    }));
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "agent_version", "ver-1", "overview");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "approved"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "v3"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Desk assistant"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET" && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    }));
+    let rec = Rec::new(200, SESSION_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = session_texts(port, "s-1");
+    assert!(texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    let ws = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1")],
+        &[ws_session("s-1")],
+    );
+    let rec = Routed::new(move |url| {
+        if url.ends_with("/evidence/session/gone") {
+            (404, NOT_FOUND_BODY.to_owned())
+        } else {
+            (200, ws.clone())
+        }
+    });
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()).with_context(ctx()));
+    let texts = session_texts(port, "gone");
+    assert!(texts.iter().any(|text| text == "Agent evidence"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Sessions"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "s-1"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "asg1"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/session/gone"
+    );
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence"
+    );
+    let ws = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1")],
+        &[ws_session("s-1")],
+    );
+    let rec = Routed::new(move |url| {
+        if url.ends_with("/evidence/session/s-1") {
+            (403, DENIED_BODY.to_owned())
+        } else {
+            (200, ws.clone())
+        }
+    });
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = session_texts(port, "s-1");
+    assert!(texts.iter().any(|text| text == "Agent evidence"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Sessions"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "s-1"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "conv-1"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "asg1"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/session/s-1"
+    );
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence"
+    );
+    let rec = Rec::new(200, &brand_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "brand_draft", "gone", "overview");
+    assert!(texts.iter().any(|text| text == "Drafts"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Acme New"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Brand draft not found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Draft tagline"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET" && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/brand"
+    }));
+    let brand_calls = Arc::new(Mutex::new(0));
+    let body = brand_body();
+    let rec = Routed::new(move |_url| {
+        let mut calls = brand_calls.lock().expect("brand calls lock");
+        *calls += 1;
+        if *calls == 1 {
+            (403, DENIED_BODY.to_owned())
+        } else {
+            (200, body.clone())
+        }
+    });
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = record_section_texts(port, "brand_draft", "bd-1", "overview");
+    assert!(texts.iter().any(|text| text == "Drafts"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Acme New"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Brand draft not found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Draft tagline"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET" && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/brand"
+    }));
+}
+
+#[test]
+fn position_record_entry_renders_exact_position_and_refuses_miss_and_denied() {
+    let rec = Rec::new(200, &company_org_body());
+    let port: Arc<dyn AdminPort> = Arc::new(
+        http(rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1"),
+    );
+    let texts = entry_texts(port, "position", "pos-1");
+    assert!(texts.iter().any(|text| text == "Clerk"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Staff"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Acme Co"), "{texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "People in this position"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/access"
+    );
+    assert!(calls[0]
+        .2
+        .iter()
+        .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+    let rec = Rec::new(200, &company_org_body());
+    let port: Arc<dyn AdminPort> = Arc::new(
+        http(rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1"),
+    );
+    let texts = entry_texts(port, "position", "gone");
+    assert!(texts.iter().any(|text| text == "Position"), "{texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Clerk"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(
+        http(rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1"),
+    );
+    let texts = entry_texts(port, "position", "pos-1");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Clerk"), "{texts:?}");
+    assert!(!rec.calls().is_empty());
+}
+
+fn iam_group_body(company_id: &str, permissions: &str) -> String {
+    format!(
+        "{{\"data\":{{\"companyId\":\"{company_id}\",\"groups\":[{{\"connection_id\":\"conn-1\",\"external_id\":\"ext-9\",\"name\":\"Ops\"}},{{\"connection_id\":\"conn-1\",\"external_id\":\"ext-2\",\"name\":\"Field\"}}]}},\"context\":{{\"permissions\":{permissions}}}}}"
+    )
+}
+
+#[test]
+fn iam_group_record_section_overview_permission_note_and_company_mismatch() {
+    let rec = Rec::new(200, &iam_group_body("co1", r#"["iam.read","iam.manage"]"#));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = record_section_texts(port, "iam_group", "conn-1:ext-9", "overview");
+    assert!(texts.iter().any(|text| text == "Ops"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "conn-1"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "ext-9"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Field"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "IAM group not found"),
+        "{texts:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    );
+    let rec = Rec::new(200, &iam_group_body("co1", r#"["iam.read"]"#));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = record_section_texts(port, "iam_group", "conn-1:ext-9", "overview");
+    assert!(
+        texts.iter().any(|text| text
+            == "Your role cannot view IAM groups. Viewing IAM groups needs the iam.manage or iam.directory.manage permission."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Ops"), "{texts:?}");
+    let rec = Rec::new(200, &iam_group_body("co2", r#"["iam.read","iam.manage"]"#));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = record_section_texts(port, "iam_group", "conn-1:ext-9", "overview");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "company mismatch in iam group workspace"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Ops"), "{texts:?}");
+    for (id, section) in [("conn-1:ext-9", "history"), ("gone", "overview")] {
+        let rec = Rec::new(200, &iam_group_body("co1", r#"["iam.manage"]"#));
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+        let texts = record_section_texts(port, "iam_group", id, section);
+        assert!(
+            texts.iter().any(|text| text == "IAM group not found"),
+            "{id} {section}: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "That record was not found."),
+            "{id} {section}: {texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text == "Ops"), "{id} {section}: {texts:?}");
+        assert!(rec.calls().is_empty(), "{id} {section}");
+    }
+}
+
+const BILLING_TARGET_BODY: &str = r#"{"data":{"holdingId":"h001","measuredEvidence":{"ai":{"sources":[{"sourceKey":"ai-1","companyId":"co1","branchId":null,"provider":"provider-x","fundingSource":"erpx","requestStatus":"succeeded","gatewayStatus":"ok","providerUnits":null,"costStatus":"verified","verifiedProviderCostSatang":4200,"costEvidenceKey":null,"billableStatus":"billable"}]}},"sources":[{"kind":"seat","description":"Seat source pro-rated","amountSatang":9900,"sourceKey":"seat-1","measuredQuantity":"31","verifiedProviderCostSatang":null,"evidenceId":"ev-1","statementId":null,"reconciliationStatus":"not_required","provider":null,"fundingSource":null,"requestStatus":null,"providerUnits":null}]},"context":{}}"#;
+
+fn billing_source_routed(billing: (u16, String)) -> Routed {
+    let workspace = billing_workspace_body(BILLING_ADMIN_CONTEXT);
+    let target = BILLING_TARGET_BODY.to_owned();
+    Routed::new(move |url| {
+        if url.contains("/billing/target") {
+            (200, target.clone())
+        } else if billing.0 == 200 {
+            (200, workspace.clone())
+        } else {
+            billing.clone()
+        }
+    })
+}
+
+#[test]
+fn billing_source_record_section_and_entry_render_exact_source_and_refuse_miss_and_denied() {
+    let rec = billing_source_routed((200, String::new()));
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = record_section_texts(port, "billing_source", "seat-1", "overview");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Seat source pro-rated"),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|text| text == "seat"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "31"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "ev-1"), "{texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "not_required"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "provider-x"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    );
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/platform/billing/target?holdingId=h001"
+    );
+    let rec = billing_source_routed((200, String::new()));
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = entry_texts(port, "billing_source", "ai-1");
+    assert!(texts.iter().any(|text| text == "provider-x"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "succeeded"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "erpx"), "{texts:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == "Seat source pro-rated"),
+        "{texts:?}"
+    );
+    assert_eq!(rec.calls().len(), 2);
+    let rec = billing_source_routed((200, String::new()));
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = record_section_texts(port, "billing_source", "gone", "overview");
+    assert!(
+        texts.iter().any(|text| text == "Billing source not found"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "ev-1"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 2);
+    let rec = billing_source_routed((403, DENIED_BODY.to_owned()));
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = record_section_texts(port, "billing_source", "ai-1", "overview");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "provider-x"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 1);
+    for section in ["history", "", "Overview"] {
+        let rec = billing_source_routed((200, String::new()));
+        let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+        let texts = record_section_texts(port, "billing_source", "ai-1", section);
+        assert!(
+            texts.iter().any(|text| text == "Billing source not found"),
+            "{section}: {texts:?}"
+        );
+        assert!(rec.calls().is_empty(), "{section}");
+    }
+}
+
+#[test]
+fn invocation_record_section_miss_and_denied_never_leak_record() {
+    let ws = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1")],
+        &[ws_session("s-1")],
+    );
+    let rec = Routed::new(move |url| {
+        if url.ends_with("/evidence/invocation/gone") {
+            (404, NOT_FOUND_BODY.to_owned())
+        } else {
+            (200, ws.clone())
+        }
+    });
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = record_section_texts(port, "agent_invocation", "gone", "overview");
+    assert!(texts.iter().any(|text| text == "Agent evidence"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Invocations"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "ai-1"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Agent invocation not found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == DIGEST), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "succeeded"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/invocation/gone"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence"
+    );
+    let ws = ws_body(
+        1730002000000,
+        &[ws_invocation("ai-1")],
+        &[ws_session("s-1")],
+    );
+    let rec = Routed::new(move |url| {
+        if url.ends_with("/evidence/invocation/ai-1") {
+            (403, DENIED_BODY.to_owned())
+        } else {
+            (200, ws.clone())
+        }
+    });
+    let port: Arc<dyn AdminPort> = Arc::new(http_routed(rec.clone()));
+    let texts = record_section_texts(port, "agent_invocation", "ai-1", "overview");
+    assert!(texts.iter().any(|text| text == "Agent evidence"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Invocations"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "ai-1"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == DIGEST), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "succeeded"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/invocation/ai-1"
+    );
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence"
+    );
+}
+
+#[test]
+fn billing_statement_record_section_overview_miss_denied_and_unknown_section() {
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "billing_statement", "inv-1", "overview");
+    for expected in ["main", "open", "per-1", "224.00", "in_1", "1734000000000"] {
+        assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+    }
+    assert!(
+        !texts.iter().any(|text| text == "Billing statement not found"),
+        "{texts:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    );
+    let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "billing_statement", "gone", "overview");
+    assert!(
+        texts.iter().any(|text| text == "Billing statement not found"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "in_1"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "billing_statement", "inv-1", "overview");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "in_1"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 1);
+    for section in ["history", "", "Overview", " overview"] {
+        let rec = Rec::new(200, &billing_workspace_body(BILLING_ADMIN_CONTEXT));
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = record_section_texts(port, "billing_statement", "inv-1", section);
+        assert!(
+            texts.iter().any(|text| text == "Billing statement not found"),
+            "{section}: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "That record was not found."),
+            "{section}: {texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text == "in_1"), "{section}: {texts:?}");
+        assert!(rec.calls().is_empty(), "{section}");
+    }
+}
+
+fn billing_line_body() -> String {
+    let good = billing_workspace_body(BILLING_ADMIN_CONTEXT);
+    let body = good.replace(
+        r#""lines_json":"[{\"label\":\"support\"},{\"label\":\"hosting\"}]""#,
+        r#""lines_json":"[{\"description\":\"November hosting\",\"amount\":12500,\"start\":1730000000000,\"end\":1731000000000,\"costId\":\"bc-1\"},{\"description\":\"Support\",\"amount\":9900,\"start\":1730000000000,\"end\":1733000000000,\"simulated\":true}]""#,
+    );
+    assert_ne!(body, good);
+    body
+}
+
+#[test]
+fn billing_line_record_section_overview_miss_denied_and_unknown_section() {
+    let rec = Rec::new(200, &billing_line_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "billing_line", "inv-1:0", "overview");
+    for expected in ["inv-1", "November hosting", "125.00", "bc-1", "1730000000000"] {
+        assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+    }
+    assert!(!texts.iter().any(|text| text == "Support"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text == "Billing line not found"),
+        "{texts:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/billing"
+    );
+    let rec = Rec::new(200, &billing_line_body());
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "billing_line", "inv-1:9", "overview");
+    assert!(
+        texts.iter().any(|text| text == "Billing line not found"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "That record was not found."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "November hosting"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+    let texts = record_section_texts(port, "billing_line", "inv-1:0", "overview");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "November hosting"), "{texts:?}");
+    assert_eq!(rec.calls().len(), 1);
+    for section in ["history", "", "Overview", " overview"] {
+        let rec = Rec::new(200, &billing_line_body());
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = record_section_texts(port, "billing_line", "inv-1:0", section);
+        assert!(
+            texts.iter().any(|text| text == "Billing line not found"),
+            "{section}: {texts:?}"
+        );
+        assert!(rec.calls().is_empty(), "{section}");
+    }
+}
+
+#[test]
+fn iam_group_record_section_denied_read_never_leaks_group() {
+    let rec = Rec::new(403, DENIED_BODY);
+    let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()).with_context(ctx()));
+    let texts = record_section_texts(port, "iam_group", "conn-1:ext-9", "overview");
+    assert!(texts.iter().any(|text| text == "No permission"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Ops"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "ext-9"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/iam/assignments"
+    );
+}
+
+#[test]
+fn approvals_history_link_outcomes_require_holding_scope() {
+    let holding = Access {
+        scope_kind: Some("holding".to_owned()),
+        ..Access::none()
+    };
+    assert_eq!(approvals_read_note(&holding), None);
+    let rows = approvals_link_rows(&holding);
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec![
+            "administration/approvals/templates",
+            "administration/approvals/issues",
+            "administration/approvals/history",
+        ]
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(),
+        vec!["Routes", "Routing issues", "Routing history"]
+    );
+    for scope in [None, Some("branch".to_owned()), Some("company".to_owned())] {
+        let denied = Access {
+            scope_kind: scope,
+            ..Access::none()
+        };
+        assert_eq!(
+            approvals_read_note(&denied).as_deref(),
+            Some(
+                "Your role cannot view approval routing in this workspace. Approval routing needs the holding workspace."
+            )
+        );
+        assert!(approvals_link_rows(&denied).is_empty());
     }
 }

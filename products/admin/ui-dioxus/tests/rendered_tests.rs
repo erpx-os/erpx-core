@@ -9,26 +9,41 @@ use erpx_admin_product_ui::port::{
     Access, AccountInvitation, AdminError, AdminPort, Agent, AgentVersion, Assignment,
     AssignmentChange,
     BillingAccount, BillingAudit,
-    BillingCost, BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan,
+    BillingCost, BillingEnrollment, BillingInvoice, BillingJob, BillingLine, BillingPeriod,
+    BillingPlan,
     BillingWorkspace, BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity,
-    BrandLock, BrandMedia, BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut,
-    GovernanceWorkspace, IamAssignment, IamChange, IamRole, IamWorkspace, Invocation,
+    BrandLock, BrandMedia, BrandVersion, BrandWorkspace, DirectoryWork, DirectoryWorkJob,
+    DirectoryWorkStep, EvidenceWorkspace, Fut,
+    GovernanceWorkspace, HttpAdminPort, IamAssignment, IamChange, IamGroup, IamRole, IamWorkspace,
+    Invocation,
     InvitationReceipt,
     OperationsWorkspace,
     PlatformDeadLetterRow, PlatformHoldingOp, PlatformProvisionRow, PlatformSlot, Pool,
     ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate, ReadinessInputs,
-    ReadinessRelease, ReadinessScope, ReadinessWorkspace, RecordDetail,
+    ReadinessRelease, ReadinessScope, ReadinessWorkspace, RecoverDeadLetterDraft,
+    RecoverDeadLetterResult, RecordDetail,
     RecordKind, Session, SessionAction, SessionChange, TechnologyApplication,
-    TechnologyOperation, TechnologyWorkspace,
+    TechnologyOperation, TechnologyOrganizationNode, TechnologyOrganizationWorkspace,
+    TechnologyWorkspace, UsageGroup,
 };
 use erpx_admin_product_ui::screens::{
-    AgentRecord, AssignmentRecord, BillingCostRecord, BillingStatementRecord,
-    BillingWorkspaceScreen, BrandDraftRecord, BrandVersionRecord, BrandWorkspaceScreen,
-    EvidenceWorkspaceScreen, GovernanceWorkspaceScreen, IamAssignmentRecord, IamWorkspaceScreen,
-    InvocationRecord, OperationsWorkspaceScreen, PoolRecord, ReadinessWorkspaceScreen,
-    SessionRecord,
-    TechnologyWorkspaceScreen, VersionRecord,
+    AgentRecord, ApprovalsTemplatesScreen, ApprovalsTemplatesSection, AssignmentRecord,
+    AssignmentRecordSection, BillingCostRecord, BillingLineRecord, BillingLineRecordSection,
+    BillingStatementRecord,
+    BillingStatementRecordSection, BillingWorkspaceScreen, BranchRecordSection,
+    BrandDraftRecord,
+    BrandDraftRecordSection, BrandVersionRecord, BrandVersionRecordSection,
+    BrandWorkspaceScreen, DirectoryWorkScreen,
+    AdminEntry, EvidenceSection, EvidenceWorkspaceScreen, GovernanceWorkspaceScreen,
+    IamAssignmentRecord,
+    IamAssignmentRecordSection, IamGroupRecord, IamGroupRecordSection, IamWorkspaceScreen,
+    InvocationRecord, InvocationRecordSection, OperationsWorkspaceScreen, PoolRecord,
+    PoolRecordSection,
+    ReadinessWorkspaceScreen, SessionRecord, TechnologyWorkspaceScreen, TeamRecordSection,
+    UsageGroupRecord, VersionRecord,
+    VersionRecordSection,
 };
+use erpx_client::{Context, Transport, TransportResponse};
 
 #[derive(Clone)]
 struct Port(Arc<dyn AdminPort>);
@@ -114,12 +129,135 @@ fn billing_statement_root(props: RootProps) -> Element {
     BillingStatementRecord(props.port.0, props.holding_slug, props.id)
 }
 
+fn billing_line_root(props: RootProps) -> Element {
+    BillingLineRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn iam_group_root(props: RootProps) -> Element {
+    IamGroupRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn usage_group_root(props: RootProps) -> Element {
+    UsageGroupRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn directory_work_root(props: RootProps) -> Element {
+    DirectoryWorkScreen(props.port.0, props.holding_slug, None)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SectionProps {
+    port: Port,
+    holding_slug: String,
+    id: String,
+    section: String,
+}
+
+fn billing_statement_section_root(props: SectionProps) -> Element {
+    BillingStatementRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn billing_line_section_root(props: SectionProps) -> Element {
+    BillingLineRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn assignment_section_root(props: SectionProps) -> Element {
+    AssignmentRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn brand_version_section_root(props: SectionProps) -> Element {
+    BrandVersionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn invocation_section_root(props: SectionProps) -> Element {
+    InvocationRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn pool_section_root(props: SectionProps) -> Element {
+    PoolRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn version_section_root(props: SectionProps) -> Element {
+    VersionRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn iam_assignment_section_root(props: SectionProps) -> Element {
+    IamAssignmentRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn brand_draft_section_root(props: SectionProps) -> Element {
+    BrandDraftRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn iam_group_section_root(props: SectionProps) -> Element {
+    IamGroupRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn branch_section_root(props: SectionProps) -> Element {
+    BranchRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn team_section_root(props: SectionProps) -> Element {
+    TeamRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn admin_entry_root(props: SectionProps) -> Element {
+    AdminEntry(
+        props.port.0,
+        props.holding_slug,
+        if props.section.is_empty() {
+            None
+        } else {
+            Some(props.section)
+        },
+        if props.id.is_empty() {
+            None
+        } else {
+            Some(props.id)
+        },
+    )
+}
+
+fn evidence_section_root(props: SectionProps) -> Element {
+    EvidenceSection(
+        props.port.0,
+        props.holding_slug,
+        if props.section.is_empty() {
+            None
+        } else {
+            RecordKind::parse(&props.section)
+        },
+        if props.id.is_empty() {
+            None
+        } else {
+            Some(props.id)
+        },
+    )
+}
+
 fn readiness_root(props: RootProps) -> Element {
     ReadinessWorkspaceScreen(props.port.0, props.holding_slug)
 }
 
 fn operations_root(props: RootProps) -> Element {
     OperationsWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+fn approvals_templates_root(props: RootProps) -> Element {
+    ApprovalsTemplatesScreen(props.port.0, props.holding_slug)
+}
+
+fn approvals_templates_section_root(props: RootProps) -> Element {
+    ApprovalsTemplatesSection(
+        props.port.0,
+        props.holding_slug,
+        None,
+        if props.id.is_empty() {
+            None
+        } else {
+            Some(props.id)
+        },
+    )
 }
 
 #[derive(Clone, PartialEq, Props)]
@@ -177,6 +315,40 @@ fn switchable_iam_assignment_root(props: SwitchProps) -> Element {
         div {
             button { class: "ad-btn ad-btn-ghost", onclick: on_switch, "Switch actor" }
             {IamAssignmentRecord(here.0, props.holding_slug.clone(), props.id.clone())}
+        }
+    }
+}
+
+fn switchable_evidence_root(props: SwitchProps) -> Element {
+    let first = props.old.clone();
+    let mut current = use_signal(move || first.clone());
+    let next = props.next.clone();
+    let on_switch = Callback::new(move |_: MouseEvent| {
+        let mut current = current;
+        current.set(next.clone());
+    });
+    let here = current.read().clone();
+    rsx! {
+        div {
+            button { class: "ad-btn ad-btn-ghost", onclick: on_switch, "Switch actor" }
+            {EvidenceWorkspaceScreen(here.0, props.holding_slug.clone())}
+        }
+    }
+}
+
+fn switchable_directory_work_root(props: SwitchProps) -> Element {
+    let first = props.old.clone();
+    let mut current = use_signal(move || first.clone());
+    let next = props.next.clone();
+    let on_switch = Callback::new(move |_: MouseEvent| {
+        let mut current = current;
+        current.set(next.clone());
+    });
+    let here = current.read().clone();
+    rsx! {
+        div {
+            button { class: "ad-btn ad-btn-ghost", onclick: on_switch, "Switch actor" }
+            {DirectoryWorkScreen(here.0, props.holding_slug.clone(), None)}
         }
     }
 }
@@ -863,6 +1035,30 @@ impl Live {
         live
     }
 
+    fn start_switchable_evidence(switch: SwitchProps) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(switchable_evidence_root, switch),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_switchable_directory_work(switch: SwitchProps) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(switchable_directory_work_root, switch),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
     fn settle(&mut self) {
         for _ in 0..64 {
             self.dom.process_events();
@@ -902,6 +1098,20 @@ impl Live {
         self.dom
             .runtime()
             .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+        self.settle();
+    }
+
+    fn choose(&mut self, html_id: &str, value: &str) {
+        let id = field_id(&self.tree, html_id);
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "change", event, id);
         self.settle();
     }
 
@@ -961,6 +1171,15 @@ fn props(fake: Fake, id: &str) -> RootProps {
         port: Port(Arc::new(fake)),
         holding_slug: "acme".to_owned(),
         id: id.to_owned(),
+    }
+}
+
+fn section_props(fake: Fake, id: &str, section: &str) -> SectionProps {
+    SectionProps {
+        port: Port(Arc::new(fake)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
     }
 }
 
@@ -1101,6 +1320,7 @@ fn sample_iam_workspace() -> IamWorkspace {
             status: "active".into(),
             revision: 3,
         }],
+        groups: vec![sample_iam_group()],
         evaluated_at: 1730002000000,
         current_assignment_id: "asg-admin".into(),
         current_user_id: "admin-1".into(),
@@ -1142,6 +1362,84 @@ fn sample_technology_workspace() -> TechnologyWorkspace {
     TechnologyWorkspace {
         applications: vec![sample_technology_application()],
         operations: vec![sample_technology_operation()],
+    }
+}
+
+fn sample_directory_work() -> DirectoryWork {
+    DirectoryWork {
+        jobs: vec![DirectoryWorkJob {
+            id: "op-1".into(),
+            connection_id: "conn-1".into(),
+            status: "pending_review".into(),
+            version: 2,
+            action_kind: "account.create".into(),
+            reason: "needs access".into(),
+            last_error: None,
+            review_id: Some("rev-1".into()),
+            approval_mode: Some("direct".into()),
+            created_at: 950,
+            steps: vec![DirectoryWorkStep {
+                index: 0,
+                status: "completed".into(),
+            }],
+        }],
+        can_apply: true,
+        can_manage: true,
+        can_review: true,
+    }
+}
+
+fn sample_iam_group() -> IamGroup {
+    IamGroup {
+        id: "conn-1:ext-9".into(),
+        connection_id: "conn-1".into(),
+        external_id: "ext-9".into(),
+        name: "Operations".into(),
+        company_id: "co1".into(),
+    }
+}
+
+fn sample_usage_group() -> UsageGroup {
+    UsageGroup {
+        id: "co1".into(),
+        name: "Acme company".into(),
+        period: "2026-06".into(),
+        holding_id: "h001".into(),
+        company_id: Some("co1".into()),
+        branch_id: None,
+        unassigned: false,
+    }
+}
+
+fn sample_organization_workspace() -> TechnologyOrganizationWorkspace {
+    TechnologyOrganizationWorkspace {
+        company_id: "co1".into(),
+        actor_id: "admin-1".into(),
+        can_manage: true,
+        can_move_people: false,
+        people: Vec::new(),
+        positions: Vec::new(),
+        nodes: vec![
+            TechnologyOrganizationNode {
+                id: "branch-1".into(),
+                kind: "branch".into(),
+                slug: "ops".into(),
+                display_name: "Operations branch".into(),
+                branch_id: None,
+                status: "active".into(),
+                hierarchy_revision: 7,
+            },
+            TechnologyOrganizationNode {
+                id: "team-1".into(),
+                kind: "team".into(),
+                slug: "support".into(),
+                display_name: "Support team".into(),
+                branch_id: Some("branch-1".into()),
+                status: "active".into(),
+                hierarchy_revision: 7,
+            },
+        ],
+        levels: Vec::new(),
     }
 }
 
@@ -1464,12 +1762,17 @@ struct Fake {
     iam: Option<IamWorkspace>,
     invitations: Vec<AccountInvitation>,
     technology: Option<TechnologyWorkspace>,
+    organization: Option<TechnologyOrganizationWorkspace>,
+    iam_groups: Vec<IamGroup>,
+    usage_groups: Vec<UsageGroup>,
     brand: Option<BrandWorkspace>,
     billing: Option<BillingWorkspace>,
     readiness: Option<ReadinessWorkspace>,
     operations: Option<OperationsWorkspace>,
+    directory_work: Option<DirectoryWork>,
     access: Access,
     fail: Option<AdminError>,
+    detail_fail: Option<AdminError>,
     pending: bool,
     invitation_writes: Arc<Mutex<Vec<String>>>,
     invitation_write_hangs: bool,
@@ -1478,6 +1781,7 @@ struct Fake {
     assignment_writes: Arc<Mutex<Vec<String>>>,
     iam_assignment_writes: Arc<Mutex<Vec<String>>>,
     governance_reads: Arc<Mutex<usize>>,
+    recover_writes: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
@@ -1488,10 +1792,14 @@ impl Fake {
             iam: Some(sample_iam_workspace()),
             invitations: sample_invitations(),
             technology: Some(sample_technology_workspace()),
+            organization: Some(sample_organization_workspace()),
+            iam_groups: vec![sample_iam_group()],
+            usage_groups: vec![sample_usage_group()],
             brand: Some(sample_brand_workspace()),
             billing: Some(sample_billing_workspace()),
             readiness: Some(sample_readiness_workspace()),
             operations: Some(sample_operations_workspace()),
+            directory_work: Some(sample_directory_work()),
             access: Access {
                 ai_read: true,
                 iam_read: true,
@@ -1501,6 +1809,8 @@ impl Fake {
                 directory_manage: true,
                 iam_roles_manage: true,
                 iam_review: true,
+                iam_self: false,
+                manage_erpx_access: true,
                 automation_cross_company_manage: false,
                 modules: Vec::new(),
                 scope_kind: None,
@@ -1508,6 +1818,7 @@ impl Fake {
                 role: Some("admin".to_owned()),
             },
             fail: None,
+            detail_fail: None,
             pending: false,
             invitation_writes: Arc::new(Mutex::new(Vec::new())),
             invitation_write_hangs: false,
@@ -1516,6 +1827,7 @@ impl Fake {
             assignment_writes: Arc::new(Mutex::new(Vec::new())),
             iam_assignment_writes: Arc::new(Mutex::new(Vec::new())),
             governance_reads: Arc::new(Mutex::new(0)),
+            recover_writes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1530,6 +1842,8 @@ impl Fake {
             directory_manage: false,
             iam_roles_manage: false,
             iam_review: false,
+            iam_self: false,
+            manage_erpx_access: false,
             automation_cross_company_manage: false,
             modules: Vec::new(),
             scope_kind: None,
@@ -1561,6 +1875,7 @@ impl Fake {
             iam: Some(IamWorkspace {
                 assignments: Vec::new(),
                 roles: Vec::new(),
+                groups: Vec::new(),
                 evaluated_at: 1730002000000,
                 current_assignment_id: "asg-admin".into(),
                 current_user_id: "admin-1".into(),
@@ -1597,6 +1912,18 @@ impl Fake {
                 applications: Vec::new(),
                 operations: Vec::new(),
             }),
+            organization: Some(TechnologyOrganizationWorkspace {
+                company_id: "co1".into(),
+                actor_id: "admin-1".into(),
+                can_manage: true,
+                can_move_people: false,
+                people: Vec::new(),
+                positions: Vec::new(),
+                nodes: Vec::new(),
+                levels: Vec::new(),
+            }),
+            iam_groups: Vec::new(),
+            usage_groups: Vec::new(),
             readiness: Some(sample_readiness_workspace()),
             operations: Some(OperationsWorkspace {
                 actor_role: "platform_admin".into(),
@@ -1609,6 +1936,12 @@ impl Fake {
                 total_dead: 0,
                 total_claimed: 0,
             }),
+            directory_work: Some(DirectoryWork {
+                jobs: Vec::new(),
+                can_apply: true,
+                can_manage: true,
+                can_review: true,
+            }),
             access: Access {
                 ai_read: true,
                 iam_read: true,
@@ -1618,6 +1951,8 @@ impl Fake {
                 directory_manage: true,
                 iam_roles_manage: true,
                 iam_review: true,
+                iam_self: false,
+                manage_erpx_access: true,
                 automation_cross_company_manage: false,
                 modules: Vec::new(),
                 scope_kind: None,
@@ -1625,6 +1960,7 @@ impl Fake {
                 role: Some("admin".to_owned()),
             },
             fail: None,
+            detail_fail: None,
             pending: false,
             invitation_writes: Arc::new(Mutex::new(Vec::new())),
             invitation_write_hangs: false,
@@ -1633,6 +1969,7 @@ impl Fake {
             assignment_writes: Arc::new(Mutex::new(Vec::new())),
             iam_assignment_writes: Arc::new(Mutex::new(Vec::new())),
             governance_reads: Arc::new(Mutex::new(0)),
+            recover_writes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1647,6 +1984,10 @@ impl AdminPort for Fake {
     fn get_record<'a>(&'a self, kind: RecordKind, id: &'a str) -> Fut<'a, Option<RecordDetail>> {
         if self.pending {
             return Box::pin(std::future::pending());
+        }
+        if let Some(error) = &self.detail_fail {
+            let error = error.clone();
+            return Box::pin(async move { Err(error) });
         }
         let gate = if matches!(kind, RecordKind::AgentSession) {
             self.session_gate.clone()
@@ -1694,6 +2035,18 @@ impl AdminPort for Fake {
                 .as_ref()
                 .and_then(|page| page.assignments.iter().find(|row| row.id == id).cloned())
                 .map(RecordDetail::IamAssignment),
+            RecordKind::IamGroup => self
+                .iam_groups
+                .iter()
+                .find(|row| row.id == id)
+                .cloned()
+                .map(RecordDetail::IamGroup),
+            RecordKind::UsageGroup => self
+                .usage_groups
+                .iter()
+                .find(|row| row.id == id)
+                .cloned()
+                .map(RecordDetail::UsageGroup),
             RecordKind::BrandDraft => self
                 .brand
                 .as_ref()
@@ -1714,6 +2067,29 @@ impl AdminPort for Fake {
                 .as_ref()
                 .and_then(|page| page.invoices.iter().find(|row| row.id == id).cloned())
                 .map(RecordDetail::BillingStatement),
+            RecordKind::BillingLine => {
+                let (invoice_id, index) = id.rsplit_once(':').unwrap_or(("", ""));
+                self.billing
+                    .as_ref()
+                    .and_then(|page| {
+                        page.invoices
+                            .iter()
+                            .find(|row| row.id == invoice_id && index == "0")
+                            .cloned()
+                    })
+                    .map(|invoice| {
+                        RecordDetail::BillingLine(BillingLine {
+                            id: id.to_owned(),
+                            invoice_id: invoice.id,
+                            description: "November hosting".into(),
+                            amount_satang: 12500,
+                            service_start: 1730000000000,
+                            service_end: 1731000000000,
+                            cost_id: Some("bc-1".into()),
+                            simulated: false,
+                        })
+                    })
+            }
             _ => None,
         };
         let supported = matches!(
@@ -1724,10 +2100,13 @@ impl AdminPort for Fake {
                 | RecordKind::AgentAssignment
                 | RecordKind::AgentVersion
                 | RecordKind::IamAssignment
+                | RecordKind::IamGroup
                 | RecordKind::BrandDraft
                 | RecordKind::BrandVersion
                 | RecordKind::BillingCost
                 | RecordKind::BillingStatement
+                | RecordKind::BillingLine
+                | RecordKind::UsageGroup
         );
         Box::pin(async move {
             if let Some(gate) = gate {
@@ -1874,6 +2253,27 @@ impl AdminPort for Fake {
         })
     }
 
+    fn get_technology_organization<'a>(
+        &'a self,
+    ) -> Fut<'a, TechnologyOrganizationWorkspace> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.organization.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "technology organization read is not available in this workspace.".into(),
+                )),
+            }
+        })
+    }
+
     fn get_operations_workspace<'a>(&'a self) -> Fut<'a, OperationsWorkspace> {
         if self.pending {
             return Box::pin(std::future::pending());
@@ -1890,6 +2290,52 @@ impl AdminPort for Fake {
                     "platform operations are not available in this workspace.".into(),
                 )),
             }
+        })
+    }
+
+    fn get_directory_work<'a>(&'a self) -> Fut<'a, DirectoryWork> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let fail = self.fail.clone();
+        let found = self.directory_work.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match found {
+                Some(page) => Ok(page),
+                None => Err(AdminError::Unavailable(
+                    "directory work read is not available in this workspace.".into(),
+                )),
+            }
+        })
+    }
+
+    fn recover_dead_letter<'a>(
+        &'a self,
+        draft: &'a RecoverDeadLetterDraft,
+        key: &'a str,
+    ) -> Fut<'a, RecoverDeadLetterResult> {
+        self.recover_writes.lock().unwrap().push(format!(
+            "{}:{}:{}:{}:{}:{}",
+            draft.holding_id,
+            draft.event_id,
+            draft.expected_attempts,
+            draft.expected_last_error.as_deref().unwrap_or_default(),
+            draft.reason,
+            key
+        ));
+        let draft = draft.clone();
+        Box::pin(async move {
+            Ok(RecoverDeadLetterResult {
+                event_id: draft.event_id.clone(),
+                holding_id: draft.holding_id.clone(),
+                status: "queued".to_owned(),
+                previous_attempts: draft.expected_attempts,
+                previous_error: draft.expected_last_error.clone(),
+                recovered_at: 1730004000000,
+            })
         })
     }
 
@@ -2131,11 +2577,13 @@ fn invocation_record_renders_detail() {
 }
 
 #[test]
-fn invocation_record_not_found_shows_empty_state() {
+fn invocation_record_scoped_miss_shows_owner_index() {
     let rendered = render(invocation_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Agent invocation not found");
-    assert_has(&rendered, "That record was not found.");
-    assert_lacks(&rendered, "165 tok");
+    assert_has(&rendered, "Agent evidence");
+    assert_has(&rendered, "Invocations");
+    assert_lacks(&rendered, "Agent invocation not found");
+    assert_lacks(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "t-1");
 }
 
 #[test]
@@ -2177,10 +2625,21 @@ fn session_record_view_only_shows_permission_note() {
 }
 
 #[test]
-fn session_record_not_found_shows_empty_state() {
+fn session_record_scoped_miss_shows_owner_index() {
     let rendered = render(session_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Agent session not found");
-    assert_has(&rendered, "That record was not found.");
+    assert_has(&rendered, "Agent evidence");
+    assert_lacks(&rendered, "Agent session not found");
+    assert_lacks(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Place legal hold");
+}
+
+#[test]
+fn session_record_forbidden_shows_owner_index() {
+    let mut fake = Fake::sample();
+    fake.detail_fail = Some(AdminError::Forbidden);
+    let rendered = render(session_root, props(fake, "s-1"));
+    assert_has(&rendered, "Agent evidence");
+    assert_lacks(&rendered, "No permission");
     assert_lacks(&rendered, "Place legal hold");
 }
 
@@ -2218,10 +2677,11 @@ fn pool_record_renders_detail_and_actions() {
 }
 
 #[test]
-fn pool_record_not_found_shows_empty_state() {
+fn pool_record_scoped_miss_shows_owner_index() {
     let rendered = render(pool_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Agent pool not found");
-    assert_has(&rendered, "That record was not found.");
+    assert_has(&rendered, "Agent governance");
+    assert_lacks(&rendered, "Agent pool not found");
+    assert_lacks(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Retire pool");
 }
 
@@ -2266,6 +2726,54 @@ fn pool_record_denied_and_stale_suppress_actions() {
 }
 
 #[test]
+fn pool_record_section_overview_renders_pool_and_wrong_id_shows_owner_index() {
+    let rendered = render(
+        pool_section_root,
+        section_props(Fake::sample(), "pool-1", "overview"),
+    );
+    assert_has(&rendered, "Agent pool");
+    assert_has(&rendered, "Support agents");
+    assert_has(&rendered, "Status");
+    assert_has(&rendered, "active");
+    assert_has(&rendered, "Pool members");
+    assert_has(&rendered, "Retire pool");
+    assert_has(&rendered, "Replace members");
+    assert_lacks(&rendered, "Agent pool not found");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+    let wrong = render(
+        pool_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&wrong, "Agent governance");
+    assert_has(&wrong, "Agent pools");
+    assert_lacks(&wrong, "Agent pool not found");
+    assert_lacks(&wrong, "That record was not found.");
+    assert_lacks(&wrong, "Retire pool");
+    assert_lacks(&wrong, "Replace members");
+}
+
+#[test]
+fn pool_record_section_denied_hides_existing_pool() {
+    let rendered = render(
+        pool_section_root,
+        section_props(Fake::sample(), "pool-1", "history"),
+    );
+    assert_has(&rendered, "Agent pool not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Support agents");
+    assert_lacks(&rendered, "Retire pool");
+    assert_lacks(&rendered, "Replace members");
+    assert_lacks(&rendered, "Loading…");
+    let blank = render(
+        pool_section_root,
+        section_props(Fake::sample(), "", "overview"),
+    );
+    assert_has(&blank, "Agent pool not found");
+    assert_lacks(&blank, "Support agents");
+    assert_lacks(&blank, "Retire pool");
+}
+
+#[test]
 fn assignment_record_renders_detail_and_revoke() {
     let rendered = render(assignment_root, props(Fake::sample(), "asg-1"));
     assert_has(&rendered, "Agent assignment");
@@ -2277,10 +2785,11 @@ fn assignment_record_renders_detail_and_revoke() {
 }
 
 #[test]
-fn assignment_record_not_found_shows_empty_state() {
+fn assignment_record_scoped_miss_shows_owner_index() {
     let rendered = render(assignment_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Agent assignment not found");
-    assert_has(&rendered, "That record was not found.");
+    assert_has(&rendered, "Agent governance");
+    assert_lacks(&rendered, "Agent assignment not found");
+    assert_lacks(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Revoke assignment");
 }
 
@@ -2323,6 +2832,139 @@ fn assignment_record_denied_and_stale_suppress_revoke() {
 }
 
 #[test]
+fn assignment_record_section_overview_renders_assignment() {
+    let rendered = render(
+        assignment_section_root,
+        section_props(Fake::sample(), "asg-1", "overview"),
+    );
+    assert_has(&rendered, "Agent assignment");
+    assert_has(&rendered, "Desk assistant");
+    assert_has(&rendered, "/finance/invoices");
+    assert_has(&rendered, "Revoke assignment");
+    assert_lacks(&rendered, "Agent assignment not found");
+}
+
+#[test]
+fn assignment_record_section_invalid_hides_existing_assignment() {
+    let rendered = render(
+        assignment_section_root,
+        section_props(Fake::sample(), "asg-1", "history"),
+    );
+    assert_has(&rendered, "Agent assignment not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "/finance/invoices");
+    assert_lacks(&rendered, "Revoke assignment");
+    assert_lacks(&rendered, "Loading…");
+    let empty = render(
+        assignment_section_root,
+        section_props(Fake::sample(), "asg-1", ""),
+    );
+    assert_has(&empty, "/finance/invoices");
+    assert_has(&empty, "Revoke assignment");
+    assert_lacks(&empty, "Agent assignment not found");
+}
+
+#[test]
+fn assignment_record_section_overview_wrong_id_shows_owner_index() {
+    let rendered = render(
+        assignment_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&rendered, "Agent governance");
+    assert_lacks(&rendered, "Agent assignment not found");
+    assert_lacks(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Revoke assignment");
+}
+
+#[derive(Clone)]
+struct AssignmentGet {
+    body: String,
+    urls: Arc<Mutex<Vec<String>>>,
+}
+
+impl Transport for AssignmentGet {
+    fn get(
+        &self,
+        url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.urls.lock().unwrap().push(url.to_owned());
+        Ok(TransportResponse {
+            status: 200,
+            body: self.body.clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("post is not used by assignment governance read".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by assignment governance read".to_owned())
+    }
+}
+
+fn assignment_body(company: &str) -> String {
+    const BODY: &str = r##"{"data":{"agents":[],"pools":[],"assignments":[{"id":"asg-1","company_id":"__COMPANY__","agent_version_id":"ver-1","version_number":3,"agent_name":"Desk assistant","pool_id":null,"user_id":"u1","scope_path":"/finance/invoices","status":"active","created_by":"u1","revoked_by":null,"version":1,"created_at":1730000000000,"updated_at":1730001000000}],"versions":[]}}"##;
+    BODY.replace("__COMPANY__", company)
+}
+
+fn assignment_http_props(body: String, urls: Arc<Mutex<Vec<String>>>) -> RootProps {
+    let transport = AssignmentGet { body, urls };
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "acme", Vec::new(), transport)
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("assignment context"));
+    RootProps {
+        port: Port(Arc::new(port)),
+        holding_slug: "acme".to_owned(),
+        id: "asg-1".to_owned(),
+    }
+}
+
+#[test]
+fn assignment_record_http_wrong_company_rejected_and_hides_detail() {
+    let allowed_urls = Arc::new(Mutex::new(Vec::new()));
+    let allowed = render(
+        assignment_root,
+        assignment_http_props(assignment_body("co1"), allowed_urls.clone()),
+    );
+    assert_has(&allowed, "Agent assignment");
+    assert_has(&allowed, "Desk assistant");
+    assert_has(&allowed, "/finance/invoices");
+    assert_lacks(&allowed, "company mismatch in agent governance workspace");
+    let allowed_urls = allowed_urls.lock().unwrap();
+    assert!(!allowed_urls.is_empty());
+    assert!(allowed_urls
+        .iter()
+        .all(|url| url == "http://127.0.0.1:4100/api/v1/holdings/acme/agents"));
+    drop(allowed_urls);
+
+    let wrong_urls = Arc::new(Mutex::new(Vec::new()));
+    let wrong = render(
+        assignment_root,
+        assignment_http_props(assignment_body("co2"), wrong_urls.clone()),
+    );
+    assert_has(&wrong, "company mismatch in agent governance workspace");
+    assert_lacks(&wrong, "Desk assistant");
+    assert_lacks(&wrong, "/finance/invoices");
+    assert_lacks(&wrong, "Revoke assignment");
+    let wrong_urls = wrong_urls.lock().unwrap();
+    assert!(!wrong_urls.is_empty());
+    assert!(wrong_urls
+        .iter()
+        .all(|url| url == "http://127.0.0.1:4100/api/v1/holdings/acme/agents"));
+}
+
+#[test]
 fn version_record_renders_detail_and_actions() {
     let rendered = render(version_root, props(Fake::sample(), "ver-1"));
     assert_has(&rendered, "Agent version");
@@ -2337,10 +2979,11 @@ fn version_record_renders_detail_and_actions() {
 }
 
 #[test]
-fn version_record_not_found_shows_empty_state() {
+fn version_record_scoped_miss_shows_owner_index() {
     let rendered = render(version_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Agent version not found");
-    assert_has(&rendered, "That record was not found.");
+    assert_has(&rendered, "Agent governance");
+    assert_lacks(&rendered, "Agent version not found");
+    assert_lacks(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Approve version");
 }
 
@@ -2397,10 +3040,11 @@ fn agent_record_renders_detail_and_actions() {
 }
 
 #[test]
-fn agent_record_not_found_shows_empty_state() {
+fn agent_record_scoped_miss_shows_owner_index() {
     let rendered = render(agent_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Agent not found");
-    assert_has(&rendered, "That record was not found.");
+    assert_has(&rendered, "Agent governance");
+    assert_lacks(&rendered, "Agent not found");
+    assert_lacks(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Approve agent");
 }
 
@@ -2675,10 +3319,58 @@ fn iam_assignment_record_view_only_shows_permission_note() {
 }
 
 #[test]
-fn iam_assignment_record_not_found_shows_empty_state() {
+fn iam_assignment_record_scoped_miss_shows_owner_index() {
     let rendered = render(iam_assignment_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "IAM assignments");
+    assert_lacks(&rendered, "IAM assignment not found");
+    assert_lacks(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Revoke assignment");
+}
+
+#[test]
+fn iam_assignment_record_section_overview_renders_assignment() {
+    let rendered = render(
+        iam_assignment_section_root,
+        section_props(Fake::sample(), "iam-asg-1", "overview"),
+    );
+    assert_has(&rendered, "IAM assignment");
+    assert_has(&rendered, "u-target");
+    assert_has(&rendered, "employee");
+    assert_has(&rendered, "branch · branch-9");
+    assert_has(&rendered, "Revoke assignment");
+    assert_lacks(&rendered, "IAM assignment not found");
+}
+
+#[test]
+fn iam_assignment_record_section_denied_hides_existing_assignment() {
+    let rendered = render(
+        iam_assignment_section_root,
+        section_props(Fake::sample(), "iam-asg-1", "history"),
+    );
     assert_has(&rendered, "IAM assignment not found");
     assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "u-target");
+    assert_lacks(&rendered, "branch · branch-9");
+    assert_lacks(&rendered, "Revoke assignment");
+    assert_lacks(&rendered, "Loading…");
+    let empty = render(
+        iam_assignment_section_root,
+        section_props(Fake::sample(), "iam-asg-1", ""),
+    );
+    assert_has(&empty, "IAM assignment not found");
+    assert_lacks(&empty, "u-target");
+    assert_lacks(&empty, "Revoke assignment");
+}
+
+#[test]
+fn iam_assignment_record_section_overview_wrong_id_shows_owner_index() {
+    let rendered = render(
+        iam_assignment_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&rendered, "IAM assignments");
+    assert_lacks(&rendered, "IAM assignment not found");
+    assert_lacks(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Revoke assignment");
 }
 
@@ -2702,6 +3394,40 @@ fn iam_workspace_empty_shows_empty_states() {
     assert_has(&rendered, "No IAM roles in this workspace.");
     assert_has(&rendered, "No users in this workspace.");
     assert_has(&rendered, "Suspend user");
+}
+
+#[test]
+fn iam_workspace_unauthorized_shows_sign_in_and_hides_roles() {
+    let rendered = render(
+        iam_workspace_root,
+        props(Fake::failing(AdminError::Unauthorized), ""),
+    );
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Employee");
+    assert_lacks(&rendered, "active · employee");
+    assert_lacks(&rendered, "Save role");
+}
+
+#[test]
+fn iam_workspace_pending_shows_loading_and_hides_roles() {
+    let rendered = render(iam_workspace_root, props(Fake::hanging(), ""));
+    assert_has(&rendered, "Loading…");
+    assert_lacks(&rendered, "Employee");
+    assert_lacks(&rendered, "Save role");
+}
+
+#[test]
+fn iam_workspace_forbidden_hides_roles_and_forms() {
+    let rendered = render(
+        iam_workspace_root,
+        props(Fake::failing(AdminError::Forbidden), ""),
+    );
+    assert_has(&rendered, "No permission");
+    assert_lacks(&rendered, "Employee");
+    assert_lacks(&rendered, "active · employee");
+    assert_lacks(&rendered, "Save role");
+    assert_lacks(&rendered, "Save role for review");
 }
 
 fn iam_platform_admin() -> Fake {
@@ -2922,6 +3648,66 @@ fn technology_workspace_pending_shows_loading() {
     assert_lacks(&rendered, "Preview provisioning");
 }
 
+fn directory_authorized() -> Fake {
+    let mut fake = Fake::sample();
+    fake.access.scope_kind = Some("holding".to_owned());
+    fake
+}
+
+#[test]
+fn directory_work_authorized_renders_rows_without_capability_notes() {
+    let rendered = render(directory_work_root, props(directory_authorized(), ""));
+    assert_has(&rendered, "Directory work");
+    assert_has(&rendered, "account.create");
+    assert_has(&rendered, "pending review");
+    assert_has(&rendered, "conn-1");
+    assert_has(&rendered, "needs access");
+    assert_has(&rendered, "review rev-1");
+    assert_has(&rendered, "completed");
+    assert_has(&rendered, "1 step");
+    assert_lacks(&rendered, "iam.directory.apply permission");
+    assert_lacks(&rendered, "iam.directory.manage permission");
+    assert_lacks(&rendered, "iam.review permission");
+    assert_lacks(&rendered, "No directory work is available");
+    assert_lacks(&rendered, "cannot view directory work");
+}
+
+#[test]
+fn directory_work_switch_after_access_loss_clears_stale_rows() {
+    let mut live = Live::start_switchable_directory_work(SwitchProps {
+        old: Port(Arc::new(directory_authorized())),
+        next: Port(Arc::new(Fake::failing(AdminError::Unauthorized))),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    });
+    assert!(live.showing("account.create"));
+    assert!(live.showing("needs access"));
+    live.click("Switch actor");
+    assert!(live.showing("Sign-in required"));
+    assert!(live.showing("session has expired"));
+    assert!(!live.showing("account.create"));
+    assert!(!live.showing("needs access"));
+    assert!(!live.showing("conn-1"));
+    assert!(!live.showing("rev-1"));
+
+    let mut denied = directory_authorized();
+    denied.access.iam_read = false;
+    let mut live = Live::start_switchable_directory_work(SwitchProps {
+        old: Port(Arc::new(directory_authorized())),
+        next: Port(Arc::new(denied)),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    });
+    assert!(live.showing("account.create"));
+    live.click("Switch actor");
+    assert!(live.showing("cannot view directory work"));
+    assert!(live.showing("iam.read permission"));
+    assert!(!live.showing("account.create"));
+    assert!(!live.showing("needs access"));
+    assert!(!live.showing("conn-1"));
+    assert!(!live.showing("rev-1"));
+}
+
 fn brand_view_only() -> Fake {
     let mut fake = Fake::sample();
     if let Some(page) = &mut fake.brand {
@@ -2975,6 +3761,15 @@ fn brand_workspace_view_only_shows_permission_notes() {
 }
 
 #[test]
+fn brand_workspace_view_only_denies_media_and_hides_logos() {
+    let rendered = render(brand_workspace_root, props(brand_view_only(), ""));
+    assert_has(&rendered, "Brand identity");
+    assert_has(&rendered, "cannot open brand media");
+    assert_lacks(&rendered, "logo-1");
+    assert_lacks(&rendered, "Acme logo");
+}
+
+#[test]
 fn brand_workspace_unauthorized_shows_sign_in() {
     let rendered = render(
         brand_workspace_root,
@@ -2991,6 +3786,98 @@ fn brand_workspace_pending_shows_loading() {
     assert_has(&rendered, "Brand identity");
     assert_has(&rendered, "Loading…");
     assert_lacks(&rendered, "Save draft");
+}
+
+#[derive(Clone)]
+struct BrandGet {
+    body: String,
+    urls: Arc<Mutex<Vec<String>>>,
+}
+
+impl Transport for BrandGet {
+    fn get(
+        &self,
+        url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.urls.lock().unwrap().push(url.to_owned());
+        Ok(TransportResponse {
+            status: 200,
+            body: self.body.clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("post is not used by brand workspace read".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by brand workspace read".to_owned())
+    }
+}
+
+fn brand_body(company: &str) -> String {
+    const IDENTITY: &str = r##"{\"identity\":{\"shortName\":\"Acme\",\"tagline\":\"Approved goods\"},\"visual\":{\"accentColor\":\"#224488\",\"logoPublicationId\":null}}"##;
+    const BODY: &str = r##"{"data":{"drafts":[{"id":"bd-1","company_id":"__COMPANY__","based_revision":2,"identity_json":"__IDENTITY__","status":"draft","version":3,"created_by":"u2","updated_by":"u3","created_at":1730000000000,"updated_at":1730001000000}],"versions":[{"id":"bv-1","company_id":"__COMPANY__","revision":1,"identity_json":"__IDENTITY__","draft_id":"bd-0","draft_version":2,"created_by":"u2","published_by":"u9","published_at":1720000000000}],"locks":[],"history":[],"media":[],"active":null,"initial":{"identity":{"shortName":"Acme","tagline":"Approved goods"},"visual":{"accentColor":"#224488","logoPublicationId":null}},"actor_id":"admin-1","can_manage":true,"can_lock":true}}"##;
+    BODY.replace("__COMPANY__", company)
+        .replace("__IDENTITY__", IDENTITY)
+}
+
+fn brand_http_props(body: String, urls: Arc<Mutex<Vec<String>>>) -> RootProps {
+    let transport = BrandGet { body, urls };
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "acme", Vec::new(), transport)
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("brand context"));
+    RootProps {
+        port: Port(Arc::new(port)),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    }
+}
+
+#[test]
+fn brand_workspace_http_wrong_company_rejected_and_hides_identity() {
+    let allowed_urls = Arc::new(Mutex::new(Vec::new()));
+    let allowed = render(
+        brand_workspace_root,
+        brand_http_props(brand_body("co1"), allowed_urls.clone()),
+    );
+    assert_has(&allowed, "Brand identity");
+    assert_has(&allowed, "Acme");
+    assert_has(&allowed, "Published versions");
+    assert_has(&allowed, "Save draft");
+    assert_lacks(&allowed, "company mismatch");
+    let allowed_urls = allowed_urls.lock().unwrap();
+    assert!(!allowed_urls.is_empty());
+    assert!(allowed_urls
+        .iter()
+        .all(|url| url == "http://127.0.0.1:4100/api/v1/holdings/acme/brand"));
+    drop(allowed_urls);
+
+    let wrong_urls = Arc::new(Mutex::new(Vec::new()));
+    let wrong = render(
+        brand_workspace_root,
+        brand_http_props(brand_body("co2"), wrong_urls.clone()),
+    );
+    assert_has(&wrong, "Brand identity");
+    assert_has(&wrong, "company mismatch in brand identity workspace");
+    assert_lacks(&wrong, "Acme");
+    assert_lacks(&wrong, "Published versions");
+    assert_lacks(&wrong, "Save draft");
+    let wrong_urls = wrong_urls.lock().unwrap();
+    assert!(!wrong_urls.is_empty());
+    assert!(wrong_urls
+        .iter()
+        .all(|url| url == "http://127.0.0.1:4100/api/v1/holdings/acme/brand"));
 }
 
 #[test]
@@ -3026,10 +3913,67 @@ fn brand_draft_record_view_only_shows_permission_note() {
 }
 
 #[test]
-fn brand_draft_record_not_found_shows_empty_state() {
+fn brand_draft_record_scoped_miss_shows_owner_index() {
     let rendered = render(brand_draft_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Brand identity");
+    assert_lacks(&rendered, "Brand draft not found");
+    assert_lacks(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Publish identity");
+}
+
+#[test]
+fn brand_draft_record_forbidden_shows_owner_index() {
+    let mut fake = Fake::sample();
+    fake.detail_fail = Some(AdminError::Forbidden);
+    let rendered = render(brand_draft_root, props(fake, "bd-1"));
+    assert_has(&rendered, "Brand identity");
+    assert_lacks(&rendered, "No permission");
+    assert_lacks(&rendered, "Publish identity");
+}
+
+#[test]
+fn brand_draft_record_section_overview_renders_draft() {
+    let rendered = render(
+        brand_draft_section_root,
+        section_props(Fake::sample(), "bd-1", "overview"),
+    );
+    assert_has(&rendered, "Brand draft");
+    assert_has(&rendered, "Acme New");
+    assert_has(&rendered, "Draft tagline");
+    assert_has(&rendered, "Publish identity");
+    assert_lacks(&rendered, "Brand draft not found");
+    assert!(rendered.tags.iter().any(|tag| tag == "button"));
+}
+
+#[test]
+fn brand_draft_record_section_denied_hides_existing_draft() {
+    let rendered = render(
+        brand_draft_section_root,
+        section_props(Fake::sample(), "bd-1", "history"),
+    );
     assert_has(&rendered, "Brand draft not found");
     assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Acme New");
+    assert_lacks(&rendered, "Publish identity");
+    assert_lacks(&rendered, "Loading…");
+    let empty = render(
+        brand_draft_section_root,
+        section_props(Fake::sample(), "bd-1", ""),
+    );
+    assert_has(&empty, "Brand draft not found");
+    assert_lacks(&empty, "Acme New");
+    assert_lacks(&empty, "Publish identity");
+}
+
+#[test]
+fn brand_draft_record_section_overview_wrong_id_shows_owner_index() {
+    let rendered = render(
+        brand_draft_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&rendered, "Brand identity");
+    assert_lacks(&rendered, "Brand draft not found");
+    assert_lacks(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Publish identity");
 }
 
@@ -3051,10 +3995,64 @@ fn brand_version_record_active_shows_already_published_note() {
 }
 
 #[test]
-fn brand_version_record_not_found_shows_empty_state() {
+fn brand_version_record_scoped_miss_shows_owner_index() {
     let rendered = render(brand_version_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Brand identity");
+    assert_lacks(&rendered, "Brand version not found");
+    assert_lacks(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Restore this published version");
+}
+
+#[test]
+fn brand_version_record_forbidden_shows_owner_index() {
+    let mut fake = Fake::sample();
+    fake.detail_fail = Some(AdminError::Forbidden);
+    let rendered = render(brand_version_root, props(fake, "bv-1"));
+    assert_has(&rendered, "Brand identity");
+    assert_lacks(&rendered, "No permission");
+    assert_lacks(&rendered, "Restore this published version");
+}
+
+#[test]
+fn brand_version_record_section_overview_renders_version() {
+    let rendered = render(
+        brand_version_section_root,
+        section_props(Fake::sample(), "bv-1", "overview"),
+    );
+    assert_has(&rendered, "Brand version");
+    assert_has(&rendered, "Acme");
+    assert_has(&rendered, "Restore this published version");
+    assert_lacks(&rendered, "Brand version not found");
+}
+
+#[test]
+fn brand_version_record_section_denied_hides_existing_version() {
+    let rendered = render(
+        brand_version_section_root,
+        section_props(Fake::sample(), "bv-1", "history"),
+    );
     assert_has(&rendered, "Brand version not found");
     assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Restore this published version");
+    assert_lacks(&rendered, "Loading…");
+    let empty = render(
+        brand_version_section_root,
+        section_props(Fake::sample(), "bv-1", ""),
+    );
+    assert_has(&empty, "Brand version not found");
+    assert_has(&empty, "That record was not found.");
+    assert_lacks(&empty, "Restore this published version");
+}
+
+#[test]
+fn brand_version_record_section_overview_wrong_id_shows_owner_index() {
+    let rendered = render(
+        brand_version_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&rendered, "Brand identity");
+    assert_lacks(&rendered, "Brand version not found");
+    assert_lacks(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Restore this published version");
 }
 
@@ -3148,6 +4146,24 @@ fn billing_cost_record_not_found_shows_empty_state() {
 }
 
 #[test]
+fn billing_cost_record_forbidden_hides_detail() {
+    let rendered = render(
+        billing_cost_root,
+        props(Fake::failing(AdminError::Forbidden), "bc-1"),
+    );
+    assert_has(&rendered, "No permission");
+    assert_has(
+        &rendered,
+        "You don't have permission to do this in this workspace.",
+    );
+    assert_lacks(&rendered, "Billing cost not found");
+    assert_lacks(&rendered, "November hosting");
+    assert_lacks(&rendered, "Hosting correction");
+    assert_lacks(&rendered, "125.00");
+    assert_lacks(&rendered, "Remove this cost");
+}
+
+#[test]
 fn billing_statement_record_renders_detail() {
     let rendered = render(billing_statement_root, props(Fake::sample(), "inv-1"));
     assert_has(&rendered, "Billing statement");
@@ -3160,6 +4176,238 @@ fn billing_statement_record_not_found_shows_empty_state() {
     let rendered = render(billing_statement_root, props(Fake::sample(), "gone"));
     assert_has(&rendered, "Billing statement not found");
     assert_has(&rendered, "That record was not found.");
+}
+
+#[test]
+fn billing_statement_record_section_denied_hides_existing_statement() {
+    let rendered = render(
+        billing_statement_section_root,
+        section_props(Fake::sample(), "inv-1", "history"),
+    );
+    assert_has(&rendered, "Billing statement not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "224.00");
+    assert_lacks(&rendered, "Loading…");
+    let empty = render(
+        billing_statement_section_root,
+        section_props(Fake::sample(), "inv-1", ""),
+    );
+    assert_has(&empty, "Billing statement not found");
+    assert_lacks(&empty, "224.00");
+}
+
+#[test]
+fn billing_statement_record_section_overview_renders_statement() {
+    let rendered = render(
+        billing_statement_section_root,
+        section_props(Fake::sample(), "inv-1", "overview"),
+    );
+    assert_has(&rendered, "Billing statement");
+    assert_has(&rendered, "224.00");
+    assert_has(&rendered, "open");
+}
+
+#[test]
+fn billing_line_record_renders_detail() {
+    let rendered = render(billing_line_root, props(Fake::sample(), "inv-1:0"));
+    assert_has(&rendered, "Billing line");
+    assert_has(&rendered, "November hosting");
+    assert_has(&rendered, "125.00");
+    assert_has(&rendered, "inv-1");
+    assert_has(&rendered, "bc-1");
+    assert_lacks(&rendered, "Billing line not found");
+}
+
+#[test]
+fn billing_line_record_not_found_shows_empty_state() {
+    let rendered = render(billing_line_root, props(Fake::sample(), "gone"));
+    assert_has(&rendered, "Billing line not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "November hosting");
+}
+
+#[test]
+fn billing_line_record_forbidden_hides_detail() {
+    let mut fake = Fake::sample();
+    fake.detail_fail = Some(AdminError::Forbidden);
+    let rendered = render(billing_line_root, props(fake, "inv-1:0"));
+    assert_has(&rendered, "No permission");
+    assert_lacks(&rendered, "November hosting");
+    assert_lacks(&rendered, "125.00");
+}
+
+#[test]
+fn billing_line_record_section_overview_renders_line() {
+    let rendered = render(
+        billing_line_section_root,
+        section_props(Fake::sample(), "inv-1:0", "overview"),
+    );
+    assert_has(&rendered, "Billing line");
+    assert_has(&rendered, "November hosting");
+    assert_has(&rendered, "125.00");
+    assert_lacks(&rendered, "Billing line not found");
+}
+
+#[test]
+fn billing_line_record_section_denied_hides_existing_line() {
+    let rendered = render(
+        billing_line_section_root,
+        section_props(Fake::sample(), "inv-1:0", "history"),
+    );
+    assert_has(&rendered, "Billing line not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "November hosting");
+    assert_lacks(&rendered, "Loading…");
+    let empty = render(
+        billing_line_section_root,
+        section_props(Fake::sample(), "inv-1:0", ""),
+    );
+    assert_has(&empty, "Billing line not found");
+    assert_lacks(&empty, "November hosting");
+}
+
+#[derive(Clone)]
+struct BillingGet {
+    body: String,
+    urls: Arc<Mutex<Vec<String>>>,
+}
+
+impl Transport for BillingGet {
+    fn get(
+        &self,
+        url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<TransportResponse, String> {
+        self.urls.lock().unwrap().push(url.to_owned());
+        Ok(TransportResponse {
+            status: 200,
+            body: self.body.clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("post is not used by billing workspace read".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by billing workspace read".to_owned())
+    }
+}
+
+fn billing_http_body(holding_id: &str) -> String {
+    const BODY: &str = r##"{"data":{"sandbox":true,"now":1733000000000,"account":{"holding_id":"__HOLDING__","version":7,"customer_id":"cus_1","payment_mode":"manual","consent_at":1730000000000,"setup_state":"ready","card_json":"{\"brand\":\"visa\"}"},"enrollment":{"id":"enr-1","plan_id":"standard","started_at":1730000000000,"ended_at":null,"pending_plan":null,"pending_end":false,"effective_at":null},"plans":[{"id":"standard","revision":2,"name":"Standard","support_satang":9900,"effective_month":"2026-01"}],"periods":[{"id":"per-1","month":"2026-11","start_at":1730000000000,"end_at":1733000000000,"plan_id":"standard","plan_revision":2,"support_satang":9900,"costs_complete":false,"closed_at":null}],"costs":[{"id":"bc-1","period_id":"per-1","category":"hosting","amount_satang":12500,"service_start":1730000000000,"service_end":1731000000000,"note":"November hosting","simulated":false,"evidence_id":"ev-1","invoice_id":null,"original_invoice_id":null}],"invoices":[{"id":"inv-1","period_id":"per-1","kind":"main","status":"open","total_satang":22400,"lines_json":"[{\"label\":\"support\"},{\"label\":\"hosting\"}]","stripe_id":"in_1","hosted_url":"https://example.test/h/inv-1","pdf_url":null,"due_at":1734000000000,"payment_state":null,"created_at":1732000000000,"original_invoice_id":null}],"audit":[{"id":"au-1","actor":"admin-1","action":"cost","reason":"Recorded November hosting","created_at":1731000000000}],"jobs":[{"id":"job-1","state":"idle","last_error":null}],"legacy":null},"context":{"userId":"admin-1","holdingId":"__HOLDING__","platform":true,"role":"platform_admin","assignmentId":"asg-1","expiresAt":null}}"##;
+    BODY.replace("__HOLDING__", holding_id)
+}
+
+fn billing_http_props(body: String, urls: Arc<Mutex<Vec<String>>>, id: &str) -> RootProps {
+    let transport = BillingGet { body, urls };
+    let port = HttpAdminPort::new("http://127.0.0.1:4100", "acme", Vec::new(), transport)
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("billing context"));
+    RootProps {
+        port: Port(Arc::new(port)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+    }
+}
+
+#[test]
+fn billing_invoices_http_allowed_statement_and_wrong_id_hides_detail() {
+    let workspace_urls = Arc::new(Mutex::new(Vec::new()));
+    let workspace = render(
+        billing_workspace_root,
+        billing_http_props(
+            billing_http_body("h001"),
+            workspace_urls.clone(),
+            "",
+        ),
+    );
+    assert_has(&workspace, "Statements");
+    assert_has(&workspace, "224.00");
+    assert_has(&workspace, "2026-11");
+    let workspace_urls = workspace_urls.lock().unwrap();
+    assert!(!workspace_urls.is_empty());
+    assert!(workspace_urls
+        .iter()
+        .all(|url| url == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"));
+    drop(workspace_urls);
+
+    let allowed_urls = Arc::new(Mutex::new(Vec::new()));
+    let allowed = render(
+        billing_statement_root,
+        billing_http_props(billing_http_body("h001"), allowed_urls.clone(), "inv-1"),
+    );
+    assert_has(&allowed, "Billing statement");
+    assert_has(&allowed, "224.00");
+    assert_has(&allowed, "open");
+    assert_has(&allowed, "in_1");
+    assert_lacks(&allowed, "Billing statement not found");
+    let allowed_urls = allowed_urls.lock().unwrap();
+    assert!(!allowed_urls.is_empty());
+    assert!(allowed_urls
+        .iter()
+        .all(|url| url == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"));
+    drop(allowed_urls);
+
+    let wrong_urls = Arc::new(Mutex::new(Vec::new()));
+    let wrong = render(
+        billing_statement_root,
+        billing_http_props(billing_http_body("h001"), wrong_urls.clone(), "gone"),
+    );
+    assert_has(&wrong, "Billing statement not found");
+    assert_has(&wrong, "That record was not found.");
+    assert_lacks(&wrong, "224.00");
+    assert_lacks(&wrong, "in_1");
+    let wrong_urls = wrong_urls.lock().unwrap();
+    assert!(!wrong_urls.is_empty());
+    assert!(wrong_urls
+        .iter()
+        .all(|url| url == "http://127.0.0.1:4100/api/v1/holdings/acme/billing"));
+}
+
+#[test]
+fn invocation_record_section_denied_hides_existing_invocation() {
+    let rendered = render(
+        invocation_section_root,
+        section_props(Fake::sample(), "ai-1", "history"),
+    );
+    assert_has(&rendered, "Agent invocation not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "165 tok");
+    assert_lacks(&rendered, "Loading…");
+    let blank = render(
+        invocation_section_root,
+        section_props(Fake::sample(), "", "overview"),
+    );
+    assert_has(&blank, "Agent invocation not found");
+    assert_lacks(&blank, "165 tok");
+}
+
+#[test]
+fn version_record_section_denied_hides_existing_version() {
+    let rendered = render(
+        version_section_root,
+        section_props(Fake::sample(), "ver-1", "history"),
+    );
+    assert_has(&rendered, "Agent version not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Approve version");
+    assert_lacks(&rendered, "Loading…");
+    let blank = render(
+        version_section_root,
+        section_props(Fake::sample(), "", "overview"),
+    );
+    assert_has(&blank, "Agent version not found");
+    assert_lacks(&blank, "Approve version");
 }
 
 #[test]
@@ -3227,6 +4475,72 @@ fn operations_workspace_auditor_shows_manage_note() {
     let rendered = render(operations_root, props(fake, ""));
     assert_has(&rendered, "Platform operations");
     assert_has(&rendered, "platform_admin role");
+}
+
+fn operations_recovery_fake() -> Fake {
+    let mut fake = Fake::sample();
+    if let Some(page) = &mut fake.operations {
+        page.holdings[0].dead_letters.push(PlatformDeadLetterRow {
+            id: "evt-2".into(),
+            event_type: "job.bill".into(),
+            aggregate_id: "agg-2".into(),
+            aggregate_version: 1,
+            attempts: 7,
+            last_error: Some("kaboom".into()),
+        });
+    }
+    fake
+}
+
+#[test]
+fn operations_recover_uses_seeded_selected_event() {
+    let fake = operations_recovery_fake();
+    let writes = fake.recover_writes.clone();
+    let mut live = Live::start(operations_root, fake, "");
+    assert!(live.showing("job.retry"));
+    live.fill("ad-ops-recover-reason", "Retry after fixing the worker");
+    live.click("Recover failed job");
+    assert!(live.showing("Failed job evt-1 in h004 was queued again after 4 attempts."));
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(
+        writes[0].starts_with("h004:evt-1:4:boom:Retry after fixing the worker:"),
+        "unexpected recovery write {:?}",
+        writes[0]
+    );
+}
+
+#[test]
+fn operations_recover_uses_edited_selected_event() {
+    let fake = operations_recovery_fake();
+    let writes = fake.recover_writes.clone();
+    let mut live = Live::start(operations_root, fake, "");
+    live.choose("ad-ops-recover-event", "evt-2");
+    live.fill("ad-ops-recover-reason", "Retry after fixing the worker");
+    live.click("Recover failed job");
+    assert!(live.showing("Failed job evt-2 in h004 was queued again after 7 attempts."));
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(
+        writes[0].starts_with("h004:evt-2:7:kaboom:Retry after fixing the worker:"),
+        "unexpected recovery write {:?}",
+        writes[0]
+    );
+}
+
+#[test]
+fn operations_auditor_cannot_recover_failed_job() {
+    let mut fake = operations_recovery_fake();
+    if let Some(page) = &mut fake.operations {
+        page.actor_role = "platform_auditor".into();
+    }
+    let writes = fake.recover_writes.clone();
+    let mut live = Live::start(operations_root, fake, "");
+    assert!(live.showing("Your role can view Platform operations but cannot change them"));
+    live.fill("ad-ops-recover-reason", "Retry after fixing the worker");
+    live.click("Recover failed job");
+    assert_eq!(writes.lock().unwrap().len(), 0);
+    assert!(!live.showing("was queued again"));
 }
 
 #[test]
@@ -3536,4 +4850,388 @@ fn iam_assignment_record_switch_to_new_actor_writes_only_new_identity() {
         "unexpected IAM assignment write {:?}",
         writes[0]
     );
+}
+
+#[test]
+fn approvals_templates_holding_scope_shows_unavailable_service() {
+    let mut fake = Fake::sample();
+    fake.access.scope_kind = Some("holding".to_owned());
+    let rendered = render(approvals_templates_root, props(fake, ""));
+    assert_has(&rendered, "Approval routing templates");
+    assert_has(&rendered, "The native approval routing service is unavailable.");
+    assert_lacks(&rendered, "cannot view approval routing templates");
+}
+
+#[test]
+fn approvals_templates_branch_scope_is_denied() {
+    let mut fake = Fake::sample();
+    fake.access.scope_kind = Some("branch".to_owned());
+    let rendered = render(approvals_templates_section_root, props(fake, ""));
+    assert_has(&rendered, "Approval routing templates");
+    assert_has(
+        &rendered,
+        "Your role cannot view approval routing templates in this workspace.",
+    );
+    assert_has(
+        &rendered,
+        "Approval routing templates need the holding workspace.",
+    );
+    assert_lacks(&rendered, "The native approval routing service is unavailable.");
+}
+
+#[test]
+fn approvals_templates_section_wrong_id_not_found() {
+    let mut fake = Fake::sample();
+    fake.access.scope_kind = Some("holding".to_owned());
+    let rendered = render(approvals_templates_section_root, props(fake, "gone"));
+    assert_has(&rendered, "Approval routing template not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Approval routing templates");
+    assert_lacks(&rendered, "The native approval routing service is unavailable.");
+}
+
+#[test]
+fn version_record_section_overview_renders_version_and_wrong_id_shows_owner_index() {
+    let rendered = render(
+        version_section_root,
+        section_props(Fake::sample(), "ver-1", "overview"),
+    );
+    assert_has(&rendered, "Agent version");
+    assert_has(&rendered, "Desk assistant");
+    assert_has(&rendered, "Approve version");
+    let wrong = render(
+        version_section_root,
+        section_props(Fake::sample(), "gone", "overview"),
+    );
+    assert_has(&wrong, "Agent governance");
+    assert_lacks(&wrong, "Agent version not found");
+    assert_lacks(&wrong, "That record was not found.");
+    assert_lacks(&wrong, "Approve version");
+}
+
+#[test]
+fn iam_group_record_section_overview_renders_group() {
+    let rendered = render(
+        iam_group_section_root,
+        section_props(Fake::sample(), "conn-1:ext-9", "overview"),
+    );
+    assert_has(&rendered, "IAM group");
+    assert_has(&rendered, "Operations");
+    assert_has(&rendered, "conn-1:ext-9");
+    assert_has(&rendered, "conn-1");
+    assert_has(&rendered, "ext-9");
+    assert_lacks(&rendered, "Your role cannot view IAM groups.");
+    let direct = render(iam_group_root, props(Fake::sample(), "conn-1:ext-9"));
+    assert_has(&direct, "Operations");
+    assert_has(&direct, "conn-1:ext-9");
+}
+
+#[test]
+fn iam_group_record_section_denied_and_view_only_hide_group() {
+    let rendered = render(
+        iam_group_section_root,
+        section_props(Fake::sample(), "conn-1:ext-9", "history"),
+    );
+    assert_has(&rendered, "IAM group not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Operations");
+    assert_lacks(&rendered, "Loading…");
+    let view = render(
+        iam_group_section_root,
+        section_props(Fake::view_only(), "conn-1:ext-9", "overview"),
+    );
+    assert_has(&view, "Your role cannot view IAM groups.");
+    assert_lacks(&view, "Operations");
+    let malformed = render(
+        iam_group_section_root,
+        section_props(Fake::sample(), "ext-9", "overview"),
+    );
+    assert_has(&malformed, "IAM group not found");
+    assert_lacks(&malformed, "Operations");
+}
+
+#[test]
+fn usage_group_record_renders_scoped_group_for_platform_role() {
+    let mut fake = Fake::sample();
+    fake.access.role = Some("platform_admin".to_owned());
+    let rendered = render(usage_group_root, props(fake, "co1:2026-06"));
+    assert_has(&rendered, "Company usage");
+    assert_has(&rendered, "Acme company");
+    assert_has(&rendered, "2026-06");
+    assert_has(&rendered, "h001");
+    assert_lacks(&rendered, "Platform usage needs the platform_admin");
+}
+
+#[test]
+fn usage_group_record_denied_unscoped_and_wrong_id_hide_group() {
+    let denied = render(usage_group_root, props(Fake::sample(), "co1:2026-06"));
+    assert_has(&denied, "Platform usage needs the platform_admin");
+    assert_lacks(&denied, "Acme company");
+    let mut fake = Fake::sample();
+    fake.access.role = Some("platform_admin".to_owned());
+    let unscoped = render(usage_group_root, props(fake.clone(), "co1"));
+    assert_has(&unscoped, "does not carry its month");
+    assert_lacks(&unscoped, "Acme company");
+    let wrong = render(usage_group_root, props(fake, "gone:2026-06"));
+    assert_has(&wrong, "That record was not found.");
+    assert_lacks(&wrong, "Acme company");
+}
+
+#[test]
+fn branch_record_section_policies_and_delivery_render_branch() {
+    let rendered = render(
+        branch_section_root,
+        section_props(Fake::sample(), "branch-1", "policies"),
+    );
+    assert_has(&rendered, "Branch");
+    assert_has(&rendered, "Operations branch");
+    assert_has(&rendered, "People in this branch");
+    assert_has(&rendered, "No people are in this branch yet.");
+    let delivery = render(
+        branch_section_root,
+        section_props(Fake::sample(), "branch-1", "delivery"),
+    );
+    assert_has(&delivery, "Operations branch");
+    assert_lacks(&delivery, "That record was not found.");
+}
+
+#[test]
+fn branch_record_section_invalid_directory_denied_and_wrong_id_hide_branch() {
+    let rendered = render(
+        branch_section_root,
+        section_props(Fake::sample(), "branch-1", "history"),
+    );
+    assert_has(&rendered, "Branch not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Operations branch");
+    assert_lacks(&rendered, "Loading…");
+    let mut fake = Fake::sample();
+    fake.access.iam_read = false;
+    let denied = render(
+        branch_section_root,
+        section_props(fake, "branch-1", "directory"),
+    );
+    assert_has(
+        &denied,
+        "can open this branch but cannot open its directory",
+    );
+    assert_has(&denied, "iam.read permission");
+    assert_lacks(&denied, "Operations branch");
+    let wrong = render(
+        branch_section_root,
+        section_props(Fake::sample(), "gone", "policies"),
+    );
+    assert_has(&wrong, "That record was not found.");
+    assert_lacks(&wrong, "Operations branch");
+}
+
+#[test]
+fn team_record_section_policies_renders_team() {
+    let rendered = render(
+        team_section_root,
+        section_props(Fake::sample(), "team-1", "policies"),
+    );
+    assert_has(&rendered, "Team");
+    assert_has(&rendered, "Support team");
+    assert_has(&rendered, "Operations branch");
+    assert_has(&rendered, "People in this team");
+    assert_has(&rendered, "No people are in this team yet.");
+    let delivery = render(
+        team_section_root,
+        section_props(Fake::sample(), "team-1", "delivery"),
+    );
+    assert_has(&delivery, "Support team");
+    assert_lacks(&delivery, "That record was not found.");
+}
+
+#[test]
+fn team_record_section_invalid_directory_denied_and_wrong_id_hide_team() {
+    let rendered = render(
+        team_section_root,
+        section_props(Fake::sample(), "team-1", "history"),
+    );
+    assert_has(&rendered, "Team not found");
+    assert_has(&rendered, "That record was not found.");
+    assert_lacks(&rendered, "Support team");
+    assert_lacks(&rendered, "Loading…");
+    let mut fake = Fake::sample();
+    fake.access.iam_read = false;
+    let denied = render(
+        team_section_root,
+        section_props(fake, "team-1", "directory"),
+    );
+    assert_has(
+        &denied,
+        "can open this team but cannot open its directory",
+    );
+    assert_has(&denied, "iam.read permission");
+    assert_lacks(&denied, "Support team");
+    let wrong = render(
+        team_section_root,
+        section_props(Fake::sample(), "gone", "policies"),
+    );
+    assert_has(&wrong, "That record was not found.");
+    assert_lacks(&wrong, "Support team");
+}
+
+#[test]
+fn bare_holding_entry_renders_evidence_workspace() {
+    let entry = render(admin_entry_root, section_props(Fake::sample(), "", ""));
+    assert_has(&entry, "Agent evidence");
+    assert_has(&entry, "acme");
+    assert_has(&entry, "Invocations");
+    assert_has(&entry, "ai-1");
+    assert_has(&entry, "165 tok");
+    assert_has(&entry, "Sessions");
+    assert_has(&entry, "s-1");
+    let section = render(evidence_section_root, section_props(Fake::sample(), "", ""));
+    assert_has(&section, "Agent evidence");
+    assert_has(&section, "ai-1");
+    assert_has(&section, "165 tok");
+    assert_has(&section, "Sessions");
+    assert_has(&section, "s-1");
+}
+
+#[test]
+fn bare_holding_entry_denied_and_partial_selection_hide_evidence() {
+    let unauthorized = render(
+        admin_entry_root,
+        section_props(Fake::failing(AdminError::Unauthorized), "", ""),
+    );
+    assert_has(&unauthorized, "Sign-in required");
+    assert_lacks(&unauthorized, "165 tok");
+    assert_lacks(&unauthorized, "Invocations");
+    let denied = render(
+        evidence_section_root,
+        section_props(Fake::failing(AdminError::Forbidden), "", ""),
+    );
+    assert_has(&denied, "No permission");
+    assert_lacks(&denied, "165 tok");
+    assert_lacks(&denied, "ai-1");
+    let id_only = render(admin_entry_root, section_props(Fake::sample(), "ai-1", ""));
+    assert_has(&id_only, "Record not found");
+    assert_has(&id_only, "That record was not found.");
+    assert_lacks(&id_only, "165 tok");
+    assert_lacks(&id_only, "Invocations");
+    let kind_only = render(
+        admin_entry_root,
+        section_props(Fake::sample(), "", "agent_invocation"),
+    );
+    assert_has(&kind_only, "Record not found");
+    assert_lacks(&kind_only, "165 tok");
+    let unknown = render(
+        admin_entry_root,
+        section_props(Fake::sample(), "ai-1", "bogus_kind"),
+    );
+    assert_has(&unknown, "Record not found");
+    assert_lacks(&unknown, "165 tok");
+    assert_lacks(&unknown, "ai-1");
+    let section_id_only = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "ai-1", ""),
+    );
+    assert_has(&section_id_only, "Agent evidence record not found");
+    assert_lacks(&section_id_only, "165 tok");
+    let section_kind_only = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "", "agent_session"),
+    );
+    assert_has(&section_kind_only, "Agent evidence record not found");
+    assert_lacks(&section_kind_only, "165 tok");
+}
+
+#[test]
+fn entry_and_evidence_section_select_authorized_records() {
+    let invocation = render(
+        admin_entry_root,
+        section_props(Fake::sample(), "ai-1", "agent_invocation"),
+    );
+    assert_has(&invocation, "Agent invocation");
+    assert_has(&invocation, "t-1");
+    assert_has(&invocation, "165 tok");
+    assert_lacks(&invocation, "Invocations");
+    let session = render(
+        admin_entry_root,
+        section_props(Fake::sample(), "s-1", "agent_session"),
+    );
+    assert_has(&session, "Agent session");
+    assert_has(&session, "conv-1");
+    assert_has(&session, "Place legal hold");
+    let section_invocation = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "ai-1", "agent_invocation"),
+    );
+    assert_has(&section_invocation, "Agent invocation");
+    assert_has(&section_invocation, "165 tok");
+    let section_session = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "s-1", "agent_session"),
+    );
+    assert_has(&section_session, "Agent session");
+    assert_has(&section_session, "conv-1");
+    let wrong_invocation = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "gone", "agent_invocation"),
+    );
+    assert_has(&wrong_invocation, "Agent evidence");
+    assert_has(&wrong_invocation, "Invocations");
+    assert_lacks(&wrong_invocation, "Agent invocation not found");
+    assert_lacks(&wrong_invocation, "That record was not found.");
+    assert_lacks(&wrong_invocation, "t-1");
+    let wrong_session = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "gone", "agent_session"),
+    );
+    assert_has(&wrong_session, "Agent evidence");
+    assert_lacks(&wrong_session, "Agent session not found");
+    assert_lacks(&wrong_session, "Place legal hold");
+    assert_lacks(&wrong_session, "conv-1");
+}
+
+#[test]
+fn evidence_section_foreign_kind_hides_evidence() {
+    let foreign = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "pool-1", "agent_pool"),
+    );
+    assert_has(&foreign, "Agent evidence record not found");
+    assert_has(&foreign, "That record was not found.");
+    assert_lacks(&foreign, "165 tok");
+    assert_lacks(&foreign, "Support agents");
+    assert_lacks(&foreign, "Loading…");
+    let blank = render(
+        evidence_section_root,
+        section_props(Fake::sample(), "  ", "agent_invocation"),
+    );
+    assert_has(&blank, "Agent evidence record not found");
+    assert_lacks(&blank, "165 tok");
+}
+
+#[test]
+fn evidence_workspace_switch_to_denied_clears_stale_data() {
+    let mut live = Live::start_switchable_evidence(SwitchProps {
+        old: Port(Arc::new(Fake::sample())),
+        next: Port(Arc::new(Fake::failing(AdminError::Forbidden))),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    });
+    assert!(live.showing("ai-1"));
+    assert!(live.showing("165 tok"));
+    live.click("Switch actor");
+    assert!(live.showing("No permission"));
+    assert!(!live.showing("165 tok"));
+    assert!(!live.showing("ai-1"));
+    assert!(!live.showing("Invocations"));
+    let mut live = Live::start_switchable_evidence(SwitchProps {
+        old: Port(Arc::new(Fake::sample())),
+        next: Port(Arc::new(Fake::empty())),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    });
+    assert!(live.showing("165 tok"));
+    live.click("Switch actor");
+    assert!(live.showing("No invocations in this workspace."));
+    assert!(live.showing("No sessions in this workspace."));
+    assert!(!live.showing("165 tok"));
+    assert!(!live.showing("ai-1"));
 }
