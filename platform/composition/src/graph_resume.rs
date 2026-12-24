@@ -718,12 +718,21 @@ fn persist_err(error: &Error) -> PersistErr {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct BranchContext {
+    pub join_id: String,
+    pub iteration: u32,
+    pub branch_id: String,
+    pub seq: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct NodeStep {
     pub scope: GraphRunScope,
     pub node_id: String,
     pub step_key: String,
     pub revision: u64,
     pub prior_outputs: Vec<(String, String)>,
+    pub branch: Option<BranchContext>,
 }
 
 fn node_step(run: &GraphRun, scope: &GraphRunScope, node_id: &str) -> NodeStep {
@@ -738,6 +747,7 @@ fn node_step(run: &GraphRun, scope: &GraphRunScope, node_id: &str) -> NodeStep {
             .iter()
             .map(|step| (step.node_id().to_owned(), step.output().to_owned()))
             .collect(),
+        branch: None,
     }
 }
 
@@ -759,6 +769,12 @@ fn branch_step(
             .iter()
             .map(|step| (step.node_id().to_owned(), step.output().to_owned()))
             .collect(),
+        branch: Some(BranchContext {
+            join_id: join_id.to_owned(),
+            iteration,
+            branch_id: branch_id.to_owned(),
+            seq: 1,
+        }),
     }
 }
 
@@ -787,6 +803,12 @@ fn branch_resume_step(
         step_key: branch_step_key(scope, join_id, iteration, branch_id, seq, node_id),
         revision: run.checkpoint.revision(),
         prior_outputs,
+        branch: Some(BranchContext {
+            join_id: join_id.to_owned(),
+            iteration,
+            branch_id: branch_id.to_owned(),
+            seq,
+        }),
     }
 }
 
