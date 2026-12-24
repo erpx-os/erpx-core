@@ -2396,6 +2396,50 @@ it("preserves linen custody and original stock cost through replay, laundry and 
   await expect(cmd("linen.issue", {itemId:item,quantity:2,roomId},cleaner)).rejects.toMatchObject({code:"PMS_LINEN_SHORT"});
 });
 
+it("charges only fresh linen above already-charged clean stock on issue", async () => {
+  const seedCharged = async () => {
+    const warehouse = key(), product = key();
+    await db.prepare("INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES(?,?,?,?,?)")
+      .bind(warehouse, f.company, f.branch, warehouse, "Linen store").run();
+    await db.prepare("INSERT INTO commerce_products(id,company_id,sku,name,price_minor) VALUES(?,?,?,?,0)")
+      .bind(product, f.company, product, "Bath towel").run();
+    await db.prepare("INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor) VALUES(?,?,10000,2000)")
+      .bind(warehouse, product).run();
+    const item = (await cmd("item.save", {name:"Bath towel", kind:"linen", productId:product, warehouseId:warehouse, price:0})).id;
+    const cleaner = await f.member("linen-custodian", "pms_housekeeping");
+    await cmd("linen.receive", {itemId:item,quantity:10},cleaner);
+    await db.prepare("UPDATE pms_linen_pools SET fresh_units=5,deducted_units=9,legacy_deducted_units=9 WHERE item_id=?")
+      .bind(item).run();
+    await db.prepare("UPDATE pms_records SET data_json=jsonb_set(data_json::jsonb,'{fresh}','5'::jsonb)::text WHERE id=?")
+      .bind(item).run();
+    return {warehouse, product, item, cleaner};
+  };
+  const pool = async (item: string) => db.prepare("SELECT fresh_units,deducted_units,legacy_deducted_units,version FROM pms_linen_pools WHERE item_id=?")
+    .bind(item).first();
+  const stock = async (warehouse: string, product: string) => db.prepare("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?")
+    .bind(warehouse, product).first();
+  const ledger = async (product: string) => db.prepare("SELECT count(*)::int n FROM inventory_ledger WHERE source_type='pms' AND product_id=?")
+    .bind(product).first("n");
+
+  const within = await seedCharged();
+  await cmd("linen.issue", {itemId:within.item,quantity:3,roomId},within.cleaner);
+  expect(record(await snapshot(),"item",within.item).data).toMatchObject({clean:7,issued:3,laundry:0,lost:0,fresh:5});
+  expect(await pool(within.item)).toMatchObject({fresh_units:5,deducted_units:9,legacy_deducted_units:9,version:2});
+  expect(await stock(within.warehouse,within.product)).toMatchObject({quantity_milli:10000,value_minor:2000});
+  expect(await ledger(within.product)).toBe(0);
+
+  const excess = await seedCharged();
+  const inventoryBefore = await balance(accounts.inventory);
+  const consumptionBefore = await balance(accounts.consumption);
+  await cmd("linen.issue", {itemId:excess.item,quantity:7,roomId},excess.cleaner);
+  expect(record(await snapshot(),"item",excess.item).data).toMatchObject({clean:3,issued:7,laundry:0,lost:0,fresh:3});
+  expect(await pool(excess.item)).toMatchObject({fresh_units:3,deducted_units:11,legacy_deducted_units:9,version:3});
+  expect(await stock(excess.warehouse,excess.product)).toMatchObject({quantity_milli:8000,value_minor:1600});
+  expect(await ledger(excess.product)).toBe(1);
+  expect((await balance(accounts.inventory)) - inventoryBefore).toBe(-400);
+  expect((await balance(accounts.consumption)) - consumptionBefore).toBe(400);
+});
+
 it("releases unused future room nights on early departure without duplicate revenue or checkout", async () => {
   const booked = await book("2026-09-01","2026-09-05");
   await checkIn(booked.stayId);

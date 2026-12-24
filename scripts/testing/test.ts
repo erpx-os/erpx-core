@@ -258,6 +258,7 @@ for (const kind of ["unit", "integration", "provider"] as const) {
       || suite.id === "finance.generic-payments.integration"
       || suite.id === "talent.talent.integration"
       || suite.id === "procurement.procurement-rfqs.integration"
+      || suite.id === "pms.pms.integration"
       || suite.id === "shared.ui.workspace-preferences.integration");
     const integrationEnvironment = kind === "integration" ? { ...env, ...attachmentToolEnvironment(root), ...(nativeAccountProxy ? { ERPX_NATIVE_ACCOUNT_TEST_PROXY: "1" } : {}), ...(composition ? composition.env : {}) } : env;
     const childEnv = vitestChildEnvironment({ ...integrationEnvironment, ERPX_SELECTED_TEST_FILES: JSON.stringify(selectedFiles), ERPX_SELECTED_PROVIDER: kind === "provider" ? "1" : "0", ERPX_TEST_NAME_PATTERN: namePattern }, postgres);

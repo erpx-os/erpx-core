@@ -282,6 +282,10 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
         const native = await ensureServer();
         const target = new URL(incoming.url ?? '/', native.baseUrl);
         const headers = { ...incoming.headers };
+        if (target.pathname.includes('/workflow/wave3-command') || target.pathname.includes('/workflow/wave3-execute')) {
+          headers['x-erpx-context-user'] ??= process.env.ERPX_TEST_CONTEXT_USER ?? 'user-1';
+          headers['x-erpx-context-assignment'] ??= process.env.ERPX_TEST_CONTEXT_ASSIGNMENT ?? 'assignment-1';
+        }
         // Node fetch cannot set Host, so a Holding route identifies its target
         // through Origin. Rewrite the implicit proxy host to that registered
         // host; a Host-less system/worker call keeps the loopback listener.
