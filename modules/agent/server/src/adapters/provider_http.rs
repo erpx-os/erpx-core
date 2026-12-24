@@ -815,22 +815,6 @@ mod tests {
         }
     }
 
-    impl AiProviderHttpBackend for Stub {
-        fn read<'a>(
-            &'a self,
-            _: AiProviderHttpReadRequest<'a>,
-        ) -> AiProviderHttpFuture<'a, serde_json::Value> {
-            Box::pin(async move { Err(missing()) })
-        }
-
-        fn command<'a>(
-            &'a self,
-            _: AiProviderHttpCommandRequest<'a>,
-        ) -> AiProviderHttpFuture<'a, serde_json::Value> {
-            Box::pin(async move { Err(missing()) })
-        }
-    }
-
     #[test]
     fn target_requires_registered_host_and_slug_pair() {
         let mut targets = BTreeMap::new();
