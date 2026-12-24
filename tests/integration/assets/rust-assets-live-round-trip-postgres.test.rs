@@ -9,6 +9,16 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
+use erpx_maintenance_server::public::preventive_plan::*;
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, HoldingId, IdentifierSource,
+    RecordId, TimestampMillis, UserId,
+};
+use erpx_workflow_server::public::commands::{
+    CommandActor, CommandDisposition, CommandField, CommandJson, CommandOutcome,
+    PgCommandAuthority, WorkflowRequest,
+};
 
 fn hdrs(
     p: &review::Prepared,
@@ -1487,6 +1497,433 @@ async fn assets_live_register_search_uses_legacy_fields_only() {
             assert_eq!(status, 200, "{value}");
             assert_eq!(item_ids(&value), expected, "{value}");
         }
+    })
+    .await;
+}
+
+const PLAN_NOW: i64 = 1_800_000_000_000;
+const PLAN_EXPIRES: i64 = PLAN_NOW + 3_600_000;
+
+struct PlanClock;
+impl Clock for PlanClock {
+    fn now(&self) -> TimestampMillis {
+        TimestampMillis::new(PLAN_NOW)
+    }
+}
+
+struct PlanIds {
+    prefix: String,
+    count: u64,
+}
+impl IdentifierSource for PlanIds {
+    fn next(&mut self) -> RecordId {
+        self.count += 1;
+        RecordId::new(format!("{}-{}", self.prefix, self.count)).unwrap()
+    }
+}
+
+struct PlanAuthority {
+    actor: CommandActor,
+}
+impl PgCommandAuthority for PlanAuthority {
+    async fn lock_sources(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), PgTransactionError<BusinessError>> {
+        Ok(())
+    }
+    async fn authorize(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<CommandActor, PgTransactionError<BusinessError>> {
+        Ok(self.actor.clone())
+    }
+    async fn verify_command(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        actor: &CommandActor,
+        _: &WorkflowRequest,
+        _: CommandDisposition,
+    ) -> Result<(), PgTransactionError<BusinessError>> {
+        if actor != &self.actor {
+            return Err(BusinessError::new(
+                erpx_platform_shared_server::public::FailureKind::Conflict,
+                "PREVENTIVE_TEST_AUTHORITY_CHANGED",
+                "The test authority changed.",
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+fn plan_actor(user: &str, branch: &str) -> CommandActor {
+    CommandActor {
+        user_id: UserId::new(user).unwrap(),
+        assignment_id: AssignmentId::new("assets-plan-assignment").unwrap(),
+        role: "custom_maintenance".into(),
+        company_id: CompanyId::new("company").unwrap(),
+        branch_id: CommandField::Value(branch.into()),
+        department_id: CommandField::Null,
+        authority: CommandField::Omitted,
+        iam: CommandField::Omitted,
+        assignment_scope_kind: "branch".into(),
+        assignment_scope_node_id: Some(branch.into()),
+    }
+}
+
+fn plan_receipt(value: serde_json::Value) -> CommandJson {
+    CommandJson::parse(&value.to_string()).unwrap()
+}
+
+fn plan_definition(owner: &str, first_due_at: i64) -> PreventivePlanDefinition {
+    PreventivePlanDefinition {
+        asset_id: "plan-asset".into(),
+        asset_version: 1,
+        title: "Daily safety inspection".into(),
+        priority: "normal".into(),
+        owner_id: owner.into(),
+        interval_days: 1,
+        first_due_at,
+        time_zone: "America/New_York".into(),
+        lead_days: 0,
+        expected_version: None,
+        reason: "Recurring preventive safety inspection".into(),
+    }
+}
+
+fn plan_command_parts(definition: &PreventivePlanDefinition) -> serde_json::Value {
+    serde_json::json!({
+        "assetId": definition.asset_id,
+        "assetVersion": definition.asset_version,
+        "title": definition.title,
+        "priority": definition.priority,
+        "ownerId": definition.owner_id,
+        "intervalDays": definition.interval_days,
+        "firstDueAt": definition.first_due_at,
+        "timeZone": definition.time_zone,
+        "leadDays": definition.lead_days,
+        "reason": definition.reason,
+    })
+}
+
+fn plan_action_command(
+    key: &str,
+    plan_id: &str,
+    action: MaintenancePreventiveAction,
+    expected: i64,
+) -> PreventivePlanCommand {
+    PreventivePlanCommand::action(
+        CommandKey::new(key).unwrap(),
+        RecordId::new(plan_id).unwrap(),
+        MaintenancePreventiveActionInput {
+            expected_version: expected,
+            reason: "Reviewed current preventive definition and due work".into(),
+            action,
+        },
+        plan_receipt(serde_json::json!({
+            "action": action.action(),
+            "expectedVersion": expected,
+            "reason": "Reviewed current preventive definition and due work",
+        })),
+    )
+}
+
+async fn plan_run(
+    holding: &DatabasePool,
+    user: &str,
+    branch: &str,
+    can_review: bool,
+    command: &PreventivePlanCommand,
+) -> Result<CommandOutcome, PgTransactionError<BusinessError>> {
+    let mut transaction = holding.raw().begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let access = PreventivePlanAccess {
+        holding_id: HoldingId::new("h001").unwrap(),
+        actor_id: user.into(),
+        can_review,
+        expires_at: PLAN_EXPIRES,
+    };
+    let mut authority = PlanAuthority {
+        actor: plan_actor(user, branch),
+    };
+    let mut identifiers = PlanIds {
+        prefix: format!("assets-plan-aux-{}", command.key().as_str()),
+        count: 0,
+    };
+    let outcome = execute_preventive_plan_command(
+        CompanyId::new("company").unwrap(),
+        &mut transaction,
+        &access,
+        &mut authority,
+        &PlanClock,
+        &mut identifiers,
+        command,
+    )
+    .await;
+    match outcome {
+        Ok(outcome) => {
+            transaction.commit().await.unwrap();
+            Ok(outcome)
+        }
+        Err(error) => {
+            transaction.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+fn plan_expect_error(
+    result: Result<CommandOutcome, PgTransactionError<BusinessError>>,
+) -> PgTransactionError<BusinessError> {
+    match result {
+        Ok(_) => panic!("expected a refused preventive command"),
+        Err(error) => error,
+    }
+}
+
+fn plan_business(error: &PgTransactionError<BusinessError>) -> &BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        other => panic!("expected business error, got {other:?}"),
+    }
+}
+
+async fn seed_plan(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
+         VALUES('company','company','acme','Acme',NULL,'company',NULL,'active'),\
+               ('branch','branch','branch','Branch','company','company','branch','active') ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) \
+         VALUES('*','custom_maintenance','Maintenance',false,1,'active') ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+         VALUES('*','custom_maintenance',1,'[\"records.read\",\"records.write\",\"records.review\"]','[]','[\"branch\"]','fixture',0) ON CONFLICT DO NOTHING;\
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) \
+         VALUES('plan-requester-assignment','requester','custom_maintenance','[\"maintenance\"]','company',1799999000000,1800003600000,1,'branch','branch'),\
+               ('plan-reviewer-assignment','reviewer','custom_maintenance','[\"maintenance\"]','company',1799999000000,1800003600000,1,'branch','branch'),\
+               ('plan-owner-assignment','plan-owner','custom_maintenance','[\"maintenance\"]','company',1799999000000,1800003600000,1,'branch','branch');\
+         INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) \
+         VALUES('plan-owner-person','plan-owner','company','Synthetic Owner','TH','fixture',0,0);\
+         INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at) \
+         VALUES('plan-owner-engagement','plan-owner-person','company','employee','salaried','active','2026-01-01','Technician','THB','fixture',0,0);\
+         INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy) \
+         VALUES('company','plan-owner','local:plan-owner','plan-owner-person','active','local');\
+         INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at) \
+         VALUES('plan-asset','company','branch','PLAN-SYNTHETIC','Synthetic asset','synthetic','THB','fixture',0,0)",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn assets_live_preventive_plan_dst_generation_round_trip() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ASSETS_PLAN_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let holding = p.system.holdings[0].clone();
+        seed_plan(&holding).await;
+        let definition = plan_definition("plan-owner", 1_772_868_659_000);
+        let created = PreventivePlanCommand::create(
+            CommandKey::new("assets-plan-create").unwrap(),
+            definition.clone(),
+            plan_receipt(plan_command_parts(&definition)),
+        )
+        .unwrap();
+        let plan_id = created.id().as_str().to_owned();
+        assert_eq!(plan_id, "maintenance-plan-assets-plan-create");
+        let outcome = plan_run(&holding, "requester", "branch", false, &created)
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.result.as_str(),
+            r#"{"id":"maintenance-plan-assets-plan-create","status":"draft","version":1}"#
+        );
+        let activate = plan_action_command(
+            "assets-plan-activate",
+            &plan_id,
+            MaintenancePreventiveAction::Activate,
+            1,
+        );
+        let denied = plan_expect_error(
+            plan_run(&holding, "requester", "branch", true, &activate).await,
+        );
+        assert_eq!(
+            plan_business(&denied).code,
+            "INDEPENDENT_PLAN_REVIEW_REQUIRED"
+        );
+        let activated = plan_run(&holding, "reviewer", "branch", true, &activate)
+            .await
+            .unwrap();
+        assert_eq!(
+            activated.result.as_str(),
+            r#"{"id":"maintenance-plan-assets-plan-create","status":"active","version":2}"#
+        );
+        let generate = plan_action_command(
+            "assets-plan-generate-one",
+            &plan_id,
+            MaintenancePreventiveAction::Generate,
+            2,
+        );
+        let generated = plan_run(&holding, "plan-owner", "branch", false, &generate)
+            .await
+            .unwrap();
+        assert_eq!(
+            generated.result.as_str(),
+            r#"{"id":"maintenance-plan-assets-plan-create","nextDueAt":1772953200000,"nextDueLocal":"2026-03-08T02:30","status":"active","version":3,"workOrderId":"maintenance-assets-plan-generate-one:work"}"#
+        );
+        let replayed = plan_run(&holding, "plan-owner", "branch", false, &generate)
+            .await
+            .unwrap();
+        assert_eq!(replayed.result, generated.result);
+        let (status, next_local, next_at, version): (String, String, i64, i64) = sqlx::query_as(
+            "SELECT status,next_due_local,next_due_at,version FROM maintenance_preventive_plans WHERE id=$1",
+        )
+        .bind(&plan_id)
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (status.as_str(), next_local.as_str(), next_at, version),
+            ("active", "2026-03-08T02:30", 1_772_953_200_000, 3)
+        );
+        let work_id = "maintenance-assets-plan-generate-one:work";
+        let (found_work, due_local, due_at, plan_version, next_resolved, asset_version): (
+            String,
+            String,
+            i64,
+            i64,
+            String,
+            i64,
+        ) = sqlx::query_as(
+            "SELECT o.work_order_id,o.due_local,o.due_at,o.plan_version,o.definition_json->>'nextResolvedLocal',o.source_asset_version \
+             FROM maintenance_preventive_occurrences o WHERE o.plan_id=$1",
+        )
+        .bind(&plan_id)
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(found_work, work_id);
+        assert_eq!(
+            (
+                due_local.as_str(),
+                due_at,
+                plan_version,
+                next_resolved.as_str(),
+                asset_version
+            ),
+            ("2026-03-07T02:30", 1_772_868_600_000, 2, "2026-03-08T03:00", 1)
+        );
+        let (title, work_status, scheduled_at, work_version, created_by): (
+            String,
+            String,
+            i64,
+            i64,
+            String,
+        ) = sqlx::query_as(
+            "SELECT title,status,scheduled_at,version,created_by FROM maintenance_work_orders WHERE id=$1",
+        )
+        .bind(work_id)
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                title.as_str(),
+                work_status.as_str(),
+                scheduled_at,
+                work_version,
+                created_by.as_str()
+            ),
+            (
+                "Daily safety inspection",
+                "scheduled",
+                1_772_868_600_000,
+                1,
+                "plan-owner"
+            )
+        );
+        sqlx::query(
+            "UPDATE maintenance_work_orders SET status='completed',completion_evidence='Synthetic completed inspection',resulting_condition='good' WHERE id=$1",
+        )
+        .bind(work_id)
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        let second = plan_action_command(
+            "assets-plan-generate-two",
+            &plan_id,
+            MaintenancePreventiveAction::Generate,
+            3,
+        );
+        let second = plan_run(&holding, "plan-owner", "branch", false, &second)
+            .await
+            .unwrap();
+        assert_eq!(
+            second.result.as_str(),
+            r#"{"id":"maintenance-plan-assets-plan-create","nextDueAt":1773037800000,"nextDueLocal":"2026-03-09T02:30","status":"active","version":4,"workOrderId":"maintenance-assets-plan-generate-two:work"}"#
+        );
+        let pause = plan_action_command(
+            "assets-plan-pause",
+            &plan_id,
+            MaintenancePreventiveAction::Pause,
+            4,
+        );
+        let paused = plan_run(&holding, "reviewer", "branch", true, &pause)
+            .await
+            .unwrap();
+        assert_eq!(
+            paused.result.as_str(),
+            r#"{"id":"maintenance-plan-assets-plan-create","status":"paused","version":5}"#
+        );
+        let inactive = plan_action_command(
+            "assets-plan-generate-paused",
+            &plan_id,
+            MaintenancePreventiveAction::Generate,
+            5,
+        );
+        let inactive = plan_expect_error(
+            plan_run(&holding, "plan-owner", "branch", false, &inactive).await,
+        );
+        assert_eq!(plan_business(&inactive).code, "MAINTENANCE_PLAN_INACTIVE");
+        let cancel = plan_action_command(
+            "assets-plan-cancel",
+            &plan_id,
+            MaintenancePreventiveAction::Cancel,
+            5,
+        );
+        plan_run(&holding, "reviewer", "branch", true, &cancel)
+            .await
+            .unwrap();
+        let (final_status, final_version, occurrences): (String, i64, i64) = sqlx::query_as(
+            "SELECT p.status,p.version,(SELECT count(*) FROM maintenance_preventive_occurrences o WHERE o.plan_id=p.id) FROM maintenance_preventive_plans p WHERE p.id=$1",
+        )
+        .bind(&plan_id)
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (final_status.as_str(), final_version, occurrences),
+            ("cancelled", 6, 2)
+        );
+        let history: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM maintenance_preventive_events WHERE plan_id=$1 ORDER BY version",
+        )
+        .bind(&plan_id)
+        .fetch_all(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            history,
+            vec!["create", "activate", "generate", "generate", "pause", "cancel"]
+        );
     })
     .await;
 }
