@@ -6938,13 +6938,27 @@ mod tests {
         assert_eq!(invoke.invocation.digest, "b".repeat(64));
         assert_eq!(invoke.invocation.privilege, Privilege::Operator);
         assert!(invoke.validate(1_000).is_ok());
+        let outputs = BTreeMap::from([("result".to_owned(), serde_json::json!("ok"))]);
         let invoked_stack = SubflowStack::parse(&encoded_stack)
             .unwrap()
             .invoke(0, &invoke.key, &child, &invoke.invocation, &values)
             .unwrap()
             .encode()
             .unwrap();
-        let outputs = BTreeMap::from([("result".to_owned(), serde_json::json!("ok"))]);
+        let seed_complete = pg_complete_command(
+            &authority(),
+            &root,
+            &child,
+            "owner-1-token-0001",
+            &encoded_stack,
+            outputs.clone(),
+            &step,
+        )
+        .unwrap();
+        assert_eq!(
+            code(seed_complete.validate(1_000)),
+            "GRAPH_SUBFLOW_NO_CALLER"
+        );
         let complete = pg_complete_command(
             &authority(),
             &root,
@@ -7006,8 +7020,7 @@ mod tests {
             parent.subflow_pin("sf").unwrap();
         assert_eq!(public_pin, subflow_pin(&parent, "sf").unwrap());
         let child_document = document();
-        let digest =
-            PgGraphSubflowStore::pin_digest(&child_document.encode().unwrap()).unwrap();
+        let digest = PgGraphSubflowStore::pin_digest(&child_document.encode().unwrap()).unwrap();
         let pin = SubflowPin {
             workflow_id: "child".into(),
             version: 1,
@@ -7101,8 +7114,8 @@ mod tests {
                 &BTreeMap::from([("title".to_owned(), serde_json::json!("hello"))]),
             )
             .unwrap();
-        let seeded = SubflowStack::parse(&resolve_stack(Ok(None), &scope(), &root).unwrap())
-            .unwrap();
+        let seeded =
+            SubflowStack::parse(&resolve_stack(Ok(None), &scope(), &root).unwrap()).unwrap();
         assert_eq!(seeded.depth(), 1);
         assert_eq!(seeded.revision(), 0);
         let restored =
@@ -7161,8 +7174,7 @@ mod tests {
             vec![port("result")],
         )
         .unwrap();
-        let escalated =
-            SubflowStack::parse(&seed_stack(&root).unwrap()).unwrap();
+        let escalated = SubflowStack::parse(&seed_stack(&root).unwrap()).unwrap();
         assert_eq!(
             code(resolve_stack(Ok(Some(escalated)), &scope(), &low_root)),
             "GRAPH_RESUME_SOURCE_INVALID"
