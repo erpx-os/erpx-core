@@ -13,7 +13,7 @@ use erpx_identity_access_server::public::{
     },
     work_context::HoldingWorkspaceRequest,
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource,
     RecordId, TimestampMillis,
@@ -137,20 +137,34 @@ impl<C: Clock + Send + Sync + 'static> SupportEvidenceCommand<C> {
                 ("support.evidence.revoke".to_owned(), ticket_id.clone())
             }
         };
-        self.authorizer
+        let workspace_request = workspace()?;
+        let access = WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec![
+                "support.manage".into(),
+                "support.work".into(),
+            ]),
+            module: Some("support".into()),
+            destination: operation.clone(),
+            api: true,
+        };
+        let lookup_proof = proof.clone();
+        let lookup_workspace = workspace_request.clone();
+        let lookup_access = access.clone();
+        let lookup_company = company.clone();
+        let lookup_expected_company = expected_company.clone();
+        let lookup_clock = clock.clone();
+        let lookup_expected = expected.clone();
+        let lookup_operation = operation.clone();
+        let lookup_record_id = record_id.clone();
+        let lookup_write = write.clone();
+        let lookup_wire = wire.clone();
+        let first = self
+            .authorizer
             .execute_with_sources(
                 host,
                 proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::AnyOf(vec![
-                        "support.manage".into(),
-                        "support.work".into(),
-                    ]),
-                    module: Some("support".into()),
-                    destination: operation.clone(),
-                    api: true,
-                },
+                workspace_request,
+                access,
                 SupportEvidenceSources,
                 move |c, current| {
                     let expected_company = expected_company.clone();
@@ -207,7 +221,84 @@ impl<C: Clock + Send + Sync + 'static> SupportEvidenceCommand<C> {
                     })
                 },
             )
-            .await
+            .await;
+        match first {
+            Ok(result) => Ok(result),
+            Err(error @ PgTransactionError::Business(_)) => Err(error),
+            Err(error) => {
+                let confirmed = self
+                    .authorizer
+                    .execute_with_sources(
+                        host,
+                        lookup_proof,
+                        lookup_workspace,
+                        lookup_access,
+                        SupportEvidenceSources,
+                        move |c, current| {
+                            let expected_company = lookup_expected_company.clone();
+                            let company = lookup_company.clone();
+                            let clock = lookup_clock.clone();
+                            let expected = lookup_expected.clone();
+                            let operation = lookup_operation.clone();
+                            let record_id = lookup_record_id.clone();
+                            let write = lookup_write.clone();
+                            let wire = lookup_wire.clone();
+                            Box::pin(async move {
+                                if current.selection().workspace().company_id != expected_company {
+                                    return Err(BusinessError::new(
+                                        FailureKind::Forbidden,
+                                        "SUPPORT_EVIDENCE_SCOPE_REQUIRED",
+                                        "Use the current Company.",
+                                    )
+                                    .into());
+                                }
+                                let clock_ref = clock.as_ref();
+                                let actor = evidence_actor(current, clock_ref.now())?;
+                                let request = WorkflowRequest {
+                                    key: expected.as_str().to_owned(),
+                                    operation,
+                                    record_id,
+                                    input: wire,
+                                };
+                                let mut authority = Authority {
+                                    current,
+                                    request: &request,
+                                    clock: clock_ref,
+                                    purchases: None,
+                                };
+                                let mut effects = Effects {
+                                    company: &company,
+                                    clock: clock_ref,
+                                    request: &request,
+                                    write: &write,
+                                    actor,
+                                    prepared: None,
+                                };
+                                let mut ids = Ids;
+                                let outcome = PgCommandLedger::new(
+                                    company.clone(),
+                                    c,
+                                    &mut authority,
+                                    clock_ref,
+                                    &mut ids,
+                                )
+                                .replay(&request, &mut effects)
+                                .await?;
+                                Ok(outcome.map(|o| o.result))
+                            })
+                        },
+                    )
+                    .await;
+                resolve_lost_commit(error, confirmed)
+            }
+        }
+    }
+}
+
+fn resolve_lost_commit<T>(error: Error, confirmed: Result<Option<T>, Error>) -> Result<T, Error> {
+    match confirmed {
+        Ok(Some(result)) => Ok(result),
+        _ => Err(error),
     }
 }
 
@@ -858,5 +949,47 @@ struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lost() -> Error {
+        PgTransactionError::Persistence(PersistenceError::new(
+            "TRANSACTION_COMMIT_AMBIGUOUS",
+        ))
+    }
+
+    #[test]
+    fn lost_commit_confirmed_by_receipt_returns_receipt() {
+        let result = resolve_lost_commit(lost(), Ok(Some("receipt".to_owned())));
+        assert!(matches!(result.as_deref(), Ok("receipt")));
+    }
+
+    #[test]
+    fn lost_commit_without_receipt_keeps_persistence_error() {
+        let result: Result<String, Error> = resolve_lost_commit(lost(), Ok(None));
+        assert!(matches!(
+            result,
+            Err(PgTransactionError::Persistence(ref e))
+                if e.code == "TRANSACTION_COMMIT_AMBIGUOUS"
+        ));
+    }
+
+    #[test]
+    fn lost_commit_lookup_denial_is_not_flattened() {
+        let denied = PgTransactionError::Business(BusinessError::new(
+            FailureKind::Forbidden,
+            "DENIED",
+            "Denied.",
+        ));
+        let result: Result<String, Error> = resolve_lost_commit(lost(), Err(denied));
+        assert!(matches!(
+            result,
+            Err(PgTransactionError::Persistence(ref e))
+                if e.code == "TRANSACTION_COMMIT_AMBIGUOUS"
+        ));
     }
 }

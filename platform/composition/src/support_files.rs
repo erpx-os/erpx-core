@@ -573,8 +573,13 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
                         let row: Option<(String, String, String, i64, String)> = sqlx::query_as(
                             "SELECT u.owner_id,u.purpose,a.id,s.expected_target_version,s.component_kind \
                              FROM upload_intents u JOIN attachments a ON a.upload_id=u.id \
+                               AND a.company_id=u.company_id \
                              JOIN attachment_sets s ON s.id=u.attachment_set_id \
-                             WHERE u.id=$1 AND u.company_id=$2 AND u.created_at<=$3",
+                               AND s.company_id=u.company_id \
+                             WHERE u.id=$1 AND u.company_id=$2 AND u.created_at<=$3 \
+                               AND u.owner_type='support_ticket' \
+                               AND s.target_type='support_ticket' AND s.component_kind='action' \
+                               AND s.target_id=u.owner_id AND s.purpose_key=u.purpose",
                         )
                         .bind(&upload_id)
                         .bind(company.as_str())
@@ -593,12 +598,12 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
                             SupportStage::Read,
                         )
                         .await?;
-                        Ok((source, context(current)))
+                        Ok((ticket, purpose, expected, source, context(current)))
                     })
                 },
             )
             .await?;
-        let (source, reply_context) = source;
+        let (ticket, purpose, expected, source, reply_context) = source;
         let record = RecordId::new(source.as_str())?;
         let mut scanned = false;
         let workers = self.workers.lock().await;
@@ -619,6 +624,9 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
         }
         // Fresh bounded read of the settled source.
         let company = self.configuration.company().clone();
+        let holding = self.configuration.holding().clone();
+        let clock = self.clock.clone();
+        let read_company = company.clone();
         let state = self
             .authorizer
             .execute_with_sources_deferred(
@@ -626,7 +634,7 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
                 proof,
                 self.read_input(move || {
                     Ok(HoldingWorkspaceRequest {
-                        company_id: company,
+                        company_id: read_company,
                         branch_slug: None,
                         department_slug: None,
                         expected: None,
@@ -637,16 +645,52 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
                 SupportFilesSources,
                 {
                     let source = source.clone();
-                    move |connection, _current| {
+                    let upload_id = upload_id.clone();
+                    let ticket = ticket.clone();
+                    let purpose = purpose.clone();
+                    move |connection, current| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        let clock = clock.clone();
                         let source = source.clone();
+                        let upload_id = upload_id.clone();
+                        let ticket = ticket.clone();
+                        let purpose = purpose.clone();
                         Box::pin(async move {
-                            let state: Option<String> = sqlx::query_scalar(
-                                "SELECT source_state FROM attachments WHERE id=$1",
+                            if current.holding_id() != &holding
+                                || current.selection().workspace().company_id != company
+                            {
+                                return Err(scope().into());
+                            }
+                            let actor = support_actor(current, clock.now())?;
+                            authorize_support_attachment(
+                                connection,
+                                &actor,
+                                &ticket,
+                                &purpose,
+                                Some(expected),
+                                SupportStage::Read,
                             )
+                            .await?;
+                            let state: Option<String> = sqlx::query_scalar(
+                                "SELECT a.source_state FROM attachments a \
+                                 JOIN upload_intents u ON u.id=a.upload_id \
+                                   AND u.company_id=a.company_id \
+                                 JOIN attachment_sets s ON s.id=u.attachment_set_id \
+                                   AND s.company_id=u.company_id \
+                                 WHERE u.id=$1 AND u.company_id=$2 AND a.id=$3 \
+                                   AND u.owner_type='support_ticket' \
+                                   AND s.target_type='support_ticket' \
+                                   AND s.component_kind='action' \
+                                   AND s.target_id=u.owner_id \
+                                   AND s.purpose_key=u.purpose",
+                            )
+                            .bind(&upload_id)
+                            .bind(company.as_str())
                             .bind(&source)
                             .fetch_optional(&mut *connection)
                             .await?;
-                            Ok(state.unwrap_or_else(|| "quarantined".into()))
+                            state.ok_or_else(|| PgTransactionError::Business(not_found()))
                         })
                     }
                 },

@@ -121,8 +121,11 @@ pub async fn staff_task_social_post_assignments(
     Ok(eligible)
 }
 
-/// Whether any assignment admits the user to this linked post. Purchased
-/// history and selected-actor currency remain caller gates.
+/// Whether the selected current assignment admits the user to this
+/// linked post in `company`. The owner audience SQL binds every
+/// candidate to `company` and its currency window, so a selected
+/// assignment from another tenant, user, or window never admits.
+/// Purchased history remains a caller gate.
 pub async fn staff_task_social_post_authorized(
     connection: &mut PgConnection,
     company: &CompanyId,
@@ -131,11 +134,9 @@ pub async fn staff_task_social_post_authorized(
     post: &RecordId,
     now: TimestampMillis,
 ) -> Result<bool, Error> {
-    Ok(
-        !staff_task_social_post_assignments(connection, company, user, selected, post, now)
-            .await?
-            .is_empty(),
-    )
+    Ok(staff_task_social_post_assignments(connection, company, user, selected, post, now)
+        .await?
+        .contains(selected))
 }
 
 #[cfg(test)]
@@ -165,7 +166,8 @@ mod tests {
     /// `STAFF_TASK_SOCIAL_POST_TRANSACTION_REQUIRED` persistence code,
     /// (g) a held social lease surfaces NOWAIT 55P03 as retryable
     /// `PRE_SNAPSHOT_LOCK_CONTENDED`, (h) a foreign-Company post is
-    /// invisible. The owner audience halves of (a)/(b) are witnessed in
+    /// invisible, (i) a selected assignment of another user or tenant
+    /// never admits. The owner audience halves of (a)/(b) are witnessed in
     /// the collaboration suites; (c)-(h) are composition-local.
     /// Skips when `ERPX_TEST_ADMIN_URL` is absent (crate pattern in
     /// `commercial.rs` tests).
@@ -226,7 +228,8 @@ mod tests {
                  INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id,revoked_at) VALUES
                    ('a-holder','holder','employee','[]','company',0,9000000000000000,1,'holding',NULL,NULL),
                    ('a-holder-2','holder','employee','[]','company',0,9000000000000000,1,'holding',NULL,NULL),
-                   ('a-outsider','outsider','employee','[]','company',0,9000000000000000,1,'holding',NULL,NULL);
+                   ('a-outsider','outsider','employee','[]','company',0,9000000000000000,1,'holding',NULL,NULL),
+                   ('a-foreign','holder','employee','[]','foreign',0,9000000000000000,1,'holding',NULL,NULL);
                  INSERT INTO social_posts(id,kind,author_id,author_name,company_id,branch_id,department_id,body,state,version,created_at,updated_at,audience_kind,audience_id,purpose) VALUES
                    ('company-post','team','author','Author','company',NULL,NULL,'Company body','published',1,0,0,'company',NULL,'update'),
                    ('pms-post','team','author','Author','company',NULL,NULL,'PMS body','published',1,0,0,'company',NULL,'update'),
@@ -248,6 +251,7 @@ mod tests {
             let a_holder = AssignmentId::new("a-holder".to_owned()).unwrap();
             let a_holder_2 = AssignmentId::new("a-holder-2".to_owned()).unwrap();
             let a_outsider = AssignmentId::new("a-outsider".to_owned()).unwrap();
+            let a_foreign = AssignmentId::new("a-foreign".to_owned()).unwrap();
             let now = TimestampMillis::new(1_700_000_000_000);
 
             // (a) + positive lease: locks take, every current assignment admits.
@@ -283,6 +287,24 @@ mod tests {
             )
             .await
             .unwrap());
+            unit.rollback().await.unwrap();
+
+            // (i) Selected assignment honored: another user's and a
+            // foreign-Company assignment never admit, though the
+            // holder's own assignments do.
+            let mut unit = pool.raw().begin().await.unwrap();
+            for selected in [&a_outsider, &a_foreign] {
+                assert!(!staff_task_social_post_authorized(
+                    &mut unit,
+                    &company,
+                    &holder,
+                    selected,
+                    &company_post,
+                    now
+                )
+                .await
+                .unwrap());
+            }
             unit.rollback().await.unwrap();
 
             // (b/c) PMS-linked: fence admits only the selected assignment,

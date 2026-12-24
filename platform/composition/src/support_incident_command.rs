@@ -135,21 +135,33 @@ impl<C: Clock + Send + Sync + 'static> SupportIncidentCommand<C> {
                 "support.work".into(),
             ]),
         };
-        self.authorizer
+        let access = WorkAuthorizationRequest {
+            permission,
+            module: Some("support".into()),
+            destination: if change {
+                "support.incident.change".into()
+            } else {
+                "support.incident.create".into()
+            },
+            api: true,
+        };
+        let replay_proof = proof.clone();
+        let workspace_request = workspace()?;
+        let replay_company = expected_company.clone();
+        let replay_clock = clock.clone();
+        let replay_expected = expected.clone();
+        let replay_create = create.clone();
+        let replay_change_id = change_id.clone();
+        let replay_change_input = change_input.clone();
+        let replay_wire = wire.clone();
+        let replay_company_id = company.clone();
+        let result = self
+            .authorizer
             .execute_with_sources(
                 host,
                 proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission,
-                    module: Some("support".into()),
-                    destination: if change {
-                        "support.incident.change".into()
-                    } else {
-                        "support.incident.create".into()
-                    },
-                    api: true,
-                },
+                workspace_request.clone(),
+                access.clone(),
                 SupportIncidentSources,
                 move |c, current| {
                     let expected_company = expected_company.clone();
@@ -172,29 +184,13 @@ impl<C: Clock + Send + Sync + 'static> SupportIncidentCommand<C> {
                         let clock_ref = clock.as_ref();
                         let now = clock_ref.now();
                         let actor = incident_actor(current, now)?;
-                        let (operation, record_id) = match (&create, &change_id) {
-                            (Some(_), _) => (
-                                "support.incident.create".to_owned(),
-                                format!("incident-{}", expected.as_str()),
-                            ),
-                            (None, Some(id)) => (
-                                format!(
-                                    "support.incident.{}",
-                                    change_input
-                                        .as_ref()
-                                        .map(|input| input.action())
-                                        .unwrap_or("change")
-                                ),
-                                id.clone(),
-                            ),
-                            _ => return Err(changed().into()),
-                        };
-                        let request = WorkflowRequest {
-                            key: expected.as_str().to_owned(),
-                            operation,
-                            record_id,
-                            input: wire.clone(),
-                        };
+                        let request = incident_request(
+                            expected.as_str(),
+                            &create,
+                            &change_id,
+                            &change_input,
+                            &wire,
+                        )?;
                         let mut authority = Authority {
                             current,
                             request: &request,
@@ -224,7 +220,80 @@ impl<C: Clock + Send + Sync + 'static> SupportIncidentCommand<C> {
                     })
                 },
             )
-            .await
+            .await;
+        match result {
+            Err(PgTransactionError::Persistence(error))
+                if error.code == "TRANSACTION_COMMIT_AMBIGUOUS" =>
+            {
+                let replay = self
+                    .authorizer
+                    .execute_with_sources(
+                        host,
+                        replay_proof,
+                        workspace_request,
+                        access,
+                        SupportIncidentSources,
+                        move |c, current| {
+                            let expected_company = replay_company.clone();
+                            let company = replay_company_id.clone();
+                            let clock = replay_clock.clone();
+                            let expected = replay_expected.clone();
+                            let create = replay_create.clone();
+                            let change_id = replay_change_id.clone();
+                            let change_input = replay_change_input.clone();
+                            let wire = replay_wire.clone();
+                            Box::pin(async move {
+                                if current.selection().workspace().company_id != expected_company {
+                                    return Err(BusinessError::new(
+                                        FailureKind::Forbidden,
+                                        "SUPPORT_INCIDENT_SCOPE_REQUIRED",
+                                        "Use the current Company.",
+                                    )
+                                    .into());
+                                }
+                                let clock_ref = clock.as_ref();
+                                let actor = incident_actor(current, clock_ref.now())?;
+                                let request = incident_request(
+                                    expected.as_str(),
+                                    &create,
+                                    &change_id,
+                                    &change_input,
+                                    &wire,
+                                )?;
+                                let mut authority = Authority {
+                                    current,
+                                    request: &request,
+                                    clock: clock_ref,
+                                    purchases: None,
+                                };
+                                let mut effects = Effects {
+                                    company: &company,
+                                    clock: clock_ref,
+                                    request: &request,
+                                    create: create.as_ref(),
+                                    change: change_input.as_ref(),
+                                    actor,
+                                    prepared: None,
+                                };
+                                let mut ids = Ids;
+                                let outcome = PgCommandLedger::new(
+                                    company.clone(),
+                                    c,
+                                    &mut authority,
+                                    clock_ref,
+                                    &mut ids,
+                                )
+                                .replay(&request, &mut effects)
+                                .await?;
+                                Ok(outcome.map(|outcome| outcome.result))
+                            })
+                        },
+                    )
+                    .await;
+                resolve_ambiguous(replay)
+            }
+            other => other,
+        }
     }
 }
 
@@ -883,6 +952,56 @@ fn changed() -> BusinessError {
     )
 }
 
+fn incident_request(
+    key: &str,
+    create: &Option<IncidentCreate>,
+    change_id: &Option<String>,
+    change_input: &Option<IncidentChange>,
+    wire: &CommandJson,
+) -> Result<WorkflowRequest, Error> {
+    let (operation, record_id) = match (create, change_id) {
+        (Some(_), _) => (
+            "support.incident.create".to_owned(),
+            format!("incident-{key}"),
+        ),
+        (None, Some(id)) => (
+            format!(
+                "support.incident.{}",
+                change_input
+                    .as_ref()
+                    .map(|input| input.action())
+                    .unwrap_or("change")
+            ),
+            id.clone(),
+        ),
+        _ => return Err(changed().into()),
+    };
+    Ok(WorkflowRequest {
+        key: key.to_owned(),
+        operation,
+        record_id,
+        input: wire.clone(),
+    })
+}
+
+fn outcome_unknown() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "SUPPORT_INCIDENT_OUTCOME_UNKNOWN",
+        "The Support incident outcome is unknown. Retry with the same command key to resolve it.",
+    )
+}
+
+fn resolve_ambiguous(replay: Result<Option<CommandJson>, Error>) -> Result<CommandJson, Error> {
+    match replay {
+        Ok(Some(result)) => Ok(result),
+        Err(PgTransactionError::Business(error)) if error.code == "IDEMPOTENCY_CONFLICT" => {
+            Err(PgTransactionError::Business(error))
+        }
+        _ => Err(outcome_unknown().into()),
+    }
+}
+
 fn actor(
     current: &AuthorizedWorkContext,
     now: TimestampMillis,
@@ -933,5 +1052,65 @@ struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::PersistenceError;
+
+    #[test]
+    fn ambiguous_replay_returns_committed_receipt() {
+        let result =
+            CommandJson::parse(r#"{"id":"incident-1","status":"open","version":1}"#).unwrap();
+        let resolved = resolve_ambiguous(Ok(Some(result.clone())));
+        assert_eq!(resolved.unwrap().as_str(), result.as_str());
+    }
+
+    #[test]
+    fn ambiguous_replay_without_receipt_is_outcome_unknown() {
+        match resolve_ambiguous(Ok(None)) {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.kind, FailureKind::Unavailable);
+                assert_eq!(error.code, "SUPPORT_INCIDENT_OUTCOME_UNKNOWN");
+            }
+            other => panic!("outcome unknown expected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ambiguous_replay_preserves_idempotency_conflict() {
+        let conflict = BusinessError::new(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to another request.",
+        );
+        match resolve_ambiguous(Err(conflict.into())) {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.kind, FailureKind::Conflict);
+                assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+            }
+            other => panic!("idempotency conflict expected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ambiguous_replay_other_failures_are_outcome_unknown() {
+        let denied = BusinessError::new(FailureKind::Forbidden, "FORBIDDEN", "Denied.");
+        for replay in [
+            Err(PgTransactionError::Business(denied)),
+            Err(PgTransactionError::Persistence(PersistenceError::new(
+                "TRANSACTION_COMMIT_AMBIGUOUS",
+            ))),
+        ] {
+            match resolve_ambiguous(replay) {
+                Err(PgTransactionError::Business(error)) => {
+                    assert_eq!(error.kind, FailureKind::Unavailable);
+                    assert_eq!(error.code, "SUPPORT_INCIDENT_OUTCOME_UNKNOWN");
+                }
+                other => panic!("outcome unknown expected, got {other:?}"),
+            }
+        }
     }
 }
