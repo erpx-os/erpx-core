@@ -214,7 +214,7 @@ async fn inventory_movements_read_all_sources_and_paginate() {
 #[tokio::test]
 async fn inventory_movements_require_current_context_and_purchase() {
     review::account::with_system(|system| async move {
-        let (p, service) = inventory_setup(system, true).await;
+        let (p, service) = inventory_setup(system, false).await;
         let pool = &p.system.holdings[0];
         seed_masters(pool).await;
         seed_movement(pool, "move-auth", "inv-wh", "sale", 100).await;
@@ -238,12 +238,33 @@ async fn inventory_movements_require_current_context_and_purchase() {
             Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
                 error,
             )) => {
-                assert!(matches!(
+                assert_eq!(
                     error.kind,
                     erpx_platform_shared_server::public::FailureKind::Conflict
-                ));
+                );
+                assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
             }
             other => panic!("stale context must fail: {other:?}"),
+        }
+        match service
+            .read_movements(
+                "acme.example.test",
+                p.maker.clone(),
+                || Ok(selection("inventory-fixture-a")),
+                None,
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                error,
+            )) => {
+                assert_eq!(
+                    error.kind,
+                    erpx_platform_shared_server::public::FailureKind::Forbidden
+                );
+                assert_eq!(error.code, "PACKAGE_REQUIRED");
+            }
+            other => panic!("missing purchase must fail: {other:?}"),
         }
     })
     .await;
@@ -424,7 +445,14 @@ async fn inventory_movement_detail_http_route_matches_list_row() {
             .oneshot(get("/api/v1/holdings/acme/inventory/movements/move-detail"))
             .await
             .unwrap();
-        assert_eq!(forged.status(), 403);
+        assert_eq!(forged.status(), 409);
+        let forged_body = to_bytes(forged.into_body(), 128 * 1024).await.unwrap();
+        let forged_value: serde_json::Value = serde_json::from_slice(&forged_body).unwrap();
+        assert_eq!(
+            forged_value,
+            serde_json::json!({"error": {"code": "WORK_CONTEXT_CHANGED", "message": "Your work role changed. Reload and review before submitting."}})
+        );
+        assert!(!String::from_utf8_lossy(&forged_body).contains("NUMBER-move-detail"));
     })
     .await;
 }
