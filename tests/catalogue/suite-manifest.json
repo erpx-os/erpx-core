@@ -99647,6 +99647,56 @@
       ]
     },
     {
+      "id": "people_payroll.thai-profile-create-idempotency.unit",
+      "lane": "unit",
+      "owner": "people_payroll",
+      "modules": [
+        "people_payroll"
+      ],
+      "files": [
+        "tests/unit/people_payroll/thai-profile-create-idempotency.test.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Assertions or helpers cover a business state, money/accounting, current authority, idempotency, company/branch/private-file isolation, or required-test result integrity; retain it in every PR baseline."
+      },
+      "apps": [
+        "people"
+      ],
+      "packages": [
+        "@erpx/commercial-server",
+        "@erpx/files-server",
+        "@erpx/finance-ui",
+        "@erpx/identity-access-server",
+        "@erpx/identity-access-ui",
+        "@erpx/legal-server",
+        "@erpx/manage-erpx-server",
+        "@erpx/organization-server",
+        "@erpx/organization-ui",
+        "@erpx/people-payroll-server",
+        "@erpx/people-payroll-ui",
+        "@erpx/platform-administration-server",
+        "@erpx/platform-catalogue",
+        "@erpx/platform-contracts",
+        "@erpx/platform-native-sdk",
+        "@erpx/platform-runtime-server",
+        "@erpx/platform-runtime-ui",
+        "@erpx/platform-shared-server",
+        "@erpx/platform-shared-ui",
+        "@erpx/records-ui",
+        "@erpx/support-server",
+        "@erpx/talent-server",
+        "@erpx/work-projection-server",
+        "@erpx/work-projection-ui",
+        "@erpx/workflow-server"
+      ]
+    },
+    {
       "id": "people_payroll.expense.e2e",
       "lane": "e2e",
       "owner": "people_payroll",
