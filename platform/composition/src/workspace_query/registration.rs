@@ -160,9 +160,15 @@ fn validate_bindings(
         return Err(invalid());
     }
     let mut keys: Vec<&WorkspaceBindingKey> = Vec::with_capacity(bindings.len());
+    let mut workspace_id: Option<&str> = None;
     for (target, key) in bindings {
         if !target.valid() || !key.valid() || !supported(target) || keys.contains(&key) {
             return Err(invalid());
+        }
+        match workspace_id {
+            None => workspace_id = Some(key.workspace_id.as_str()),
+            Some(expected) if expected != key.workspace_id => return Err(invalid()),
+            _ => {}
         }
         keys.push(key);
     }
@@ -366,9 +372,48 @@ mod tests {
     }
 
     #[test]
+    fn validate_denies_mixed_workspaces_and_allows_single_workspace() {
+        let mut mixed: BTreeMap<Target, WorkspaceBindingKey> = BTreeMap::new();
+        mixed.insert(PeopleOwnerQuery::target(), key());
+        mixed.insert(
+            CrmOwnerQuery::target(),
+            WorkspaceBindingKey {
+                workspace_id: "ws2".to_owned(),
+                menu_id: "menu2".to_owned(),
+            },
+        );
+        assert_eq!(
+            validate_bindings(&mixed).err().unwrap().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
+        let mut single: BTreeMap<Target, WorkspaceBindingKey> = BTreeMap::new();
+        single.insert(PeopleOwnerQuery::target(), key());
+        single.insert(
+            CrmOwnerQuery::target(),
+            WorkspaceBindingKey {
+                workspace_id: "ws1".to_owned(),
+                menu_id: "menu2".to_owned(),
+            },
+        );
+        assert!(validate_bindings(&single).is_ok());
+    }
+
+    #[test]
     fn validate_accepts_exact_supported_bindings() {
         assert!(validate_bindings(&bindings(supported_targets())).is_ok());
         assert!(validate_bindings(&bindings(vec![PeopleOwnerQuery::target()])).is_ok());
+    }
+
+    #[test]
+    fn pos_sale_target_is_supported_with_distinct_key() {
+        assert!(validate_bindings(&bindings(vec![PosOwnerQuery::target()])).is_ok());
+        let mut shared: BTreeMap<Target, WorkspaceBindingKey> = BTreeMap::new();
+        shared.insert(PosOwnerQuery::target(), key());
+        shared.insert(PeopleOwnerQuery::target(), key());
+        assert_eq!(
+            validate_bindings(&shared).err().unwrap().code,
+            "WORKSPACE_QUERY_INVALID"
+        );
     }
 
     #[test]

@@ -2494,7 +2494,7 @@ mod tests {
         }
         let mut mixed_case = HeaderMap::new();
         mixed_case.insert(
-            HeaderName::from_static("If-None-Match"),
+            HeaderName::from_bytes(b"If-None-Match").expect("valid test header name"),
             HeaderValue::from_static("\"x\""),
         );
         assert!(reject_conditional_headers(&mixed_case).is_err());
