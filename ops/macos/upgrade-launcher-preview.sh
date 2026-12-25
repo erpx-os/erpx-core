@@ -87,7 +87,10 @@ Both bundles are verified with the sibling verify-launcher-preview.sh
 before anything changes, and the staged/published result is verified
 again against the expected bundle snapshot (identifier, executable,
 version, minimum OS); the previous bundle is re-verified against its
-snapshot before any automatic restore. Identifier, executable name and LSMinimumSystemVersion must match
+snapshot before any automatic restore. If post-publish verification
+of the next bundle fails (or is interrupted), the rejected bundle is
+moved aside and the previous bundle is restored to the destination
+path. Identifier, executable name and LSMinimumSystemVersion must match
 exactly (anything else is an unsupported schema); upgrade requires a
 strictly newer version, rollback a strictly older fallback. The previous
 bundle is always retained at the fallback path and is never deleted by
@@ -423,11 +426,14 @@ on_exit() {
 
 rollback_catch() {
   trap - INT TERM
-  if [ "$PUB_RESTORE" = 1 ] && [ -n "$PUB_ASIDE" ] && [ -e "$PUB_ASIDE" ] && [ ! -e "$DEST" ]; then
-    if restore_prev "$PUB_ASIDE" "$D_ID" "$D_EXE" "$D_VER" "$D_MIN"; then
+  if [ "$PUB_RESTORE" = 1 ] && [ -n "$PUB_ASIDE" ] && [ -e "$PUB_ASIDE" ]; then
+    if [ -e "$DEST" ] && [ "$PUB_ASIDE" != "$DEST" ]; then
+      reject_dest "$DEST" || warn "interrupted; unverified bundle could not be moved aside from: $DEST"
+    fi
+    if [ ! -e "$DEST" ] && restore_prev "$PUB_ASIDE" "$D_ID" "$D_EXE" "$D_VER" "$D_MIN"; then
       PUB_ASIDE=""
       PUB_RESTORE=0
-    else
+    elif [ -e "$PUB_ASIDE" ]; then
       warn "interrupted; previous bundle stranded at: $PUB_ASIDE"
     fi
   elif [ -n "$PUB_ASIDE" ] && [ -e "$PUB_ASIDE" ]; then
@@ -455,6 +461,13 @@ trash_aside() {
     *) warn "rejected bundle copy left at: $tpath" ;;
   esac
   return 0
+}
+
+reject_dest() {
+  trash_aside "$1" && return 0
+  [ -n "$STAGE" ] && [ -d "$STAGE" ] && [ ! -L "$STAGE" ] || return 1
+  [ ! -e "$STAGE/rejected.app" ] || return 1
+  mv "$1" "$STAGE/rejected.app"
 }
 
 chk_upgrade_pair() {
@@ -556,19 +569,20 @@ do_upgrade() {
     die "cannot publish next bundle; previous bundle stranded at: $FBPATH"
   fi
   STAGEAPP=""
-  PUB_RESTORE=0
   if ! chk_match "$DEST" "$N_ID" "$N_EXE" "$N_VER" "$N_MIN"; then
-    if trash_aside "$DEST"; then
+    if reject_dest "$DEST"; then
       :
     else
       die "post-publish verification failed; rejected bundle remains at: $DEST; previous bundle retained at: $FBPATH"
     fi
     if [ ! -e "$DEST" ] && restore_prev "$FBPATH" "$D_ID" "$D_EXE" "$D_VER" "$D_MIN"; then
       PUB_ASIDE=""
+      PUB_RESTORE=0
       die "post-publish verification failed; previous bundle verified and restored: $DEST"
     fi
     die "post-publish verification failed; rejected bundle removed but previous bundle stranded at: $FBPATH"
   fi
+  PUB_RESTORE=0
   PUB_ASIDE=""
   state_commit
   printf 'OK upgraded %s %s -> %s\n' "$DEST" "$D_VER" "$N_VER"
