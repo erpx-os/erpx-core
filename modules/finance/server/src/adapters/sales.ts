@@ -44,7 +44,7 @@ async function prepareDefaults(tx:SqlDatabase,actor:WorkContext,input:z.infer<ty
  const accounts=await validateDefaults(tx,actor,input),now=Date.now();
  // The native owner write carries receipt/audit/outbox for this command.
  await tx.batch([
-  ...accounts.map((account,index)=>nativeFinanceGuard('finance_guard_active_account_version',key,`account-${index}`,[account.id,actor.companyId,account.version])),
+  ...await Promise.all(accounts.map((account,index)=>nativeFinanceGuard('finance_guard_active_account_version',key,`account-${index}`,[account.id,actor.companyId,account.version]).withContext({db:tx,companyId:actor.companyId}).planStatement())),
   await financeSalesDefaults(tx,actor.companyId).create({id,companyId:actor.companyId,chartId:input.chartId,currency:input.currency,receivableAccountId:input.receivableAccountId,revenueAccountId:input.revenueAccountId,taxAccountId:input.taxAccountId??null,reason:input.reason,userId:actor.userId,now}),
  ]);
  return {id,status:'draft' as const,version:1 as const};
