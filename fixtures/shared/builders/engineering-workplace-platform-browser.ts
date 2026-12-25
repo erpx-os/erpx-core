@@ -33,7 +33,7 @@ type Input={run:string;directory:string;control:PostgresDatabase;h001:PostgresDa
 export type WorkplacePlatformUatUser={key:string;name:string;email:string;userId:string;assignmentId:string;companyId:string;holdingSlug:'simulation'|'erpx';role:string;platformRole?:'platform_admin'|'platform_auditor';platformAssignmentId?:string};
 const key=()=>crypto.randomUUID();
 async function privateJson(path:string,value:unknown){await writeFile(path,JSON.stringify(value,null,2)+'\n',{mode:0o600});await chmod(path,0o600);}
-function exact(db:PostgresDatabase,run:string,binding:string){const url=new URL(String(db.pool.options.connectionString));if(url.hostname!=='127.0.0.1'||url.port!=='5432'||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`)throw new Error('EXACT_WORKPLACE_PLATFORM_UAT_DATABASE_REQUIRED');}
+function exact(db:PostgresDatabase,run:string,binding:string){const url=new URL(String(db.pool.options.connectionString));if(url.hostname!=='127.0.0.1'||!['5432','49152'].includes(url.port)||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`)throw new Error('EXACT_WORKPLACE_PLATFORM_UAT_DATABASE_REQUIRED');}
 export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  if(!/^[a-f0-9]{12}$/.test(input.run))throw new Error('EXACT_WORKPLACE_PLATFORM_UAT_RUN_REQUIRED');
  for(const [binding,db] of [['CONTROL_DB',input.control],['H001_DB',input.h001],['H002_DB',input.h002],['H003_DB',input.h003]] as const)exact(db,input.run,binding);

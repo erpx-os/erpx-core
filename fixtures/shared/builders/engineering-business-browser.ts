@@ -23,7 +23,7 @@ const key=()=>crypto.randomUUID();
 export async function seedEngineeringBusinessBrowser({run,db,f}:Input){
  if(!/^[a-f0-9]{12}$/.test(run)||!(db instanceof PostgresDatabase))throw new Error('EXACT_ENGINEERING_BROWSER_DATABASE_REQUIRED');
  const connection=new URL(String(db.pool.options.connectionString));
- if(connection.hostname!=='127.0.0.1'||connection.port!=='5432'||connection.username!=='erpx_test_admin'||connection.pathname!==`/erpx_browser_${run}_h001_db`)throw new Error('EXACT_ENGINEERING_BROWSER_DATABASE_REQUIRED');
+ if(connection.hostname!=='127.0.0.1'||!['5432','49152'].includes(connection.port)||connection.username!=='erpx_test_admin'||connection.pathname!==`/erpx_browser_${run}_h001_db`)throw new Error('EXACT_ENGINEERING_BROWSER_DATABASE_REQUIRED');
  const modules=moduleRegistry.map(module=>module.id),today=new Date().toISOString().slice(0,10),now=Date.now();
  async function normalOwner(person:WorkContext){
   const assignment=await db.prepare("SELECT id FROM assignments WHERE company_id=? AND user_id=? AND role='holding_owner' AND iam_assignment_active(id,?) ORDER BY valid_from DESC,id DESC LIMIT 1").bind(f.company,person.userId,now).first<{id:string}>();
