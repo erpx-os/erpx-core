@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
-import { nativeFilesGuard, nativeWrite } from '../../../modules/files/server/src/adapters/native-files-command';
+import { nativeFilesGuard, nativeFilesRead, nativeFilesReadAll, nativeWrite } from '../../../modules/files/server/src/adapters/native-files-command';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import {
   FILES_LOCK_MARKETING_CREATIVE_SOURCES,
@@ -240,6 +240,8 @@ describe('native Files guard actor forwarding', () => {
   const captured: Array<{ url: string; headers: Record<string, string | string[] | undefined>; body: string }> = [];
   let server: Server;
   let previous: string | undefined;
+  let planBody: unknown = { data: { statements: [{ sql: 'SELECT 1', values: [] }] } };
+  let batchCalls = 0;
 
   const fakeDb = (): SqlDatabase =>
     ({
@@ -254,8 +256,10 @@ describe('native Files guard actor forwarding', () => {
         };
         return statement;
       },
-      batch: async (statements: unknown[]) =>
-        statements.map(() => ({ results: [], success: true, meta: { changes: 1, duration: 0 } })),
+      batch: async (statements: unknown[]) => {
+        batchCalls += 1;
+        return statements.map(() => ({ results: [{ id: 'db-row' }], success: true, meta: { changes: 1, duration: 0 } }));
+      },
     }) as never;
 
   beforeAll(async () => {
@@ -270,7 +274,7 @@ describe('native Files guard actor forwarding', () => {
         });
         response.setHeader('content-type', 'application/json');
         if ((request.url ?? '').endsWith('/files/command-plan')) {
-          response.end(JSON.stringify({ data: { statements: [{ sql: 'SELECT 1', values: [] }] } }));
+          response.end(JSON.stringify(planBody));
         } else {
           response.end(JSON.stringify({ data: { rows: 1 } }));
         }
@@ -296,6 +300,7 @@ describe('native Files guard actor forwarding', () => {
   });
 
   it('forwards caller user and assignment headers on the command-plan guard path', async () => {
+    planBody = { data: { statements: [{ sql: 'SELECT 1', values: [] }] } };
     captured.length = 0;
     await nativeFilesGuard('files_guard_social_no_pending_uploads', 'guard-key-1', 'uploads', ['draft-1', 1700000000000])
       .withContext({
@@ -335,7 +340,41 @@ describe('native Files guard actor forwarding', () => {
     expect(captured[0]!.headers['x-erpx-context-assignment']).toBe('assignment-1');
   });
 
+  it('returns server rows for an executable read without executing on the caller unit', async () => {
+    planBody = { data: { rows: [{ id: 'row-1' }, { id: 'row-2' }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    const outcome = await nativeFilesReadAll<{ id: string }>('RD_FILES_SOCIAL_IMAGES', ['["post-1"]', '["post-1"]'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    expect(outcome.results).toEqual([{ id: 'row-1' }, { id: 'row-2' }]);
+    expect(batchCalls).toBe(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toContain('/files/command-plan');
+    expect(captured[0]!.headers['x-erpx-context-user']).toBe('user-1');
+    expect(captured[0]!.headers['x-erpx-context-assignment']).toBe('assignment-1');
+  });
+
+  it('returns the first server row for a single executable read', async () => {
+    planBody = { data: { rows: [{ id: 'row-1' }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    const row = await nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    expect(row).toEqual({ id: 'row-1' });
+    expect(batchCalls).toBe(0);
+    expect(captured[0]!.headers['x-erpx-context-user']).toBe('user-1');
+    expect(captured[0]!.headers['x-erpx-context-assignment']).toBe('assignment-1');
+  });
+
+  it('executes returned statements on the caller unit for a planned read', async () => {
+    planBody = { data: { statements: [{ sql: 'SELECT id FROM attachment_sets', values: [] }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    const outcome = await nativeFilesReadAll<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    expect(outcome.results).toEqual([{ id: 'db-row' }]);
+    expect(batchCalls).toBe(1);
+  });
+
   it('omits actor headers when the caller context carries no actor', async () => {
+    planBody = { data: { statements: [{ sql: 'SELECT 1', values: [] }] } };
     captured.length = 0;
     await nativeFilesGuard('files_guard_social_no_pending_uploads', 'guard-key-2', 'uploads', ['draft-1', 1700000000000])
       .withContext({

@@ -28931,8 +28931,11 @@ if !finance_payment_export_stub_targets.is_empty() {
 
         if !files_command_targets.is_empty() {
             router = router.merge(
-                crate::files_wave1b::mounted_router(files_command_targets)
-                    .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+                crate::files_wave1b::mounted_router_with_plan_executor(
+                    files_command_targets,
+                    Some(files_executor.clone()),
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

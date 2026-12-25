@@ -131,7 +131,7 @@ async function fetchPlan(
   values: unknown[],
   operation?: string,
   actor?: Readonly<{ userId?: string; assignmentId?: string }>,
-): Promise<{ sql: string; values: unknown[] }[]> {
+): Promise<{ statements: { sql: string; values: unknown[] }[] } | { rows: unknown[] }> {
   let response: { status: number; value: unknown };
   try {
     response = await post(
@@ -149,15 +149,18 @@ async function fetchPlan(
     );
   } catch { throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files service is unavailable.'); }
   const payload = response.value as
-    | { data?: { statements?: { sql?: unknown; values?: unknown }[] }; error?: { code?: string; message?: string } }
+    | { data?: { statements?: { sql?: unknown; values?: unknown }[]; rows?: unknown[] }; error?: { code?: string; message?: string } }
     | null;
+  if (response.status === 200 && Array.isArray(payload?.data?.rows)) return { rows: payload.data.rows };
   if (response.status !== 200 || !Array.isArray(payload?.data?.statements))
     throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_FILES_FAILED', payload?.error?.message ?? 'The native Files request failed.');
-  return payload.data.statements.map(statement => {
-    if (typeof statement.sql !== 'string' || !Array.isArray(statement.values))
-      throw new ApiError(503, 'NATIVE_FILES_RESPONSE_INVALID', 'The native Files plan was invalid.');
-    return { sql: statement.sql, values: statement.values };
-  });
+  return {
+    statements: payload.data.statements.map(statement => {
+      if (typeof statement.sql !== 'string' || !Array.isArray(statement.values))
+        throw new ApiError(503, 'NATIVE_FILES_RESPONSE_INVALID', 'The native Files plan was invalid.');
+      return { sql: statement.sql, values: statement.values };
+    }),
+  };
 }
 
 /** Plan owner SQL in Rust and execute it on the caller's open unit. */
@@ -173,8 +176,9 @@ async function dispatchPlan(
   operation?: string,
   actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): Promise<NativeResult> {
-  const statements = await fetchPlan(config, holding, companyId, key, now, kind, values, operation, actor);
-  const results = await executeNativeBatch(db, statements);
+  const planned = await fetchPlan(config, holding, companyId, key, now, kind, values, operation, actor);
+  if ('rows' in planned) return { rows: planned.rows.length, row: planned.rows[0], all: planned.rows };
+  const results = await executeNativeBatch(db, planned.statements);
   return {
     rows: Number(results[0]?.meta?.changes ?? 0),
     row: results[0]?.results?.[0],
@@ -195,10 +199,11 @@ export async function nativeFilesRead<T>(
   values: unknown[],
   db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   companyId?: string,
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): Promise<T | null> {
   const { config, holding, companyId: resolved } = effective(kind, values, { companyId, db });
   const key = `files-read-${createHash('sha256').update(JSON.stringify([kind, values, resolved])).digest('hex').slice(0, 32)}`;
-  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db);
+  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, actor);
   return (outcome.row as T) ?? null;
 }
 
@@ -214,10 +219,11 @@ export async function nativeFilesReadAll<T>(
   values: unknown[],
   db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   companyId?: string,
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): Promise<SqlResult<T>> {
   const { config, holding, companyId: resolved } = effective(kind, values, { companyId, db });
   const key = `files-read-${createHash('sha256').update(JSON.stringify([kind, values, resolved])).digest('hex').slice(0, 32)}`;
-  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db);
+  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, actor);
   return { results: (outcome.all ?? []) as T[], success: true, meta: { changes: 0, duration: 0 } };
 }
 
@@ -510,9 +516,9 @@ export function nativeWrite(kind: string, values: unknown[]): NativeWrite {
       const base = effective(kind, descriptor.values, descriptor.context);
       const key = descriptor.key ?? base.key;
       if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
-      const statements = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation, descriptor.context);
-      if (statements.length !== 1) throw new ApiError(503, 'NATIVE_FILES_PLAN_INVALID', 'The native Files plan cannot run as one batched statement.');
-      return nativeStatement(db, statements[0]!);
+      const planned = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation, descriptor.context);
+      if (!('statements' in planned) || planned.statements.length !== 1) throw new ApiError(503, 'NATIVE_FILES_PLAN_INVALID', 'The native Files plan cannot run as one batched statement.');
+      return nativeStatement(db, planned.statements[0]!);
     },
     bind(...extra) {
       (descriptor as unknown as { values: unknown[] }).values = [...descriptor.values, ...extra];
