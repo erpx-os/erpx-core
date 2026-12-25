@@ -1033,14 +1033,6 @@ pub fn form_not_ready() -> BusinessError {
     )
 }
 
-pub fn form_readiness_port_required() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "MARKETING_FORM_READINESS_PORT_REQUIRED",
-        "The Files-owned form/creative readiness port is not mounted for this form.",
-    )
-}
-
 pub fn independent_review_required() -> BusinessError {
     conflict(
         "MARKETING_INDEPENDENT_REVIEW_REQUIRED",

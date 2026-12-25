@@ -9,6 +9,7 @@ use crate::adapters::lead_candidate_use_cases::{
     MarketingAuditEntry, MarketingLeadRepository, MarketingOutboxEntry, MarketingReceiptEntry,
     MarketingStoredReceipt,
 };
+use crate::adapters::native_public_presentation::readiness_on_connection;
 use crate::domain::lead_candidate::{
     ASSET_LIMIT, CANDIDATE_LIMIT, HISTORY_LIMIT, MarketingAssetProfile, MarketingAssetReviewRow,
     MarketingCampaignCreateInput, MarketingCampaignReadback, MarketingCandidateReadback,
@@ -245,6 +246,20 @@ impl MarketingLeadRepository for PgMarketingLead {
             .fetch_optional(&mut *c)
             .await?;
             Ok(row.map(|configuration_json| MarketingFormAssetFacts { configuration_json }))
+        })
+    }
+
+    fn form_readiness<'a>(
+        &'a mut self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        configuration_json: &'a str,
+    ) -> PgWorkFuture<'a, Value, BusinessError> {
+        Box::pin(async move {
+            PgMarketingLead::ready(c).await?;
+            readiness_on_connection(c, &actor.company_id, configuration_json)
+                .await
+                .map_err(PgTransactionError::Business)
         })
     }
 

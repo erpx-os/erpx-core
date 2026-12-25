@@ -6,7 +6,8 @@
 //! lane-40 exact content row, and the Files owner's approved-creative
 //! projection. Cross-owner tables are read, never written.
 use super::application::{load, Unit, UnitFuture};
-use super::domain::{self, ContentRow, MediaRow};
+use super::domain::{self, ContentRow, MediaRow, presentation_value};
+use crate::adapters::native_public_submission::domain::refs;
 use crate::adapters::native_public_form::domain::FormRow;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -129,6 +130,30 @@ impl Unit for PgUnit<'_> {
 /// this in its Holding transaction with the purchase/module witness.
 pub async fn load_on_connection(connection: &mut PgConnection, form_id: &str) -> Result<Value, E> {
     load(&mut PgUnit::new(connection), form_id).await
+}
+
+pub async fn readiness_on_connection(
+    connection: &mut PgConnection,
+    company_id: &str,
+    configuration_json: &str,
+) -> Result<Value, E> {
+    let parsed = refs(configuration_json)?;
+    let mut unit = PgUnit::new(connection);
+    let content = match &parsed.content {
+        Some((asset_id, version)) => unit.content(company_id, asset_id, *version).await?,
+        None => None,
+    };
+    let media = match &parsed.media {
+        Some(publication_id) => {
+            let (asset_id, _) = parsed
+                .content
+                .as_ref()
+                .ok_or_else(domain::unavailable)?;
+            unit.media(company_id, publication_id, asset_id).await?
+        }
+        None => None,
+    };
+    presentation_value(&parsed, content.as_ref(), media.as_ref())
 }
 
 /// Pool-backed owner backend for the HTTP router. The lead must compose

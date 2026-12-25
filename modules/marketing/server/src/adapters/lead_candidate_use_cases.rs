@@ -13,8 +13,8 @@ use crate::domain::lead_candidate::{
     MarketingLeadActionInput, MarketingLeadActor, MarketingLeadCandidateInput,
     MarketingLeadCandidateRow, MarketingLeadDetail, asset_changed, asset_not_found,
     campaign_code_taken, candidate_changed, candidate_not_found, crm_request,
-    form_configuration_allows_capture, form_not_ready, form_readiness_port_required,
-    form_requires_files_readiness, idempotency_conflict, independent_asset_review_required,
+    form_configuration_allows_capture, form_not_ready, form_requires_files_readiness,
+    idempotency_conflict, independent_asset_review_required,
     independent_review_required, js_trim, permission_required, readback_invalid, request_invalid,
     source_invalid,
 };
@@ -92,6 +92,13 @@ pub trait MarketingLeadRepository {
         form_id: &'a str,
         form_version: i64,
     ) -> PgWorkFuture<'a, Option<MarketingFormAssetFacts>, BusinessError>;
+
+    fn form_readiness<'a>(
+        &'a mut self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        configuration_json: &'a str,
+    ) -> PgWorkFuture<'a, serde_json::Value, BusinessError>;
 
     fn campaign_create<'a>(
         &'a mut self,
@@ -539,7 +546,12 @@ pub async fn create_candidate<R: MarketingLeadRepository + ?Sized>(
         return Err(form_not_ready().into());
     }
     if form_requires_files_readiness(&form.configuration_json)? {
-        return Err(form_readiness_port_required().into());
+        let readiness = repository
+            .form_readiness(actor, c, &form.configuration_json)
+            .await?;
+        if readiness.get("ready").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(form_not_ready().into());
+        }
     }
     let attribution_json = input.attribution_json()?;
     if !repository
@@ -760,7 +772,12 @@ pub async fn review_asset<R: MarketingLeadRepository + ?Sized>(
             .into());
         }
         if form_requires_files_readiness(&row.configuration_json)? {
-            return Err(form_readiness_port_required().into());
+            let readiness = repository
+                .form_readiness(actor, c, &row.configuration_json)
+                .await?;
+            if readiness.get("ready").and_then(serde_json::Value::as_bool) != Some(true) {
+                return Err(form_not_ready().into());
+            }
         }
     }
     let status = action.status();

@@ -820,6 +820,7 @@ mod lead_candidate_commands {
              ('assignment-stale','stale','sales_manager','[\"marketing\"]','company','branch',0,9000000000000,1,'branch','branch','manual');\
              INSERT INTO marketing_assets(id,company_id,kind,name,configuration_json,preview_json,status,created_by,reviewed_by,version,created_at,updated_at) VALUES \
              ('form-files','company','form','Files form','{\"consentRequired\":true,\"contentAssetId\":\"content-1\",\"contentVersion\":1}','{}','active','owner','reviewer',1,10,10),\
+             ('form-missing-content','company','form','Missing content form','{\"consentRequired\":true,\"contentAssetId\":\"content-missing\",\"contentVersion\":1}','{}','active','owner','reviewer',1,10,10),\
              ('form-inactive','company','form','Inactive form','{\"consentRequired\":true}','{}','draft','owner',NULL,1,10,10),\
              ('content-1','company','content','Approved content','{}','{\"headline\":\"Headline\"}','active','owner','reviewer',1,10,10),\
              ('domain-1','company','domain','Domain readiness','{}','{}','draft','owner',NULL,1,10,10),\
@@ -827,6 +828,8 @@ mod lead_candidate_commands {
              ('content-foreign','foreign','content','Foreign content','{}','{}','active','owner','reviewer',1,10,10);\
              INSERT INTO marketing_asset_events(id,asset_id,version,action,actor_id,reason,status,created_at) VALUES \
              ('activation-company','form-company',1,'activate','reviewer','approved','active',10) ON CONFLICT DO NOTHING;\
+             INSERT INTO marketing_asset_events(id,asset_id,version,action,actor_id,reason,status,created_at) VALUES \
+             ('activation-files','form-files',1,'activate','reviewer','approved','active',10) ON CONFLICT DO NOTHING;\
              INSERT INTO marketing_engagement_events(id,candidate_id,version,event_type,channel,evidence,actor_id,created_at) VALUES \
              ('submission-1','candidate-1',1,'form_submit','web','evidence','owner',100),\
              ('submission-2','candidate-2',1,'form_submit','web','evidence','owner',101) ON CONFLICT DO NOTHING;",
@@ -1015,7 +1018,7 @@ mod lead_candidate_commands {
 
             let mut files = candidate_input();
             files.form_id = "form-files".into();
-            let boundary = PgUnitOfWork::new(pool.clone())
+            let files_receipt = PgUnitOfWork::new(pool.clone())
                 .run::<_, BusinessError, _>(TransactionOptions::default(), {
                     let actor = actor.clone();
                     let files = files.clone();
@@ -1030,9 +1033,31 @@ mod lead_candidate_commands {
                     }
                 })
                 .await
+                .unwrap();
+            assert_eq!(files_receipt.id, "marketing-candidate-candidate-files");
+            assert_eq!(files_receipt.status, "pending");
+            assert_eq!(files_receipt.version, 1);
+
+            let mut missing = candidate_input();
+            missing.form_id = "form-missing-content".into();
+            let missing_error = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let missing = missing.clone();
+                    move |c| {
+                        let actor = actor.clone();
+                        let missing = missing.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            create_candidate(&actor, &missing, "candidate-missing-content", &mut repository, c, NOW)
+                                .await
+                        })
+                    }
+                })
+                .await
                 .map_err(business)
                 .unwrap_err();
-            assert_eq!(boundary.code, "MARKETING_FORM_READINESS_PORT_REQUIRED");
+            assert_eq!(missing_error.code, "MARKETING_FORM_NOT_READY");
 
             let mut inactive = candidate_input();
             inactive.form_id = "form-inactive".into();
@@ -1734,6 +1759,7 @@ mod lead_candidate_commands {
                  ('domain-reject','company','domain','Rejected domain','{}','{}','draft','owner',NULL,1,10,10),\
                  ('domain-wrong','company','domain','Versioned domain','{}','{}','draft','owner',NULL,1,10,10),\
                  ('form-refs','company','form','Files form draft','{\"consentRequired\":true,\"contentAssetId\":\"content-1\"}','{}','draft','owner',NULL,1,10,10),\
+                 ('form-ready','company','form','Ready form draft','{\"consentRequired\":true,\"contentAssetId\":\"content-1\",\"contentVersion\":1}','{}','draft','owner',NULL,1,10,10),\
                  ('form-noconsent','company','form','No consent draft','{}','{}','draft','owner',NULL,1,10,10)",
             )
             .execute(pool.raw())
@@ -1868,7 +1894,20 @@ mod lead_candidate_commands {
             .await
             .map_err(business)
             .unwrap_err();
-            assert_eq!(readiness.code, "MARKETING_FORM_READINESS_PORT_REQUIRED");
+            assert_eq!(readiness.code, "MARKETING_PRESENTATION_INVALID");
+            let ready = review_once(
+                &pool,
+                reviewer.clone(),
+                "form-ready",
+                "activate",
+                1,
+                "asset-form-ready",
+            )
+            .await
+            .unwrap();
+            assert_eq!(ready.id, "form-ready");
+            assert_eq!(ready.status, "active");
+            assert_eq!(ready.version, 2);
             let consent = review_once(
                 &pool,
                 reviewer.clone(),

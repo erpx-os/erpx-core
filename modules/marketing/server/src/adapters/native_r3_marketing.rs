@@ -53,7 +53,7 @@ use crate::adapters::marketing_workspace::{
 use crate::adapters::native_command_sql::statement;
 use crate::adapters::native_lane_40::postgres::campaign_summary_sql;
 use crate::adapters::native_public_presentation::{
-    ContentRow, MediaRow, PgUnit, Unit as PresentationUnit, presentation_value,
+    ContentRow, MediaRow, presentation_value, readiness_on_connection,
 };
 use crate::adapters::native_public_submission::domain::refs;
 use crate::adapters::native_read::{ReadScope, bind as bind_read_plan};
@@ -1097,25 +1097,7 @@ async fn form_readiness_rows(
     c: &mut PgConnection,
     configuration_json: &str,
 ) -> Result<serde_json::Value, BusinessError> {
-    let parsed = refs(configuration_json)?;
-    let mut unit = PgUnit::new(c);
-    let content = match &parsed.content {
-        Some((asset_id, version)) => {
-            unit.content(&actor.company_id, asset_id, *version).await?
-        }
-        None => None,
-    };
-    let media = match &parsed.media {
-        Some(publication_id) => {
-            let (asset_id, _) = parsed
-                .content
-                .as_ref()
-                .ok_or_else(workspace_unavailable)?;
-            unit.media(&actor.company_id, publication_id, asset_id).await?
-        }
-        None => None,
-    };
-    presentation_value(&parsed, content.as_ref(), media.as_ref())
+    readiness_on_connection(c, &actor.company_id, configuration_json).await
 }
 
 /// Owner-local [`MarketingWorkspacePorts`] preparation for the exact
