@@ -8,7 +8,7 @@ use erpx_platform_runtime_server::public::postgres::{
     load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, HoldingId, TimestampMillis, UserId,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis, UserId,
 };
 use sqlx::PgConnection;
 
@@ -32,7 +32,9 @@ impl Clock for CommandClock {
 
 /// Synthetic current-policy sources in this leased test database. Production
 /// Platform authority and owner obligation ports are composition concerns.
-struct GrantPolicy;
+struct GrantPolicy {
+    denied: bool,
+}
 
 impl PgPackageGrantPolicy for GrantPolicy {
     async fn prepare_sources(
@@ -48,6 +50,14 @@ impl PgPackageGrantPolicy for GrantPolicy {
         _: &HoldingId,
         _: &CompanyId,
     ) -> Result<UserId, Error> {
+        if self.denied {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "FIXTURE_GRANT_FORBIDDEN",
+                "Fixture authority denied.",
+            )
+            .into());
+        }
         UserId::new("synthetic-actor").map_err(Error::from)
     }
     async fn obligations(
@@ -155,7 +165,7 @@ async fn preview(pool: &DatabasePool, input: GrantChange) -> Result<GrantPreview
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -177,7 +187,29 @@ async fn apply(pool: &DatabasePool, input: GrantChange) -> Result<CompanyPackage
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
+                PgPackageGrantCommands::new(
+                    holding(),
+                    company(),
+                    connection,
+                    &catalogue,
+                    &mut policy,
+                    &CommandClock,
+                )
+                .apply(&input)
+                .await
+            })
+        })
+        .await
+}
+
+async fn apply_denied(pool: &DatabasePool, input: GrantChange) -> Result<CompanyPackageGrant, Error> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = input.clone();
+            Box::pin(async move {
+                let catalogue = current_package_catalogue()?;
+                let mut policy = GrantPolicy { denied: true };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -199,7 +231,7 @@ async fn preview_batch(pool: &DatabasePool, input: GrantBatch) -> Result<GrantBa
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -221,7 +253,32 @@ async fn apply_batch(pool: &DatabasePool, input: GrantBatch) -> Result<GrantBatc
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
+                PgPackageGrantCommands::new(
+                    holding(),
+                    company(),
+                    connection,
+                    &catalogue,
+                    &mut policy,
+                    &CommandClock,
+                )
+                .apply_batch(&input, &mut Review)
+                .await
+            })
+        })
+        .await
+}
+
+async fn apply_batch_denied(
+    pool: &DatabasePool,
+    input: GrantBatch,
+) -> Result<GrantBatchPreview, Error> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = input.clone();
+            Box::pin(async move {
+                let catalogue = current_package_catalogue()?;
+                let mut policy = GrantPolicy { denied: true };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -254,6 +311,38 @@ async fn package_grant_preview_and_apply_replay_their_exact_receipt() {
         let replay = apply_batch(&pool, batch_preview.clone()).await.unwrap();
         assert_eq!(replay.after, applied.after);
 
+        assert!(matches!(
+            apply_batch_denied(&pool, batch_preview.clone()).await,
+            Err(Error::Business(error)) if error.code == "FIXTURE_GRANT_FORBIDDEN"
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(
+                "SELECT version FROM company_package_grants WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM company_package_grant_events WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM company_package_change_sets WHERE id='native-grant-batch-001'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+
         let mut changed = batch_preview;
         changed.changes[0].grant.reason = "A different reviewed transition".into();
         assert!(matches!(
@@ -271,6 +360,29 @@ async fn package_grant_preview_and_apply_replay_their_exact_receipt() {
         assert_eq!(receipt.state, "inactive");
         let replay = apply(&pool, single_preview.clone()).await.unwrap();
         assert_eq!(replay, receipt);
+
+        assert!(matches!(
+            apply_denied(&pool, single_preview.clone()).await,
+            Err(Error::Business(error)) if error.code == "FIXTURE_GRANT_FORBIDDEN"
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(
+                "SELECT version FROM company_package_grants WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            3
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM company_package_grant_events WHERE id='native-grant-single-01'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
 
         let mut changed = single_preview;
         changed.grant.reason = "A different reviewed transition".into();
