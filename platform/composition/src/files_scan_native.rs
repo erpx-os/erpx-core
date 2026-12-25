@@ -313,10 +313,11 @@ impl<C: Clock + Send + Sync + 'static> IndependentFilesScanTransactions<C> {
             + 'static,
     {
         let state = self.state.clone();
+        let closure_state = state.clone();
         state
             .uow
             .run(TransactionOptions::default(), move |c| {
-                let state = state.clone();
+                let state = closure_state.clone();
                 let action = action.clone();
                 Box::pin(async move {
                     require_files_identity(c, &state.expected).await?;

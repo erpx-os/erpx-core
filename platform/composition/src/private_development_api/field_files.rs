@@ -50,11 +50,49 @@ impl FieldIntakeProviderReadiness for HoldingReadiness {
         })
     }
 }
-fn files_boot_guard(isolated_present: bool) -> Result<(), &'static str> {
-    if isolated_present {
-        return Err("ISOLATED_FILES_CUTOVER_UNAVAILABLE");
+fn owner_databases(config: &DevelopmentApiConfiguration) -> Vec<&RuntimeDatabase> {
+    let mut owners = vec![&config.control];
+    if let Some(database) = &config.control_read {
+        owners.push(database);
     }
-    Ok(())
+    for holding in &config.holdings {
+        owners.push(&holding.database);
+        if let Some(database) = &holding.read_database {
+            owners.push(database);
+        }
+        if let Some(database) = &holding.projection_database {
+            owners.push(database);
+        }
+    }
+    owners
+}
+fn files_preflight(
+    isolated: Option<&IsolatedDatabaseBinding>,
+    owners: &[&RuntimeDatabase],
+) -> Result<Option<IsolatedDatabaseBinding>, &'static str> {
+    let Some(binding) = isolated else {
+        return Ok(None);
+    };
+    if binding.expected_identity().0 != FILES_DATABASE
+        || binding.expected_identity().1 != FILES_DATABASE_ROLE
+    {
+        return Err("ISOLATED_FILES_IDENTITY_MISMATCH");
+    }
+    for owner in owners {
+        binding
+            .require_distinct_from(owner)
+            .map_err(|_| "ISOLATED_FILES_NOT_DISTINCT")?;
+    }
+    Ok(Some(binding.clone()))
+}
+fn files_cutover(
+    isolated: Option<&IsolatedDatabaseBinding>,
+    owners: &[&RuntimeDatabase],
+) -> Result<(), &'static str> {
+    match files_preflight(isolated, owners)? {
+        None => Ok(()),
+        Some(_) => Err("ISOLATED_FILES_CUTOVER_UNAVAILABLE"),
+    }
 }
 
 #[derive(Default)]
@@ -86,18 +124,19 @@ pub(super) async fn assemble(
             FinanceWithdrawalBindings::default(),
         ));
     };
-    files_boot_guard(super::isolated_files_database()?.is_some())?;
+    let isolated = super::isolated_files_database()?;
+    files_cutover(isolated.as_ref(), &owner_databases(config))?;
     if pools.len() != config.holdings.len() + 1 {
         return Err("FIELD_FILES_DATABASES_INVALID");
     }
     eprintln!("FFA_72_BEFORE");
     let bytes = serde_json::to_vec(raw).map_err(|e| {
-        eprintln!("FFA_72_SERDE {{e}}");
+        eprintln!("FFA_72_SERDE {e}");
         "FIELD_FILES_CONFIGURATION_INVALID"
     })?;
     let targets = parse_field_files_runtime_configuration(&bytes, &config.holdings_registry)
         .map_err(|e| {
-            eprintln!("FFA_74_PARSE {{e:?}}");
+            eprintln!("FFA_74_PARSE {e:?}");
             "FIELD_FILES_CONFIGURATION_INVALID"
         })?;
     let reviewed = config
@@ -148,7 +187,7 @@ pub(super) async fn assemble(
             },
         )
         .map_err(|e| {
-            eprintln!("FFA_112_SCANCFG {{e:?}}");
+            eprintln!("FFA_112_SCANCFG {e:?}");
             "FIELD_FILES_CONFIGURATION_INVALID"
         })?;
         scan_targets.push(FieldFilesScanTarget {
@@ -182,7 +221,7 @@ pub(super) async fn assemble(
     }
     let result = (|| {
         let catalogue = Arc::new(current_package_catalogue().map_err(|e| {
-            eprintln!("FFA_141_CATALOGUE {{e:?}}");
+            eprintln!("FFA_141_CATALOGUE {e:?}");
             "FIELD_FILES_CONFIGURATION_INVALID"
         })?);
         let mut intake = Vec::new();
@@ -371,6 +410,46 @@ pub(super) async fn assemble(
         }
     }
 }
+fn cleanup_worker_idx(
+    targets: &[(HoldingId, CompanyId)],
+    workers: &[(HoldingId, CompanyId, bool)],
+) -> Result<Vec<usize>, &'static str> {
+    let err = "FIELD_FILES_CONFIGURATION_INVALID";
+    if targets.is_empty() || workers.len() != targets.len().checked_mul(2).ok_or(err)? {
+        return Err(err);
+    }
+    let mut want = BTreeSet::new();
+    for key in targets {
+        if key.0.as_str().is_empty() || key.1.as_str().is_empty() || !want.insert(key.clone()) {
+            return Err(err);
+        }
+    }
+    let mut field = BTreeMap::new();
+    let mut project = BTreeMap::new();
+    for (i, (holding, company, is_field)) in workers.iter().enumerate() {
+        if holding.as_str().is_empty() || company.as_str().is_empty() {
+            return Err(err);
+        }
+        let partition = if *is_field { &mut field } else { &mut project };
+        if partition
+            .insert((holding.clone(), company.clone()), i)
+            .is_some()
+        {
+            return Err(err);
+        }
+    }
+    if field.len() != targets.len()
+        || project.len() != targets.len()
+        || field.keys().any(|key| !want.contains(key))
+        || project.keys().any(|key| !want.contains(key))
+    {
+        return Err(err);
+    }
+    targets
+        .iter()
+        .map(|key| field.get(key).copied().ok_or(err))
+        .collect()
+}
 pub(super) async fn run_workers(
     config: DevelopmentApiConfiguration,
     shutdown: impl std::future::Future<Output = ()> + Send,
@@ -378,7 +457,8 @@ pub(super) async fn run_workers(
     if config.field_files_providers.is_none() {
         return Err("FIELD_FILES_WORKER_TARGET_REQUIRED");
     }
-    files_boot_guard(super::isolated_files_database()?.is_some())?;
+    let isolated = super::isolated_files_database()?;
+    files_cutover(isolated.as_ref(), &owner_databases(&config))?;
     let limits = PoolLimits {
         max_connections: 3,
         acquire_timeout: Duration::from_secs(5),
@@ -406,36 +486,42 @@ pub(super) async fn run_workers(
                     .as_ref()
                     .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?;
                 let targets = parse_field_files_runtime_configuration(
-                    &serde_json::to_vec(raw).map_err(|e| {
-                        eprintln!("FFU_P1");
-                        "FIELD_FILES_CONFIGURATION_INVALID"
-                    })?,
+                    &serde_json::to_vec(raw)
+                        .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")?,
                     &config.holdings_registry,
                 )
-                .map_err(|e| {
-                    eprintln!("FFU_P2 {e:?}");
-                    "FIELD_FILES_CONFIGURATION_INVALID"
-                })?;
-                eprintln!("FFU_COUNTS targets={{targets.len()}} workers={{workers.len()}}");
-                if targets.len() != workers.len() {
-                    eprintln!("FFU_LEN_MISMATCH");
-                    return Err("FIELD_FILES_CONFIGURATION_INVALID");
-                }
-                targets
-                    .into_iter()
-                    .zip(&workers)
-                    .map(|(target, worker)| {
+                .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")?;
+                let scopes = targets
+                    .iter()
+                    .map(|target| (target.holding_id.clone(), target.company_id.clone()))
+                    .collect::<Vec<_>>();
+                let described = workers
+                    .iter()
+                    .map(|worker| {
                         let scope = worker.cleanup_scope();
-                        if scope.holding_id != target.holding_id
-                            || scope.company_id != target.company_id
-                        {
-                            return Err("FIELD_FILES_CONFIGURATION_INVALID");
-                        }
-                        worker
-                            .cleanup_worker(&target)
-                            .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")
+                        (
+                            scope.holding_id.clone(),
+                            scope.company_id.clone(),
+                            worker.is_field_only(),
+                        )
                     })
-                    .collect::<Result<Vec<_>, &'static str>>()
+                    .collect::<Vec<_>>();
+                let idx = cleanup_worker_idx(&scopes, &described)?;
+                let mut cleanup = Vec::with_capacity(idx.len());
+                for (i, &wi) in idx.iter().enumerate() {
+                    cleanup.push(
+                        workers
+                            .get(wi)
+                            .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?
+                            .cleanup_worker(
+                                targets
+                                    .get(i)
+                                    .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?,
+                            )
+                            .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")?,
+                    );
+                }
+                Ok(cleanup)
             })();
             let cleanup = match cleanup_result {
                 Ok(value) => value,
@@ -466,18 +552,134 @@ pub(super) async fn run_workers(
 
 #[cfg(test)]
 mod tests {
-    use super::files_boot_guard;
+    use super::{cleanup_worker_idx, files_cutover, files_preflight};
+    use crate::runtime_database::{IsolatedDatabaseBinding, RuntimeDatabase};
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
 
-    #[test]
-    fn legacy_boot_without_isolated_opt_in_is_unchanged() {
-        assert_eq!(files_boot_guard(false), Ok(()));
+    fn durable(database: &str, role: &str) -> RuntimeDatabase {
+        RuntimeDatabase::Durable {
+            configuration: erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                &format!("postgres://{role}:pw@127.0.0.1:5432/{database}"),
+            )
+            .unwrap(),
+            identity: (database.to_owned(), role.to_owned()),
+        }
+    }
+    fn exact_binding() -> IsolatedDatabaseBinding {
+        IsolatedDatabaseBinding::new(
+            durable("erpx_dev_files", "erpx_dev_files_app"),
+            "erpx_dev_files",
+            "erpx_dev_files_app",
+        )
+        .unwrap()
     }
 
     #[test]
-    fn isolated_opt_in_is_refused_before_workers() {
+    fn legacy_boot_without_isolated_opt_in_is_unchanged() {
+        assert_eq!(files_cutover(None, &[]), Ok(()));
+        assert!(matches!(files_preflight(None, &[]), Ok(None)));
+    }
+
+    #[test]
+    fn exact_distinct_binding_passes_preflight_but_cutover_stays_refused() {
+        let binding = exact_binding();
+        let owner = durable("erpx_dev_h001_write", "erpx_dev_h001_write_app");
+        let verified = files_preflight(Some(&binding), &[&owner])
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            files_boot_guard(true),
+            verified.expected_identity(),
+            &("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned())
+        );
+        assert_eq!(
+            files_cutover(Some(&binding), &[&owner]),
             Err("ISOLATED_FILES_CUTOVER_UNAVAILABLE")
+        );
+    }
+
+    #[test]
+    fn binding_colliding_with_owner_database_is_refused_before_cutover() {
+        let binding = exact_binding();
+        assert_eq!(
+            files_cutover(Some(&binding), &[binding.database()]),
+            Err("ISOLATED_FILES_NOT_DISTINCT")
+        );
+    }
+
+    fn scope(holding: &str, company: &str) -> (HoldingId, CompanyId) {
+        (
+            HoldingId::new(holding).unwrap(),
+            CompanyId::new(company).unwrap(),
+        )
+    }
+    fn worker(scope: &(HoldingId, CompanyId), field: bool) -> (HoldingId, CompanyId, bool) {
+        (scope.0.clone(), scope.1.clone(), field)
+    }
+
+    #[test]
+    fn cleanup_idx_matches_both_partitions_per_tenant_out_of_order() {
+        let a = scope("h001", "c001");
+        let b = scope("h001", "c002");
+        let c = scope("h002", "c001");
+        let targets = vec![a.clone(), b.clone(), c.clone()];
+        let workers = vec![
+            worker(&c, false),
+            worker(&b, true),
+            worker(&a, false),
+            worker(&c, true),
+            worker(&b, false),
+            worker(&a, true),
+        ];
+        assert_eq!(cleanup_worker_idx(&targets, &workers), Ok(vec![5, 1, 3]));
+    }
+
+    #[test]
+    fn cleanup_idx_rejects_malformed_and_mismatched_scopes() {
+        let err: Result<Vec<usize>, &'static str> = Err("FIELD_FILES_CONFIGURATION_INVALID");
+        let a = scope("h001", "c001");
+        let b = scope("h002", "c001");
+        let x = scope("h003", "c001");
+        let targets = vec![a.clone(), b.clone()];
+        assert_eq!(cleanup_worker_idx(&[], &[]), err);
+        assert_eq!(
+            cleanup_worker_idx(&targets, &[worker(&a, true), worker(&b, true)]),
+            err
+        );
+        assert_eq!(
+            cleanup_worker_idx(
+                &[a.clone(), a.clone()],
+                &[
+                    worker(&a, true),
+                    worker(&a, false),
+                    worker(&b, true),
+                    worker(&b, false),
+                ]
+            ),
+            err
+        );
+        assert_eq!(
+            cleanup_worker_idx(
+                &targets,
+                &[
+                    worker(&a, true),
+                    worker(&b, true),
+                    worker(&a, false),
+                    worker(&a, false),
+                ]
+            ),
+            err
+        );
+        assert_eq!(
+            cleanup_worker_idx(
+                &targets,
+                &[
+                    worker(&a, true),
+                    worker(&b, true),
+                    worker(&a, false),
+                    worker(&x, false),
+                ]
+            ),
+            err
         );
     }
 }

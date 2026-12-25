@@ -109,7 +109,7 @@ fn parse_inner(
         return Err(invalid());
     }
     let mut scopes = BTreeSet::new();
-    let mut bindings = BTreeMap::new();
+    let mut bindings: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut temporary_roots: Vec<PathBuf> = Vec::new();
     let mut output = Vec::with_capacity(doc.targets.len());
     for mut t in doc.targets {

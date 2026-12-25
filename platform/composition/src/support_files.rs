@@ -549,6 +549,7 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
         let clock = self.clock.clone();
         let catalogue = self.catalogue.clone();
         let upload_id = upload_id.clone();
+        let read_upload_id = upload_id.clone();
         let source = self
             .authorizer
             .execute_with_sources_deferred(
@@ -645,7 +646,7 @@ impl<C: Clock + Send + Sync + 'static> SupportFilesService<C> {
                 SupportFilesSources,
                 {
                     let source = source.clone();
-                    let upload_id = upload_id.clone();
+                    let upload_id = read_upload_id.clone();
                     let ticket = ticket.clone();
                     let purpose = purpose.clone();
                     move |connection, current| {
