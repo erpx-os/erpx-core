@@ -1262,23 +1262,24 @@ fn exit_register_migration_preserves_per_field_exceptions() {
             let legacy_row = find_policy(&policies, "customer.legacy");
             let legacy_rule = find_access(&accesses, "customer.legacy");
             assert_eq!(legacy_rule, &FieldAccess::DENY_ALL);
+            assert_eq!(legacy_row.field_class, None);
             assert_eq!(
                 admit_field_write(&centre_pair, legacy_row, legacy_rule, 2_500, &revision(), 200)
                     .unwrap_err()
                     .code,
-                "FIELD_SHARING_WRITE_DENIED"
+                "FIELD_SHARING_NOT_SHAREABLE"
             );
             assert_eq!(
                 admit_field_read(&centre_pair, legacy_row, legacy_rule, &revision(), 200)
                     .unwrap_err()
                     .code,
-                "FIELD_SHARING_READ_DENIED"
+                "FIELD_SHARING_NOT_SHAREABLE"
             );
             assert_eq!(
                 admit_field_export(&centre_pair, legacy_row, legacy_rule, &revision(), 200)
                     .unwrap_err()
                     .code,
-                "FIELD_SHARING_EXPORT_DENIED"
+                "FIELD_SHARING_NOT_SHAREABLE"
             );
 
             assert_eq!(
@@ -2145,6 +2146,292 @@ fn exit_detach_preserves_nested_field_exception_and_receipt_evidence() {
             assert_eq!(load_policies(&branch, "pair-1").await, branch_policies);
             assert_eq!(load_accesses(&branch, "pair-1").await, branch_accesses);
             assert_eq!(load_tombstones(&branch, "pair-1").await, branch_tombstones);
+        })
+    });
+}
+
+#[test]
+fn exit_alive_fenced_peer_writes_and_replay_refused_without_merge() {
+    with_two_databases(|centre, branch, _options, _name_a, _name_b| {
+        Box::pin(async move {
+            migrate(&centre).await;
+            migrate(&branch).await;
+            let active = seed_pos_pair(&centre, "pair-1").await;
+            let peer_active = seed_pos_pair(&branch, "pair-1").await;
+            assert_eq!(peer_active.state, PairState::Active);
+            assert_eq!(peer_active.version, active.version);
+
+            let mut t_centre_ok = FakeTransport::default();
+            let centre_ok = run_prepare(
+                &centre,
+                &mut t_centre_ok,
+                cmd_input("cmd-centre-ok", "pair-1", 1500),
+                400,
+            )
+            .await
+            .unwrap();
+            assert_eq!(centre_ok.status, CommandStatus::Confirmed);
+
+            let mut t_peer_queued = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let peer_queued = run_prepare(
+                &branch,
+                &mut t_peer_queued,
+                cmd_input("cmd-peer-queued", "pair-1", 1500),
+                450,
+            )
+            .await
+            .unwrap();
+            assert_eq!(peer_queued.status, CommandStatus::AwaitingOutcome);
+            assert!(peer_queued.receipt.is_none());
+            assert_eq!(t_peer_queued.dest.len(), 1);
+            save_binding(&branch, binding("cmd-peer-queued", "pair-1", 425)).await;
+
+            let branch_intent = load_intent(&branch, "cmd-peer-queued").await.unwrap();
+            save_intent(&centre, branch_intent.clone()).await;
+            save_binding(
+                &centre,
+                load_binding(&branch, "cmd-peer-queued").await.unwrap(),
+            )
+            .await;
+            assert_eq!(
+                load_intent(&centre, "cmd-peer-queued").await.unwrap(),
+                branch_intent
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                2
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-peer-queued"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count_all(&centre, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                1
+            );
+
+            let revoked = run_revoke(&centre, "pair-1", active.version, 500)
+                .await
+                .unwrap();
+            assert_eq!(revoked.state, PairState::Revoked);
+            assert_eq!(revoked.version, active.version + 1);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_field_revocations \
+                     WHERE pair_id=$1 AND scope='pair'",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            let fenced_peer = load_pair(&branch, "pair-1").await.unwrap();
+            assert_eq!(fenced_peer.state, PairState::Active);
+            assert_eq!(fenced_peer.version, peer_active.version);
+
+            let mut t_peer_new = FakeTransport::default();
+            let denied_new = run_prepare(
+                &centre,
+                &mut t_peer_new,
+                cmd_input("cmd-peer-new", "pair-1", 1500),
+                600,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code_of(&denied_new), "INSTALLATION_PAIR_REVOKED");
+            assert_eq!(t_peer_new.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                2
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-peer-new"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "cmd-peer-new"
+                )
+                .await,
+                0
+            );
+
+            let fenced_pair = load_pair(&centre, "pair-1").await.unwrap();
+            let fenced_policies = load_policies(&centre, "pair-1").await;
+            let fenced_accesses = load_accesses(&centre, "pair-1").await;
+            let amount_policy = find_policy(&fenced_policies, "room_charge.amount");
+            let amount_access = find_access(&fenced_accesses, "room_charge.amount");
+            assert_eq!(
+                admit_field_write(
+                    &fenced_pair,
+                    amount_policy,
+                    amount_access,
+                    1500,
+                    &revision(),
+                    610
+                )
+                .unwrap_err()
+                .code,
+                "INSTALLATION_PAIR_REVOKED"
+            );
+            assert_eq!(
+                admit_field_read(&fenced_pair, amount_policy, amount_access, &revision(), 610)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_REVOKED"
+            );
+            assert_eq!(
+                admit_field_export(&fenced_pair, amount_policy, amount_access, &revision(), 610)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_REVOKED"
+            );
+
+            let mut t_drain = FakeTransport::default();
+            let held_report = run_drain(&centre, &mut t_drain, "pair-1", 620)
+                .await
+                .unwrap();
+            assert_eq!(held_report.outcomes.len(), 1);
+            assert_eq!(held_report.outcomes[0].command_id, "cmd-peer-queued");
+            assert_eq!(
+                held_report.outcomes[0].status,
+                CommandStatus::AwaitingOutcome
+            );
+            assert_eq!(
+                held_report.outcomes[0].held.as_deref(),
+                Some("INSTALLATION_PAIR_REVOKED")
+            );
+            assert!(!held_report.outcomes[0].resent);
+            assert!(held_report.outcomes[0].receipt.is_none());
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-peer-queued"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                2
+            );
+
+            let mut t_verify = FakeTransport::default();
+            let held_verify = run_verify(&centre, &mut t_verify, "cmd-peer-queued", 630)
+                .await
+                .unwrap();
+            assert_eq!(held_verify.status, CommandStatus::AwaitingOutcome);
+            assert_eq!(
+                held_verify.held.as_deref(),
+                Some("INSTALLATION_PAIR_REVOKED")
+            );
+            assert!(held_verify.receipt.is_none());
+            assert_eq!(t_verify.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-peer-queued"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count_all(&centre, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                1
+            );
+
+            let mut t_peer_late = FakeTransport::default();
+            let peer_late = run_prepare(
+                &branch,
+                &mut t_peer_late,
+                cmd_input("cmd-peer-late", "pair-1", 1500),
+                700,
+            )
+            .await
+            .unwrap();
+            assert_eq!(peer_late.status, CommandStatus::Confirmed);
+            assert_eq!(
+                load_pair(&branch, "pair-1").await.unwrap().state,
+                PairState::Active
+            );
+            assert!(load_intent(&centre, "cmd-peer-late").await.is_none());
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                2
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-peer-late"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "cmd-peer-late"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count_all(&centre, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                1
+            );
+            assert_eq!(
+                count_arg(
+                    &branch,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-peer-queued"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                load_intent(&centre, "cmd-peer-queued").await.unwrap(),
+                branch_intent
+            );
         })
     });
 }
