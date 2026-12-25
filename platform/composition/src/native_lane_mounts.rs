@@ -3228,7 +3228,7 @@ pub fn mount(
 
     // Finance lane 4: reference-option reads.
     router = router.merge(
-        erpx_finance_server::public::native_lane_4::router_for_holdings(
+        erpx_finance_server::public::native_lane_4::router_for_holdings_with_actor(
             config
                 .holdings
                 .iter()
@@ -3243,6 +3243,7 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            crate::finance_owner_write::finance_actor(config.environment() == "development"),
         )
         .map_err(|_| "PRIVATE_API_FINANCE_LANE4_INVALID")?,
     );

@@ -507,4 +507,50 @@ mod tests {
             .is_ok()
         );
     }
+
+    #[tokio::test]
+    async fn finance_lane4_actor_selector_resolves_read_and_denies_outside_development() {
+        let headers = seeded_headers();
+        let actor = resolve_actor(
+            finance_actor(true).as_ref(),
+            "simulation.erpxbrowser.test",
+            "simulation",
+            &headers,
+            "finance.read",
+        )
+        .await
+        .unwrap();
+        assert_eq!(actor.company_id, "acme-co");
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert!(actor.has_permission("finance.read"));
+        assert_eq!(
+            resolve_actor(
+                finance_actor(false).as_ref(),
+                "simulation.erpxbrowser.test",
+                "simulation",
+                &headers,
+                "finance.read",
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        let mut no_assignment = seeded_headers();
+        no_assignment.remove(CONTEXT_ASSIGNMENT);
+        assert_eq!(
+            resolve_actor(
+                finance_actor(true).as_ref(),
+                "simulation.erpxbrowser.test",
+                "simulation",
+                &no_assignment,
+                "finance.read",
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+    }
 }
