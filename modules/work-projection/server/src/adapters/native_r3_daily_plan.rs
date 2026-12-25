@@ -300,11 +300,21 @@ fn valid_slug(slug: &str) -> bool {
 }
 
 fn valid_origin(origin: &str) -> bool {
-    origin.starts_with("https://")
-        && origin.chars().count() > 8
-        && !origin.ends_with('/')
-        && !origin[8..].contains('/')
-        && !origin.contains('@')
+    let authority = if let Some(authority) = origin.strip_prefix("https://") {
+        authority
+    } else if let Some(authority) = origin.strip_prefix("http://") {
+        let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+        if !host.ends_with(".erpxbrowser.test") {
+            return false;
+        }
+        authority
+    } else {
+        return false;
+    };
+    !authority.is_empty()
+        && !authority.ends_with('/')
+        && !authority.contains('/')
+        && !authority.contains('@')
 }
 
 fn status(kind: FailureKind) -> StatusCode {

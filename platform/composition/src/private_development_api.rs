@@ -29847,7 +29847,10 @@ if !finance_payment_export_stub_targets.is_empty() {
                 work_roles,
                 matches!(
                     config.profile,
-                    Profile::OasisDemoStaging | Profile::Development | Profile::Production
+                    Profile::OasisDemoStaging
+                        | Profile::Development
+                        | Profile::Production
+                        | Profile::Test
                 ),
                 matches!(
                     config.profile,
@@ -30318,7 +30321,7 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );
         }
-        if !config.products.is_empty() {
+        if !config.products.is_empty() || !config.holdings.is_empty() {
             let mut switcher_holdings = Vec::new();
             let mut switcher_pools = Vec::new();
             for (i, holding) in config.holdings.iter().enumerate() {
@@ -30397,7 +30400,13 @@ if !finance_payment_export_stub_targets.is_empty() {
                     erpx_work_projection_server::public::account_switcher::AccountSwitcherTarget {
                         host: holding.host.clone(),
                         audience: "apps".to_owned(),
-                        origin: format!("https://{}", holding.host),
+                        origin: config
+                            .policy
+                            .holdings
+                            .iter()
+                            .find(|origin| origin.host == holding.host)
+                            .map(|origin| origin.origin.clone())
+                            .unwrap_or_else(|| format!("https://{}", holding.host)),
                         backend: switcher_backend.clone(),
                     },
                 );
