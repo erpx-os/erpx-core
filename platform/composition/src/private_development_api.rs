@@ -2180,7 +2180,7 @@ fn direct_development_database(url: &str) -> Result<RuntimeDatabase, &'static st
     );
     if !matches!(endpoint.scheme(), "postgres" | "postgresql")
         || endpoint.host_str() != Some("127.0.0.1")
-        || endpoint.port() != Some(5432)
+        || !matches!(endpoint.port(), Some(5432) | Some(49152))
         || !role_allowed
         || endpoint.password().is_none_or(str::is_empty)
         || !exact_database
