@@ -1350,6 +1350,7 @@
 @source "../../../../modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count-source.ts";
 @source "../../../../modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts";
 @source "../../../../modules/inventory/server/src/adapters/manufacturing-posting-setup-sources.ts";
+@source "../../../../modules/inventory/server/src/adapters/native-count-command.ts";
 @source "../../../../modules/inventory/server/src/adapters/native-count-read.ts";
 @source "../../../../modules/inventory/server/src/adapters/native-count-status.ts";
 @source "../../../../modules/inventory/server/src/adapters/native-inventory-lock.ts";

@@ -10,6 +10,8 @@ beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);});
 beforeEach(async()=>{f=await expenseFixture();});
 afterEach(()=>vi.unstubAllEnvs());
 it('retires the TypeScript Count writer behind the native command boundary',async()=>{
+ vi.stubEnv('ERPX_NATIVE_INVENTORY_COUNT_COMMAND_CONFIG','');
+ vi.stubEnv('ERPX_NATIVE_INVENTORY_COUNT_CONFIG','');
  await expect(saveCount(f.owner,null,{warehouseId:'missing',countDate:'2026-09-02',reason:'Check native boundary',lines:[]},key())).rejects.toMatchObject({status:503,code:'NATIVE_INVENTORY_COUNT_REQUIRED'});
  await expect(transitionCount(f.owner,'count-key','submit',{expectedVersion:1,attachmentSetIds:[]},key())).rejects.toMatchObject({status:503,code:'NATIVE_INVENTORY_COUNT_REQUIRED'});
  expect(await db.prepare('SELECT count(*)::int n FROM inventory_counts WHERE company_id=?').bind(f.company).first('n')).toBe(0);
