@@ -2137,6 +2137,30 @@
     },
     {
       "method": "POST",
+      "path": "planning/scenarios"
+    },
+    {
+      "method": "POST",
+      "path": "planning/scenarios/{scenario_id}"
+    },
+    {
+      "method": "POST",
+      "path": "planning/recommendations/{recommendation_id}"
+    },
+    {
+      "method": "POST",
+      "path": "planning/resources"
+    },
+    {
+      "method": "POST",
+      "path": "planning/resources/{resource_id}"
+    },
+    {
+      "method": "POST",
+      "path": "planning/resources/{resource_id}/calendar"
+    },
+    {
+      "method": "POST",
       "path": "people/organization/spending-template"
     },
     {
