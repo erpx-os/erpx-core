@@ -1311,7 +1311,7 @@ export function createCommerceApplication<Effect, Context = unknown>(ports: {
     error(status: number, code: string, message: string): Error;
     hash(value: string): Promise<string>;
     nativeOwnerWrite(kind: string, values: readonly unknown[], recordId: string, actorId: string, key: string, companyId?: string): Promise<{ id: string; kind: string }>;
-    nativeWarehouseSave(facts: { id: string | null; record: string; companyId: string; branchId: string | null; code: string; name: string; status: string; now: number; actorId: string }, key: string): Promise<void>;
+    nativeWarehouseSave(facts: { id: string | null; record: string; companyId: string; branchId: string | null; code: string; name: string; status: string; now: number; actorId: string; holdingId?: string; holdingSlug?: string }, key: string): Promise<void>;
     forActor(actor: WorkContext): Promise<CommerceUnit<Effect>>;
     forContext(context: Context): Promise<CommerceUnit<Effect>>;
     attachmentReadable(): boolean;
@@ -2048,8 +2048,8 @@ const{getOrder,allowed,scope,orderRow}=createCommerceOrderRead<Effect>({...ports
                     steps.push(write.guardRule44({ key: key, guardId: "stock-empty", values: [id] }));
             }
             try {
-                if (id) await ports.nativeWarehouseSave({ id, record, companyId: actor.companyId, branchId: v.branchId, code: v.code, name: v.name, status: v.status, now: ports.clock.now(), actorId: actor.userId }, key);
-                else await ports.nativeWarehouseSave({ id: null, record, companyId: actor.companyId, branchId: v.branchId, code: v.code, name: v.name, status: v.status, now: ports.clock.now(), actorId: actor.userId }, key);
+                if (id) await ports.nativeWarehouseSave({ id, record, companyId: actor.companyId, branchId: v.branchId, code: v.code, name: v.name, status: v.status, now: ports.clock.now(), actorId: actor.userId, holdingId: actor.holdingId, holdingSlug: actor.holdingSlug }, key);
+                else await ports.nativeWarehouseSave({ id: null, record, companyId: actor.companyId, branchId: v.branchId, code: v.code, name: v.name, status: v.status, now: ports.clock.now(), actorId: actor.userId, holdingId: actor.holdingId, holdingSlug: actor.holdingSlug }, key);
             } catch (error) { const e=error as {status?:unknown;code?:unknown;message?:unknown}; if(typeof e?.status==='number'&&typeof e?.code==='string'&&typeof e?.message==='string') throw ports.error(e.status,e.code,e.message); throw error; }
         }
         return write.commitCommand(actor, key, `commerce.${kind}.${id ? "update" : "create"}`, input, record, version, { id: record, version }, steps);

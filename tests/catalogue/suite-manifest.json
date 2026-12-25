@@ -15230,7 +15230,8 @@
         "tests/unit/commerce/native-commerce-orders-transport.test.ts",
         "tests/unit/commerce/native-commerce-return-lines.test.ts",
         "tests/unit/commerce/commerce-route-branches.test.ts",
-        "tests/unit/commerce/native-commerce-catchall-route-gone.test.ts"
+        "tests/unit/commerce/native-commerce-catchall-route-gone.test.ts",
+        "tests/unit/commerce/native-wave2-holding-selection.test.ts"
       ],
       "fixture": "none",
       "requires": {
