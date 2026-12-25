@@ -13188,6 +13188,27 @@ fn account_launch_mount(
     .map_err(|_| "PRIVATE_API_ACCOUNT_LAUNCH_CONFIGURATION_INVALID")
 }
 
+fn preregistered(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .filter(|company| !company.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod preregistered_tests {
+    use super::preregistered;
+
+    #[test]
+    fn parses_company_list() {
+        assert_eq!(preregistered(""), Vec::<String>::new());
+        assert_eq!(
+            preregistered("a,,b,"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -25757,6 +25778,18 @@ if !finance_payment_export_stub_targets.is_empty() {
             } else {
                 pairs
             };
+            let mut pairs = pairs;
+            if std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some() {
+                if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
+                    if let Some(target) = notification_statement_system_targets.first() {
+                        for company in preregistered(&raw) {
+                            if !pairs.iter().any(|(registered, _)| registered == &company) {
+                                pairs.push((company, target.clone()));
+                            }
+                        }
+                    }
+                }
+            }
             router = router.merge(
                 erpx_collaboration_server::public::notification_statement_http::system_notification_statement_router(
                     pairs,
