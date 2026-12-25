@@ -144,3 +144,23 @@ describe('staff company authority assertion registration', () => {
     expect(caught).toMatchObject({ status: 422, code: 'WORKFLOW_COMMAND_ASSERTION_UNKNOWN' });
   });
 });
+
+describe('marketing guard assertion registration', () => {
+  const db = {} as SqlDatabase;
+  const cases: ReadonlyArray<readonly [string, readonly unknown[], string]> = [
+    ['EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND company_id=? AND version=?)', ['asset-1', 'company-1', 1], 'marketing.marketing_guard_attachment_asset_version'],
+    ['EXISTS(SELECT 1 FROM marketing_campaigns WHERE id=? AND company_id=? AND version=?)', ['campaign-1', 'company-1', 1], 'marketing.marketing_guard_attachment_campaign_version'],
+    ["EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND company_id=? AND kind='content' AND status='active' AND version=?)", ['asset-1', 'company-1', 1], 'marketing.marketing_guard_form_content_exists'],
+    ["EXISTS(SELECT 1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('marketing'::text)))", ['assignment-1'], 'marketing.marketing_guard_module_member_exists'],
+    ['(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=marketing_file_review.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'records.review\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=marketing_file_review.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=marketing_file_review.department_id)) OR EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=marketing_file_review.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'commerce.approve\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=marketing_file_review.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=marketing_file_review.department_id))) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) marketing_file_review)', ['assignment-1', 'user-1', 'owner', 'assignment-1', 'user-1', 'owner', 'company-1', 'branch-1', 'department-1'], 'marketing.marketing_guard_attachment_reviewer'],
+    ['(SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=marketing_file_scope.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'records.write\')\n    AND (g.scope_kind=\'holding\' OR g.scope_kind=\'branch\' AND g.scope_node_id=marketing_file_scope.branch_id OR g.scope_kind=\'department\' AND g.scope_node_id=marketing_file_scope.department_id)) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) marketing_file_scope)', ['assignment-1', 'user-1', 'owner', 'company-1', 'branch-1', 'department-1'], 'marketing.marketing_guard_file_authority'],
+    ["(SELECT (to_jsonb(source)-'version'-'updated_at')::text witness FROM marketing_assets source WHERE source.id=? AND source.company_id=?)::jsonb=?::jsonb", ['asset-1', 'company-1', 'witness'], 'marketing.attachment_source_asset_witness_guard'],
+    ["(SELECT (to_jsonb(source)-'version'-'updated_at')::text witness FROM marketing_campaigns source WHERE source.id=? AND source.company_id=?)::jsonb=?::jsonb", ['campaign-1', 'company-1', 'witness'], 'marketing.attachment_source_campaign_witness_guard'],
+  ];
+
+  it.each(cases)('plans %s', (sql, values, identifier) => {
+    const descriptor = assertionPlan(db, 'command-1', 'attachment-owner-0', { sql, values }) as unknown as { kind: string; values: readonly unknown[] };
+    expect(descriptor.kind).toBe('wf_native_command_assertions_3');
+    expect(descriptor.values).toEqual(['command-1', 'attachment-owner-0', ...values, identifier]);
+  });
+});

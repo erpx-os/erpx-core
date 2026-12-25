@@ -262,6 +262,14 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "commerce.commerce_rd_guard_warehouse_company_branch_version",
     "commerce.commerce_rd_guard_warehouse_product_active",
     "commerce.commerce_rd_guard_warehouse_version_active",
+    "marketing.marketing_guard_attachment_asset_version",
+    "marketing.marketing_guard_attachment_campaign_version",
+    "marketing.marketing_guard_form_content_exists",
+    "marketing.marketing_guard_module_member_exists",
+    "marketing.marketing_guard_attachment_reviewer",
+    "marketing.marketing_guard_file_authority",
+    "marketing.attachment_source_asset_witness_guard",
+    "marketing.attachment_source_campaign_witness_guard",
 ];
 pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static str> {
     match identifier {
@@ -432,6 +440,14 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "commerce.commerce_rd_guard_warehouse_company_branch_version" => Some(COMMERCE_RD_GUARD_WAREHOUSE_COMPANY_BRANCH_VERSION_CONDITION),
         "commerce.commerce_rd_guard_warehouse_product_active" => Some(COMMERCE_RD_GUARD_WAREHOUSE_PRODUCT_ACTIVE_CONDITION),
         "commerce.commerce_rd_guard_warehouse_version_active" => Some(COMMERCE_RD_GUARD_WAREHOUSE_VERSION_ACTIVE_CONDITION),
+        "marketing.marketing_guard_attachment_asset_version" => Some(MARKETING_GUARD_ATTACHMENT_ASSET_VERSION_CONDITION),
+        "marketing.marketing_guard_attachment_campaign_version" => Some(MARKETING_GUARD_ATTACHMENT_CAMPAIGN_VERSION_CONDITION),
+        "marketing.marketing_guard_form_content_exists" => Some(MARKETING_GUARD_FORM_CONTENT_EXISTS_CONDITION),
+        "marketing.marketing_guard_module_member_exists" => Some(MARKETING_GUARD_MODULE_MEMBER_EXISTS_CONDITION),
+        "marketing.marketing_guard_attachment_reviewer" => Some(MARKETING_GUARD_ATTACHMENT_REVIEWER_CONDITION),
+        "marketing.marketing_guard_file_authority" => Some(MARKETING_GUARD_FILE_AUTHORITY_CONDITION),
+        "marketing.attachment_source_asset_witness_guard" => Some(MARKETING_ATTACHMENT_SOURCE_ASSET_WITNESS_GUARD_CONDITION),
+        "marketing.attachment_source_campaign_witness_guard" => Some(MARKETING_ATTACHMENT_SOURCE_CAMPAIGN_WITNESS_GUARD_CONDITION),
         _ => None,
     }
 }
@@ -1352,6 +1368,26 @@ pub const COMMERCE_RD_GUARD_WAREHOUSE_COMPANY_ACTIVE_CONDITION: &str = r#"EXISTS
 pub const COMMERCE_RD_GUARD_WAREHOUSE_COMPANY_BRANCH_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND company_id=? AND branch_id=? AND version=?)"#;
 pub const COMMERCE_RD_GUARD_WAREHOUSE_PRODUCT_ACTIVE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses w JOIN commerce_products p ON p.company_id=w.company_id WHERE w.id=? AND p.id=? AND w.company_id=? AND w.status='active' AND p.status='active')"#;
 pub const COMMERCE_RD_GUARD_WAREHOUSE_VERSION_ACTIVE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND version=? AND status='active')"#;
+pub const MARKETING_GUARD_ATTACHMENT_ASSET_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND company_id=? AND version=?)"#;
+pub const MARKETING_GUARD_ATTACHMENT_CAMPAIGN_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM marketing_campaigns WHERE id=? AND company_id=? AND version=?)"#;
+pub const MARKETING_GUARD_FORM_CONTENT_EXISTS_CONDITION: &str = r#"EXISTS(SELECT 1 FROM marketing_assets WHERE id=? AND company_id=? AND kind='content' AND status='active' AND version=?)"#;
+pub const MARKETING_GUARD_MODULE_MEMBER_EXISTS_CONDITION: &str = r#"EXISTS(SELECT 1 FROM assignments WHERE id=? AND (jsonb_array_length(modules_json::jsonb)=0 OR modules_json::jsonb @> jsonb_build_array('marketing'::text)))"#;
+pub const MARKETING_GUARD_ATTACHMENT_REVIEWER_CONDITION: &str = r#"(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=marketing_file_review.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'records.review')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=marketing_file_review.branch_id OR g.scope_kind='department' AND g.scope_node_id=marketing_file_review.department_id)) OR EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=marketing_file_review.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'commerce.approve')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=marketing_file_review.branch_id OR g.scope_kind='department' AND g.scope_node_id=marketing_file_review.department_id))) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) marketing_file_review)"#;
+pub const MARKETING_GUARD_FILE_AUTHORITY_CONDITION: &str = r#"(SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=marketing_file_scope.company_id
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'records.write')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=marketing_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=marketing_file_scope.department_id)) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) marketing_file_scope)"#;
+pub const MARKETING_ATTACHMENT_SOURCE_ASSET_WITNESS_GUARD_CONDITION: &str = r#"(SELECT (to_jsonb(source)-'version'-'updated_at')::text witness FROM marketing_assets source WHERE source.id=? AND source.company_id=?)::jsonb=?::jsonb"#;
+pub const MARKETING_ATTACHMENT_SOURCE_CAMPAIGN_WITNESS_GUARD_CONDITION: &str = r#"(SELECT (to_jsonb(source)-'version'-'updated_at')::text witness FROM marketing_campaigns source WHERE source.id=? AND source.company_id=?)::jsonb=?::jsonb"#;
 /// Byte-exact caller-unit statements for the retired asset caller-unit
 /// JSON contract values, named so the arms below never duplicate literals.
 pub const ASSET_ATTACHMENT_VERSION_STEP_SQL: &str =
