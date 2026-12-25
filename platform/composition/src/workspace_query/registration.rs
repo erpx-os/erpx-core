@@ -2,17 +2,24 @@ use super::crm::CrmOwnerQuery;
 use super::finance::FinanceOwnerQuery;
 use super::people::PeopleOwnerQuery;
 use super::pms::PmsOwnerQuery;
+use super::pos::{
+    PosActorPort, PosAuthority, PosEntitlementsPort, PosOwnerQuery, pos_actor_from_context,
+};
 use super::procurement::ProcurementOwnerQuery;
 use super::projects::ProjectsOwnerQuery;
 use super::sales::SalesOwnerQuery;
 use super::support::SupportOwnerQuery;
 use super::*;
+use crate::pos::PgPosEntitlementsPort;
 use erpx_commercial_server::public::purchases::{
     PackageEnforcementMode, current_package_catalogue,
 };
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{CompanyId, HoldingId, TimestampMillis};
+use erpx_pos_server::public::read::{PERMISSION_POS_READ, PosReadActor};
 use erpx_sales_server::public::sales_documents::SalesDocumentKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -44,7 +51,100 @@ fn supported_targets() -> Vec<Target> {
         SalesOwnerQuery::target(SalesDocumentKind::Sales),
         SupportOwnerQuery::target(),
         FinanceOwnerQuery::target(),
+        PosOwnerQuery::target(),
     ]
+}
+
+struct PosWorkContextAuthority {
+    pool: DatabasePool,
+    holding: HoldingId,
+    actor: PosReadActor,
+}
+
+impl PosWorkContextAuthority {
+    fn scoped(
+        pool: DatabasePool,
+        holding: &HoldingId,
+        company: &CompanyId,
+        current: &AuthorizedWorkContext,
+    ) -> Result<Self, BusinessError> {
+        if current.holding_id() != holding {
+            return Err(record_denied());
+        }
+        let actor = pos_actor_from_context(current)?;
+        if &actor.company_id != company {
+            return Err(record_denied());
+        }
+        Ok(Self {
+            pool,
+            holding: holding.clone(),
+            actor,
+        })
+    }
+}
+
+impl PosActorPort for PosWorkContextAuthority {
+    fn authority<'a>(&'a self, admitted: &'a Admitted) -> Fut<'a, PosAuthority> {
+        let pool = self.pool.clone();
+        let holding = self.holding.clone();
+        let actor = self.actor.clone();
+        let authority_actor = self.actor.clone();
+        let company = self.actor.company_id.clone();
+        let user_id = admitted.user_id.clone();
+        let admitted_company = admitted.company_id.clone();
+        let admitted_holding = admitted.holding_id.clone();
+        let branch = admitted.branch_id.clone();
+        let department = admitted.department_id.clone();
+        let prepared_at = admitted.prepared_at;
+        Box::pin(async move {
+            if user_id != actor.user_id
+                || admitted_company != actor.company_id.as_str()
+                || admitted_holding != holding.as_str()
+                || actor.branch_id.as_ref().map(|value| value.as_str().to_owned()) != branch
+                || actor
+                    .department_id
+                    .as_ref()
+                    .map(|value| value.as_str().to_owned())
+                    != department
+            {
+                return Err(record_denied());
+            }
+            let now = TimestampMillis::new(prepared_at);
+            actor.require_read(now)?;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(
+                    TransactionOptions::default(),
+                    move |connection| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            PgPosEntitlementsPort::new()
+                                .entitlements(&mut *connection, &holding, &company, now)
+                                .await
+                                .map_err(PgTransactionError::Business)
+                        })
+                    },
+                )
+                .await
+                .map(|entitlements| PosAuthority {
+                    actor: authority_actor,
+                    entitlements,
+                })
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => owner_down(),
+                })
+        })
+    }
+}
+
+struct DenyPosPermissionPort(BusinessError);
+
+impl PosActorPort for DenyPosPermissionPort {
+    fn authority<'a>(&'a self, _admitted: &'a Admitted) -> Fut<'a, PosAuthority> {
+        let error = self.0.clone();
+        Box::pin(async move { Err(error) })
+    }
 }
 
 fn supported(target: &Target) -> bool {
@@ -120,6 +220,15 @@ fn build_owner(
             current,
         );
     }
+    if *target == PosOwnerQuery::target() {
+        match PosWorkContextAuthority::scoped(pool.clone(), holding, company, current) {
+            Ok(authority) => return PosOwnerQuery::registration(pool, Arc::new(authority)),
+            Err(error) if !current.has_permission(PERMISSION_POS_READ) => {
+                return PosOwnerQuery::registration(pool, Arc::new(DenyPosPermissionPort(error)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
     Err(invalid())
 }
 
@@ -184,7 +293,7 @@ mod tests {
     fn supported_targets_are_exact_and_distinct() {
         let targets = supported_targets();
         let distinct: BTreeSet<Target> = targets.iter().cloned().collect();
-        assert_eq!(targets.len(), 9);
+        assert_eq!(targets.len(), 10);
         assert_eq!(distinct.len(), targets.len());
         assert!(distinct.contains(&PmsOwnerQuery::target()));
         assert!(distinct.contains(&PeopleOwnerQuery::target()));
@@ -195,6 +304,7 @@ mod tests {
         assert!(distinct.contains(&SalesOwnerQuery::target(SalesDocumentKind::Sales)));
         assert!(distinct.contains(&SupportOwnerQuery::target()));
         assert!(distinct.contains(&FinanceOwnerQuery::target()));
+        assert!(distinct.contains(&PosOwnerQuery::target()));
     }
 
     #[test]
@@ -239,7 +349,6 @@ mod tests {
         for (app, module, record_type) in [
             ("assets", "assets", "asset"),
             ("ops", "inventory", "availability"),
-            ("pos", "pos", "sale"),
         ] {
             let target = Target {
                 app: app.to_owned(),
@@ -272,6 +381,49 @@ mod tests {
             validate_bindings(&shared).err().unwrap().code,
             "WORKSPACE_QUERY_INVALID"
         );
+    }
+
+    #[test]
+    fn denied_pos_permission_port_returns_permission_required() {
+        use std::future::Future as _;
+        let port = DenyPosPermissionPort(BusinessError::new(
+            super::super::FailureKind::Forbidden,
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        ));
+        let admitted = Admitted {
+            target: PosOwnerQuery::target(),
+            user_id: "u1".to_owned(),
+            holding_id: "h1".to_owned(),
+            company_id: "c1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            org_wide: true,
+            record_version: 1,
+            session_id: "s1".to_owned(),
+            roles: vec!["clerk".to_owned()],
+            identity_version: 1,
+            assignment_id: "a1".to_owned(),
+            assignment_version: 1,
+            assignment_scope: super::super::WorkScopeKind::Holding,
+            assignment_scope_node_id: None,
+            prepared_at: 100,
+            fields: Vec::new(),
+            filters: Vec::new(),
+            sorts: Vec::new(),
+            limit: 10,
+            offset: 0,
+            agg: None,
+        };
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut future = port.authority(&admitted);
+        let error = match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(Err(error)) => error,
+            std::task::Poll::Ready(Ok(_)) => panic!("denied port must fail"),
+            std::task::Poll::Pending => panic!("denied port must complete immediately"),
+        };
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        assert_eq!(error.kind, super::super::FailureKind::Forbidden);
     }
 
     #[test]
