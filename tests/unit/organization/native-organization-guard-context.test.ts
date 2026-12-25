@@ -57,6 +57,8 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { nativeOrgGuard } from '../../../modules/organization/server/src/adapters/native-organization-owner-write';
+import { operationsLevelHistoryEffects } from '../../../modules/organization/server/src/adapters/operations-level-history-effects';
+import { createStaffSettingsApplication } from '../../../modules/operations/server/src/application/staff-settings';
 import { nativeOrganizationCommandCommit } from '../../../modules/organization/server/src/adapters/native-organization-command';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
@@ -267,5 +269,41 @@ describe('nativeOrgGuard actor context', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe('level history statement company forwarding', () => {
+  it('plans the staff_level_history_insert statement under the forwarded company', async () => {
+    const db = fakeDb('level-history');
+    await operationsLevelHistoryEffects(asDb(db), 'company-1').stageChange('level-history-key', 'engagement-1', null, 'level-1', 'user-1', 'reason', 'key-1', 42);
+    expect(fetchUrls).toEqual(['http://127.0.0.1:3999/api/v1/companies/company-1/organization/owner-write']);
+  });
+
+  it('denies typed when the company is missing and never reaches the native transport', async () => {
+    const db = fakeDb('level-history-missing');
+    await expect(
+      operationsLevelHistoryEffects(asDb(db), '').stageChange('level-history-key', 'engagement-1', null, 'level-1', 'user-1', 'reason', 'key-1', 42),
+    ).rejects.toMatchObject({ status: 503, code: 'NATIVE_ORGANIZATION_AUTHORITY_INVALID' });
+    expect(fetchUrls).toEqual([]);
+  });
+
+  it('forwards actor.companyId from levelChangeStatements into the level history effect', async () => {
+    const staged: unknown[][] = [];
+    const guarded: unknown[][] = [];
+    const application = createStaffSettingsApplication<string>({
+      repository: {
+        readListLevelsEffect: async () => ({ results: [] }),
+        readStaffSettingsLevelspeopledepartmentscanManage: async () => ({ results: [] }),
+        guard8: (...args: unknown[]) => { guarded.push(args); return 'guard'; },
+        stageLevelChangeStatementsEffect: (...args: unknown[]) => { staged.push(args); return 'staged'; },
+      },
+      clock: { now: () => 42 },
+      staffPeople: async () => [] as never,
+      companyAuthority: async () => false as never,
+    });
+    const actor = { companyId: 'company-9', userId: 'user-9' } as unknown as Parameters<typeof application.levelChangeStatements>[1];
+    await application.levelChangeStatements('cmd-1', actor, 'engagement-1', 'level-2', 'level-1', 'reason');
+    expect(guarded).toEqual([['cmd-1', 'level-active', 'level-2', 'company-9']]);
+    expect(staged).toEqual([['level-history-cmd-1', 'engagement-1', 'level-1', 'level-2', 'user-9', 'reason', 'cmd-1', 42, 'company-9']]);
   });
 });
