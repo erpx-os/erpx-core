@@ -303,6 +303,25 @@ export function nativeOrgGuard(
 ): SqlStatement {
   const bound = [...values];
   let context: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
+  const planStatement = async (): Promise<SqlStatement> => {
+    const effectiveCompanyId = context?.companyId ?? companyId;
+    const effectiveDb = context?.db ?? db;
+    const effectiveKey = context?.key ?? key;
+    if (DYNAMIC_KINDS.has(kind)) {
+      const planned = await planDynamicGuard(effectiveCompanyId, kind, effectiveKey, step, bound);
+      return nativeStatement(effectiveDb, { sql: planned.sql, values: planned.values });
+    }
+    const planned = await nativeOrgSql(effectiveCompanyId, kind, bound);
+    return assertionPlan(effectiveDb, effectiveKey, step, { sql: planned.query, values: planned.args })
+      .withContext({
+        ...context,
+        companyId: effectiveCompanyId,
+        db: effectiveDb,
+        key: effectiveKey,
+        now: context?.now ?? Date.now(),
+      })
+      .planStatement();
+  };
   const run = async () => {
     const effectiveCompanyId = context?.companyId ?? companyId;
     if (DYNAMIC_KINDS.has(kind)) {
@@ -332,6 +351,7 @@ export function nativeOrgGuard(
       bound.push(...extra);
       return descriptor;
     },
+    planStatement,
     async run() { return run(); },
     async first<T = Record<string, unknown>>(): Promise<T | null> { await run(); return null; },
     async all<T = Record<string, unknown>>() { return run() as Promise<{ results: T[]; success: boolean; meta: { changes: number; duration: number } }>; },

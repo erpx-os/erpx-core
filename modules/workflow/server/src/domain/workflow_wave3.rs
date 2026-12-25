@@ -186,6 +186,7 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "organization.org_guard_independent_review",
     "organization.org_guard_node_version",
     "organization.org_guard_branch_active",
+    "organization.planning_resource_branch_guard",
     "organization.org_guard_node_no_children",
     "organization.org_guard_node_slug_available",
     "organization.org_guard_relocation_head",
@@ -206,6 +207,9 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "organization.staff_settings_guard_level_active",
     "organization.staff_settings_guard_department",
     "organization.staff_settings_guard_head_version",
+    "planning.active_resource_version",
+    "planning.calendar_version",
+    "planning.released_capacity",
     "agent.ag_guard_private_session",
     "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare",
     "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare_purchase",
@@ -351,6 +355,7 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "organization.org_guard_independent_review" => Some(ORGANIZATION_ORG_GUARD_INDEPENDENT_REVIEW_CONDITION),
         "organization.org_guard_node_version" => Some(ORGANIZATION_ORG_GUARD_NODE_VERSION_CONDITION),
         "organization.org_guard_branch_active" => Some(ORGANIZATION_ORG_GUARD_BRANCH_ACTIVE_CONDITION),
+        "organization.planning_resource_branch_guard" => Some(ORGANIZATION_PLANNING_RESOURCE_BRANCH_GUARD_CONDITION),
         "organization.org_guard_node_no_children" => Some(ORGANIZATION_ORG_GUARD_NODE_NO_CHILDREN_CONDITION),
         "organization.org_guard_node_slug_available" => Some(ORGANIZATION_ORG_GUARD_NODE_SLUG_AVAILABLE_CONDITION),
         "organization.org_guard_relocation_head" => Some(ORGANIZATION_ORG_GUARD_RELOCATION_HEAD_CONDITION),
@@ -371,6 +376,9 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "organization.staff_settings_guard_level_active" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_ACTIVE_CONDITION),
         "organization.staff_settings_guard_department" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_DEPARTMENT_CONDITION),
         "organization.staff_settings_guard_head_version" => Some(ORGANIZATION_STAFF_SETTINGS_GUARD_HEAD_VERSION_CONDITION),
+        "planning.active_resource_version" => Some(PLANNING_ACTIVE_RESOURCE_VERSION_CONDITION),
+        "planning.calendar_version" => Some(PLANNING_CALENDAR_VERSION_CONDITION),
+        "planning.released_capacity" => Some(PLANNING_RELEASED_CAPACITY_CONDITION),
         "agent.ag_guard_private_session" => Some(AGENT_AG_GUARD_PRIVATE_SESSION_CONDITION),
         "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare" => Some(COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_INVENTORY_PREPARE_CONDITION),
         "commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare_purchase" => Some(COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_INVENTORY_PREPARE_PURCHASE_CONDITION),
@@ -1188,6 +1196,7 @@ pub const ORGANIZATION_ORG_GUARD_CHANGE_VERSION_SUBMITTED_CONDITION: &str = "EXI
 pub const ORGANIZATION_ORG_GUARD_INDEPENDENT_REVIEW_CONDITION: &str = "NOT iam_same_person(?,?,?)";
 pub const ORGANIZATION_ORG_GUARD_NODE_VERSION_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND hierarchy_revision=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?)";
 pub const ORGANIZATION_ORG_GUARD_BRANCH_ACTIVE_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind='branch' AND status='active')";
+pub const ORGANIZATION_PLANNING_RESOURCE_BRANCH_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind IN ('branch','headquarters') AND status='active')";
 pub const ORGANIZATION_ORG_GUARD_NODE_NO_CHILDREN_CONDITION: &str = "NOT EXISTS(SELECT 1 FROM organization_nodes WHERE company_id=? AND parent_id=? AND status<>'archived')";
 pub const ORGANIZATION_ORG_GUARD_NODE_SLUG_AVAILABLE_CONDITION: &str = "NOT EXISTS(SELECT 1 FROM organization_nodes destination JOIN organization_nodes source ON source.id=? AND source.company_id=destination.company_id WHERE destination.company_id=? AND destination.parent_id=? AND destination.slug=source.slug)";
 pub const ORGANIZATION_ORG_GUARD_RELOCATION_HEAD_CONDITION: &str = "EXISTS(SELECT 1 FROM authority_seats WHERE company_id=? AND kind='head' AND scope_id=? AND version=? AND position_id IS NOT DISTINCT FROM ? AND person_id IS NOT DISTINCT FROM ? AND effective_at IS NOT DISTINCT FROM ?)";
@@ -1214,6 +1223,9 @@ pub const ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_VERSION_CONDITION: &str = "EXI
 pub const ORGANIZATION_STAFF_SETTINGS_GUARD_LEVEL_ACTIVE_CONDITION: &str = "EXISTS(SELECT 1 FROM staff_levels WHERE id=? AND company_id=? AND active=1)";
 pub const ORGANIZATION_STAFF_SETTINGS_GUARD_DEPARTMENT_CONDITION: &str = "EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind='department' AND status='active')";
 pub const ORGANIZATION_STAFF_SETTINGS_GUARD_HEAD_VERSION_CONDITION: &str = "(?=0 AND NOT EXISTS(SELECT 1 FROM department_heads WHERE department_id=?)) OR EXISTS(SELECT 1 FROM department_heads WHERE department_id=? AND version=?)";
+pub const PLANNING_ACTIVE_RESOURCE_VERSION_CONDITION: &str = "EXISTS(SELECT 1 FROM production_resources WHERE id=? AND company_id=? AND status='active' AND version=? AND (?::text IS NULL OR branch_id=?))";
+pub const PLANNING_CALENDAR_VERSION_CONDITION: &str = "COALESCE((SELECT version FROM production_resource_calendar WHERE resource_id=? AND work_date=?),0)=?";
+pub const PLANNING_RELEASED_CAPACITY_CONDITION: &str = "COALESCE((SELECT sum(minutes) FROM planning_resource_allocations WHERE resource_id=? AND work_date=? AND released_at IS NULL),0)<=?";
 pub const AGENT_AG_GUARD_PRIVATE_SESSION_CONDITION: &str = "EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status='active' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 pub const COMMERCE_RD_GUARD_ATTACHMENT_FILE_SCOPE_INVENTORY_PREPARE_CONDITION: &str = r#"(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=commerce_file_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)

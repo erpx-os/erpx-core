@@ -518,6 +518,7 @@ const ASSERTION_CONDITIONS: Readonly<Record<string, string>> = {
   'organization.org_guard_independent_review': 'NOT iam_same_person(?,?,?)',
   'organization.org_guard_node_version': 'EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND hierarchy_revision=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?)',
   'organization.org_guard_branch_active': 'EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind=\'branch\' AND status=\'active\')',
+  'organization.planning_resource_branch_guard': 'EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind IN (\'branch\',\'headquarters\') AND status=\'active\')',
   'organization.org_guard_node_no_children': 'NOT EXISTS(SELECT 1 FROM organization_nodes WHERE company_id=? AND parent_id=? AND status<>\'archived\')',
   'organization.org_guard_node_slug_available': 'NOT EXISTS(SELECT 1 FROM organization_nodes destination JOIN organization_nodes source ON source.id=? AND source.company_id=destination.company_id WHERE destination.company_id=? AND destination.parent_id=? AND destination.slug=source.slug)',
   'organization.org_guard_relocation_head': 'EXISTS(SELECT 1 FROM authority_seats WHERE company_id=? AND kind=\'head\' AND scope_id=? AND version=? AND position_id IS NOT DISTINCT FROM ? AND person_id IS NOT DISTINCT FROM ? AND effective_at IS NOT DISTINCT FROM ?)',
@@ -538,6 +539,9 @@ const ASSERTION_CONDITIONS: Readonly<Record<string, string>> = {
   'organization.staff_settings_guard_level_active': 'EXISTS(SELECT 1 FROM staff_levels WHERE id=? AND company_id=? AND active=1)',
   'organization.staff_settings_guard_department': 'EXISTS(SELECT 1 FROM organization_nodes WHERE id=? AND company_id=? AND kind=\'department\' AND status=\'active\')',
   'organization.staff_settings_guard_head_version': '(?=0 AND NOT EXISTS(SELECT 1 FROM department_heads WHERE department_id=?)) OR EXISTS(SELECT 1 FROM department_heads WHERE department_id=? AND version=?)',
+  'planning.active_resource_version': 'EXISTS(SELECT 1 FROM production_resources WHERE id=? AND company_id=? AND status=\'active\' AND version=? AND (?::text IS NULL OR branch_id=?))',
+  'planning.calendar_version': 'COALESCE((SELECT version FROM production_resource_calendar WHERE resource_id=? AND work_date=?),0)=?',
+  'planning.released_capacity': 'COALESCE((SELECT sum(minutes) FROM planning_resource_allocations WHERE resource_id=? AND work_date=? AND released_at IS NULL),0)<=?',
   'agent.ag_guard_private_session': 'EXISTS(SELECT 1 FROM ai_private_sessions s JOIN ai_private_session_controls c ON c.session_id=s.id WHERE s.id=? AND s.company_id=? AND s.user_id=? AND s.assignment_id=? AND c.status=\'active\' AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)',
   'commerce.commerce_rd_guard_attachment_file_scope_inventory_prepare': '(SELECT (EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=commerce_file_scope.company_id\n    AND iam_assignment_active(g.id,floor(extract(epoch ' +
     'FROM clock_timestamp())*1000)::bigint)\n    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n    AND iam_role_allows(g.role,g.company_id,\'inventory.prepare\')\n' +

@@ -9,14 +9,15 @@ const workflow = vi.hoisted(() => {
   const calls: Array<{
     db: unknown; id: string; step: string;
     plan: { sql: string; values: readonly unknown[] };
-    context: unknown; runCalls: number;
+    context: unknown; runCalls: number; planCalls: number;
   }> = [];
   const state = { fail: null as unknown };
   const assertionPlan = (db: unknown, id: string, step: string, plan: { sql: string; values: readonly unknown[] }) => {
-    const call = { db, id, step, plan, context: undefined as unknown, runCalls: 0 };
+    const call = { db, id, step, plan, context: undefined as unknown, runCalls: 0, planCalls: 0 };
     calls.push(call);
     const descriptor = {
       withContext(next: unknown) { call.context = next; return descriptor; },
+      async planStatement() { call.planCalls++; return { sql: 'planned-assertion-sql', values: [] as unknown[], async run() { return result; } }; },
       async run() { call.runCalls++; if (state.fail) throw state.fail; return result; },
     };
     return descriptor;
@@ -142,6 +143,25 @@ describe('nativeOrgGuard caller context', () => {
     });
     expect(workflow.calls[0]!.db).toBe(asDb(caller));
     expect(workflow.calls[0]!.context).toEqual({ holdingId: 'holding-9', companyId: 'company-1', db: asDb(caller), key: 'caller-key', now: 12345 });
+  });
+
+  it('plans into a caller-unit statement without running the guard (workflow commit batch contract)', async () => {
+    const captured = fakeDb('captured');
+    const caller = fakeDb('caller');
+    const descriptor = guard(captured).withContext({ companyId: 'company-1', db: asDb(caller), key: 'plan-key', now: 7 }) as unknown as Guard & { planStatement(): Promise<{ sql: unknown }> };
+    expect(typeof descriptor.planStatement).toBe('function');
+    const planned = await descriptor.planStatement();
+    expect(typeof planned.sql).toBe('string');
+    expect(workflow.calls).toHaveLength(1);
+    expect(workflow.calls[0]).toMatchObject({
+      id: 'plan-key',
+      step: 'branch-active',
+      plan: { sql: GUARD_SQL, values: GUARD_VALUES },
+      runCalls: 0,
+      planCalls: 1,
+    });
+    expect(workflow.calls[0]!.db).toBe(asDb(caller));
+    expect(workflow.calls[0]!.context).toEqual({ companyId: 'company-1', db: asDb(caller), key: 'plan-key', now: 7 });
   });
 
   it('defaults key/now/company from creation when a flush context omits them (commerce-style {companyId, db})', async () => {
