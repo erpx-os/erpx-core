@@ -134,7 +134,7 @@ function configuration(): Settings {
       holdingSlug: String(item.holdingSlug),
       ...(item.companyId === undefined ? {} : { companyId: String(item.companyId) }),
     };
-    const key = `${holding.holdingId}\u0000${holding.holdingSlug}`;
+    const key = `${holding.holdingId}\u0000${holding.holdingSlug}\u0000${holding.companyId ?? ''}`;
     if (seen.has(key)) return invalid();
     seen.add(key);
     if (holding.companyId !== undefined) {
@@ -153,10 +153,11 @@ function target(config: Settings, actor: Lane40Actor): Holding {
   if (!id(actor.holdingId) || !id(actor.holdingSlug)) {
     throw new ApiError(409, 'WORK_CONTEXT_CHANGED', 'The selected Holding is not registered.');
   }
-  const match = config.holdings.find(
+  const candidates = config.holdings.filter(
     (holding) =>
       holding.holdingId === actor.holdingId && holding.holdingSlug === actor.holdingSlug,
   );
+  const match = candidates.find((holding) => holding.companyId === actor.companyId) ?? candidates[0];
   if (!match) throw new ApiError(409, 'WORK_CONTEXT_CHANGED', 'The selected Holding is not registered.');
   return match;
 }
