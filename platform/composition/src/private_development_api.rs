@@ -39792,8 +39792,8 @@ mod development_binding_tests {
         );
     }
 
-    #[test]
-    fn same_pool_distinguishes_shared_from_independent() {
+    #[tokio::test]
+    async fn same_pool_distinguishes_shared_from_independent() {
         use erpx_platform_runtime_server::public::postgres::connect_pool_lazy;
 
         let config =
