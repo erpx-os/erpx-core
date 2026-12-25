@@ -16,7 +16,7 @@ use crate::{
     domain::{
         account_auth::{AccountPolicy, RequestAudience},
         effective_authority::*,
-        work_context::{HoldingWorkspaceRequest, WorkContextRequest},
+        work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkContextRequest},
     },
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -24,7 +24,7 @@ use erpx_platform_runtime_server::public::postgres::{
     TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, FailureKind, HoldingId, RecordId, UserId,
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -412,6 +412,15 @@ pub(crate) struct IdentityWorkSourcePreparation<Preparation> {
     pub holding: Preparation,
     pub control: Arc<dyn WorkControlSources>,
 }
+#[derive(Clone, Debug)]
+pub struct SeededWorkActor {
+    pub user_id: UserId,
+    pub assignment_id: AssignmentId,
+    pub company_id: CompanyId,
+    pub branch_slug: Option<String>,
+    pub department_slug: Option<String>,
+}
+
 /// Owns transaction freshness, retries only the Holding operation, and retains
 /// Control parent/device proof through its commit. This is not an HTTP router.
 pub struct HoldingWorkAuthorizer {
@@ -1011,6 +1020,181 @@ impl HoldingWorkAuthorizer {
                     Ok(result)
                 })
             })
+            .await
+    }
+    pub async fn execute_with_seeded_actor<T: Send + 'static, F, Preparation>(
+        &self,
+        host: &str,
+        seeded: SeededWorkActor,
+        access: WorkAuthorizationRequest,
+        preparation: Preparation,
+        action: F,
+    ) -> Result<T, PgTransactionError<BusinessError>>
+    where
+        Preparation: HoldingWorkSourcePreparation,
+        F: for<'c> Fn(
+                &'c mut PgConnection,
+                &'c AuthorizedWorkContext,
+            ) -> PgWorkFuture<'c, T, BusinessError>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        let Some(RequestAudience::Holding { audience }) = self.policy.audience(host) else {
+            return Err(missing().into());
+        };
+        if audience
+            != format!(
+                "holding:{}:{}:{host}",
+                self.policy.environment,
+                self.holding_id.as_str()
+            )
+        {
+            return Err(missing().into());
+        }
+        let holding = self.holding.clone();
+        let holding_id = self.holding_id.clone();
+        let clock = self.clock.clone();
+        let session_id = RecordId::new(format!("seeded-{}", self.holding_id.as_str()))?;
+        let lock_key = hex::encode(Sha256::digest(
+            format!(
+                "{}:{}{}:{}",
+                session_id.as_str(),
+                seeded.company_id.as_str(),
+                seeded.user_id.as_str(),
+                "{seeded-lock}"
+            )
+            .as_bytes(),
+        ));
+        holding
+            .run(
+                TransactionOptions {
+                    session_lock: Some(SessionLock {
+                        namespace: "work-context".into(),
+                        key: lock_key,
+                    }),
+                    prefer_indexed_reads: false,
+                },
+                move |connection| {
+                    let seeded = seeded.clone();
+                    let access = access.clone();
+                    let preparation = preparation.clone();
+                    let action = action.clone();
+                    let holding_id = holding_id.clone();
+                    let clock = clock.clone();
+                    let session_id = session_id.clone();
+                    Box::pin(async move {
+                        lock_effective_authority_sources(&mut *connection).await?;
+                        let prepared_token = preparation.prepare_token(&mut *connection).await?;
+                        let now = clock.now().get();
+                        let expires_at = now.checked_add(3_600_000).ok_or_else(|| {
+                            BusinessError::new(
+                                FailureKind::Conflict,
+                                "WORK_CONTEXT_CHANGED",
+                                "Your work role changed. Reload and review before submitting.",
+                            )
+                        })?;
+                        let assignment_version: i64 = sqlx::query_scalar(
+                            "SELECT version FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3",
+                        )
+                        .bind(seeded.assignment_id.as_str())
+                        .bind(seeded.user_id.as_str())
+                        .bind(seeded.company_id.as_str())
+                        .fetch_optional(&mut *connection)
+                        .await?
+                        .ok_or_else(|| {
+                            BusinessError::new(
+                                FailureKind::Forbidden,
+                                "WORK_ROLE_UNAVAILABLE",
+                                "Your selected role is no longer valid. Select another role or contact your administrator.",
+                            )
+                        })?;
+                        let revision: i64 = sqlx::query_scalar(
+                            "INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) VALUES($1,$2,$3,$4,$5,1,$6,$7) ON CONFLICT(session_id,company_id) DO UPDATE SET user_id=EXCLUDED.user_id,assignment_id=EXCLUDED.assignment_id,assignment_version=EXCLUDED.assignment_version,revision=active_work_contexts.revision+1,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at RETURNING revision",
+                        )
+                        .bind(session_id.as_str())
+                        .bind(seeded.user_id.as_str())
+                        .bind(seeded.company_id.as_str())
+                        .bind(seeded.assignment_id.as_str())
+                        .bind(assignment_version)
+                        .bind(expires_at)
+                        .bind(now)
+                        .fetch_one(&mut *connection)
+                        .await?;
+                        let request = WorkContextRequest {
+                            holding_id: holding_id.clone(),
+                            company_id: seeded.company_id.clone(),
+                            branch_slug: seeded.branch_slug.clone(),
+                            department_slug: seeded.department_slug.clone(),
+                            session_id: session_id.clone(),
+                            user_id: seeded.user_id.clone(),
+                            session_expires_at: expires_at,
+                            expected: Some(ExpectedWorkSelection {
+                                revision,
+                                assignment_id: seeded.assignment_id.clone(),
+                                assignment_version,
+                            }),
+                            mutation: true,
+                        };
+                        let catalog = permission_catalog()?;
+                        let modules = work_module_catalog()?;
+                        let facts = current_authority_facts(
+                            &mut *connection,
+                            &request,
+                            clock.now().get(),
+                        )
+                        .await?;
+                        let mut context = authorize_effective_work(
+                            &request,
+                            &access,
+                            facts,
+                            catalog,
+                            modules,
+                            clock.now().get(),
+                        )?;
+                        context.prepared_holding_token = prepared_token;
+                        context.selected_unit = Some(
+                            super::selected_command_authority::selected_unit(&mut *connection)
+                                .await?,
+                        );
+                        context.selected_request = Some(request.clone());
+                        let result = action(&mut *connection, &context).await?;
+                        if context.prepared_holding_token.is_some() {
+                            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                                .execute(&mut *connection)
+                                .await?;
+                        }
+                        context.require_current_time(clock.now().get())?;
+                        let facts = current_authority_facts(
+                            &mut *connection,
+                            &request,
+                            clock.now().get(),
+                        )
+                        .await?;
+                        let final_context = authorize_effective_work(
+                            &request,
+                            &access,
+                            facts,
+                            catalog,
+                            modules,
+                            clock.now().get(),
+                        )?;
+                        if !same_authority(&context, &final_context) {
+                            return Err(
+                                crate::domain::work_context::context_error("WORK_CONTEXT_CHANGED")
+                                    .into(),
+                            );
+                        }
+                        if let Some(token) = &context.prepared_holding_token {
+                            erased_token(token)?
+                                .require_current(&mut *connection)
+                                .await?;
+                        }
+                        Ok(result)
+                    })
+                },
+            )
             .await
     }
     /// Run deterministic schema ingress only after current selected Identity, and

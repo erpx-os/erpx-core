@@ -816,7 +816,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         let outcome = command
             .save(
                 host,
-                inbound.into_proof(),
+                Some(inbound.into_proof()),
+                None,
                 move || captured_mutation.resolve(),
                 None,
                 chained,
@@ -896,7 +897,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         let outcome = command
             .save(
                 host,
-                inbound.into_proof(),
+                Some(inbound.into_proof()),
+                None,
                 move || captured_mutation.resolve(),
                 None,
                 chained,

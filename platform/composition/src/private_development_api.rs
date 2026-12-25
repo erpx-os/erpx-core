@@ -29380,6 +29380,48 @@ if !finance_payment_export_stub_targets.is_empty() {
                 current_package_catalogue()
                     .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?,
             );
+            let mut inventory_companies = config.inventory_availability_reads.clone();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let discovered: Vec<String> = sqlx::query_scalar(
+                    "SELECT id FROM organization_nodes WHERE kind='company' ORDER BY id",
+                )
+                .fetch_all(pools[i + 1].raw())
+                .await
+                .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?;
+                for id in discovered {
+                    if let Ok(company) = CompanyId::new(&id) {
+                        inventory_companies
+                            .entry(holding.registration.holding_id.clone())
+                            .or_default()
+                            .insert(company);
+                    }
+                }
+            }
+            if let Some(holding) = config.holdings.first() {
+                if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
+                    let registered = inventory_companies
+                        .get(&holding.registration.holding_id)
+                        .map(|companies| {
+                            companies
+                                .iter()
+                                .map(|company| company.as_str().to_owned())
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    for company in preregistered_missing(
+                        std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
+                        &raw,
+                        &registered,
+                    ) {
+                        if let Ok(company) = CompanyId::new(&company) {
+                            inventory_companies
+                                .entry(holding.registration.holding_id.clone())
+                                .or_default()
+                                .insert(company);
+                        }
+                    }
+                }
+            }
             let mut targets = Vec::new();
             let mut detail_targets = Vec::new();
             let mut stock_targets = Vec::new();
@@ -29398,7 +29440,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             let mut reorder_targets = Vec::new();
             let mut transit_read_targets = Vec::new();
             let mut transfer_list_targets = Vec::new();
-            for (holding_id, companies) in &config.inventory_availability_reads {
+            for (holding_id, companies) in &inventory_companies {
                 let index = config
                     .holdings
                     .iter()
@@ -29505,6 +29547,10 @@ if !finance_payment_export_stub_targets.is_empty() {
                         files_features: service_initial_count
                             .as_ref()
                             .map(|(_, files)| files.clone()),
+                        seeded_actor: crate::native_lane_mounts::pos_development_actor_enabled(
+                            matches!(config.profile, Profile::Test),
+                            std::env::var("ERPX_BROWSER_SIMULATION_RUN_ID").is_ok_and(|v| !v.is_empty()),
+                        ),
                     });
                     initial_commands.push((company.clone(), initial_count_command.clone()));
                     count_targets.push(InventoryCountHttpTarget {

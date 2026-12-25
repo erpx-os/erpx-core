@@ -29,7 +29,7 @@ use erpx_identity_access_server::public::{
     DeviceProof,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
-        WorkAuthorizationRequest, WorkPermissionRequirement,
+        SeededWorkActor, WorkAuthorizationRequest, WorkPermissionRequirement,
     },
     work_context::HoldingWorkspaceRequest,
 };
@@ -109,6 +109,43 @@ pub struct InventoryCountCommand<C> {
         crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment,
     >,
     pub files_features: Option<crate::service_initial_physical_stock::CountBindingFeatures>,
+    pub seeded_actor: bool,
+}
+
+fn commerce_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    let raw = match std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => Some(String::new()),
+    };
+    let environment = std::env::var("ERPX_ENVIRONMENT").ok();
+    commerce_enforcement_mode_from(raw.as_deref(), environment.as_deref())
+}
+
+fn commerce_enforcement_mode_from(
+    raw: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match raw {
+        Some("shadow") => PackageEnforcementMode::Shadow,
+        Some("enforced") => PackageEnforcementMode::Enforced,
+        Some("disabled") | None => PackageEnforcementMode::Disabled,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
 }
 
 #[derive(Serialize)]
@@ -144,12 +181,54 @@ fn strip_seed_marker(result: CommandJson) -> Result<CommandJson, Error> {
     CommandJson::from_serializable(&value).map_err(Into::into)
 }
 
+async fn execute_count_action<F, Preparation, Input>(
+    authorizer: &HoldingWorkAuthorizer,
+    host: &str,
+    proof: Option<DeviceProof>,
+    seeded: Option<SeededWorkActor>,
+    workspace: Input,
+    access: WorkAuthorizationRequest,
+    preparation: Preparation,
+    action: F,
+) -> Result<CommandJson, Error>
+where
+    Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    Preparation: HoldingWorkSourcePreparation,
+    F: for<'c> Fn(
+            &'c mut PgConnection,
+            &'c AuthorizedWorkContext,
+        ) -> PgWorkFuture<'c, CommandJson, BusinessError>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    match (proof, seeded) {
+        (Some(proof), None) => {
+            authorizer
+                .execute_with_sources(host, proof, workspace()?, access, preparation, action)
+                .await
+        }
+        (None, Some(seeded)) => {
+            authorizer
+                .execute_with_seeded_actor(host, seeded, access, preparation, action)
+                .await
+        }
+        _ => Err(BusinessError::invalid(
+            "COUNT_ACTOR_REQUIRED",
+            "Use a current stock Count command.",
+        )
+        .into()),
+    }
+}
+
 impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
     #[allow(clippy::too_many_arguments)]
     pub async fn save<Input>(
         &self,
         host: &str,
-        proof: DeviceProof,
+        proof: Option<DeviceProof>,
+        seeded: Option<SeededWorkActor>,
         workspace: Input,
         id: Option<String>,
         body: serde_json::Value,
@@ -202,19 +281,24 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
             record_id: record_id.clone(),
             input: wire,
         };
-        self.authorizer
-            .execute_with_sources(
-                host,
-                proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::AnyOf(vec!["inventory.prepare".into()]),
-                    module: Some("inventory".into()),
-                    destination: operation,
-                    api: true,
-                },
-                CountSourcesWithService(environment.clone()),
-                move |c, current| {
+        let mode = commerce_enforcement_mode().map_err(PgTransactionError::Business)?;
+        let access = WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec!["inventory.prepare".into()]),
+            module: Some("inventory".into()),
+            destination: operation,
+            api: true,
+        };
+        let preparation = CountSourcesWithService(environment.clone());
+        execute_count_action(
+            &self.authorizer,
+            host,
+            proof,
+            seeded,
+            workspace,
+            access,
+            preparation,
+            move |c, current| {
+                    let mode = mode;
                     let expected_company = expected_company.clone();
                     let company = company.clone();
                     let clock = clock.clone();
@@ -288,6 +372,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             purchase: None,
                             transition: false,
                             initial: false,
+                            mode,
                             permission: "inventory.prepare",
                         };
                         let mut effects = Effects {
@@ -313,8 +398,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                         strip_seed_marker(outcome.result)
                     })
                 },
-            )
-            .await
+        )
+        .await
     }
 }
 
@@ -501,7 +586,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
     pub async fn transition<Input>(
         &self,
         host: &str,
-        proof: DeviceProof,
+        proof: Option<DeviceProof>,
+        seeded: Option<SeededWorkActor>,
         workspace: Input,
         id: String,
         action: CountAction,
@@ -533,19 +619,24 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
             record_id: id.clone(),
             input: wire,
         };
-        self.authorizer
-            .execute_with_sources(
-                host,
-                proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::AnyOf(vec![permission.clone()]),
-                    module: Some("inventory".into()),
-                    destination: operation,
-                    api: true,
-                },
-                CountTransitionSourcesWithService(environment.clone()),
-                move |c, current| {
+        let mode = commerce_enforcement_mode().map_err(PgTransactionError::Business)?;
+        let access = WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec![permission.clone()]),
+            module: Some("inventory".into()),
+            destination: operation,
+            api: true,
+        };
+        let preparation = CountTransitionSourcesWithService(environment.clone());
+        execute_count_action(
+            &self.authorizer,
+            host,
+            proof,
+            seeded,
+            workspace,
+            access,
+            preparation,
+            move |c, current| {
+                    let mode = mode;
                     let expected_company = expected_company.clone();
                     let company = company.clone();
                     let clock = clock.clone();
@@ -629,6 +720,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             purchase: None,
                             transition: true,
                             initial: false,
+                            mode,
                             permission: &permission,
                         };
                         let mut effects = TransitionEffects {
@@ -660,8 +752,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                         Ok(outcome.result)
                     })
                 },
-            )
-            .await
+        )
+        .await
     }
 }
 
@@ -759,6 +851,7 @@ struct Authority<'a, C> {
     permission: &'a str,
     transition: bool,
     initial: bool,
+    mode: PackageEnforcementMode,
 }
 
 impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
@@ -897,7 +990,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                     &PurchaseRequest {
                         capabilities: vec![COUNT_CAPABILITY.into()],
                         purpose,
-                        mode: PackageEnforcementMode::Enforced,
+                        mode: self.mode,
                     },
                     now,
                 )
@@ -916,7 +1009,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                                 "inventory.stock-core".into(),
                             ],
                             purpose,
-                            mode: PackageEnforcementMode::Enforced,
+                            mode: self.mode,
                         },
                         now,
                     )
@@ -940,7 +1033,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                         &PurchaseRequest {
                             capabilities: vec![capability.into()],
                             purpose,
-                            mode: PackageEnforcementMode::Enforced,
+                            mode: self.mode,
                         },
                         now,
                     )
@@ -1592,6 +1685,7 @@ pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
         purchase: None,
         transition: true,
         initial: true,
+        mode: commerce_enforcement_mode().map_err(PgTransactionError::Business)?,
         permission: action_permission(action),
     };
     let mut effects = TransitionEffects {
@@ -1641,6 +1735,7 @@ pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sy
         purchase: None,
         transition: true,
         initial: true,
+        mode: commerce_enforcement_mode().map_err(PgTransactionError::Business)?,
         permission: action_permission(action),
     };
     let mut effects = TransitionEffects {
@@ -1665,4 +1760,38 @@ pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sy
         .execute(&request, &mut effects)
         .await?;
     Ok(outcome.result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commerce_enforcement_mode_from;
+    use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+
+    #[test]
+    fn commerce_enforcement_mode_defaults_disabled_and_rejects_nonlocal_enforced() {
+        assert_eq!(
+            commerce_enforcement_mode_from(None, None).unwrap(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("disabled"), Some("production")).unwrap(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("enforced"), Some("production"))
+                .unwrap_err()
+                .code,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT"
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("enforced"), Some("local")).unwrap(),
+            PackageEnforcementMode::Enforced
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("bogus"), Some("local"))
+                .unwrap_err()
+                .code,
+            "PACKAGE_ENFORCEMENT_CONFIGURATION"
+        );
+    }
 }

@@ -1,5 +1,5 @@
 pub use crate::adapters::authorized_work::{
-    HoldingPreparedSource, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+    HoldingPreparedSource, HoldingWorkAuthorizer, HoldingWorkSourcePreparation, SeededWorkActor,
     SelectedIngressFuture, SelectedTransportCallbacks, SelectedTypedRequest,
     SelectedWorkIngress, TypedHoldingWorkSourcePreparation,
 };
