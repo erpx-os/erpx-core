@@ -95,7 +95,7 @@ impl<'c> PgPlanningResources<'c> {
         let changed = sqlx::query(
             "INSERT INTO command_receipts\
              (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+             VALUES($1,$2,$3,$4,$5,$6::text,$7,$8::text) ON CONFLICT(command_id) DO NOTHING",
         )
         .bind(key)
         .bind(operation)
