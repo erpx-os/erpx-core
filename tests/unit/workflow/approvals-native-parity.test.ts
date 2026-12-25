@@ -1,5 +1,8 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+vi.mock('server-only', () => ({}));
+import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
+import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 
 const read = (rel: string) => readFile(new URL(`../../../${rel}`, import.meta.url), 'utf8');
 /** Collapse line-continued Rust string literals and whitespace runs. */
@@ -111,5 +114,33 @@ describe('approvals native parity (W11)', () => {
     for (const state of ['pending_approval', 'in_review', 'pending_authorization', 'pending_hr', 'pending_verification']) {
       expect(domain).toContain(`"${state}"`);
     }
+  });
+});
+
+describe('staff company authority assertion registration', () => {
+  const CONDITION = "EXISTS(SELECT 1 FROM assignments WHERE id=? AND company_id=? AND iam_role_allows(role,company_id,?) AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND scope_kind='holding' AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?)";
+  const VALUES = ['assignment-1', 'company-1', 'organization.manage', 1000, 2000];
+  const db = {} as SqlDatabase;
+
+  it('plans the registered identity staff company authority guard', () => {
+    const descriptor = assertionPlan(db, 'command-1', 'company-authority', { sql: CONDITION, values: VALUES }) as unknown as { kind: string; values: readonly unknown[] };
+    expect(descriptor.kind).toBe('wf_native_command_assertions_3');
+    expect(descriptor.values).toEqual(['command-1', 'company-authority', ...VALUES, 'identity.staff_company_authority_guard']);
+  });
+
+  it('plans the wrapped registered guard through the same identifier', () => {
+    const sql = `INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (${CONDITION}) THEN 1 ELSE 0 END)`;
+    const descriptor = assertionPlan(db, 'command-1', 'company-authority', { sql, values: VALUES }) as unknown as { values: readonly unknown[] };
+    expect(descriptor.values.at(-1)).toBe('identity.staff_company_authority_guard');
+  });
+
+  it('still rejects an unknown assertion condition', () => {
+    let caught: unknown;
+    try {
+      assertionPlan(db, 'command-1', 'company-authority', { sql: 'EXISTS(SELECT 1 FROM assignments WHERE id=?)', values: ['assignment-1'] });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ status: 422, code: 'WORKFLOW_COMMAND_ASSERTION_UNKNOWN' });
   });
 });
