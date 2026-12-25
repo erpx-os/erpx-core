@@ -27,7 +27,8 @@ use erpx_apps_product_ui::events::{
 };
 use erpx_apps_product_ui::handbook::{
     HANDBOOK_UNCERTAIN_LINE, HandbookIntent, handbook_action_line, handbook_cursor, handbook_draft,
-    handbook_locked, handbook_publishable, handbook_rows, join_handbook_pages,
+    handbook_locked, handbook_publishable, handbook_record_current, handbook_record_key,
+    handbook_rows, join_handbook_pages,
 };
 use erpx_apps_product_ui::executive::{
     executive_draft, executive_rows, executive_value_text, executive_widget_row,
@@ -68,7 +69,10 @@ use erpx_apps_product_ui::screens::{
     notice_revision_of, notice_rows, notification_rows, notification_state_line,
     notifications_cursor, parse_field, post_rows, reaction_label, reply_escape_clears, retryable,
     same_action_intent, same_comment_intent, same_menu_intent, same_notice_intent,
-    same_notification_intent, state_locked,
+    menu_entry, restore_entry, same_notification_intent, scoped_menus, state_locked,
+};
+use erpx_apps_product_ui::staff::{
+    staff_open_id, staff_record_current, staff_record_key, staff_rows,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
@@ -7134,4 +7138,273 @@ fn social_drafts_strip_feff_edges_like_server_js_trim() {
         notice_draft("\u{feff}", "Body"),
         Err("Write a notice title first.".to_owned())
     );
+}
+
+#[test]
+fn entry_allowed_member_sees_holding_data_in_own_scope_only() {
+    let mock = Mock::sample();
+    let posts = run(mock.list_posts(None)).expect("member post page");
+    assert_eq!(post_rows(&posts).len(), 2);
+    assert_eq!(post_rows(&posts)[0].id, "post1");
+    let notices = run(mock.list_notices()).expect("member notice page");
+    assert_eq!(notice_rows(&notices).len(), 1);
+    assert_eq!(notice_rows(&notices)[0].id, "notice1");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":2,"appreciated":true,"followed":false,"createdAt":10}],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let page = run(port.list_posts(None)).expect("member http post page");
+    assert_eq!(post_rows(&page).len(), 1);
+    assert_eq!(post_rows(&page)[0].title, "Ada");
+    assert_eq!(kept.calls().len(), 1);
+    assert_eq!(
+        kept.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/feed"
+    );
+    let acme_stamp = menu_stamp("acme", "actor-1");
+    let northstar_stamp = menu_stamp("northstar", "actor-9");
+    let own = menu_entry(&menu_form(), &acme_stamp);
+    let mut foreign_form = menu_form();
+    foreign_form.id = "leave-record".to_owned();
+    foreign_form.title = "Leave record".to_owned();
+    let foreign = menu_entry(&foreign_form, &northstar_stamp);
+    let seen = vec![own.clone(), foreign.clone()];
+    assert_eq!(scoped_menus(&seen, &acme_stamp), vec![own.clone()]);
+    assert_eq!(scoped_menus(&seen, &northstar_stamp), vec![foreign.clone()]);
+    assert_eq!(
+        restore_entry(&seen, &acme_stamp, "shift-record"),
+        Some(own.clone())
+    );
+    assert_eq!(restore_entry(&seen, &acme_stamp, "leave-record"), None);
+    assert_eq!(restore_entry(&seen, &northstar_stamp, "shift-record"), None);
+}
+
+#[test]
+fn entry_signed_out_and_other_holding_fail_closed_without_data() {
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_posts(None)).expect_err("signed-out posts must fail");
+    assert_eq!(err, AppsError::Unauthorized);
+    assert!(error_line(&err).contains("Sign-in required"));
+    assert!(list_cleared(Some(&err)));
+    assert!(browse_cleared(Some(&err)));
+    assert!(retryable(&err));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_notices()).expect_err("signed-out notices must fail");
+    assert_eq!(err, AppsError::Unauthorized);
+    assert!(list_cleared(Some(&err)));
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let err = run(port.list_posts(None)).expect_err("other-holding posts must fail");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert_eq!(error_line(&err), "No access");
+    assert_ne!(error_line(&err), error_line(&AppsError::Unauthorized));
+    assert!(list_cleared(Some(&err)));
+    assert!(browse_cleared(Some(&err)));
+    let err = run(port.list_notices()).expect_err("other-holding notices must fail");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    assert_eq!(kept.calls().len(), 2);
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"BROADCAST_SCOPE","message":"Choose an audience inside your current scope."}}"#,
+    ));
+    let err = run(port.list_notices()).expect_err("wrong-scope notices must fail");
+    assert_eq!(
+        err,
+        AppsError::BroadcastScope("Choose an audience inside your current scope.".to_owned())
+    );
+    assert!(list_cleared(Some(&err)));
+    assert!(browse_cleared(Some(&err)));
+    let mut mock = Mock::sample();
+    mock.fail = Some(AppsError::Forbidden("No access".to_owned()));
+    let err = run(mock.list_posts(None)).expect_err("denied mock posts must fail");
+    assert!(list_cleared(Some(&err)));
+}
+
+#[test]
+fn screens_post_and_notice_duplicate_slots_allow_member_and_deny_other_holding() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"post1","kind":"post","authorId":"u1","authorName":"Ada","body":"Hello","audience":"Holding","commentCount":3,"appreciationCount":2,"appreciated":true,"followed":false,"createdAt":10}],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    ));
+    let page = run(port.list_posts(None)).expect("member main-slot posts");
+    assert_eq!(post_rows(&page)[0].id, "post1");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"post1","kind":"post","author_name":"Ada","body":"Hello","audienceLabel":"Everyone in the company","commentCount":3,"appreciationCount":5,"appreciated":false,"followed":true,"created_at":10},"context":{}}"#,
+    ));
+    let post = run(port.get_post("post1"))
+        .expect("member record-slot post")
+        .expect("picked post");
+    assert_eq!(post.id, "post1");
+    assert_eq!(post.body, "Hello");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":[{"id":"notice1","title":"Road closure","accepted_count":12,"created_at":30,"delivered_count":9}],"context":{}}"#,
+    ));
+    let page = run(port.list_notices()).expect("member main-slot notices");
+    assert_eq!(notice_rows(&page)[0].id, "notice1");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"notice1","title":"Road closure","body":"Gate B closed","recipient_count":12,"created_at":30,"acceptedCount":12,"completedCount":12},"context":{}}"#,
+    ));
+    let notice = run(port.get_notice("notice1"))
+        .expect("member record-slot notice")
+        .expect("picked notice");
+    assert_eq!(notice.body, "Gate B closed");
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let err = run(port.list_posts(None)).expect_err("other-holding main-slot posts");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    let err = run(port.get_post("post1")).expect_err("other-holding record-slot post");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    let err = run(port.list_notices()).expect_err("other-holding main-slot notices");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    let err = run(port.get_notice("notice1")).expect_err("other-holding record-slot notice");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    let calls = kept.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[0].1.ends_with("/holdings/acme/feed"));
+    assert!(calls[1].1.ends_with("/holdings/acme/posts/post1"));
+    assert!(calls[2].1.ends_with("/holdings/acme/inbox/notices"));
+    assert!(calls[3].1.ends_with("/holdings/acme/inbox/notices/notice1"));
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_posts(None)).expect_err("signed-out main-slot posts");
+    assert_eq!(err, AppsError::Unauthorized);
+    assert!(list_cleared(Some(&err)));
+    let err = run(port.get_post("post1")).expect_err("signed-out record-slot post");
+    assert_eq!(err, AppsError::Unauthorized);
+    assert!(list_cleared(Some(&err)));
+}
+
+#[test]
+fn work_j7_staff_slots_allow_member_and_deny_other_holding() {
+    let task = r#"{"id":"task-1","title":"Prepare meeting room","description":"Check supplies","creator_user_id":"user1","assignee_user_id":"user2","state":"ready","project_id":null,"due_at":null,"source_post_id":null,"blocked_reason":null,"revision":1,"version":1,"start_approvers_json":"[]","completion_approvers_json":"[]","active_delegation_id":null,"created_at":100,"updated_at":110}"#;
+    let rec = Rec::new(200, &format!(r#"{{"data":[{task}]}}"#));
+    let kept = rec.clone();
+    let port = http(rec);
+    let tasks = run(port.list_staff_tasks(None)).expect("member main-slot staff tasks");
+    assert_eq!(tasks.len(), 1);
+    let rows = staff_rows(&tasks);
+    assert_eq!(rows[0].id, "task-1");
+    assert_eq!(rows[0].title, "Prepare meeting room");
+    assert_eq!(rows[0].meta, "Ready");
+    assert_eq!(
+        kept.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks"
+    );
+    let detail_body = format!(
+        r#"{{"data":{{"task":{task},"permitted_actions":["save-progress"],"blocked_reason":null,"approval":{{"can_decide":false}},"delegation":null}}}}"#
+    );
+    let port = http(Rec::new(200, &detail_body));
+    let detail = run(port.get_staff_task("task-1"))
+        .expect("member record-slot staff task")
+        .expect("picked staff task");
+    assert_eq!(detail.task.id, "task-1");
+    assert_eq!(detail.permitted_actions, vec!["save-progress".to_owned()]);
+    assert!(!detail.can_decide);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let err = run(port.list_staff_tasks(None)).expect_err("other-holding main-slot staff");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    assert_eq!(
+        staff_open_id(&Some("task-1".to_owned()), list_cleared(Some(&err))),
+        None
+    );
+    assert_eq!(
+        staff_open_id(&Some("task-1".to_owned()), false),
+        Some("task-1".to_owned())
+    );
+    let err = run(port.get_staff_task("task-1")).expect_err("other-holding record-slot staff");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    assert_eq!(kept.calls().len(), 2);
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_staff_tasks(None)).expect_err("signed-out main-slot staff");
+    assert_eq!(err, AppsError::Unauthorized);
+    assert!(list_cleared(Some(&err)));
+    let own_key = staff_record_key(&menu_stamp("acme", "actor-1"), "task-1");
+    let foreign_key = staff_record_key(&menu_stamp("northstar", "actor-9"), "task-1");
+    assert!(staff_record_current(Some(&own_key), &own_key));
+    assert!(!staff_record_current(Some(&own_key), &foreign_key));
+}
+
+#[test]
+fn knowledge_j9_handbook_slots_allow_member_and_deny_other_holding() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"access":{"owner":false,"editor":true},"articles":[{"id":"hb1","page_key":"leave-policy","version":2,"archived":0,"revision":1,"title":"Leave policy","category":"policy","excerpt":"How leave works","published_at":100}],"previousCursor":null,"nextCursor":null,"hasMore":false}}"#,
+    ));
+    let page = run(port.list_handbook(None, false, None)).expect("member main-slot handbook");
+    assert_eq!(handbook_rows(&page).len(), 1);
+    assert_eq!(handbook_rows(&page)[0].id, "hb1");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"access":{"owner":true,"editor":true},"article":{"archived":0,"draft_revision":2,"id":"hb1","published_revision":1,"version":2},"history":[{"category":"policy","created_at":80,"created_by":"editor1","published_at":100,"published_by":"editor1","revision":1,"title":"Leave policy"}],"revision":{"body":"Leave body","category":"policy","created_at":90,"created_by":"editor1","published_at":null,"published_by":null,"revision":2,"title":"Leave policy"}}}"#,
+    ));
+    let detail = run(port.get_handbook_article("hb1", false, None))
+        .expect("member record-slot handbook")
+        .expect("picked handbook article");
+    assert_eq!(detail.id, "hb1");
+    assert_eq!(detail.version, 2);
+    assert_eq!(detail.revision.body, "Leave body");
+    assert_eq!(detail.history.len(), 1);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"MEMBERSHIP_REQUIRED","message":"No access"}}"#,
+    );
+    let kept = rec.clone();
+    let port = http(rec);
+    let err = run(port.list_handbook(None, false, None))
+        .expect_err("other-holding main-slot handbook");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    let err = run(port.get_handbook_article("hb1", false, None))
+        .expect_err("other-holding record-slot handbook");
+    assert_eq!(err, AppsError::Forbidden("No access".to_owned()));
+    assert!(list_cleared(Some(&err)));
+    assert_eq!(kept.calls().len(), 2);
+    let port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let err = run(port.list_handbook(None, false, None))
+        .expect_err("signed-out main-slot handbook");
+    assert_eq!(err, AppsError::Unauthorized);
+    assert!(list_cleared(Some(&err)));
+    let own_key = handbook_record_key(&menu_stamp("acme", "actor-1"), "hb1");
+    let foreign_key = handbook_record_key(&menu_stamp("northstar", "actor-9"), "hb1");
+    assert!(handbook_record_current(Some(&own_key), &own_key));
+    assert!(!handbook_record_current(Some(&own_key), &foreign_key));
 }
