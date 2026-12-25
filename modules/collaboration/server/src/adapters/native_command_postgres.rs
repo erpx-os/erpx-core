@@ -215,8 +215,10 @@ impl Receipt {
                 }))
                 .collect::<Vec<_>>(),
         });
-        let request_hash =
-            crate::adapters::command_ledger::fingerprint_value(&operation, &canonical);
+        let request_hash = match &command.request_hash {
+            Some(hash) => hash.clone(),
+            None => crate::adapters::command_ledger::fingerprint_value(&operation, &canonical),
+        };
         let result = command
             .result
             .clone()
@@ -718,6 +720,38 @@ mod tests {
         }))
         .unwrap();
         assert!(Receipt::from_command(&foreign, "key-0001", 1, "company-1", "user-1").is_err());
+    }
+
+    #[test]
+    fn receipt_hash_prefers_validated_envelope_hash() {
+        let envelope = "a".repeat(64);
+        let command = NativeCommand::parse(&json!({
+            "kind":"msg_room_insert",
+            "values":["r-1"],
+            "operation":"social.draft.save",
+            "recordId":"post-draft-1",
+            "requestHash":envelope,
+            "authority":{"companyId":"company-1"}
+        }))
+        .unwrap();
+        let receipt =
+            Receipt::from_command(&command, "key-0001", 1, "company-1", "user-1").unwrap();
+        assert_eq!(receipt.request_hash, envelope);
+        let changed = NativeCommand::parse(&json!({
+            "kind":"msg_room_insert",
+            "values":["r-2"],
+            "operation":"social.draft.save",
+            "recordId":"post-draft-1",
+            "requestHash":envelope,
+            "authority":{"companyId":"company-1"}
+        }))
+        .unwrap();
+        assert_eq!(
+            Receipt::from_command(&changed, "key-0001", 1, "company-1", "user-1")
+                .unwrap()
+                .request_hash,
+            envelope
+        );
     }
 
     #[tokio::test]
