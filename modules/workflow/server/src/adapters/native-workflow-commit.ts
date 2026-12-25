@@ -53,7 +53,8 @@ export async function nativeWorkflowCommit<Result>(
   const writes: NativeWorkflowWrite[] = [];
   const guards: SqlStatement[] = [];
   for (const effect of prepared) {
-    if (isNativeWorkflowWrite(effect) && (effect as NativeWorkflowWrite).kind !== 'wf_native_command_assertions_3') {
+    const kind = isNativeWorkflowWrite(effect) ? (effect as NativeWorkflowWrite).kind : null;
+    if (kind && kind !== 'wf_native_command_assertions_3' && !kind.startsWith('wf_native_guard_')) {
       writes.push(effect as NativeWorkflowWrite);
     } else {
       guards.push(effect);
