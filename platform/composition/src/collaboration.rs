@@ -5924,6 +5924,9 @@ impl StatementBackend for SystemNotificationBackend {
                             | "collaboration_org_room"
                             | "expense_draft_write"
                             | "organization_change"
+                            | "finance_sales_defaults_create"
+                            | "finance_sales_defaults_supersede"
+                            | "finance_sales_defaults_decide"
                     )
                 )
             {
@@ -6148,6 +6151,9 @@ mod collaboration_plan_executor_tests {
             "collaboration_org_room",
             "expense_draft_write",
             "organization_change",
+            "finance_sales_defaults_create",
+            "finance_sales_defaults_supersede",
+            "finance_sales_defaults_decide",
         ] {
             let value = backend
                 .execute_plan(request(&headers, input("company-1", Some(kind))))
