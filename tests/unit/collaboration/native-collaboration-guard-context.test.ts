@@ -56,6 +56,7 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
 }));
 
 import { nativeCollaborationGuard } from '../../../modules/collaboration/server/src/adapters/native-owner-read';
+import { nativeSystemNotificationPlan } from '../../../modules/collaboration/server/src/adapters/native-system-notification';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -97,6 +98,7 @@ const actor = { companyId: 'company-1' } as unknown as Parameters<typeof nativeC
 
 const urls: string[] = [];
 const bodies: Array<Record<string, unknown>> = [];
+const sentHeaders: Array<Record<string, string>> = [];
 const originalConfig = process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
 
 beforeEach(() => {
@@ -104,12 +106,14 @@ beforeEach(() => {
   workflow.state.fail = null;
   urls.length = 0;
   bodies.length = 0;
+  sentHeaders.length = 0;
   process.env.ERPX_NATIVE_COLLABORATION_CONFIG = JSON.stringify({
     privateBaseUrl: 'http://127.0.0.1:44996',
     timeoutMs: 1_000,
   });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
     urls.push(String(url));
+    sentHeaders.push(Object.fromEntries(new Headers(init.headers).entries()));
     bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
     return new Response(JSON.stringify({ data: { sql: GUARD_SQL, values: VALUES } }), {
       status: 200,
@@ -223,5 +227,25 @@ describe('nativeCollaborationGuard through the Collaboration guard flush', () =>
     const effects = [foreign.prepare('foreign-sql'), guard(captured)] as unknown as SqlStatement[];
     await expect(nativeCollaborationCommit(asDb(caller), actor, 'flush-key', 'guard.flush', {}, 'record-1', 1, {}, effects)).rejects.toThrow('CROSS_DATABASE_TRANSACTION');
     expect(workflow.calls).toHaveLength(0);
+  });
+});
+
+describe('nativeSystemNotificationPlan actor header', () => {
+  const input = { userId: 'user-1', recordType: 'task', recordId: 'record-1', recordVersion: 1, message: 'hello', kind: 'explicit' };
+
+  it('forwards a supplied userId as the context user header', async () => {
+    await nativeSystemNotificationPlan('company-1', input, 'key-1', 42);
+    expect(sentHeaders[0]).toMatchObject({
+      'content-type': 'application/json',
+      'idempotency-key': 'key-1',
+      'x-erpx-context-company': 'company-1',
+      'x-erpx-context-user': 'user-1',
+    });
+    expect(bodies[0]).toMatchObject({ companyId: 'company-1', userId: 'user-1', kind: 'explicit', idempotencyKey: 'key-1', now: 42 });
+  });
+
+  it('omits the context user header when no userId is supplied', async () => {
+    await nativeSystemNotificationPlan('company-1', { ...input, userId: '' }, '', 0);
+    expect(sentHeaders[0]).not.toHaveProperty('x-erpx-context-user');
   });
 });
