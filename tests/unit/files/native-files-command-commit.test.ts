@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { nativeFilesGuard, nativeWrite } from '../../../modules/files/server/src/adapters/native-files-command';
+import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import {
   FILES_LOCK_MARKETING_CREATIVE_SOURCES,
   FILES_LOCK_MARKETING_PUBLICATION_SHARE,
@@ -230,5 +233,120 @@ describe('native Files orphan-reference and beta-storage reads', () => {
       expect(source).not.toContain('workforceActorScopeSql');
       expect(source).not.toContain('currentAssignmentReadScope');
     }
+  });
+});
+
+describe('native Files guard actor forwarding', () => {
+  const captured: Array<{ url: string; headers: Record<string, string | string[] | undefined>; body: string }> = [];
+  let server: Server;
+  let previous: string | undefined;
+
+  const fakeDb = (): SqlDatabase =>
+    ({
+      prepare() {
+        const statement = {
+          bind() {
+            return statement;
+          },
+          all: async () => ({ results: [], success: true, meta: { changes: 0, duration: 0 } }),
+          first: async () => null,
+          run: async () => ({ results: [], success: true, meta: { changes: 1, duration: 0 } }),
+        };
+        return statement;
+      },
+      batch: async (statements: unknown[]) =>
+        statements.map(() => ({ results: [], success: true, meta: { changes: 1, duration: 0 } })),
+    }) as never;
+
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        captured.push({
+          url: request.url ?? '',
+          headers: request.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+        response.setHeader('content-type', 'application/json');
+        if ((request.url ?? '').endsWith('/files/command-plan')) {
+          response.end(JSON.stringify({ data: { statements: [{ sql: 'SELECT 1', values: [] }] } }));
+        } else {
+          response.end(JSON.stringify({ data: { rows: 1 } }));
+        }
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('stub server address unavailable');
+    previous = process.env.ERPX_NATIVE_FILES_CONFIG;
+    process.env.ERPX_NATIVE_FILES_CONFIG = JSON.stringify({
+      privateBaseUrl: `http://127.0.0.1:${address.port}`,
+      timeoutMs: 10000,
+      holdings: [
+        { origin: 'https://acme.example.test', holdingSlug: 'acme', holdingId: 'h001', companyId: 'company-1' },
+      ],
+    });
+  });
+
+  afterAll(async () => {
+    if (previous === undefined) delete process.env.ERPX_NATIVE_FILES_CONFIG;
+    else process.env.ERPX_NATIVE_FILES_CONFIG = previous;
+    await new Promise<void>((resolve, reject) => server.close(error => (error ? reject(error) : resolve())));
+  });
+
+  it('forwards caller user and assignment headers on the command-plan guard path', async () => {
+    captured.length = 0;
+    await nativeFilesGuard('files_guard_social_no_pending_uploads', 'guard-key-1', 'uploads', ['draft-1', 1700000000000])
+      .withContext({
+        companyId: 'company-1',
+        userId: 'user-1',
+        assignmentId: 'assignment-1',
+        db: fakeDb(),
+        key: 'guard-key-1',
+        now: 1700000000000,
+      })
+      .run();
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toContain('/files/command-plan');
+    expect(captured[0]!.headers['x-erpx-context-company']).toBe('company-1');
+    expect(captured[0]!.headers['x-erpx-context-user']).toBe('user-1');
+    expect(captured[0]!.headers['x-erpx-context-assignment']).toBe('assignment-1');
+    expect(JSON.parse(captured[0]!.body)).toMatchObject({
+      kind: 'files_guard_social_no_pending_uploads',
+      companyId: 'company-1',
+    });
+  });
+
+  it('forwards caller user and assignment headers on the direct command path', async () => {
+    captured.length = 0;
+    await nativeWrite('SF_REVOKE_DRAFT', [1700000000000, 'record-1', '[]'])
+      .withContext({
+        companyId: 'company-1',
+        userId: 'user-1',
+        assignmentId: 'assignment-1',
+        key: 'write-key-1',
+        now: 1700000000000,
+      })
+      .run();
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toContain('/files/commands');
+    expect(captured[0]!.headers['x-erpx-context-user']).toBe('user-1');
+    expect(captured[0]!.headers['x-erpx-context-assignment']).toBe('assignment-1');
+  });
+
+  it('omits actor headers when the caller context carries no actor', async () => {
+    captured.length = 0;
+    await nativeFilesGuard('files_guard_social_no_pending_uploads', 'guard-key-2', 'uploads', ['draft-1', 1700000000000])
+      .withContext({
+        companyId: 'company-1',
+        db: fakeDb(),
+        key: 'guard-key-2',
+        now: 1700000000000,
+      })
+      .run();
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-context-user']).toBeUndefined();
+    expect(captured[0]!.headers['x-erpx-context-assignment']).toBeUndefined();
   });
 });

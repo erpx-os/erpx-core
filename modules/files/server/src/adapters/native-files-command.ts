@@ -22,6 +22,8 @@ type Settings = Readonly<{
 type NativeResult = Readonly<{ rows: number; row?: unknown; rowsAffected?: number; batch?: unknown; all?: unknown[] }>;
 export type NativeContext = Readonly<{
   companyId?: string;
+  userId?: string;
+  assignmentId?: string;
   key?: string;
   now?: number;
   holdingId?: string;
@@ -128,6 +130,7 @@ async function fetchPlan(
   kind: string,
   values: unknown[],
   operation?: string,
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): Promise<{ sql: string; values: unknown[] }[]> {
   let response: { status: number; value: unknown };
   try {
@@ -138,6 +141,8 @@ async function fetchPlan(
         origin: holding.origin,
         'idempotency-key': key,
         'x-erpx-context-company': companyId,
+        ...(actor?.userId ? { 'x-erpx-context-user': actor.userId } : {}),
+        ...(actor?.assignmentId ? { 'x-erpx-context-assignment': actor.assignmentId } : {}),
       },
       JSON.stringify({ kind, values, now, companyId, ...(operation ? { operation } : {}) }),
       config.timeoutMs,
@@ -166,8 +171,9 @@ async function dispatchPlan(
   values: unknown[],
   db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   operation?: string,
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): Promise<NativeResult> {
-  const statements = await fetchPlan(config, holding, companyId, key, now, kind, values, operation);
+  const statements = await fetchPlan(config, holding, companyId, key, now, kind, values, operation, actor);
   const results = await executeNativeBatch(db, statements);
   return {
     rows: Number(results[0]?.meta?.changes ?? 0),
@@ -220,13 +226,15 @@ async function dispatch(kind: string, values: unknown[], context?: NativeContext
   const { config, holding, companyId, now } = base;
   const key = explicitKey ?? base.key;
   if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
-  if (context?.db) return dispatchPlan(config, holding, companyId, key, now, kind, values, context.db, operation);
+  if (context?.db) return dispatchPlan(config, holding, companyId, key, now, kind, values, context.db, operation, context);
   if (operation) throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files guard requires the caller unit.');
   const headers: Record<string, string> = {
     'host': new URL(holding.origin).host,
     'origin': holding.origin,
     'idempotency-key': key,
     'x-erpx-context-company': companyId,
+    ...(context?.userId ? { 'x-erpx-context-user': context.userId } : {}),
+    ...(context?.assignmentId ? { 'x-erpx-context-assignment': context.assignmentId } : {}),
   };
   const body = JSON.stringify({ kind, values, now, companyId });
   let response: { status: number; value: unknown };
@@ -502,7 +510,7 @@ export function nativeWrite(kind: string, values: unknown[]): NativeWrite {
       const base = effective(kind, descriptor.values, descriptor.context);
       const key = descriptor.key ?? base.key;
       if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
-      const statements = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation);
+      const statements = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation, descriptor.context);
       if (statements.length !== 1) throw new ApiError(503, 'NATIVE_FILES_PLAN_INVALID', 'The native Files plan cannot run as one batched statement.');
       return nativeStatement(db, statements[0]!);
     },
