@@ -321,14 +321,14 @@ export function createAttachmentSet(db: SqlDatabase, actor: WorkContext, input: 
     componentRef?: string;
     purposeKey: string;
     expectedTargetVersion: number;
-}, idempotencyKey: string, options: AttachmentServiceOptions = {}) { return service.createAttachmentSet(unit(db), actor, input, idempotencyKey, options); }
+}, idempotencyKey: string, options: AttachmentServiceOptions = {}) { setNativeContext(actor, idempotencyKey); return service.createAttachmentSet(unit(db), actor, input, idempotencyKey, options); }
 export async function reserveAttachmentFile(db: SqlDatabase, actor: WorkContext, setId: string, input: {
     filename: string;
     mediaType: string;
     bytes: number;
     caption?: string;
     supersedesLinkId?: string;
-}, idempotencyKey: string, options: AttachmentServiceOptions = {}) { if(await fieldFileWriterOwnerInDatabase(db,actor,{kind:'set',id:setId})==='field')throw new ApiError(503,'FIELD_FILES_NATIVE_REQUIRED','The native Field file service is required.'); return service.reserveAttachmentFile(unit(db), actor, setId, input, idempotencyKey, options); }
+}, idempotencyKey: string, options: AttachmentServiceOptions = {}) { if(await fieldFileWriterOwnerInDatabase(db,actor,{kind:'set',id:setId})==='field')throw new ApiError(503,'FIELD_FILES_NATIVE_REQUIRED','The native Field file service is required.'); setNativeContext(actor, idempotencyKey); return service.reserveAttachmentFile(unit(db), actor, setId, input, idempotencyKey, options); }
 export async function completeAttachmentUpload(db: SqlDatabase, files: FileStore, actor: WorkContext, uploadIntentId: string, buffer: ArrayBuffer, options: AttachmentServiceOptions = {}) { if(await fieldFileWriterOwnerInDatabase(db,actor,{kind:'upload',id:uploadIntentId})==='field')throw new ApiError(503,'FIELD_FILES_NATIVE_REQUIRED','The native Field file service is required.'); return service.completeAttachmentUpload(unit(db), byteStore(files), actor, uploadIntentId, buffer, options); }
 type PortalAttachmentMetadataCommand =
     | {kind:'create';input:{targetType:'customer_access_binding';targetId:string;componentKind:'action';componentRef?:string;purposeKey:'customer_support_evidence';expectedTargetVersion:number};key:string}
@@ -357,6 +357,7 @@ export async function portalAttachmentCommandForRequest(db:SqlDatabase,actor:Wor
     if(command.kind==='withdraw')throw new ApiError(503,'NATIVE_ATTACHMENT_WRITER_REQUIRED','The native customer file command is required.');
     const boundary:AttachmentRequestBoundary={...request,entered:false};
     const context=unit(db, [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], boundary);
+    setNativeContext(actor, command.key);
     if(command.kind==='create')return service.createAttachmentSet(context,actor,command.input,command.key);
     return service.reserveAttachmentFile(context,actor,command.setId,command.input,command.key);
 }

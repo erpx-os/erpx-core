@@ -6,22 +6,24 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import type { AttachmentSourceState, AttachmentComponentKind } from "@erpx/files-server/domain/attachments/types";
 import type { SetRow, LinkRow } from "@erpx/files-server/domain/attachments/service-models";
 export function repository(db: SqlDatabase) {
-    const advisory = (key: string) => nativeFilesRead('RD_FILES_ADVISORY', [key], db).then(() => ({ results: [] as Record<string, unknown>[] }));
-    const native = (kind: string, values: unknown[], companyId?: string) => ({
+    const advisory = (key: string, actor?: Readonly<{ userId?: string; assignmentId?: string }>) => nativeFilesRead('RD_FILES_ADVISORY', [key], db, undefined, actor).then(() => ({ results: [] as Record<string, unknown>[] }));
+    const native = (kind: string, values: unknown[], companyId?: string, actor?: Readonly<{ userId?: string; assignmentId?: string }>) => ({
         first: <T = Record<string, unknown>>(column?: string): Promise<T | null> =>
-            nativeFilesRead<T & Record<string, unknown>>(kind, values, db, companyId).then(row => {
+            nativeFilesRead<T & Record<string, unknown>>(kind, values, db, companyId, actor).then(row => {
                 if (!row) return null;
                 return (column ? (row as Record<string, unknown>)[column] : row) as T;
             }),
-        all: <T = Record<string, unknown>>() => nativeFilesReadAll<T>(kind, values, db, companyId),
+        all: <T = Record<string, unknown>>() => nativeFilesReadAll<T>(kind, values, db, companyId, actor),
     });
     return {
-        readAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string}) => native('RD_FILES_SET_ALIAS', [`set-alias-${facts.id}`,facts.companyId,facts.userId,facts.id], facts.companyId).first<SetRow>(),
+        readAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string;assignmentId?:string}) => native('RD_FILES_SET_ALIAS', [`set-alias-${facts.id}`,facts.companyId,facts.userId,facts.id], facts.companyId, {userId: facts.userId, assignmentId: facts.assignmentId}).first<SetRow>(),
         stepAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string;setId:string;now:number}) => nativeWrite('SR_001', [`set-alias-${facts.id}`,facts.userId,facts.id,facts.now,facts.setId,facts.companyId,facts.userId]),
         readAttachmentSets1: (facts: {
             id: string;
             companyId: string;
-        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+            userId?: string;
+            assignmentId?: string;
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId, {userId: facts.userId, assignmentId: facts.assignmentId}); },
         readAttachmentLinks5: (facts: {
             id: string;
             companyId: string;
@@ -59,11 +61,15 @@ export function repository(db: SqlDatabase) {
         },
         lock8: (facts: {
             arg1: string;
-        }) => { return advisory(facts.arg1); },
+            userId?: string;
+            assignmentId?: string;
+        }) => { return advisory(facts.arg1, {userId: facts.userId, assignmentId: facts.assignmentId}); },
         readAttachmentSets9: (facts: {
             id: string;
             companyId: string;
-        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+            userId?: string;
+            assignmentId?: string;
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId, {userId: facts.userId, assignmentId: facts.assignmentId}); },
         readAttachmentEvents10: (facts: {
             id: string;
             companyId: string;
@@ -77,9 +83,10 @@ export function repository(db: SqlDatabase) {
             purposeKey: string;
             expectedTargetVersion: number;
             userId: string;
+            assignmentId?: string;
             arg9: boolean;
         }) => {
-            return native('RD_FILES_DRAFT_SET', [facts.companyId, facts.targetType, facts.targetId, facts.componentKind, facts.componentRef, facts.purposeKey, facts.expectedTargetVersion, facts.userId, facts.arg9], facts.companyId).first<SetRow>();
+            return native('RD_FILES_DRAFT_SET', [facts.companyId, facts.targetType, facts.targetId, facts.componentKind, facts.componentRef, facts.purposeKey, facts.expectedTargetVersion, facts.userId, facts.arg9], facts.companyId, {userId: facts.userId, assignmentId: facts.assignmentId}).first<SetRow>();
         },
         stepAttachmentSets12: (facts: {
             id: string;
