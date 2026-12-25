@@ -220,19 +220,21 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 }
 
 /// Build the router with one `Pg...Read` per Holding/pool pair. Each target is
-/// keyed by `(host, holding_slug)` and keeps its own reader, so a request for
-/// one Holding can only ever execute on that Holding's database pool.
+/// keyed by `(host, holding_slug)` and keeps its own reader, so a seat-history
+/// request for one Holding can only ever execute on that Holding's database
+/// pool. The projection-facts and seat-summary readers execute on the shared
+/// control pool, which owns the usage projection tables.
 pub fn router_for_holdings(
-    targets: Vec<(LaneTarget, DatabasePool)>,
+    targets: Vec<(LaneTarget, DatabasePool, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
     let entries = targets
         .into_iter()
-        .map(|(target, pool)| {
-            let seat: Arc<dyn SeatHistoryRead> = Arc::new(PgSeatHistoryRead::new(pool.clone()));
+        .map(|(target, pool, control)| {
+            let seat: Arc<dyn SeatHistoryRead> = Arc::new(PgSeatHistoryRead::new(pool));
             let seat_summary: Arc<dyn SeatSummaryRead> =
-                Arc::new(PgSeatSummaryRead::new(pool.clone()));
+                Arc::new(PgSeatSummaryRead::new(control.clone()));
             let projection: Arc<dyn ProjectionFactsRead> =
-                Arc::new(PgProjectionFactsRead::new(pool));
+                Arc::new(PgProjectionFactsRead::new(control));
             (target, seat, projection, seat_summary)
         })
         .collect();

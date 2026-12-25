@@ -3268,7 +3268,8 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_MAINTENANCE_LANE36_INVALID")?,
     );
 
-    // Commercial lane 37: holding seat history.
+    // Commercial lane 37: holding seat history on the Holding pool; the
+    // projection-facts and seat-summary reads run on the control pool.
     router = router.merge(
         erpx_commercial_server::public::native_lane_37::router_for_holdings(
             config
@@ -3283,6 +3284,7 @@ pub fn mount(
                             holding_id: holding.registration.holding_id.clone().into(),
                         },
                         pools[i + 1].clone(),
+                        pools[0].clone(),
                     )
                 })
                 .collect(),

@@ -88,8 +88,8 @@ fn kind_sql(kind: &str) -> &'static str {
             active_at_period_end,snapshot_id,request_status,gateway_status,provider,model,\
             units_json,cost_status,verified_cost_satang,cost_evidence_key,cost_reconciled_at,\
             active_from,active_until,byte_milliseconds) \
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,\
-            $21::jsonb,$22,$23,$24,$25,$26,$27,$28::text) \
+            VALUES($1,$2,$3,$4,$5,$6::text,$7::text,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::text,$18::text,$19::text,$20::text,\
+            $21::text::jsonb,$22,$23,$24::text,$25,$26,$27,$28::numeric(38,0)) \
             ON CONFLICT(holding_id,month,source_key) DO UPDATE SET \
             company_id=excluded.company_id,company_name=excluded.company_name,branch_id=excluded.branch_id,\
             branch_name=excluded.branch_name,meter_kind=excluded.meter_kind,funding_source=excluded.funding_source,\
@@ -139,6 +139,7 @@ fn bind_all<'q>(
 
 pub struct PgOwnerWrite<'c> {
     connection: &'c mut PgConnection,
+    apply_connection: Option<&'c mut PgConnection>,
     company: String,
 }
 
@@ -146,6 +147,19 @@ impl<'c> PgOwnerWrite<'c> {
     pub fn new(connection: &'c mut PgConnection, scope: &str) -> Self {
         Self {
             connection,
+            apply_connection: None,
+            company: scope.to_owned(),
+        }
+    }
+
+    pub fn with_apply_connection(
+        connection: &'c mut PgConnection,
+        apply_connection: &'c mut PgConnection,
+        scope: &str,
+    ) -> Self {
+        Self {
+            connection,
+            apply_connection: Some(apply_connection),
             company: scope.to_owned(),
         }
     }
@@ -213,9 +227,34 @@ impl<'c> PgOwnerWrite<'c> {
         if sql.is_empty() {
             return Err(invalid().into());
         }
-        bind_all(sqlx::query(sql), &write.values)
-            .execute(&mut *self.connection)
-            .await?;
+        match self.apply_connection.as_deref_mut() {
+            Some(connection) => {
+                if !connection.is_in_transaction() {
+                    return Err(
+                        PersistenceError::new("COMMERCIAL_OWNER_WRITE_TRANSACTION_REQUIRED")
+                            .into(),
+                    );
+                }
+                if sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+                    .fetch_one(&mut *connection)
+                    .await?
+                    != "serializable"
+                {
+                    return Err(PersistenceError::new(
+                        "COMMERCIAL_OWNER_WRITE_SERIALIZABLE_REQUIRED",
+                    )
+                    .into());
+                }
+                bind_all(sqlx::query(sql), &write.values)
+                    .execute(&mut *connection)
+                    .await?;
+            }
+            None => {
+                bind_all(sqlx::query(sql), &write.values)
+                    .execute(&mut *self.connection)
+                    .await?;
+            }
+        }
         Ok(())
     }
 }

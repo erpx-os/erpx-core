@@ -17645,6 +17645,7 @@ async fn assemble_checked(
                         backend: Arc::new(
                             crate::commercial_owner_write::CommercialOwnerWriteBackend::new(
                                 pools[i + 1].clone(),
+                                pools[0].clone(),
                                 Arc::new(SharedClock(clock.clone())),
                             ),
                         ),
