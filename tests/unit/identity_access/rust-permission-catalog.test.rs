@@ -7,7 +7,7 @@ fn current_permission_catalog_matches_legacy_explicit_iam_scope_and_identity_dec
         "../../../fixtures/identity_access/permissions/legacy-explicit-permissions.v1.json"
     ))
     .unwrap();
-    assert_eq!(catalog.definitions().len(), 215);
+    assert_eq!(catalog.definitions().len(), 217);
     assert_eq!(corpus["cases"].as_array().unwrap().len(), 3216);
     for case in corpus["cases"].as_array().unwrap() {
         let permission = case["permission"].as_str().unwrap();

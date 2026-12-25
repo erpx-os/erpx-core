@@ -734,6 +734,8 @@ pub mod graph_publication;
 #[cfg(feature = "existing-business")]
 pub mod graph_publication_http;
 #[cfg(feature = "existing-business")]
+pub mod graph_inbox_http;
+#[cfg(feature = "existing-business")]
 pub mod graph_wake;
 #[cfg(feature = "existing-business")]
 pub mod graph_approval;

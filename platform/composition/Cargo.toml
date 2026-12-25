@@ -1078,6 +1078,11 @@ path = "../../tests/integration/workflow/rust-graph-resume-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
+name = "graph_inbox_postgres"
+path = "../../tests/integration/workflow/rust-graph-inbox-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "development_first_admin"
 path = "../../tests/integration/identity_access/rust-development-first-admin.test.rs"
 required-features = ["existing-business", "private-field-api"]

@@ -91,6 +91,10 @@ use crate::{
     finance_journal_environment::FinanceJournalEnvironment,
 };
 #[cfg(feature = "existing-business")]
+use crate::graph_inbox_http::{
+    GraphInboxConfiguration, GraphInboxService, GraphInboxTarget, graph_inbox_router,
+};
+#[cfg(feature = "existing-business")]
 use crate::graph_publication_http::{
     GraphPublicationConfiguration, GraphPublicationService, GraphPublicationTarget,
     graph_publication_router,
@@ -22783,6 +22787,7 @@ finance_payment_export_stub_targets.push(
         #[cfg(feature = "existing-business")]
         {
             let mut graph_publication_targets = Vec::new();
+            let mut graph_inbox_targets = Vec::new();
             for (i, holding) in config.holdings.iter().enumerate() {
                 let Some(companies) = graph_publication_companies(
                     &config.graph_publication_companies,
@@ -22817,7 +22822,42 @@ finance_payment_export_stub_targets.push(
                             installed.clone(),
                         )),
                     });
+                    let inbox_authorizer = Arc::new(
+                        HoldingWorkAuthorizer::new(
+                            pools[0].clone(),
+                            pools[i + 1].clone(),
+                            holding.registration.holding_id.clone(),
+                            (*config.policy).clone(),
+                            clock.clone(),
+                            config.holdings_registry.clone(),
+                        )
+                        .map_err(|_| "PRIVATE_API_GRAPH_INBOX_CONFIGURATION_INVALID")?,
+                    );
+                    graph_inbox_targets.push(GraphInboxTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        service: Arc::new(GraphInboxService::new(
+                            inbox_authorizer,
+                            GraphInboxConfiguration::new(
+                                holding.registration.holding_id.clone(),
+                                company.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    });
                 }
+            }
+            if !graph_inbox_targets.is_empty() {
+                let inbox_targets = graph_inbox_targets;
+                router = router.merge(
+                    graph_inbox_router(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        inbox_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_GRAPH_INBOX_CONFIGURATION_INVALID")?,
+                );
             }
             if !graph_publication_targets.is_empty() {
                 router = router.merge(

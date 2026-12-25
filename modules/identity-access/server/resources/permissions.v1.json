@@ -2251,6 +2251,32 @@
     "namespace": "customer"
   },
   {
+    "id": "workflow.graph.decide",
+    "label": "Decide assigned workflow approvals",
+    "module": "workflow",
+    "roles": [
+      "holding_owner"
+    ],
+    "conditions": [
+      "Assigned approver or pool; independent person"
+    ],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "workflow.graph.read",
+    "label": "View workflow graph runs",
+    "module": "workflow",
+    "roles": [
+      "holding_owner"
+    ],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
     "id": "people.compensation.payroll",
     "label": "Read compensation for payroll",
     "module": "people_payroll",
