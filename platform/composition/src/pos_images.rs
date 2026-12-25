@@ -2184,7 +2184,7 @@ mod tests {
 
     #[test]
     fn valid_webp_chunks_keep_dimensions() {
-        let vp8x = image_metadata(&webp(b"VP8X", 10, &[0, 0, 0, 2, 0, 0, 1, 0, 0, 0])).unwrap();
+        let vp8x = image_metadata(&webp(b"VP8X", 10, &[0, 0, 0, 0, 2, 0, 0, 1, 0, 0])).unwrap();
         assert_eq!((vp8x.width, vp8x.height), (Some(3), Some(2)));
         let v = 4u32 | (3 << 14);
         let mut body = vec![0x2f];
