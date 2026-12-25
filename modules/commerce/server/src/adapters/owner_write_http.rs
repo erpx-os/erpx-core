@@ -1,14 +1,14 @@
 //! Owner-local HTTP ingress for the native Commerce owner-write registry.
 use crate::application::owner_write::OwnerWriteActor;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::post, serde_json,
+    body::to_bytes, header, routing::post, serde_json, HeaderMap, HeaderName, HeaderValue,
+    IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
-const BODY_LIMIT: usize = 32 * 1024;
+const BODY_LIMIT: usize = 256 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 

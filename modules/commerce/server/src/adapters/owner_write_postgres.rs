@@ -4,7 +4,7 @@
 use crate::application::owner_write::{
     LedgerEntry, OwnerWriteActor, OwnerWriteFuture, OwnerWriteRepository, StoredReceipt,
 };
-use crate::domain::owner_write::{OwnerWrite, invalid};
+use crate::domain::owner_write::{invalid, OwnerWrite};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -268,11 +268,7 @@ impl<'c> PgOwnerWrite<'c> {
         .bind(payload.to_string()).bind(entry.now).execute(&mut *self.connection).await?;
         Ok(())
     }
-    async fn require_parent(
-        &mut self,
-        sql: &'static str,
-        id: Option<&Value>,
-    ) -> Result<(), Error> {
+    async fn require_parent(&mut self, sql: &'static str, id: Option<&Value>) -> Result<(), Error> {
         let id = match id {
             Some(Value::String(text)) if !text.is_empty() => text,
             _ => return Err(forbidden().into()),
@@ -400,9 +396,7 @@ impl<'c> PgOwnerWrite<'c> {
         if write.kind == "supplier_fulfillment_links" {
             let invoice = &write.values[0];
             let ids: Vec<String> = match &write.values[1] {
-                Value::String(text) => {
-                    serde_json::from_str(text).map_err(|_| invalid())?
-                }
+                Value::String(text) => serde_json::from_str(text).map_err(|_| invalid())?,
                 value => serde_json::from_value(value.clone()).map_err(|_| invalid())?,
             };
             for id in ids {
@@ -487,6 +481,25 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
                 "SELECT request_hash,result_json::jsonb result_json FROM command_receipts WHERE command_id=$1",
             )
             .bind(format!("owner-write:{key}"))
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(row) = row else { return Ok(None) };
+            Ok(Some(StoredReceipt {
+                request_hash: row.try_get("request_hash")?,
+                result: row.try_get("result_json")?,
+            }))
+        })
+    }
+    fn caller_receipt<'a>(
+        &'a mut self,
+        key: &'a str,
+    ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let row = sqlx::query(
+                "SELECT request_hash,result_json::jsonb result_json FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(key)
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
