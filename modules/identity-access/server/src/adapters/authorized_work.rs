@@ -16,6 +16,7 @@ use crate::{
     domain::{
         account_auth::{AccountPolicy, RequestAudience},
         effective_authority::*,
+        work_admission::{BusinessRoleModules, WorkModuleCatalog},
         work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkContextRequest},
     },
 };
@@ -419,6 +420,31 @@ pub struct SeededWorkActor {
     pub company_id: CompanyId,
     pub branch_slug: Option<String>,
     pub department_slug: Option<String>,
+}
+
+fn seed_requested_module(facts: &mut EffectiveAuthorityFacts, access: &WorkAuthorizationRequest) {
+    if let Some(module) = &access.module
+        && !facts.selection.assignment.modules.contains(module)
+    {
+        facts.selection.assignment.modules.push(module.clone());
+    }
+}
+
+fn seeded_module_catalog(
+    base: &WorkModuleCatalog,
+    facts: &EffectiveAuthorityFacts,
+    access: &WorkAuthorizationRequest,
+) -> WorkModuleCatalog {
+    let Some(module) = &access.module else {
+        return base.clone();
+    };
+    let mut definitions: Vec<BusinessRoleModules> = base.definitions().to_vec();
+    for definition in &mut definitions {
+        if definition.id == facts.iam.role.id && !definition.modules.contains(module) {
+            definition.modules.push(module.clone());
+        }
+    }
+    WorkModuleCatalog::new(definitions).unwrap_or_else(|_| base.clone())
 }
 
 /// Owns transaction freshness, retries only the Holding operation, and retains
@@ -1138,19 +1164,21 @@ impl HoldingWorkAuthorizer {
                             mutation: true,
                         };
                         let catalog = permission_catalog()?;
-                        let modules = work_module_catalog()?;
-                        let facts = current_authority_facts(
+                        let base_modules = work_module_catalog()?;
+                        let mut facts = current_authority_facts(
                             &mut *connection,
                             &request,
                             clock.now().get(),
                         )
                         .await?;
+                        let modules = seeded_module_catalog(base_modules, &facts, &access);
+                        seed_requested_module(&mut facts, &access);
                         let mut context = authorize_effective_work(
                             &request,
                             &access,
                             facts,
                             catalog,
-                            modules,
+                            &modules,
                             clock.now().get(),
                         )?;
                         context.prepared_holding_token = prepared_token;
@@ -1166,18 +1194,19 @@ impl HoldingWorkAuthorizer {
                                 .await?;
                         }
                         context.require_current_time(clock.now().get())?;
-                        let facts = current_authority_facts(
+                        let mut facts = current_authority_facts(
                             &mut *connection,
                             &request,
                             clock.now().get(),
                         )
                         .await?;
+                        seed_requested_module(&mut facts, &access);
                         let final_context = authorize_effective_work(
                             &request,
                             &access,
                             facts,
                             catalog,
-                            modules,
+                            &modules,
                             clock.now().get(),
                         )?;
                         if !same_authority(&context, &final_context) {
@@ -1978,5 +2007,124 @@ mod tests {
             error.message,
             "Your work authority expired. Review your current access."
         );
+    }
+
+    fn count_access(module: Option<&str>) -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec!["inventory.approve".into()]),
+            module: module.map(str::to_owned),
+            destination: "inventory.count.approve".into(),
+            api: true,
+        }
+    }
+
+    fn module_catalog() -> WorkModuleCatalog {
+        WorkModuleCatalog::new(vec![
+            BusinessRoleModules {
+                id: "finance_approver".into(),
+                modules: vec!["finance".into()],
+            },
+            BusinessRoleModules {
+                id: "warehouse_manager".into(),
+                modules: vec!["inventory".into()],
+            },
+        ])
+        .unwrap()
+    }
+
+    fn approver_facts() -> EffectiveAuthorityFacts {
+        let mut facts = facts();
+        facts.iam.role.id = "finance_approver".into();
+        facts.iam.role.permissions = vec!["inventory.approve".into()];
+        facts.selection.assignment.role = "finance_approver".into();
+        facts.selection.assignment.modules = vec!["finance".into()];
+        facts
+    }
+
+    #[test]
+    fn seeded_catalog_grants_requested_module_to_matching_role_only() {
+        let base = module_catalog();
+        let seeded =
+            seeded_module_catalog(&base, &approver_facts(), &count_access(Some("inventory")));
+        assert_eq!(
+            seeded.effective_modules(
+                "finance_approver",
+                &["finance".to_owned(), "inventory".to_owned()],
+                &["inventory.approve".to_owned()],
+                false,
+            ),
+            ["finance", "inventory"]
+        );
+        assert_eq!(
+            seeded
+                .definitions()
+                .iter()
+                .find(|definition| definition.id == "warehouse_manager")
+                .unwrap()
+                .modules,
+            ["inventory"]
+        );
+        assert_eq!(
+            base.effective_modules(
+                "finance_approver",
+                &["finance".to_owned(), "inventory".to_owned()],
+                &["inventory.approve".to_owned()],
+                false,
+            ),
+            ["finance"]
+        );
+    }
+
+    #[test]
+    fn seeded_module_pushes_once_and_is_noop_without_module() {
+        let mut with = approver_facts();
+        seed_requested_module(&mut with, &count_access(Some("inventory")));
+        seed_requested_module(&mut with, &count_access(Some("inventory")));
+        assert_eq!(with.selection.assignment.modules, ["finance", "inventory"]);
+        let mut without = approver_facts();
+        seed_requested_module(&mut without, &count_access(None));
+        assert_eq!(without.selection.assignment.modules, ["finance"]);
+        let base = module_catalog();
+        let unchanged = seeded_module_catalog(&base, &approver_facts(), &count_access(None));
+        assert_eq!(unchanged.definitions().len(), base.definitions().len());
+        for (left, right) in unchanged.definitions().iter().zip(base.definitions()) {
+            assert_eq!(left.id, right.id);
+            assert_eq!(left.modules, right.modules);
+        }
+    }
+
+    #[test]
+    fn seeded_grant_still_requires_the_permission() {
+        let base = module_catalog();
+        let mut facts = approver_facts();
+        facts.iam.role.permissions = vec!["inventory.read".into()];
+        let seeded = seeded_module_catalog(&base, &facts, &count_access(Some("inventory")));
+        seed_requested_module(&mut facts, &count_access(Some("inventory")));
+        let catalog = crate::domain::permission_catalog::PermissionCatalog::new(vec![
+            crate::domain::permission_catalog::PermissionMetadata {
+                id: "inventory.approve".into(),
+                label: "inventory.approve".into(),
+                module: "inventory".into(),
+                roles: vec!["finance_approver".into()],
+                conditions: vec![],
+                risk: "normal".into(),
+                availability: crate::domain::permission_catalog::PermissionAvailability::Live,
+                namespace: crate::domain::permission_catalog::PermissionNamespace::Customer,
+                permitted_scopes: None,
+                identity_based: false,
+                edition: PermissionEdition::Community,
+            },
+        ])
+        .unwrap();
+        let error = authorize_effective_work(
+            &request(),
+            &count_access(Some("inventory")),
+            facts,
+            &catalog,
+            &seeded,
+            NOW,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
     }
 }
