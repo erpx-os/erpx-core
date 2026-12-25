@@ -68,7 +68,7 @@ async function financePlanStatements(
   scheduledFragment?: string,
 ): Promise<Array<{ sql: string; values: readonly unknown[] }>> {
   const config = configuration();
-  const holding = config.holdings[0]!;
+  const holding = config.holdings.find(item => values.includes(item.companyId)) ?? config.holdings[0]!;
   const key = suppliedKey ?? 'fin-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).update(fragments ? JSON.stringify(fragments) : '').update(scheduledFragment ?? '').digest('hex').slice(0, 32);
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/finance/${path}`, config.privateBaseUrl);
   let response: Response;

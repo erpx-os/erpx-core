@@ -137,6 +137,27 @@ describe('native Finance caller-unit read plan', () => {
     expect((init.headers as Record<string, string>)['x-erpx-context-company']).toBe('company');
   });
 
+  it('claims the configured holding whose company is bound in the values', async () => {
+    process.env[envKey] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:44992', timeoutMs: 1000,
+      holdings: [
+        { origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'company' },
+        { origin: 'https://acme.example.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'other-company' },
+      ],
+    });
+    vi.stubGlobal('fetch', vi.fn(async (_url: URL, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { values: unknown[] };
+      return new Response(JSON.stringify({
+        data: { statements: [{ sql: 'SELECT 1 AS row', values: body.values }] },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    const { db } = fakeDb();
+
+    expect(await nativeFinanceReadFirst('finance_rd_commerce_settings_image', ['other-company'], db as never)).toEqual({ id: 'row-1' });
+    const [, init] = vi.mocked(fetch).mock.calls[0] as unknown as [URL, RequestInit];
+    expect((init.headers as Record<string, string>)['x-erpx-context-company']).toBe('other-company');
+  });
+
   it('plans the instrument fixed reads in Rust and runs them on the caller unit', async () => {
     const bodies: { kind: string; values: unknown[] }[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: URL, init: RequestInit) => {

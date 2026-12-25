@@ -276,7 +276,7 @@ if(mode==='prepare'||diagnostic){
  ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG:JSON.stringify(seedSingular),
  ERPX_NATIVE_MANUFACTURING_OWNER_WRITE_CONFIG:JSON.stringify(seedSingular),
  ERPX_NATIVE_FINANCE_OWNER_WRITE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[seedLead]}),
- ERPX_NATIVE_FINANCE_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[{...seedLead,companyId:seedCompanies[0]}]}),
+ ERPX_NATIVE_FINANCE_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanies.map(companyId=>({...seedLead,companyId}))}),
  ERPX_NATIVE_FINANCE_COMPANY_MONEY_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000}),
  ERPX_NATIVE_CRM_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[{...seedLead,companyId:seedCompanies[0]}]}),
  ERPX_NATIVE_INVENTORY_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
