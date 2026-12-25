@@ -566,6 +566,7 @@ fn scope_rule(kind: &str) -> ScopeRule {
         | "w_13b4ed2f8cc9"
         | "w_eb1c107068b8" => ScopeRule::Reject,
         "w_b56d93903546" => ScopeRule::PlatformOnly,
+        "w_4db5f896c556" => ScopeRule::CompanyBind(1),
         ACCOUNT_PREFERENCE_INSERT
         | ACCOUNT_PREFERENCE_UPDATE
         | ACCOUNT_USER_NAME_UPDATE
@@ -1401,6 +1402,7 @@ mod tests {
         assert_eq!(scope_rule("w_13b4ed2f8cc9"), ScopeRule::Reject);
         assert_eq!(scope_rule("w_eb1c107068b8"), ScopeRule::Reject);
         assert_eq!(scope_rule("w_b56d93903546"), ScopeRule::PlatformOnly);
+        assert_eq!(scope_rule("w_4db5f896c556"), ScopeRule::CompanyBind(1));
     }
 
     #[test]
