@@ -513,7 +513,7 @@ impl DailyPlanBackend for PgDailyPlanBackend {
                         "departmentId": department.as_deref(),
                     });
                     let inserted = sqlx::query(
-                        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+                        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6::text,$7,$8::text) ON CONFLICT(command_id) DO NOTHING",
                     )
                     .bind(&receipt_id)
                     .bind("daily.plan.save")
