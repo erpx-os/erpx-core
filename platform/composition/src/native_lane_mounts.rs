@@ -2569,7 +2569,7 @@ pub fn mount(
     // kinds here; without this mount every such read falls through to a
     // plain 404 and surfaces as COMMERCE_READ_FAILED.
     router = router.merge(
-        erpx_commerce_server::public::native_commerce_read_exec::router_for_holdings(
+        erpx_commerce_server::public::native_commerce_read_exec::router_for_holdings_with_session(
             config
                 .holdings
                 .iter()
@@ -2584,6 +2584,9 @@ pub fn mount(
                     )
                 })
                 .collect(),
+            crate::commerce_reads::commerce_read_session(
+                config.environment() == "development" || config.is_test(),
+            ),
         )
         .map_err(|_| "PRIVATE_API_COMMERCE_READ_EXECUTE_INVALID")?,
     );
