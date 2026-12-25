@@ -59,6 +59,7 @@ async fn setup(
         clock: p.system.scenario.clock.clone(),
         environment: None,
         files_features: None,
+        seeded_actor: false,
     };
     let router = inventory_count_http_router(
         Arc::new(review::account::fixture::account::policy()),

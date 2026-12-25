@@ -7387,6 +7387,222 @@ impl erpx_collaboration_server::public::notification_statement_http::StatementBa
     }
 }
 
+struct InventoryPlanExecutors {
+    holdings: BTreeMap<
+        (String, String),
+        Arc<dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort>,
+    >,
+    companies: BTreeMap<
+        String,
+        Arc<dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort>,
+    >,
+}
+
+impl InventoryPlanExecutors {
+    fn new(
+        holdings: BTreeMap<(String, String), DatabasePool>,
+        companies: BTreeMap<String, DatabasePool>,
+    ) -> Self {
+        Self {
+            holdings: holdings
+                .into_iter()
+                .map(|(key, pool)| {
+                    (
+                        key,
+                        Arc::new(
+                            erpx_inventory_server::public::inventory_plan_execute::PgInventoryPlanExecutor::new(pool),
+                        ) as Arc<dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort>,
+                    )
+                })
+                .collect(),
+            companies: companies
+                .into_iter()
+                .map(|(key, pool)| {
+                    (
+                        key,
+                        Arc::new(
+                            erpx_inventory_server::public::inventory_plan_execute::PgInventoryPlanExecutor::new(pool),
+                        ) as Arc<dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort>,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn select(
+        &self,
+        request: &erpx_inventory_server::public::native_command_http::InventoryPlanExecuteRequest<'_>,
+    ) -> Result<
+        Arc<dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort>,
+        BusinessError,
+    > {
+        if !request.host.is_empty() {
+            return self
+                .holdings
+                .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
+                .cloned()
+                .ok_or_else(
+                    erpx_inventory_server::public::inventory_plan_execute::unavailable,
+                );
+        }
+        self.companies.get(request.company_id).cloned().ok_or_else(
+            erpx_inventory_server::public::inventory_plan_execute::unavailable,
+        )
+    }
+}
+
+impl erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort
+    for InventoryPlanExecutors
+{
+    fn execute_plan<'a>(
+        &'a self,
+        request: erpx_inventory_server::public::native_command_http::InventoryPlanExecuteRequest<'a>,
+    ) -> erpx_inventory_server::public::native_command_http::InventoryPlanExecuteFuture<'a> {
+        let executor = self.select(&request);
+        Box::pin(async move {
+            let executor = executor?;
+            executor.execute_plan(request).await
+        })
+    }
+}
+
+#[cfg(test)]
+mod inventory_plan_executor_tests {
+    use super::*;
+    use erpx_inventory_server::public::native_command_http::{
+        InventoryPlanExecutePort, InventoryPlanExecuteRequest,
+    };
+    use std::sync::Mutex;
+
+    struct Stub {
+        seen: Arc<Mutex<Vec<String>>>,
+        label: &'static str,
+    }
+
+    impl InventoryPlanExecutePort for Stub {
+        fn execute_plan<'a>(
+            &'a self,
+            request: InventoryPlanExecuteRequest<'a>,
+        ) -> erpx_inventory_server::public::native_command_http::InventoryPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}|{}", self.label, request.kind));
+                Ok(serde_json::json!({"rows": []}))
+            })
+        }
+    }
+
+    fn executors() -> (
+        InventoryPlanExecutors,
+        Arc<Mutex<Vec<String>>>,
+        Arc<Mutex<Vec<String>>>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let acme_seen = Arc::new(Mutex::new(Vec::new()));
+        let north_seen = Arc::new(Mutex::new(Vec::new()));
+        let company_seen = Arc::new(Mutex::new(Vec::new()));
+        let mut holdings: BTreeMap<
+            (String, String),
+            Arc<dyn InventoryPlanExecutePort>,
+        > = BTreeMap::new();
+        holdings.insert(
+            ("acme.example.test".to_owned(), "acme".to_owned()),
+            Arc::new(Stub {
+                seen: acme_seen.clone(),
+                label: "acme",
+            }),
+        );
+        holdings.insert(
+            ("north.example.test".to_owned(), "north".to_owned()),
+            Arc::new(Stub {
+                seen: north_seen.clone(),
+                label: "north",
+            }),
+        );
+        let mut companies: BTreeMap<String, Arc<dyn InventoryPlanExecutePort>> =
+            BTreeMap::new();
+        companies.insert(
+            "company-1".to_owned(),
+            Arc::new(Stub {
+                seen: company_seen.clone(),
+                label: "company",
+            }),
+        );
+        (
+            InventoryPlanExecutors { holdings, companies },
+            acme_seen,
+            north_seen,
+            company_seen,
+        )
+    }
+
+    fn request<'a>(
+        headers: &'a axum::http::HeaderMap,
+        host: &'a str,
+        slug: &'a str,
+        company: &'a str,
+    ) -> InventoryPlanExecuteRequest<'a> {
+        InventoryPlanExecuteRequest {
+            host,
+            holding_slug: slug,
+            company_id: company,
+            headers,
+            kind: "inventory_rd_count_marked_exists",
+            values: &[],
+        }
+    }
+
+    #[test]
+    fn inventory_plan_executor_resolves_count_marked_read() {
+        assert!(
+            erpx_inventory_server::public::inventory_plan_execute::PgInventoryPlanExecutor::resolves(
+                "inventory_rd_count_marked_exists"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn inventory_plan_executor_selects_holding_pool() {
+        let (executors, acme_seen, north_seen, _) = executors();
+        let headers = axum::http::HeaderMap::new();
+        executors
+            .execute_plan(request(&headers, "north.example.test", "north", "company-9"))
+            .await
+            .unwrap();
+        assert_eq!(*north_seen.lock().unwrap(), vec!["north|inventory_rd_count_marked_exists"]);
+        assert!(acme_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn inventory_plan_executor_selects_company_pool() {
+        let (executors, _, _, company_seen) = executors();
+        let headers = axum::http::HeaderMap::new();
+        executors
+            .execute_plan(request(&headers, "", "", "company-1"))
+            .await
+            .unwrap();
+        assert_eq!(*company_seen.lock().unwrap(), vec!["company|inventory_rd_count_marked_exists"]);
+    }
+
+    #[tokio::test]
+    async fn inventory_plan_executor_rejects_unknown_targets() {
+        let (executors, _, _, _) = executors();
+        let headers = axum::http::HeaderMap::new();
+        let holding_error = executors
+            .execute_plan(request(&headers, "unknown.example.test", "unknown", "company-1"))
+            .await
+            .unwrap_err();
+        assert_eq!(holding_error.code, "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+        let company_error = executors
+            .execute_plan(request(&headers, "", "", "company-unknown"))
+            .await
+            .unwrap_err();
+        assert_eq!(company_error.code, "INVENTORY_PLAN_EXECUTE_UNAVAILABLE");
+    }
+}
+
 fn iam_host_without_port(host: &str) -> &str {
     let Some((name, port)) = host.rsplit_once(':') else {
         return host;
@@ -25907,10 +26123,30 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .map_err(|_| "PRIVATE_API_CRM_NATIVE_CONFIGURATION_INVALID")?,
             );
         }
+        let inventory_plan_executor: Arc<
+            dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort,
+        > = Arc::new(InventoryPlanExecutors::new(
+            config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        (
+                            holding.host.clone(),
+                            holding.registration.slug.clone(),
+                        ),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect(),
+            inventory_company_pools.clone(),
+        ));
         if !inventory_native_targets.is_empty() {
             router = router.merge(
-                erpx_inventory_server::public::native_command_http::native_command_router(
+                erpx_inventory_server::public::native_command_http::native_command_router_with_plan_executor(
                     inventory_native_targets,
+                    Some(inventory_plan_executor.clone()),
                 )
                 .map_err(|_| "PRIVATE_API_INVENTORY_NATIVE_CONFIGURATION_INVALID")?,
             );
@@ -26756,9 +26992,10 @@ if !finance_payment_export_stub_targets.is_empty() {
                 .with_companies(inventory_company_pools.clone()),
             );
             router = router.merge(
-                crate::inventory_wave2::inventory_wave2_company_router(
+                erpx_inventory_server::public::native_command_http::native_company_command_router_with_plan_executor(
                     inventory_companies,
                     inventory_backend,
+                    Some(inventory_plan_executor.clone()),
                 )
                 .map_err(|_| "PRIVATE_API_INVENTORY_NATIVE_CONFIGURATION_INVALID")?,
             );
