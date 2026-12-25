@@ -25840,6 +25840,11 @@ if !finance_payment_export_stub_targets.is_empty() {
             };
             let mut pairs = pairs;
             if std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some() {
+                if let Some(target) = notification_statement_system_targets.first() {
+                    if !pairs.iter().any(|(registered, _)| registered == "system") {
+                        pairs.push(("system".to_owned(), target.clone()));
+                    }
+                }
                 if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
                     if let Some(target) = notification_statement_system_targets.first() {
                         for company in preregistered(&raw) {

@@ -165,6 +165,9 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "platform.pms_legal_feature_reviewers.unbuilt",
     "identity.workflow_assignment_guard",
     "identity.staff_company_authority_guard",
+    "identity.staff_person_assignment_guard",
+    "identity.staff_task_configure_guard",
+    "projects.guard_member_scope",
     "organization.acceptance_submit_version_check",
     "organization.acceptance_review_version_check",
     "organization.acceptance_revoke_version_check",
@@ -327,6 +330,9 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "platform.pms_legal_feature_reviewers.unbuilt" => Some(PLATFORM_PMS_LEGAL_FEATURE_REVIEWERS_UNBUILT_CONDITION),
         "identity.workflow_assignment_guard" => Some(IDENTITY_WORKFLOW_ASSIGNMENT_GUARD_CONDITION),
         "identity.staff_company_authority_guard" => Some(IDENTITY_STAFF_COMPANY_AUTHORITY_GUARD_CONDITION),
+        "identity.staff_person_assignment_guard" => Some(IDENTITY_STAFF_PERSON_ASSIGNMENT_GUARD_CONDITION),
+        "identity.staff_task_configure_guard" => Some(IDENTITY_STAFF_TASK_CONFIGURE_GUARD_CONDITION),
+        "projects.guard_member_scope" => Some(PROJECTS_GUARD_MEMBER_SCOPE_CONDITION),
         "organization.acceptance_submit_version_check" => Some(ORGANIZATION_ACCEPTANCE_SUBMIT_VERSION_CHECK_CONDITION),
         "organization.acceptance_review_version_check" => Some(ORGANIZATION_ACCEPTANCE_REVIEW_VERSION_CHECK_CONDITION),
         "organization.acceptance_revoke_version_check" => Some(ORGANIZATION_ACCEPTANCE_REVOKE_VERSION_CHECK_CONDITION),
@@ -1158,6 +1164,12 @@ pub const PLATFORM_PMS_LEGAL_FEATURE_REVIEWERS_CONDITION: &str = "EXISTS(SELECT 
 pub const PLATFORM_PMS_LEGAL_FEATURE_REVIEWERS_UNBUILT_CONDITION: &str = "FALSE";
 pub const IDENTITY_WORKFLOW_ASSIGNMENT_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM assignments WHERE id=? AND user_id=? AND role=? AND company_id=? AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=?::text) OR (scope_kind='department' AND scope_node_id=?::text)) AND revoked_at IS NULL AND valid_from<=(floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_until>(floor(extract(epoch FROM clock_timestamp())*1000)::bigint))";
 pub const IDENTITY_STAFF_COMPANY_AUTHORITY_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM assignments WHERE id=? AND company_id=? AND iam_role_allows(role,company_id,?) AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND scope_kind='holding' AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?)";
+pub const IDENTITY_STAFF_PERSON_ASSIGNMENT_GUARD_CONDITION: &str = r#"(SELECT COUNT(*) FROM (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id
+    WHERE iam_same_person(p.user_id,?,p.company_id) AND p.company_id=? AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active'
+    AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1
+    AND EXISTS(SELECT 1 FROM assignments WHERE iam_same_person(user_id,?,company_id) AND company_id=? AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?)"#;
+pub const IDENTITY_STAFF_TASK_CONFIGURE_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\", \"company_id\", \"branch_id\", \"department_id\", \"title\", \"description\", \"creator_user_id\", \"assignee_user_id\", \"due_at\", \"project_id\", \"completion_note\", \"start_approvers_json\", \"completion_approvers_json\", \"state\", \"blocked_reason\", \"revision\", \"version\", \"template_id\", \"template_version\", \"schedule_id\", \"occurrence_at\", \"created_at\", \"updated_at\" FROM staff_tasks) t LEFT JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id WHERE t.id=? AND t.company_id=? AND (iam_same_person(t.creator_user_id,?,t.company_id) OR iam_same_person(p.owner_user_id,?,t.company_id)))";
+pub const PROJECTS_GUARD_MEMBER_SCOPE_CONDITION: &str = "EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=? AND p.company_id=? AND (p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?)))";
 pub const ORGANIZATION_ACCEPTANCE_SUBMIT_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status IN ('draft','rejected','revoked'))";
 pub const ORGANIZATION_ACCEPTANCE_REVIEW_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status='submitted')";
 pub const ORGANIZATION_ACCEPTANCE_REVOKE_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status='accepted')";
