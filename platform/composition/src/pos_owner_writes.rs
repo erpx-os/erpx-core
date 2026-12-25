@@ -21,7 +21,7 @@ use erpx_pos_server::public::actor_context::{
     valid_id,
 };
 use erpx_pos_server::public::native_room_charges::ROOM_CHARGE_CAPABILITIES;
-use erpx_pos_server::public::owner_write_execute::execute_owner_statement;
+use erpx_pos_server::public::owner_write_execute::{execute_owner_statement, plan_value};
 use erpx_pos_server::public::owner_writes_http::{
     owner_write_statement, pos_owner_write_company_router_with_default_and_actor,
     pos_owner_write_router_with_actor, PosOwnerStatement, PosOwnerWriteBackend,
@@ -652,6 +652,9 @@ impl PosOwnerWriteExecutor for PosOwnerWriteCompanyExecutor {
                             statement_on_unit(connection, &company, &kind, values)
                                 .await
                                 .map_err(PgTransactionError::Business)?;
+                        if let Some(plan) = plan_value(&kind, &statement) {
+                            return Ok(plan);
+                        }
                         execute_owner_statement(connection, &kind, &statement)
                             .await
                             .map_err(PgTransactionError::Business)
@@ -845,6 +848,23 @@ mod tests {
             hit,
             registered.companies.get("system").unwrap()
         ));
+    }
+
+    #[test]
+    fn planned_kinds_yield_plan_value_and_execute_kind_yields_none() {
+        let statement = PosOwnerStatement {
+            sql: "UPDATE pos_registers SET name=? WHERE id=?".to_owned(),
+            values: vec![Value::String("Retail".to_owned())],
+        };
+        let plan = plan_value("core_writeposregisters3_251", &statement)
+            .expect("planned kind must return its statement");
+        assert_eq!(plan["sql"], "UPDATE pos_registers SET name=? WHERE id=?");
+        assert_eq!(plan["values"], serde_json::json!(["Retail"]));
+        assert!(plan_value(
+            "attach_stagebackfillspecializedattachmentseffect13_5",
+            &statement
+        )
+        .is_none());
     }
 
     #[tokio::test]

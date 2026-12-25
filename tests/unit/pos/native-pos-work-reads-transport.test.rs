@@ -92,9 +92,7 @@ impl PosOwnerWriteBackend for Probe {
             if let Some(error) = fail {
                 return Err(error);
             }
-            Ok(Some(
-                serde_json::json!({"rows": [{"sql": sql, "values": values}]}),
-            ))
+            Ok(Some(serde_json::json!({"sql": sql, "values": values})))
         })
     }
 }
@@ -183,7 +181,7 @@ fn fetches_owner_statement_and_binds_values_on_the_caller_company() {
         );
         assert_eq!(
             value,
-            serde_json::json!({"data": {"rows": [{"sql": JOBS_SQL, "values": ["company"]}]}})
+            serde_json::json!({"data": {"sql": JOBS_SQL, "values": ["company"]}})
         );
         assert_eq!(
             probe.seen.lock().unwrap().as_slice(),
@@ -209,10 +207,8 @@ fn binds_branch_scope_and_independence_filters_positionally() {
             value,
             serde_json::json!({
                 "data": {
-                    "rows": [{
-                        "sql": REFUNDS_SQL,
-                        "values": ["company", "branch", "branch", "bob"]
-                    }]
+                    "sql": REFUNDS_SQL,
+                    "values": ["company", "branch", "branch", "bob"]
                 }
             })
         );

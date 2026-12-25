@@ -9,6 +9,7 @@ use crate::adapters::actor_context::{
     PosActorContext, PosActorContextPort, deny_actor, require_company_header, resolve_actor,
     scope_mismatch,
 };
+use crate::adapters::owner_write_execute::{plan_shape_ok, planned_only};
 use crate::adapters::owner_writes::{expected_arity, supported, PosOwnerStatement};
 use erpx_platform_runtime_server::public::http_support::{
     header, routing::post, HeaderMap, IntoResponse, Json, Path, Request, Response, Router,
@@ -220,6 +221,32 @@ fn bounded_executed(value: Value) -> Result<Response, BusinessError> {
     Ok(response)
 }
 
+fn bounded_plan(value: Value) -> Result<Response, BusinessError> {
+    if !plan_shape_ok(&value) {
+        return Err(execute_unavailable());
+    }
+    let body = serde_json::json!({ "data": value });
+    let mut response = (StatusCode::OK, Json(body)).into_response();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, header::HeaderValue::from_static(value));
+    }
+    Ok(response)
+}
+
+fn bounded_owner_result(kind: &str, value: Value) -> Result<Response, BusinessError> {
+    if planned_only(kind) {
+        bounded_plan(value)
+    } else {
+        bounded_executed(value)
+    }
+}
+
 struct Parsed {
     headers: HeaderMap,
     command: PosOwnerWriteCommand,
@@ -274,7 +301,7 @@ async fn write(State(state): State<Arc<AppState>>, Path(slug): Path<String>, req
             })
             .await?;
         match executed {
-            Some(value) => bounded_executed(value),
+            Some(value) => bounded_owner_result(&parsed.command.kind, value),
             None => Err(execute_unavailable()),
         }
     }
@@ -318,7 +345,7 @@ async fn company_write(State(state): State<Arc<AppState>>, Path(company): Path<S
             })
             .await?;
         match executed {
-            Some(value) => bounded_executed(value),
+            Some(value) => bounded_owner_result(&parsed.command.kind, value),
             None => Err(execute_unavailable()),
         }
     }
@@ -475,6 +502,31 @@ mod tests {
         assert!(valid_origin("https://acme.example.test:8443"));
         assert!(!valid_origin("https://acme.example.test:é1234"));
         assert!(!valid_origin("https://acme.example.test:123456"));
+    }
+
+    #[test]
+    fn planned_kind_accepts_only_the_plan_shape() {
+        let plan = serde_json::json!({"sql": "UPDATE pos_registers SET name=? WHERE id=?", "values": ["Retail", "register-1"]});
+        assert!(bounded_owner_result("core_writeposregisters3_251", plan.clone()).is_ok());
+        let error = bounded_owner_result("core_writeposregisters3_251", serde_json::json!({"rows": []}))
+            .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_EXECUTE_UNAVAILABLE");
+        let error = bounded_owner_result(
+            "core_writeposregisters3_251",
+            serde_json::json!({"affected": 1}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_EXECUTE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn execute_kind_accepts_only_the_executed_shape() {
+        let kind = "attach_stagebackfillspecializedattachmentseffect13_5";
+        assert!(bounded_owner_result(kind, serde_json::json!({"affected": 1})).is_ok());
+        assert!(bounded_owner_result(kind, serde_json::json!({"rows": []})).is_ok());
+        let plan = serde_json::json!({"sql": "UPDATE pos_product_images SET attachment_set_id=? WHERE id=?", "values": ["set-1", "image-1"]});
+        let error = bounded_owner_result(kind, plan).unwrap_err();
+        assert_eq!(error.code, "POS_OWNER_WRITE_EXECUTE_UNAVAILABLE");
     }
 
     #[test]

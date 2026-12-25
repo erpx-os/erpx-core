@@ -1,5 +1,5 @@
 use crate::adapters::actor_context::{PosActorContext, require_company_header};
-use crate::adapters::owner_writes::{PosOwnerStatement, owner_write_statement};
+use crate::adapters::owner_writes::{PosOwnerStatement, owner_write_statement, supported};
 use crate::adapters::owner_writes_http::{
     PosOwnerWriteBackend, PosOwnerWriteExecuteFuture, PosOwnerWriteFuture, PosOwnerWriteRequest,
 };
@@ -421,6 +421,26 @@ pub fn shape_ok(value: &Value) -> bool {
             .is_some_and(|object| object.contains_key("sql") || object.contains_key("values"))
 }
 
+pub const EXECUTE_ONLY: &[&str] = &["attach_stagebackfillspecializedattachmentseffect13_5"];
+
+pub fn planned_only(kind: &str) -> bool {
+    supported(kind) && !EXECUTE_ONLY.contains(&kind)
+}
+
+pub fn plan_value(kind: &str, statement: &PosOwnerStatement) -> Option<Value> {
+    if !planned_only(kind) {
+        return None;
+    }
+    Some(serde_json::json!({"sql": statement.sql, "values": statement.values}))
+}
+
+pub fn plan_shape_ok(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        matches!(object.get("sql"), Some(Value::String(_)))
+            && matches!(object.get("values"), Some(Value::Array(_)))
+    })
+}
+
 fn company_invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::InvalidInput,
@@ -471,6 +491,23 @@ impl PosOwnerWriteBackend for PgPosOwnerWriteBackend {
     ) -> PosOwnerWriteExecuteFuture<'a> {
         Box::pin(async move {
             let company = resolve_company(&request.actor, request.headers)?;
+            if planned_only(request.kind) {
+                let kind = request.kind.to_owned();
+                let values = request.values.to_vec();
+                let planned_kind = kind.clone();
+                let statement = PgUnitOfWork::new(self.pool.clone())
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let company = company.clone();
+                        let kind = kind.clone();
+                        let values = values.clone();
+                        Box::pin(async move {
+                            owner_write_statement(connection, &company, &kind, values).await
+                        })
+                    })
+                    .await
+                    .map_err(persistence)?;
+                return Ok(plan_value(&planned_kind, &statement));
+            }
             let value = PgPosOwnerWriteExecutor::new(self.pool.clone())
                 .execute(
                     &company,
@@ -616,5 +653,56 @@ mod tests {
         assert!(!shape_ok(&json!([1, 2])));
         assert!(!shape_ok(&json!("rows")));
         assert!(!shape_ok(&Value::Null));
+    }
+
+    #[test]
+    fn planned_only_registry_is_every_supported_kind_except_the_execute_only_kind() {
+        assert!(!planned_only(
+            "attach_stagebackfillspecializedattachmentseffect13_5"
+        ));
+        assert!(planned_only("core_writeposregisters1_206"));
+        assert!(planned_only("core_writeposreceipts1_172"));
+        assert!(planned_only("pos_readposjobs1_245"));
+        assert!(!planned_only("not_a_pos_owner_write"));
+        for kind in crate::adapters::owner_writes::KINDS {
+            assert_eq!(
+                planned_only(kind),
+                *kind != "attach_stagebackfillspecializedattachmentseffect13_5",
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_value_returns_sql_and_values_for_planned_kinds_without_executing() {
+        let statement = PosOwnerStatement {
+            sql: "UPDATE pos_registers SET name=? WHERE id=?".to_owned(),
+            values: vec![json!("Retail"), json!("register-1")],
+        };
+        let value = plan_value("core_writeposregisters3_251", &statement)
+            .expect("planned kind must return its statement");
+        assert_eq!(value["sql"], "UPDATE pos_registers SET name=? WHERE id=?");
+        assert_eq!(value["values"], json!(["Retail", "register-1"]));
+        assert!(plan_shape_ok(&value));
+        assert!(!shape_ok(&value));
+    }
+
+    #[test]
+    fn plan_value_returns_none_for_the_execute_kind_so_the_caller_must_execute() {
+        let statement = PosOwnerStatement {
+            sql: "UPDATE pos_product_images SET attachment_set_id=? WHERE id=?".to_owned(),
+            values: vec![json!("set-1"), json!("image-1")],
+        };
+        assert!(plan_value(
+            "attach_stagebackfillspecializedattachmentseffect13_5",
+            &statement
+        )
+        .is_none());
+        let executed = json!({"affected": 1});
+        assert!(shape_ok(&executed));
+        assert!(!plan_shape_ok(&executed));
+        assert!(!plan_shape_ok(&json!({"rows": []})));
+        assert!(!plan_shape_ok(&json!({"sql": "SELECT 1"})));
+        assert!(!plan_shape_ok(&json!({"values": []})));
     }
 }
