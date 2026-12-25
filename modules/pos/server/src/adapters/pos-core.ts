@@ -1,6 +1,6 @@
 import { nativePosOne, nativePosRun } from './native-owner-write';
 import { nativePosAuditChargeToRoomStatement } from './native-pos-audit-reads';
-import { nativePosCatalogByProductCompanyLockStatement, nativePosCatalogByProductLockStatement, nativePosCheckoutJobLockStatement, nativePosExceptionJobLockStatement, nativePosFulfillmentByIdLockStatement, nativePosKeyedPendingReversalStatement, nativePosKeyedPreparedDayCloseStatement, nativePosKeyedReceiptByIdStatement, nativePosKeyedReversalBySaleStatement, nativePosKeyedSettingsStatement, nativePosOpenShiftByIdStatement, nativePosOpenShiftByRegisterStatement, nativePosPaidPayoutSettlementLockStatement, nativePosPaymentByIdPlainStatement, nativePosPaymentByIdStatement, nativePosPostingJournalStatement, nativePosReadyConnectionLockStatement, nativePosRefundByIdLockStatement, nativePosRefundPaymentByIdLockStatement, nativePosRefundPaymentJoinLockStatement, nativePosRegisterByIdLockStatement, nativePosRegisterByIdStatement, nativePosRegisterByNameStatement, nativePosRegisterCatalogStatement, nativePosRegistersByCompanyModeLockStatement, nativePosRegistersByKindStatement, nativePosRestaurantRegisterPropertyStatement, nativePosReversalRequestLockStatement, nativePosSaleByIdLockStatement, nativePosSaleByIdStatement, nativePosSettingsByCompanyLockStatement, nativePosSettingsCompanyLockStatement, nativePosUnmappedSettlementLockStatement } from './native-pos-core-statement';
+import { nativePosCatalogByProductCompanyLockStatement, nativePosCatalogByProductLockStatement, nativePosCheckoutJobLockStatement, nativePosExceptionJobLockStatement, nativePosFulfillmentByIdLockStatement, nativePosKeyedPendingReversalStatement, nativePosKeyedPreparedDayCloseStatement, nativePosKeyedReceiptByIdStatement, nativePosKeyedReversalBySaleStatement, nativePosKeyedSettingsStatement, nativePosOpenShiftByIdStatement, nativePosOpenShiftByRegisterStatement, nativePosPaidPayoutSettlementLockStatement, nativePosPaymentByIdPlainStatement, nativePosPaymentByIdStatement, nativePosPostingJournalStatement, nativePosReadyConnectionLockStatement, nativePosRefundByIdLockStatement, nativePosRefundPaymentByIdLockStatement, nativePosRefundPaymentJoinLockStatement, nativePosRegisterByNameStatement, nativePosRegisterCatalogStatement, nativePosRegistersByCompanyModeLockStatement, nativePosRegistersByKindStatement, nativePosRestaurantRegisterPropertyStatement, nativePosReversalRequestLockStatement, nativePosSaleByIdLockStatement, nativePosSaleByIdStatement, nativePosSettingsByCompanyLockStatement, nativePosSettingsCompanyLockStatement, nativePosUnmappedSettlementLockStatement } from './native-pos-core-statement';
 import { nativePosFulfilledLinesStatement, nativePosFirstPaymentIdStatement, nativePosLinesBySaleStatement, nativePosLinesTotalStatement, nativePosOpenPaymentIdStatement, nativePosPaymentIdBySaleStatement, nativePosPendingPaymentIdStatement, nativePosRefundablePaymentsStatement, nativePosSucceededPaymentTotalStatement } from './native-pos-sale-child';
 import { nativePosSettlementByJournalStatement } from './native-pos-stripe-reads';
 import { nativePosChildTailLinesSumStatement, nativePosChildTailRefundPaymentStatement } from './native-pos-child-tail';
@@ -55,7 +55,7 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
         reviewReversalRequest: async (id,state,user,reason,now) => { await nativePosRun(db, '', 'core_reviewreversalrequest_42', [state, state, user, state, user, state, user, reason, now, id]); },
         prepareAccounting: async (company,accounts,user) => { await nativePosRun(db, company, 'core_prepareaccounting_43', [JSON.stringify(accounts), user, company]); },
         approveAccounting: async (company,user) => { await nativePosRun(db, company, 'core_approveaccounting_560', [user, company]); },
-        linkRegister: async (id,propertyId) => { await nativePosRun(db, '', 'core_linkregister_44', [propertyId, id]); },
+        linkRegister: async (id,propertyId,company) => { await nativePosRun(db, company, 'core_linkregister_44', [propertyId, id]); },
         readPosSales1: (facts: {
             saleId: string;
         }) => nativePosSaleByIdLockStatement(db, facts.saleId),
@@ -242,18 +242,20 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
         readCommerceWarehouses3: facts => posCoreCommerceFacts(db).readCommerceWarehouses3(facts),
         readPosRegisters3: (facts: {
             id: string;
-        }) => nativePosRegisterByIdLockStatement(db, facts.id),
+            company: string;
+        }) => nativePosOne(db, facts.company, 'core_readposregisterslock_544', [facts.id]),
         readPosShifts1: (facts: {
             id: string;
         }) => nativePosOpenShiftByRegisterStatement(db, facts.id),
         writePosRegisters2: (facts: {
+            company: string;
             warehouseId: string;
             branch_id: string | number | boolean | null;
             name: string;
             mode: "retail" | "restaurant";
             active: boolean;
             rid: string;
-        }) => nativePosRun(db, '', 'core_writeposregisters2_242', [facts.warehouseId, facts.branch_id, facts.name, facts.mode, facts.active, facts.rid]),
+        }) => nativePosRun(db, facts.company, 'core_writeposregisters2_242', [facts.warehouseId, facts.branch_id, facts.name, facts.mode, facts.active, facts.rid]),
         writePosRegisters3: (facts: {
             rid: string;
             company: string;
@@ -265,14 +267,16 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
         }) => nativePosRun(db, facts.company, 'core_writeposregisters3_251', [facts.rid, facts.company, facts.branch_id, facts.warehouseId, facts.name, facts.mode, facts.active]),
         readPosTables1: (facts: {
             registerId: string;
+            company: string;
             name: string;
-        }) => nativePosOne(db, '', 'core_readpostablebyname_562', [facts.registerId, facts.name]),
+        }) => nativePosOne(db, facts.company, 'core_readpostablebyname_562', [facts.registerId, facts.name]),
         writePosTables1: (facts: {
             id: string;
+            company: string;
             registerId: string;
             name: string;
             seats: number;
-        }) => nativePosRun(db, '', 'core_writepostable_561', [facts.id, facts.registerId, facts.name, facts.seats]),
+        }) => nativePosRun(db, facts.company, 'core_writepostable_561', [facts.id, facts.registerId, facts.name, facts.seats]),
         readPosCatalog1: (facts: {
             productId: string;
             company: string;
@@ -299,7 +303,8 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
         }) => nativePosRegistersByKindStatement(db, facts),
         readPosRegisters6: (facts: {
             rid: string;
-        }) => nativePosRegisterByIdStatement(db, facts.rid),
+            company: string;
+        }) => nativePosOne(db, facts.company, 'core_readposregisterbyid_539', [facts.rid]),
         writePosCatalog2: (facts: {
             productId: string;
             company: string;

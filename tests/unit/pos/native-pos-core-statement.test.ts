@@ -693,7 +693,7 @@ describe('native POS core workspace read bridge (shifts family)', () => {
     const owner = readFileSync(new URL('../../../modules/pos/server/src/adapters/owner_writes.rs', import.meta.url), 'utf8');
     const cases: ReadonlyArray<readonly [string, string]> = [
       ['SELECT * FROM pos_fulfillments WHERE id=? FOR UPDATE', 'nativePosFulfillmentByIdLockStatement(db, facts.itemId)'],
-      ['SELECT * FROM pos_registers WHERE id=? FOR UPDATE', 'nativePosRegisterByIdLockStatement(db, facts.id)'],
+      ['SELECT * FROM pos_registers WHERE id=? FOR UPDATE', "nativePosOne(db, facts.company, 'core_readposregisterslock_544', [facts.id])"],
       ['SELECT * FROM pos_room_charge_reversal_requests WHERE id=? FOR UPDATE', 'nativePosReversalRequestLockStatement(db, id)'],
       ['SELECT company_id FROM pos_settings WHERE company_id=? FOR UPDATE', 'nativePosSettingsCompanyLockStatement<PosRow>(db, facts.company)'],
       ['SELECT * FROM pos_registers WHERE company_id=? AND mode=? ORDER BY name,id FOR UPDATE', 'nativePosRegistersByCompanyModeLockStatement(db, facts.company, facts.mode)'],
@@ -1229,11 +1229,12 @@ describe('native POS by-id register read (byte-identical SELECT-only family)', (
     // The FOR UPDATE by-id register reads deliberately stay in TypeScript;
     // only the lock-free quoted literal must be gone.
     const literal = "'SELECT * FROM pos_registers WHERE id=?'";
-    for (const file of ['pos.ts', 'pos-core.ts']) {
-      const source = readFileSync(new URL(`../../../modules/pos/server/src/adapters/${file}`, import.meta.url), 'utf8');
-      expect(source).not.toContain(literal);
-      expect(source).toContain('nativePosRegisterByIdStatement');
-    }
+    const readSource = readFileSync(new URL('../../../modules/pos/server/src/adapters/pos.ts', import.meta.url), 'utf8');
+    expect(readSource).not.toContain(literal);
+    expect(readSource).toContain('nativePosRegisterByIdStatement');
+    const coreSource = readFileSync(new URL('../../../modules/pos/server/src/adapters/pos-core.ts', import.meta.url), 'utf8');
+    expect(coreSource).not.toContain(literal);
+    expect(coreSource).toContain("nativePosOne(db, facts.company, 'core_readposregisterbyid_539', [facts.rid])");
   });
 });
 
@@ -1351,7 +1352,7 @@ describe('native POS keyed register/shift/table reads (core read family)', () =>
     }
     // Lane876 row locks moved to the owner registry; PMS fragments moved in lane895.
     expect(core).not.toContain('SELECT * FROM pos_registers WHERE id=? FOR UPDATE');
-    expect(core).toContain('nativePosRegisterByIdLockStatement');
+    expect(core).toContain("nativePosOne(db, facts.company, 'core_readposregisterslock_544', [facts.id])");
     expect(core).not.toContain('pmsProjectionSources.pms_sources');
     expect(core).toContain('nativePosPmsSourcePropertyStatement(db, facts)');
     expect(core).toContain('nativePosPmsPropertyStatement(db, facts)');

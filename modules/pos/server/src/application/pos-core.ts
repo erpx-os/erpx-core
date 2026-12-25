@@ -22,7 +22,7 @@ export type PosUnit<Effect extends PosEffect> = {
     prepareAccounting(companyId: string, accounts: PosAccounts, preparedBy: string): Promise<void>;
     approveAccounting(companyId: string, userId: string): Promise<void>;
     assertHotelDay(companyId: string, registerId: unknown, date: string): Promise<void>;
-    linkRegister(id: string, propertyId: string | null): Promise<void>;
+    linkRegister(id: string, propertyId: string | null, company: string): Promise<void>;
     readPosSales1(facts: {
         saleId: string;
     }): Promise<PosRow | null>;
@@ -373,11 +373,13 @@ export type PosUnit<Effect extends PosEffect> = {
     }): Promise<PosRow | null>;
     readPosRegisters3(facts: {
         id: string;
+        company: string;
     }): Promise<PosRow | null>;
     readPosShifts1(facts: {
         id: string;
     }): Promise<PosRow | null>;
     writePosRegisters2(facts: {
+        company: string;
         warehouseId: string;
         branch_id: string | number | boolean | null;
         name: string;
@@ -426,13 +428,16 @@ export type PosUnit<Effect extends PosEffect> = {
     }): Promise<PosRow[]>;
     readPosRegisters6(facts: {
         rid: string;
+        company: string;
     }): Promise<PosRow | null>;
     readPosTables1(facts: {
         registerId: string;
+        company: string;
         name: string;
     }): Promise<PosRow | null>;
     writePosTables1(facts: {
         id: string;
+        company: string;
         registerId: string;
         name: string;
         seats: number;
@@ -1297,24 +1302,24 @@ export function createPosApplication<Effect extends PosEffect>(ports: {
                 if (p.mode !== 'restaurant' || !property || property.branch_id !== warehouse.branch_id) fail('POS_PROPERTY_SCOPE', 'Link a hotel in this restaurant branch.', 422);
             }
             if (p.id) {
-                const previous = scopeRow(actor, await db.readPosRegisters3({ id: p.id }));
+                const previous = scopeRow(actor, await db.readPosRegisters3({ id: p.id, company }));
                 version(previous, p);
                 if (await db.readPosShifts1({ id: p.id }))
                     fail('POS_REGISTER_OPEN', 'Close the shift before editing the sales point');
-                await db.writePosRegisters2({ warehouseId: p.warehouseId, branch_id: warehouse.branch_id, name: p.name, mode: p.mode, active: p.active, rid: rid });
+                await db.writePosRegisters2({ company: company, warehouseId: p.warehouseId, branch_id: warehouse.branch_id, name: p.name, mode: p.mode, active: p.active, rid: rid });
             }
             else
                 await db.writePosRegisters3({ rid: rid, company: company, branch_id: warehouse.branch_id, warehouseId: p.warehouseId, name: p.name, mode: p.mode, active: p.active });
-            if (p.propertyId !== undefined) await db.linkRegister(rid, p.propertyId);
+            if (p.propertyId !== undefined) await db.linkRegister(rid, p.propertyId, company);
             return { id: rid };
         }
         if (op === 'table.create') {
             const p = z.object({ registerId: z.string().min(1), name: z.string().trim().min(1).max(40), seats: z.number().int().min(1).max(100) }).parse(input);
-            const register = scopeRow(actor, await db.readPosRegisters6({ rid: p.registerId }));
-            if (await db.readPosTables1({ registerId: str(register, 'id'), name: p.name }))
+            const register = scopeRow(actor, await db.readPosRegisters6({ rid: p.registerId, company }));
+            if (await db.readPosTables1({ registerId: str(register, 'id'), company: company, name: p.name }))
                 fail('POS_TABLE_NAME_EXISTS', 'A table with this name already exists at this register.', 422);
             const tableId = id();
-            await db.writePosTables1({ id: tableId, registerId: str(register, 'id'), name: p.name, seats: p.seats });
+            await db.writePosTables1({ id: tableId, company: company, registerId: str(register, 'id'), name: p.name, seats: p.seats });
             return { id: tableId };
         }
         if (op === 'catalog.image') {
@@ -1350,7 +1355,7 @@ export function createPosApplication<Effect extends PosEffect>(ports: {
             const registerIds = p.registerIds ?? (old ? undefined : (await db.readPosRegisters5({ company: company, branchId: actor.branchId, branchId2: actor.branchId, kind: p.kind })).map(r => str(r, 'id')));
             if (registerIds) {
                 for (const rid of registerIds) {
-                    const register = scopeRow(actor, await db.readPosRegisters6({ rid: rid }));
+                    const register = scopeRow(actor, await db.readPosRegisters6({ rid: rid, company }));
                     if (p.kind === 'recipe' && register.mode !== 'restaurant')
                         fail('POS_RESTAURANT_REQUIRED', 'Recipes require restaurant registers', 422);
                 }
