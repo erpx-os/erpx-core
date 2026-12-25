@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fx = vi.hoisted(() => {
   const result = { results: [] as Array<Record<string, unknown>>, success: true, meta: { changes: 1, duration: 0 } };
   const contexts: Array<{ db: unknown; companyId?: string; userId?: string; assignmentId?: string; key?: string; now?: number }> = [];
+  const order: string[] = [];
   async function executeWithNativeEffects(db: { batch: (stmts: unknown[]) => Promise<unknown[]> }, effects: unknown[], context: { db: unknown; companyId?: string; userId?: string; assignmentId?: string; key?: string; now?: number }) {
     contexts.push(context);
     const pending: unknown[] = [];
@@ -21,10 +22,11 @@ const fx = vi.hoisted(() => {
     return [result];
   }
   async function nativeRequest(_url: unknown, init: { body: string }) {
+    order.push('native-receipt');
     const body = JSON.parse(init.body) as { result: unknown };
     return new Response(JSON.stringify({ data: { ok: true, kind: 'finance_command_receipt', rows: 0, sequencing: { sql: 'SELECT 1', values: [] }, result: body.result } }), { headers: { 'content-type': 'application/json' } });
   }
-  return { result, contexts, executeWithNativeEffects, nativeRequest };
+  return { result, contexts, order, executeWithNativeEffects, nativeRequest };
 });
 
 vi.mock('server-only', () => ({}));
@@ -65,7 +67,7 @@ function marker(label: string, guardOnly = false) {
     get context() { return context; },
     withContext(next: MarkerContext) { context = next; return descriptor; },
     bind() { return descriptor; },
-    async run() { return fx.result; },
+    async run() { fx.order.push(`run:${label}`); return fx.result; },
     async first() { await descriptor.run(); return null; },
     async all() { return descriptor.run(); },
     async raw() { return [] as unknown[]; },
@@ -99,6 +101,7 @@ const original = process.env[KEY];
 
 beforeEach(() => {
   fx.contexts.length = 0;
+  fx.order.length = 0;
   process.env[KEY] = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:49152', timeoutMs: 10_000, holdings: [{ origin: 'https://acme.example.test', holdingSlug: 'acme', holdingId: 'holding-1' }] });
 });
 afterEach(() => {
@@ -133,5 +136,22 @@ describe('nativeFinanceCommit actor context', () => {
     expect(write.context?.key).toBe('finance-flush-key-1');
     expect(write.context?.userId).toBeUndefined();
     expect(write.context?.assignmentId).toBeUndefined();
+  });
+
+  it('runs decision-evidence writes only after the native receipt commits', async () => {
+    const db = fakeDb();
+    const evidence = marker('wf_native_finance_owner_decision_effects_7');
+    const bookEvidence = marker('wf_native_finance_book_adjustment_effects_4');
+    const businessEvidence = marker('wf_native_finance_business_contract_effects_5');
+    const residualEvidence = marker('wf_native_finance_business_contract_residual');
+    const write = marker('finance-write');
+    await nativeFinanceCommit(db, fullActor, 'finance-flush-key-1', 'finance.guard.flush', {}, 'record-1', 1, { id: 'record-1' }, 'finance_command_receipt', ['finance.guard.flush', 'record-1'], [evidence, write, bookEvidence, businessEvidence, residualEvidence] as unknown as SqlStatement[]);
+    const receiptAt = fx.order.indexOf('native-receipt');
+    expect(receiptAt).toBeGreaterThan(-1);
+    expect(fx.order.indexOf('run:finance-write')).toBeLessThan(receiptAt);
+    for (const item of [evidence, bookEvidence, businessEvidence, residualEvidence]) {
+      expect(fx.order.indexOf(`run:${item.kind}`)).toBeGreaterThan(receiptAt);
+      expect(item.context).toMatchObject({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'finance-flush-key-1' });
+    }
   });
 });
