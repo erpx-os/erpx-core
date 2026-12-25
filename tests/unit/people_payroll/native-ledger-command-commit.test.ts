@@ -49,12 +49,13 @@ const ppFx = vi.hoisted(() => {
     return descriptor;
   }
   function marker(label: string) {
-    let context: { db?: { label: string }; companyId?: string } | undefined;
+    let context: { db?: { label: string }; companyId?: string; userId?: string; assignmentId?: string; key?: string; now?: number } | undefined;
     const descriptor = {
       __nativeWrite: true,
       kind: label,
       values: [] as unknown[],
-      withContext(next: { db?: { label: string }; companyId?: string }) { context = next; return descriptor; },
+      get context() { return context; },
+      withContext(next: { db?: { label: string }; companyId?: string; userId?: string; assignmentId?: string; key?: string; now?: number }) { context = next; return descriptor; },
       bind() { return descriptor; },
       async run() { state.order.push(`marker:${label}@${context?.db?.label}:${context?.companyId}`); maybeFail(label); return result(); },
       async first() { await descriptor.run(); return null; },
@@ -184,9 +185,10 @@ describe('native people-payroll caller ledger commit', () => {
     // owner-local `__nativeWrite` descriptor, so the ordering oracle now pins
     // that descriptor instead of the removed helper.
     expect(effectsRunner).toContain('async function runPpEffects');
-    expect(effectsRunner).toMatch(/candidate\.__nativeWrite === true && typeof candidate\.withContext === 'function'/);
+    expect(effectsRunner).toMatch(/\(candidate\.__nativeWrite === true \|\| candidate\.__nativeGuard === true\) && typeof candidate\.withContext === 'function'/);
     expect(effectsRunner).toMatch(/companyId: actor\.companyId/);
-    expect(effectsRunner).toMatch(/await candidate\.withContext\(\{ now: Date\.now\(\), db: database, companyId: actor\.companyId \}\)\.run\(\)/);
+    expect(effectsRunner).toMatch(/await candidate\.withContext\(\{ now: Date\.now\(\), db: database, companyId: actor\.companyId, userId: actor\.userId, assignmentId: actor\.assignmentId,/);
+    expect(effectsRunner).toContain('...(key === undefined ? {} : { key })');
     expect(effectsRunner).toMatch(/typeof candidate\.run === 'function' && typeof candidate\.sql !== 'string'/);
     expect(effectsRunner).toMatch(/const batch = pending\.splice\(0\);/);
     expect(effectsRunner).toMatch(/await database\.batch\(batch\)/);
@@ -296,6 +298,31 @@ describe('runPpEffects descriptor flush (workforce lock sites)', () => {
       ppFx.lazy('lazy-1'),
     ])).rejects.toThrow('BOOM_UNMAPPED');
     expect(ppFx.state.order).toEqual(['batch:caller:sql-a', 'lazy:lazy-1']);
+  });
+
+  it('injects the full actor and key into marked descriptors', async () => {
+    reset();
+    const caller = ppFx.db('caller');
+    const fullActor = { companyId: 'acme-co', userId: 'user-1', assignmentId: 'assignment-1' };
+    const marker = ppFx.marker('pp-lock');
+    await runPpEffects(caller as never, fullActor, [marker], 'cmd-key-1');
+    expect(marker.context).toMatchObject({ companyId: 'acme-co', userId: 'user-1', assignmentId: 'assignment-1', key: 'cmd-key-1' });
+    expect(marker.context?.db).toBe(caller);
+    expect(typeof marker.context?.now).toBe('number');
+    expect(ppFx.state.order).toEqual(['marker:pp-lock@caller:acme-co']);
+  });
+
+  it('forwards no fabricated actor fields for a company-only actor', async () => {
+    reset();
+    const caller = ppFx.db('caller');
+    const marker = ppFx.marker('pp-lock');
+    await runPpEffects(caller as never, actor, [marker]);
+    expect(marker.context?.companyId).toBe('acme-co');
+    expect(marker.context?.db).toBe(caller);
+    expect(marker.context?.userId).toBeUndefined();
+    expect(marker.context?.assignmentId).toBeUndefined();
+    expect(marker.context?.key).toBeUndefined();
+    expect('key' in (marker.context ?? {})).toBe(false);
   });
 
   it('workforce purchases route lock families through runPpEffects, not database.batch', () => {
