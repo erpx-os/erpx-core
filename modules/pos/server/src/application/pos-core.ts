@@ -369,6 +369,7 @@ export type PosUnit<Effect extends PosEffect> = {
     }): Promise<PosRows<Record<string, unknown>>>;
     readCommerceWarehouses3(facts: {
         warehouseId: string;
+        company: string;
     }): Promise<PosRow | null>;
     readPosRegisters3(facts: {
         id: string;
@@ -1289,7 +1290,7 @@ export function createPosApplication<Effect extends PosEffect>(ports: {
         }
         if (op === 'register.save') {
             const p = z.object({ id: z.string().optional(), propertyId: z.string().min(1).nullable().optional(), warehouseId: z.string(), name: z.string().trim().min(1).max(100), mode: z.enum(['retail', 'restaurant']), active: z.boolean().default(true), expectedVersion: z.number().int().min(0).default(0) }).parse(input);
-            const warehouse = scopeRow(actor, await db.readCommerceWarehouses3({ warehouseId: p.warehouseId }));
+            const warehouse = scopeRow(actor, await db.readCommerceWarehouses3({ warehouseId: p.warehouseId, company }));
             const rid = p.id ?? id();
             if (p.propertyId) {
                 const property = await db.readPmsProperties2({ propertyId: p.propertyId, company });

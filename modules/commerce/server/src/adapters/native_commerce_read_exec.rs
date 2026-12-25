@@ -233,12 +233,17 @@ pub fn resolve_read_scoped(
     }
     if scoped_by_id(kind) {
         let statement = read_statement(kind)?;
-        if values.len() + 1 != statement.bind_count {
-            return None;
+        if values.len() + 1 == statement.bind_count {
+            let mut binds = values.to_vec();
+            binds.push(Value::String(company_id.to_owned()));
+            return Some((statement.sql.to_owned(), binds));
         }
-        let mut binds = values.to_vec();
-        binds.push(Value::String(company_id.to_owned()));
-        return Some((statement.sql.to_owned(), binds));
+        if values.len() == statement.bind_count
+            && values.last() == Some(&Value::String(company_id.to_owned()))
+        {
+            return Some((statement.sql.to_owned(), values.to_vec()));
+        }
+        return None;
     }
     if kind == RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT
         || kind == RD_SERVICE_PARTS_POSTING_ENTRY_BUILT
@@ -967,6 +972,18 @@ mod tests {
                 .is_none(),
                 "{kind} caller company bind must fail closed"
             );
+            let (full_sql2, full_binds2) = resolve_read_scoped(
+                kind,
+                &[
+                    Value::String("subject-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+                "user-actor",
+                "company-actor",
+            )
+            .expect("matching caller company bind");
+            assert_eq!(full_sql2, sql, "{kind}");
+            assert_eq!(full_binds2, binds, "{kind}");
             assert!(resolve_read(kind, &wire).is_none(), "{kind} unscoped wire binds");
             let (full_sql, full_binds) = resolve_read(
                 kind,

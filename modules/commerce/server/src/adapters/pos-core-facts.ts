@@ -40,7 +40,8 @@ export function posCoreCommerceFacts(db: SqlDatabase) {
         }) => nativeCommerceReadFirst<SqlValueRow>('commerce_rd_currency_by_company', [facts.company], db),
         readCommerceWarehouses3: (facts: {
             warehouseId: string;
-        }) => nativeCommerceReadFirst<SqlValueRow>('commerce_rd_pos_warehouse_by_id_active', [facts.warehouseId], db),
+            company: string;
+        }) => nativeCommerceReadFirst<SqlValueRow>('commerce_rd_pos_warehouse_by_id_active', [facts.warehouseId, facts.company], db),
         readCommerceProducts1: (facts: {
             productId: string;
             company: string;

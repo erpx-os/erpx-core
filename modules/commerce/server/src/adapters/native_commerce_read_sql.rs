@@ -1454,7 +1454,7 @@ const READ_POS_WAREHOUSES_ALL: NativeCommerceReadStatement = NativeCommerceReadS
 };
 
 /// Native successor of the POS warehouse point read. The caller binds
-/// `[warehouse_id]`; company and branch scoping stay with the caller,
+/// `[warehouse_id, company_id]`; branch scoping stays with the caller,
 /// byte-exact with the retired literal.
 pub const RD_POS_WAREHOUSE_BY_ID_ACTIVE: &str = "commerce_rd_pos_warehouse_by_id_active";
 const SQL_POS_WAREHOUSE_BY_ID_ACTIVE: &str =
