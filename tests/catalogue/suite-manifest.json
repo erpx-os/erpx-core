@@ -46679,7 +46679,8 @@
       ],
       "id": "finance.native-finance-read-plan.unit",
       "files": [
-        "tests/unit/finance/native-finance-read-plan.test.ts"
+        "tests/unit/finance/native-finance-read-plan.test.ts",
+        "tests/unit/finance/native-finance-guard-context.test.ts"
       ],
       "framework": "vitest"
     },

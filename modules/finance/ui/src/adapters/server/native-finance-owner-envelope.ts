@@ -367,10 +367,12 @@ export async function nativeFinanceCommit<Result>(
       ...prepared,
     ];
     await executeWithNativeEffects(database, guards, {
-      now: Date.now(),
-      db: database,
       companyId: ctx.companyId,
+      userId: ctx.userId,
+      assignmentId: ctx.assignmentId,
+      db: database,
       key,
+      now: Date.now(),
     });
   } catch (error) {
     throw financialConstraintError(error) ?? error;
