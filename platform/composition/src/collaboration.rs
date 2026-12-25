@@ -5847,6 +5847,34 @@ impl StatementBackend for SystemNotificationBackend {
             if request.input.kind.as_deref() == Some("workflow_notification") {
                 return plan_workflow_notification_statement(&company, &request.input);
             }
+            match request.input.kind.as_deref() {
+                Some("collaboration_record_relations") => {
+                    return erpx_collaboration_server::public::collaboration_work::record_relations_statement(
+                        company.as_str(),
+                    );
+                }
+                Some("collaboration_eligible_people") => {
+                    return erpx_collaboration_server::public::notification_statement::eligible_people_statement(
+                        company.as_str(),
+                    );
+                }
+                Some("collaboration_action_cards") => {
+                    return erpx_collaboration_server::public::collaboration_work::action_cards_statement(
+                        company.as_str(),
+                        None,
+                        None,
+                    );
+                }
+                Some("collaboration_card_history") => {
+                    return erpx_collaboration_server::public::collaboration_work::card_history_statement(
+                        company.as_str(),
+                        None,
+                        None,
+                        request.input.record_id.as_str(),
+                    );
+                }
+                _ => {}
+            }
             if matches!(
                 request.input.kind.as_deref(),
                 Some(
@@ -5927,6 +5955,10 @@ impl StatementBackend for SystemNotificationBackend {
                             | "finance_sales_defaults_create"
                             | "finance_sales_defaults_supersede"
                             | "finance_sales_defaults_decide"
+                            | "collaboration_card_history"
+                            | "collaboration_record_relations"
+                            | "collaboration_action_cards"
+                            | "collaboration_eligible_people"
                     )
                 )
             {

@@ -381,15 +381,21 @@ test('outside a request scope only byte-identical system-planner kinds fall back
   const statement={bind:vi.fn()};
   const db={prepare:()=>statement} as unknown as Parameters<typeof nativeNotificationStatement>[0];
   const base={companyId:actor.companyId,userId:actor.userId,recordType:'post',recordId:'record',recordVersion:1,message:'Fixture'};
-  for(const kind of ['legal_law_source','social_agent_reply','collaboration_card_history','customer_portal','payroll_advance','explicit']){
+  for(const kind of ['legal_law_source','social_agent_reply','customer_portal','payroll_advance','explicit']){
    await expect(nativeNotificationStatement(db,actor,{...base,kind},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  }
+  for(const kind of ['collaboration_card_history','collaboration_action_cards']){
+   await expect(nativeNotificationStatement(db,{...actor,branchId:'branch'}, {...base,kind},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   }
   await expect(nativeNotificationStatement(db,actor,{...base,kind:'organization_change',companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   await expect(nativeNotificationStatement(db,actor,{...base,companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  await expect(nativeNotificationStatement(db,actor,{...base,kind:'collaboration_record_relations',companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   expect(received).toEqual([]);
   await nativeNotificationStatement(db,actor,{...base,kind:'organization_change'},'fixture-key',1);
   await nativeNotificationStatement(db,actor,base,'fixture-key',1);
-  expect(received).toEqual(Array(2).fill(`/api/v1/companies/${actor.companyId}/collaboration/notification-statement`));
+  for(const kind of ['collaboration_card_history','collaboration_record_relations','collaboration_action_cards','collaboration_eligible_people'])await nativeNotificationStatement(db,actor,{...base,kind},'fixture-key',1);
+  await nativeNotificationStatement(db,{...actor,branchId:'branch'},{...base,kind:'collaboration_record_relations'},'fixture-key',1);
+  expect(received).toEqual(Array(7).fill(`/api/v1/companies/${actor.companyId}/collaboration/notification-statement`));
  }finally{vi.doUnmock('next/headers');vi.resetModules();vi.unstubAllEnvs();await new Promise<void>(done=>server.close(()=>done()));}
 });
 

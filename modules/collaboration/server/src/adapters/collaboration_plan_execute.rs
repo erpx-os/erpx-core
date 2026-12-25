@@ -4,7 +4,8 @@ use crate::adapters::notification_statement::{
     expense_draft_write_statement, legal_deadline_notice_statement,
     legal_envelope_expire_statement, legal_escalation_notice_statement,
     legal_feature_notice_statement, legal_sla_notice_statement,
-    organization_change_notification_statement, plan_attachment_access_event_statement,
+    eligible_people_statement, organization_change_notification_statement,
+    plan_attachment_access_event_statement,
     plan_customer_portal_action_statement, plan_customer_portal_notification_statement,
     plan_roster_coverage_statement, plan_values_statement, plan_workflow_notification_statement,
     workflow_command_assertion_clear_statement,
@@ -48,6 +49,43 @@ pub const DEDICATED_NOTIFICATION_KINDS: [&str; 16] = [
 
 pub fn is_dedicated_notification_kind(kind: &str) -> bool {
     DEDICATED_NOTIFICATION_KINDS.contains(&kind)
+}
+
+pub const COLLABORATION_READ_KINDS: [&str; 4] = [
+    "collaboration_card_history",
+    "collaboration_record_relations",
+    "collaboration_action_cards",
+    "collaboration_eligible_people",
+];
+
+pub fn is_collaboration_read_kind(kind: &str) -> bool {
+    COLLABORATION_READ_KINDS.contains(&kind)
+}
+
+pub fn collaboration_read_statement(
+    company: &str,
+    input: &NotificationStatementInput,
+) -> Result<Option<NotificationStatement>, BusinessError> {
+    match input.kind.as_deref() {
+        Some("collaboration_record_relations") => {
+            crate::adapters::collaboration_work::record_relations_statement(company).map(Some)
+        }
+        Some("collaboration_eligible_people") => eligible_people_statement(company).map(Some),
+        Some("collaboration_action_cards") => {
+            crate::adapters::collaboration_work::action_cards_statement(company, None, None)
+                .map(Some)
+        }
+        Some("collaboration_card_history") => {
+            crate::adapters::collaboration_work::card_history_statement(
+                company,
+                None,
+                None,
+                input.record_id.as_str(),
+            )
+            .map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 pub struct PgCollaborationPlanExecutor {
@@ -587,6 +625,10 @@ async fn build_notification(
                     .map(Some)
                     .map_err(business);
             }
+            "collaboration_card_history" | "collaboration_record_relations"
+            | "collaboration_action_cards" | "collaboration_eligible_people" => {
+                return collaboration_read_statement(company.as_str(), input);
+            }
             _ => {}
         }
         if let Some(planned) = plan_values_statement(kind, input) {
@@ -849,6 +891,62 @@ mod tests {
         assert!(!is_dedicated_notification_kind("bogus"));
         assert!(!is_dedicated_notification_kind(""));
         assert!(!is_dedicated_notification_kind("customer_portal_action_extra"));
+    }
+
+    #[test]
+    fn collaboration_read_kinds_plan_pure_company_reads() {
+        assert_eq!(COLLABORATION_READ_KINDS.len(), 4);
+        for kind in COLLABORATION_READ_KINDS {
+            assert!(is_collaboration_read_kind(kind), "{kind}");
+            assert!(!is_dedicated_notification_kind(kind), "{kind}");
+        }
+        assert!(!is_collaboration_read_kind("organization_change"));
+        let input = |kind: &str| NotificationStatementInput {
+            kind: Some(kind.to_owned()),
+            record_id: "card-1".to_owned(),
+            ..Default::default()
+        };
+        let same = |a: NotificationStatement, b: NotificationStatement| {
+            assert_eq!(a.sql, b.sql);
+            assert_eq!(a.values, b.values);
+        };
+        let relations = collaboration_read_statement("company", &input("collaboration_record_relations"))
+            .unwrap()
+            .unwrap();
+        assert!(relations.sql.starts_with("SELECT"));
+        same(
+            relations,
+            crate::adapters::collaboration_work::record_relations_statement("company").unwrap(),
+        );
+        same(
+            collaboration_read_statement("company", &input("collaboration_eligible_people"))
+                .unwrap()
+                .unwrap(),
+            eligible_people_statement("company").unwrap(),
+        );
+        same(
+            collaboration_read_statement("company", &input("collaboration_action_cards"))
+                .unwrap()
+                .unwrap(),
+            crate::adapters::collaboration_work::action_cards_statement("company", None, None)
+                .unwrap(),
+        );
+        same(
+            collaboration_read_statement("company", &input("collaboration_card_history"))
+                .unwrap()
+                .unwrap(),
+            crate::adapters::collaboration_work::card_history_statement(
+                "company",
+                None,
+                None,
+                "card-1",
+            )
+            .unwrap(),
+        );
+        assert!(collaboration_read_statement("company", &input("bogus"))
+            .unwrap()
+            .is_none());
+        assert!(collaboration_read_statement("", &input("collaboration_record_relations")).is_err());
     }
 
     #[test]
