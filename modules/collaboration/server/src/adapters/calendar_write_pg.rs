@@ -179,23 +179,45 @@ pub(crate) struct StoredReceipt {
     pub result_json: String,
 }
 
+fn receipt_company(authority_json: Option<&str>) -> Option<String> {
+    authority_json
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
 /// The retained replay read: one receipt row by command key.
 pub(crate) async fn replay_receipt(
     connection: &mut PgConnection,
     key: &str,
 ) -> Result<Option<StoredReceipt>, WriteError> {
-    let row =
-        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
+    let row = sqlx::query(
+        "SELECT request_hash,result_json,authority_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let request_hash: String = row.try_get(0)?;
+    let authority_json: Option<String> = row.try_get(2)?;
+    let company = receipt_company(authority_json.as_deref());
+    if crate::adapters::command_ledger::legacy_receipt(&request_hash, company.as_deref()) {
+        sqlx::query("DELETE FROM command_receipts WHERE command_id=$1")
             .bind(key)
-            .fetch_optional(&mut *connection)
+            .execute(&mut *connection)
             .await?;
-    row.map(|row| {
-        Ok(StoredReceipt {
-            request_hash: row.try_get(0)?,
-            result_json: row.try_get(1)?,
-        })
-    })
-    .transpose()
+        return Ok(None);
+    }
+    Ok(Some(StoredReceipt {
+        request_hash,
+        result_json: row.try_get(1)?,
+    }))
 }
 
 /// The `WP_RD_CALENDAR_COMMAND_RECEIPT` probe the manual boundary uses
@@ -2116,5 +2138,27 @@ mod tests {
         );
         assert!(TASK_ROW_SQL.starts_with("SELECT t.*,coalesce(e.branch_id,p.branch_id) branch_id"));
         assert!(TASK_ROW_SQL.ends_with("WHERE t.id=$1 AND t.company_id=$2"));
+    }
+
+    #[test]
+    fn calendar_receipt_replay_keeps_bound_rows_and_evicts_legacy_rows() {
+        let valid_hash = "a".repeat(64);
+        let authority = r#"{"role":"manager","assignmentId":"assign-1","companyId":"acme"}"#;
+        assert_eq!(receipt_company(Some(authority)).as_deref(), Some("acme"));
+        assert!(!crate::adapters::command_ledger::legacy_receipt(
+            &valid_hash,
+            receipt_company(Some(authority)).as_deref()
+        ));
+        for legacy_authority in [None, Some("{}"), Some(r#"{"companyId":7}"#), Some("not-json")] {
+            assert_eq!(receipt_company(legacy_authority), None);
+            assert!(crate::adapters::command_ledger::legacy_receipt(
+                &valid_hash,
+                receipt_company(legacy_authority).as_deref()
+            ));
+        }
+        assert!(crate::adapters::command_ledger::legacy_receipt(
+            "calendar-key-1",
+            receipt_company(Some(authority)).as_deref()
+        ));
     }
 }
