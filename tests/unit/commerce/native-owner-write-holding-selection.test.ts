@@ -5,7 +5,7 @@ vi.mock('server-only', () => ({}));
 
 import { nativeCommerceOwnerWrite } from '../../../modules/commerce/server/src/adapters/native-owner-write';
 
-type Seen = { url: string; host: string | undefined; origin: string | undefined; body: Record<string, unknown> };
+type Seen = { url: string; host: string | undefined; origin: string | undefined; company: string | undefined; body: Record<string, unknown> };
 let server: Server;
 let requests: Seen[];
 let port: number;
@@ -25,7 +25,7 @@ beforeAll(async () => {
     req.on('end', () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
-      requests.push({ url: url.pathname, host: req.headers.host, origin: req.headers.origin, body });
+      requests.push({ url: url.pathname, host: req.headers.host, origin: req.headers.origin, company: req.headers['x-erpx-context-company'], body });
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ data: { id: String(body.recordId), kind: String(body.kind) } }));
     });
@@ -58,6 +58,7 @@ describe('nativeCommerceOwnerWrite holding selection', () => {
     expect(requests[0]!.url).toBe('/api/v1/holdings/riverside-lantern/commerce/owner-write');
     expect(requests[0]!.host).toBe('riverside.erpxbrowser.test');
     expect(requests[0]!.origin).toBe('https://riverside.erpxbrowser.test');
+    expect(requests[0]!.company).toBe('riverside-co');
     expect(requests[0]!.body.companyId).toBe('riverside-co');
     expect(requests[0]!.body).not.toHaveProperty('holdingId');
     expect(requests[0]!.body).not.toHaveProperty('holdingSlug');
@@ -109,6 +110,7 @@ describe('nativeCommerceOwnerWrite holding selection', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]!.url).toBe('/api/v1/holdings/acme/commerce/owner-write');
     expect(requests[0]!.host).toBe('acme.jesadakorn.com');
+    expect(requests[0]!.company).toBe('acme-co');
   });
 
   it('fails closed when the config is absent', async () => {

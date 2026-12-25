@@ -182,7 +182,7 @@ function envelope(value: CommerceReceiptEnvelope): Record<string, unknown> {
 }
 
 async function ownerWrite(
-  body: string, actorId: string, idempotencyKey: string, receipt: boolean, selection: HoldingSelection = {},
+  body: string, actorId: string, idempotencyKey: string, receipt: boolean, selection: HoldingSelection = {}, companyId?: string,
 ): Promise<{ id: string; kind: string } | Record<string, unknown>> {
   const cfg = config();
   const selected = target(cfg, selection);
@@ -193,6 +193,7 @@ async function ownerWrite(
       {
         host: selected.host, origin: selected.origin, accept: 'application/json', 'content-type': 'application/json',
         'idempotency-key': idempotencyKey, 'x-erpx-context-user': actorId,
+        ...(companyId !== undefined ? { 'x-erpx-context-company': companyId } : {}),
       },
       body,
       cfg.timeoutMs,
@@ -215,7 +216,7 @@ export async function nativeCommerceOwnerWrite(
   actorId: string, idempotencyKey: string, companyId?: string, holding?: HoldingSelection,
 ): Promise<{ id: string; kind: string }> {
   const body = JSON.stringify({ kind, values, recordId, companyId: companyId ?? recordId });
-  return (await ownerWrite(body, actorId, idempotencyKey, false, { ...holding, companyId: holding?.companyId ?? companyId })) as { id: string; kind: string };
+  return (await ownerWrite(body, actorId, idempotencyKey, false, { ...holding, companyId: holding?.companyId ?? companyId }, companyId ?? recordId)) as { id: string; kind: string };
 }
 
 /** Ledger-preserving variant: one owner write carries the workflow receipt.
@@ -228,7 +229,7 @@ export async function nativeCommerceCommand(
   const body = JSON.stringify({
     kind, values, recordId, companyId, ...envelope(receipt),
   });
-  return (await ownerWrite(body, actorId, idempotencyKey, true, { ...holding, companyId: holding?.companyId ?? companyId })) as Record<string, unknown>;
+  return (await ownerWrite(body, actorId, idempotencyKey, true, { ...holding, companyId: holding?.companyId ?? companyId }, companyId)) as Record<string, unknown>;
 }
 
 

@@ -15602,7 +15602,8 @@
       ],
       "id": "commerce.native-commerce-read.unit",
       "files": [
-        "tests/unit/commerce/native-commerce-read.test.ts"
+        "tests/unit/commerce/native-commerce-read.test.ts",
+        "tests/unit/commerce/native-commerce-read-holding-selection.test.ts"
       ],
       "framework": "vitest"
     },
