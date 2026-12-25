@@ -12,7 +12,8 @@ use crate::adapters::finance_owner_write::{
 use crate::application::finance_owner_write::{OwnerWriteFuture, OwnerWriteRepository};
 use crate::adapters::finance_actor_context::session_required;
 use crate::domain::finance_owner_write::{
-    ATTACHMENT_VERSION_STEP_PREFIX, OwnerWriteEnvelope, unavailable, unsupported_kind, validate,
+    ATTACHMENT_VERSION_STEP_PREFIX, OwnerWriteEnvelope, serialization_retryable, unavailable,
+    unsupported_kind, validate,
 };
 use erpx_collaboration_server::public::notification_statement::{
     NotificationStatement, NotificationStatementInput, asset_activate_statement,
@@ -1743,6 +1744,13 @@ fn parent_values_insert(kind: &str) -> Option<(&'static str, usize)> {
     })
 }
 
+fn statement_error(error: sqlx::Error) -> BusinessError {
+    match error.as_database_error().and_then(|error| error.code()) {
+        Some(code) if code == "40001" || code == "40P01" => serialization_retryable(),
+        _ => unavailable(),
+    }
+}
+
 fn parent_insert_denial(kind: &str, affected: u64) -> Option<BusinessError> {
     if affected == 0
         && (parent_values_insert(kind).is_some() || parent_select_insert(kind).is_some())
@@ -1919,7 +1927,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
                 let result = sqlx::query(AssertSqlSafe(statement))
                     .execute(&mut *self.connection)
                     .await
-                    .map_err(|_| unavailable())?;
+                    .map_err(statement_error)?;
                 let affected = result.rows_affected();
                 if let Some(error) = parent_insert_denial(kind, affected) {
                     return Err(error);
@@ -1969,7 +1977,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             )))
             .execute(&mut *self.connection)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(statement_error)?;
 
             sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
@@ -1977,7 +1985,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             )))
             .execute(&mut *self.connection)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(statement_error)?;
 
             sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) \
@@ -1985,7 +1993,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             )))
             .execute(&mut *self.connection)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(statement_error)?;
 
             Ok(rows)
         })
@@ -2342,5 +2350,55 @@ mod tests {
             assert_eq!(error.kind, FailureKind::Unauthenticated, "{user_id}/{assignment_id}");
             assert_eq!(error.code, "FINANCE_ACTOR_SESSION_REQUIRED");
         }
+    }
+
+    #[derive(Debug)]
+    struct DbError(&'static str);
+
+    impl std::fmt::Display for DbError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for DbError {}
+
+    impl sqlx::error::DatabaseError for DbError {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    #[test]
+    fn statement_error_maps_only_serialization_codes_to_retryable() {
+        for code in ["40001", "40P01"] {
+            let error = statement_error(sqlx::Error::Database(Box::new(DbError(code))));
+            assert_eq!(error.kind, FailureKind::Unavailable, "{code}");
+            assert_eq!(error.code, "FINANCE_OWNER_WRITE_SERIALIZATION_RETRYABLE", "{code}");
+        }
+        let error = statement_error(sqlx::Error::Database(Box::new(DbError("23505"))));
+        assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+        let error = statement_error(sqlx::Error::PoolClosed);
+        assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
     }
 }

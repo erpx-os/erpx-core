@@ -106,6 +106,16 @@ pub fn unavailable() -> BusinessError {
     )
 }
 
+pub const SERIALIZATION_RETRYABLE_CODE: &str = "FINANCE_OWNER_WRITE_SERIALIZATION_RETRYABLE";
+
+pub fn serialization_retryable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        SERIALIZATION_RETRYABLE_CODE,
+        "The native Finance owner write is unavailable.",
+    )
+}
+
 /// Every statement kind this owner will serve. The HTTP ingress rejects any
 /// other kind before it reaches a backend, so no caller-supplied SQL is ever
 /// interpreted.

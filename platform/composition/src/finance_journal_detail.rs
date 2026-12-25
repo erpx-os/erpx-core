@@ -2781,7 +2781,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &mut repository,
                         )
                         .await
-                        .map_err(PgTransactionError::Business)?;
+                        .map_err(crate::finance_owner_write::owner_write_transaction_error)?;
                         Ok(result)
                     })
                 },
@@ -2929,7 +2929,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &mut repository,
                         )
                         .await
-                        .map_err(PgTransactionError::Business)?;
+                        .map_err(crate::finance_owner_write::owner_write_transaction_error)?;
                         Ok(result)
                     })
                 },
@@ -3085,7 +3085,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &mut repository,
                         )
                         .await
-                        .map_err(PgTransactionError::Business)?;
+                        .map_err(crate::finance_owner_write::owner_write_transaction_error)?;
                         Ok(result)
                     })
                 },

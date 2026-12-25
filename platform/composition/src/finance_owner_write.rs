@@ -24,8 +24,9 @@ use erpx_identity_access_server::public::effective_authority::{
 use erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest;
 use erpx_identity_access_server::public::{AccountPolicy, RequestAudience};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
+use erpx_finance_server::public::finance_owner_write::SERIALIZATION_RETRYABLE_CODE;
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PgTransactionError, PgUnitOfWork, PersistenceError, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
 use std::{collections::BTreeMap, sync::Arc};
@@ -56,6 +57,18 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
+pub(crate) fn owner_write_transaction_error(
+    error: BusinessError,
+) -> PgTransactionError<BusinessError> {
+    if error.code == SERIALIZATION_RETRYABLE_CODE {
+        PgTransactionError::Persistence(PersistenceError::serialization_failure(
+            "FINANCE_OWNER_WRITE_SERIALIZATION",
+        ))
+    } else {
+        PgTransactionError::Business(error)
     }
 }
 
@@ -337,7 +350,7 @@ impl FinanceOwnerWriteBackend for FinanceOwnerWriteBackendImpl {
                         }
                         execute_command(&kind, values, &key, now, &mut repository)
                             .await
-                            .map_err(PgTransactionError::Business)
+                            .map_err(owner_write_transaction_error)
                     })
                 })
                 .await
@@ -552,5 +565,28 @@ mod tests {
             .code,
             "FINANCE_ACTOR_SESSION_REQUIRED"
         );
+    }
+
+    #[test]
+    fn serialization_retryable_code_maps_to_retryable_persistence() {
+        let retryable = BusinessError::new(
+            FailureKind::Unavailable,
+            SERIALIZATION_RETRYABLE_CODE,
+            "The native Finance owner write is unavailable.",
+        );
+        match owner_write_transaction_error(retryable) {
+            PgTransactionError::Persistence(error) => {
+                assert_eq!(error.code, "FINANCE_OWNER_WRITE_SERIALIZATION");
+                assert_eq!(error.sql_state(), Some("40001"));
+                assert!(error.retryable());
+            }
+            PgTransactionError::Business(error) => panic!("expected persistence, got {error:?}"),
+        }
+        match owner_write_transaction_error(unavailable()) {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+            }
+            PgTransactionError::Persistence(error) => panic!("expected business, got {error:?}"),
+        }
     }
 }
