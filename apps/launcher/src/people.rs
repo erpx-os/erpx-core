@@ -1673,6 +1673,7 @@ fn entry_for_holding_directory_person(path: &str, slug: &str, raw: &str) -> Entr
             | "current"
             | "team"
             | "level"
+            | "levels"
             | "archived"
             | "company"
     ) {
@@ -4199,7 +4200,7 @@ mod tests {
         assert!(production.contains("fn clearance_query_ok(raw: &str) -> bool"));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            19
+            22
         );
         assert!(production.contains("Entry::List(Screen::Clearances)"));
         assert!(production.contains("ClearanceRecord(port.0, slug, id)"));
@@ -6061,7 +6062,8 @@ mod tests {
         let production = &source[..tests_at];
         assert!(production.contains("fn AccessLandingView(port: Port, slug: String) -> Element"));
         assert!(production.contains("UsersAccessLanding(port.0, slug)"));
-        assert!(production.contains("erpx_people_product_ui::screens::{EvaluationCycles, UsersAccessLanding}"));
+        assert!(production.contains("EvaluationCycles, HrSettingsSection"));
+        assert!(production.contains("UsersAccessLanding, View"));
         assert_eq!(production.matches("Entry::List(Screen::AccessLanding)").count(), 2);
         assert_eq!(production.matches("Entry::List(Screen::AccessUsers)").count(), 2);
         assert_eq!(production.matches("AccessLandingView").count(), 2);
@@ -7007,7 +7009,8 @@ mod tests {
         assert_eq!(production.matches("Entry::List(Screen::EvaluationCycles)").count(), 1);
         assert!(production.contains("EvaluationCycles(port.0, slug)"));
         assert_eq!(production.matches("EvaluationCycles(port.0, slug)").count(), 1);
-        assert!(production.contains("erpx_people_product_ui::screens::{EvaluationCycles, UsersAccessLanding}"));
+        assert!(production.contains("EvaluationCycles, HrSettingsSection"));
+        assert!(production.contains("UsersAccessLanding, View"));
         assert!(production.contains("people-evaluation-cycles"));
         assert!(production.contains("\"Evaluation cycles\""));
         assert!(production.contains("\"cycles\""));
@@ -7219,7 +7222,7 @@ mod tests {
         assert!(production.contains("\"review\""));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            19
+            22
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
@@ -7452,7 +7455,7 @@ mod tests {
         );
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            19
+            22
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
@@ -7783,7 +7786,7 @@ mod tests {
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
         assert!(production.contains("fn payroll_month_currency(raw: &str) -> Option<Option<String>>"));
-        assert!(production.contains("Link::PayrollMonth(String, Option<String>)"));
+        assert!(production.contains("PayrollMonth(String, Option<String>)"));
         assert!(production.contains("struct PayrollMonthCurrencyPort"));
         assert!(production.contains("self.inner.scope_stamp()"));
         assert!(production.contains("payroll_month_rows_for_currency(rows, &currency)"));
