@@ -626,7 +626,6 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     1150,
                     &who("user-actor", "company-1", "a-actor", 1150),
                     &scope(),
-                    1150,
                 )
                 .await
                 .unwrap();
@@ -1065,7 +1064,23 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 ]
             );
 
-            fixture::with_database(6, |unknown| async move {
+            let pos_inner = pos.clone();
+            let pms_inner = pms.clone();
+            let seen_inner = seen.clone();
+            let post_inner = post.clone();
+            let port_inner = port;
+            let receipts_inner = receipts;
+            let cases_inner = cases;
+            let total_inner = total;
+            fixture::with_database(6, move |unknown| async move {
+                let pos = pos_inner;
+                let pms = pms_inner;
+                let seen = seen_inner;
+                let post = post_inner;
+                let port = port_inner;
+                let receipts = receipts_inner;
+                let cases = cases_inner;
+                let total = total_inner;
                 migrate(&unknown).await;
                 seed_pair(&unknown, &initiator_fingerprint()).await;
                 let get_nf =
