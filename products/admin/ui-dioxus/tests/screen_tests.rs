@@ -6825,6 +6825,15 @@ struct TechRetryFake {
 }
 
 impl AdminPort for TechRetryFake {
+    fn get_record<'a>(&'a self, kind: RecordKind, _id: &'a str) -> Fut<'a, Option<RecordDetail>> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(format!(
+                "{} record read is not available in this workspace.",
+                kind.as_str()
+            )))
+        })
+    }
+
     fn get_technology_workspace<'a>(&'a self) -> Fut<'a, TechnologyWorkspace> {
         Box::pin(async move { Ok(self.page.clone()) })
     }
