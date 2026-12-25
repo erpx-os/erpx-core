@@ -45,8 +45,7 @@ async function nativeCrmCommandPost<Result>(a:WorkContext,path:string,key:string
  const holding=config.holdings.find(h=>h.holdingSlug===a.holdingSlug&&h.holdingId===a.holdingId&&h.companyId===a.companyId);
  if(!holding)return crmCommandUnavailable();
  let cookie:string|null=null;try{cookie=(await headers()).get('cookie');}catch{cookie=null;}
- if(!cookie)throw new ApiError(401,'UNAUTHENTICATED','Sign in to use CRM commands.');
- const sent:Record<string,string>={host:new URL(holding.origin).host,origin:holding.origin,cookie,'content-type':'application/json',accept:'application/json','cache-control':'no-cache','idempotency-key':key,'x-erpx-context-company':a.companyId,'x-erpx-context-holding':a.holdingId,'x-erpx-context-assignment':a.assignmentId};
+ const sent:Record<string,string>={host:new URL(holding.origin).host,origin:holding.origin,...(cookie?{cookie}:{}),'content-type':'application/json',accept:'application/json','cache-control':'no-cache','idempotency-key':key,'x-erpx-context-user':a.userId,'x-erpx-context-company':a.companyId,'x-erpx-context-holding':a.holdingId,'x-erpx-context-assignment':a.assignmentId};
  if(a.authority){sent['x-erpx-context-revision']=String(a.authority.revision);sent['x-erpx-context-assignment-version']=String(a.authority.assignmentVersion);}
  if(a.scope.kind!=="holding"&&a.scope.branchSlug)sent['x-erpx-workspace-branch']=a.scope.branchSlug;
  if(a.scope.kind==="department")sent['x-erpx-workspace-department']=a.scope.departmentSlug;

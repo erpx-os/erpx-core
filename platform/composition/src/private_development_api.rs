@@ -16624,18 +16624,27 @@ async fn assemble_checked(
                         )),
                     )),
                 });
-                let crm_intake_backend = Arc::new(crate::crm_intake::CrmIntakeBackend::new(
-                    config.policy.clone(),
-                    Arc::new(FinanceJournalReadScopeHeaders),
-                    Arc::new(crate::crm_intake::CrmIntakeService::new(
-                        authorizer.clone(),
-                        crate::crm_intake::CrmIntakeConfiguration::new(
-                            holding.registration.holding_id.clone(),
-                            company.clone(),
+                let crm_intake_backend = Arc::new(
+                    crate::crm_intake::CrmIntakeBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(
+                            crate::crm_intake::CrmIntakeService::new(
+                                authorizer.clone(),
+                                crate::crm_intake::CrmIntakeConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )
+                            .with_pool(pools[i + 1].clone()),
                         ),
-                        Arc::new(SharedClock(clock.clone())),
+                    )
+                    .with_development(matches!(
+                        config.profile,
+                        Profile::Test | Profile::Development
                     )),
-                ));
+                );
                 crm_identity_targets.push(
                     erpx_crm_server::public::accounts_http::CrmAccountCommandHttpTarget {
                         host: holding.host.clone(),
