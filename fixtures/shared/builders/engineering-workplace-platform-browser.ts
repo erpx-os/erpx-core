@@ -42,7 +42,7 @@ export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  await input.h001.prepare("UPDATE organization_nodes SET display_name='Workplace UAT Company · fictional' WHERE id=?").bind(workplace.company).run();
  await input.h003.prepare("UPDATE organization_nodes SET display_name='ERPX UAT Realm · fictional' WHERE id=?").bind(realm.company).run();
  await input.h003.prepare("UPDATE beta_bootstrap SET holding_id='h003' WHERE singleton=1").run();
- await input.control.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h003','erpx','ERPX engineering Realm','H003_DB','H003_READ_DB','H003_FILES','active')").run();
+ await input.control.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h003','erpx','ERPX browser realm','H003_DB','H003_READ_DB','H003_FILES','active') ON CONFLICT(holding_id) DO NOTHING").run();
  async function register(name:string,fixture:typeof workplace,db:PostgresDatabase,holdingId:'h001'|'h003',role='holding_owner',platformRole?:'platform_admin'|'platform_auditor'){
   const actor=await fixture.member(`workplace-uat-${name}`,role,role==='holding_owner'?10:1),holdingSlug=holdingId==='h001'?'simulation':'erpx',modules=role==='holding_owner'?moduleRegistry.map(module=>module.id):businessRoles[role as keyof typeof businessRoles]??[];
   Object.assign(actor,{name:`UAT ${name.replaceAll('-',' ')}`,email:`workplace-${input.run}-${name}@simulation.test`,holdingId,holdingSlug,holdingName:'Synthetic engineering Holding',modules,scope:{kind:'holding',holdingId,holdingSlug,holdingName:'Synthetic engineering Holding',companyId:fixture.company}});
