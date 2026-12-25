@@ -25853,8 +25853,12 @@ if !finance_payment_export_stub_targets.is_empty() {
         if !commerce_owner_write_targets.is_empty() {
             router = router
                 .merge(
-                    erpx_commerce_server::public::owner_write_http::commerce_owner_write_router(
+                    erpx_commerce_server::public::owner_write_http::commerce_owner_write_router_with_session(
                         commerce_owner_write_targets,
+                        crate::commerce_owner_write::commerce_owner_write_session(matches!(
+                            config.profile,
+                            Profile::Test | Profile::Development
+                        )),
                     )
                     .map_err(|_| "PRIVATE_API_COMMERCE_OWNER_WRITE_CONFIGURATION_INVALID")?,
                 )
