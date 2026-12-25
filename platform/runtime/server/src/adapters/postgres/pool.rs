@@ -21,7 +21,7 @@ impl Default for PoolLimits {
     }
 }
 type GateMap = HashMap<(String, String), Weak<AsyncMutex<()>>>;
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DatabasePool {
     raw: PgPool,
     gates: Arc<Mutex<GateMap>>,
