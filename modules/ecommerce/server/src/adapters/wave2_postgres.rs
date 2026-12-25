@@ -8,8 +8,8 @@
 use crate::application::wave2::{
     LedgerEntry, MoneySnapshotWriter, OwnerWriteFuture, OwnerWriteRepository, StoredReceipt,
 };
-use crate::domain::cart::empty_cart;
-use crate::domain::wave2::{OwnerWrite, unavailable};
+use crate::domain::cart::{added_subtotal_units, empty_cart};
+use crate::domain::wave2::{OwnerWrite, WAVE2_OPERATION, unavailable};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -51,10 +51,48 @@ fn ns(values: &[Value], index: usize) -> Result<Option<String>, Error> {
 
 fn tenant(values: &[Value], index: usize, company: &str) -> Result<String, Error> {
     let supplied = s(values, index)?;
-    if supplied != company {
+    if company.is_empty() || supplied != company {
         return Err(invalid().into());
     }
     Ok(supplied)
+}
+
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json,operation,authority_json \
+     FROM command_receipts WHERE command_id=$1";
+
+fn snapshot_matches(
+    snapshot: &[Value],
+    company: &str,
+    source_type: &str,
+    source_id: Option<&str>,
+    amount_kind: &str,
+    currency: &str,
+    amount: i64,
+) -> bool {
+    snapshot.len() == 12
+        && snapshot.first().and_then(Value::as_str) == Some(company)
+        && snapshot[1].as_str() == Some(source_type)
+        && match source_id {
+            Some(id) => snapshot[2].as_str() == Some(id),
+            None => snapshot[2].as_str().is_some_and(|value| !value.is_empty()),
+        }
+        && snapshot[3].as_str() == Some(amount_kind)
+        && snapshot[5].as_str() == Some(currency)
+        && snapshot[7].as_i64().or_else(|| {
+            snapshot[7]
+                .as_str()
+                .and_then(|value| value.parse::<i64>().ok())
+        }) == Some(amount)
+}
+
+fn receipt_scope_matches(operation: Option<&str>, authority_json: Option<&str>, company: &str) -> bool {
+    !company.is_empty()
+        && operation == Some(WAVE2_OPERATION)
+        && authority_json
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .is_some_and(|authority| {
+                authority.get("companyId").and_then(Value::as_str) == Some(company)
+            })
 }
 
 const CHANNEL_CREATE_SQL: &str = "INSERT INTO ecommerce_channels\
@@ -70,6 +108,7 @@ const CART_ADD_LINE_SQL: &str = "INSERT INTO ecommerce_cart_lines\
        AND EXISTS(SELECT 1 FROM ecommerce_listings l \
                   JOIN ecommerce_channels ch ON ch.id=l.channel_id \
                   WHERE l.id=$3 AND l.version=$4 AND l.status='published' \
+                    AND l.product_id=$5 AND l.price_minor=$7 \
                     AND ch.status='active' AND ch.company_id=$9 \
                     AND l.currency=(SELECT currency FROM ecommerce_carts WHERE id=$2)) \
      ON CONFLICT(cart_id,listing_id) DO UPDATE SET \
@@ -101,7 +140,10 @@ const CHECKOUT_FULFILLMENT_SQL: &str = "UPDATE ecommerce_checkouts co \
      FROM ecommerce_carts c WHERE c.id=co.cart_id AND c.company_id=$6 \
        AND co.id=$4 AND co.version=$5";
 const RETURN_EXISTS_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM commerce_returns WHERE id=$1 AND company_id=$2 AND order_id=$3)";
+    "SELECT EXISTS(SELECT 1 FROM commerce_returns WHERE id=$1 AND company_id=$2 AND order_id=$3 \
+     AND fulfillment_id=$4)";
+const RETURN_FULFILLMENT_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM commerce_fulfillments WHERE id=$1 AND order_id=$2 AND version=$3)";
 const CHECKOUT_RETURN_SQL: &str = "UPDATE ecommerce_checkouts co \
      SET version=co.version+1,updated_at=$1 \
      FROM ecommerce_carts c WHERE c.id=co.cart_id AND c.company_id=$4 \
@@ -268,9 +310,15 @@ impl<'c> PgOwnerWrite<'c> {
                 let money = self.money.clone().ok_or_else(unavailable)?;
                 let snapshot: Vec<Value> = serde_json::from_str(v[9].as_str().ok_or_else(invalid)?)
                     .map_err(|_| invalid())?;
-                if snapshot.len() != 12
-                    || snapshot.first().and_then(Value::as_str) != Some(company.as_str())
-                {
+                if !snapshot_matches(
+                    &snapshot,
+                    &company,
+                    "ecommerce_listing",
+                    Some(&s(v, 0)?),
+                    "unit_price",
+                    &s(v, 4)?,
+                    n(v, 5)?,
+                ) {
                     return Err(invalid().into());
                 }
                 money.insert(&mut *self.connection, &snapshot).await?;
@@ -353,9 +401,24 @@ impl<'c> PgOwnerWrite<'c> {
                 let money = self.money.clone().ok_or_else(unavailable)?;
                 let snapshot: Vec<Value> = serde_json::from_str(v[9].as_str().ok_or_else(invalid)?)
                     .map_err(|_| invalid())?;
-                if snapshot.len() != 12
-                    || snapshot.first().and_then(Value::as_str) != Some(company.as_str())
-                {
+                let amount =
+                    added_subtotal_units(n(v, 5)?, n(v, 6)?).ok_or_else(invalid)?;
+                let currency: String = sqlx::query_scalar(
+                    "SELECT currency FROM ecommerce_carts WHERE id=$1 AND company_id=$2",
+                )
+                .bind(s(v, 1)?)
+                .bind(&company)
+                .fetch_one(&mut *self.connection)
+                .await?;
+                if !snapshot_matches(
+                    &snapshot,
+                    &company,
+                    "ecommerce_cart_command",
+                    None,
+                    "added_subtotal",
+                    &currency,
+                    amount,
+                ) {
                     return Err(invalid().into());
                 }
                 money.insert(&mut *self.connection, &snapshot).await?;
@@ -397,6 +460,9 @@ impl<'c> PgOwnerWrite<'c> {
             }
             "checkout_create" => {
                 // values: [now, cartId, checkoutId, cartId, expectedVersion, orderId, 2, userId, now, now]
+                if s(v, 1)? != s(v, 3)? {
+                    return Err(invalid().into());
+                }
                 let company = self.company.clone();
                 let changed = sqlx::query(CHECKOUT_CART_SQL)
                     .bind(n(v, 0)?)
@@ -589,12 +655,26 @@ impl<'c> PgOwnerWrite<'c> {
                     .bind(s(v, 3)?)
                     .bind(&company)
                     .bind(&sales_order_id)
+                    .bind(s(v, 2)?)
                     .fetch_one(&mut *self.connection)
                     .await?;
                 if !return_current {
                     return Err(conflict(
                         "ECOMMERCE_CHECKOUT_SOURCE_CHANGED",
                         "Return does not belong to this checkout.",
+                    )
+                    .into());
+                }
+                let fulfillment_current: bool = sqlx::query_scalar(RETURN_FULFILLMENT_SQL)
+                    .bind(s(v, 2)?)
+                    .bind(&sales_order_id)
+                    .bind(n(v, 4)?)
+                    .fetch_one(&mut *self.connection)
+                    .await?;
+                if !fulfillment_current {
+                    return Err(conflict(
+                        "ECOMMERCE_CHECKOUT_SOURCE_CHANGED",
+                        "Fulfillment does not belong to this checkout.",
                     )
                     .into());
                 }
@@ -702,13 +782,17 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-            )
-            .bind(format!("wave2:{key}"))
-            .fetch_optional(&mut *self.connection)
-            .await?;
+            let row = sqlx::query(RECEIPT_SQL)
+                .bind(format!("wave2:{key}"))
+                .fetch_optional(&mut *self.connection)
+                .await?;
             let Some(row) = row else { return Ok(None) };
+            let operation: Option<String> = row.try_get("operation")?;
+            let authority_json: Option<String> = row.try_get("authority_json")?;
+            if !receipt_scope_matches(operation.as_deref(), authority_json.as_deref(), &self.company)
+            {
+                return Err(conflict("IDEMPOTENCY_CONFLICT", "This command was already used.").into());
+            }
             Ok(Some(StoredReceipt {
                 request_hash: row.try_get("request_hash")?,
                 result: row.try_get::<Option<Value>, _>("result_json")?,
@@ -742,6 +826,114 @@ mod tests {
         Value::String(value.to_owned())
     }
 
+    fn snap(source_type: &str, source_id: &str, kind: &str, currency: &str, amount: Value) -> Vec<Value> {
+        vec![
+            text("company-1"),
+            text(source_type),
+            text(source_id),
+            text(kind),
+            text("2026-01-01"),
+            text(currency),
+            Value::from(2),
+            amount,
+            text("70"),
+            Value::Null,
+            Value::from(false),
+            Value::from(1),
+        ]
+    }
+
+    #[test]
+    fn snapshot_must_match_source_amount_and_currency() {
+        let listing = snap("ecommerce_listing", "listing-1", "unit_price", "THB", text("2500"));
+        assert!(snapshot_matches(
+            &listing,
+            "company-1",
+            "ecommerce_listing",
+            Some("listing-1"),
+            "unit_price",
+            "THB",
+            2500,
+        ));
+        let numeric = snap("ecommerce_listing", "listing-1", "unit_price", "THB", Value::from(2500));
+        assert!(snapshot_matches(
+            &numeric,
+            "company-1",
+            "ecommerce_listing",
+            Some("listing-1"),
+            "unit_price",
+            "THB",
+            2500,
+        ));
+        for forged in [
+            snap("ecommerce_listing", "listing-1", "unit_price", "THB", text("2499")),
+            snap("ecommerce_listing", "other", "unit_price", "THB", text("2500")),
+            snap("ecommerce_listing", "listing-1", "unit_price", "USD", text("2500")),
+            snap("ecommerce_cart_command", "listing-1", "unit_price", "THB", text("2500")),
+            snap("ecommerce_listing", "listing-1", "added_subtotal", "THB", text("2500")),
+            snap("ecommerce_listing", "listing-1", "unit_price", "THB", text("x")),
+        ] {
+            assert!(!snapshot_matches(
+                &forged,
+                "company-1",
+                "ecommerce_listing",
+                Some("listing-1"),
+                "unit_price",
+                "THB",
+                2500,
+            ));
+        }
+        assert!(!snapshot_matches(
+            &listing, "company-2", "ecommerce_listing", Some("listing-1"), "unit_price", "THB", 2500,
+        ));
+        assert!(!snapshot_matches(
+            &listing[..11],
+            "company-1",
+            "ecommerce_listing",
+            Some("listing-1"),
+            "unit_price",
+            "THB",
+            2500,
+        ));
+        let amount = added_subtotal_units(1000, 12500).unwrap();
+        let line = snap("ecommerce_cart_command", "wave2-line-ok", "added_subtotal", "THB", text("12500"));
+        assert!(snapshot_matches(
+            &line,
+            "company-1",
+            "ecommerce_cart_command",
+            None,
+            "added_subtotal",
+            "THB",
+            amount,
+        ));
+        let raw_qty_price = snap(
+            "ecommerce_cart_command",
+            "wave2-line-ok",
+            "added_subtotal",
+            "THB",
+            text("12500000"),
+        );
+        assert!(!snapshot_matches(
+            &raw_qty_price,
+            "company-1",
+            "ecommerce_cart_command",
+            None,
+            "added_subtotal",
+            "THB",
+            amount,
+        ));
+        let blank = snap("ecommerce_cart_command", "", "added_subtotal", "THB", text("12500"));
+        assert!(!snapshot_matches(
+            &blank,
+            "company-1",
+            "ecommerce_cart_command",
+            None,
+            "added_subtotal",
+            "THB",
+            amount,
+        ));
+    }
+
     #[test]
     fn supplied_company_must_match_the_authorized_company() {
         let values = vec![text("company-1"), text("company-2")];
@@ -755,6 +947,22 @@ mod tests {
         }
         assert!(tenant(&values, 0, "").is_err());
         assert!(tenant(&[Value::Null], 0, "company-1").is_err());
+        assert!(tenant(&[text("")], 0, "").is_err());
+        assert!(tenant(&[text("")], 0, "company-1").is_err());
+    }
+
+    #[test]
+    fn cart_add_line_amount_overflow_is_invalid() {
+        let overflow = (|| -> Result<i64, Error> {
+            Ok(added_subtotal_units(i64::MAX, 2).ok_or_else(invalid)?)
+        })();
+        match overflow {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "ECOMMERCE_WAVE2_VALUE_INVALID");
+            }
+            Err(PgTransactionError::Persistence(_)) => panic!("persistence error"),
+            Ok(amount) => panic!("overflow accepted: {amount}"),
+        }
     }
 
     #[test]
@@ -781,6 +989,8 @@ mod tests {
         assert!(CHECKOUT_VERSION_SQL.contains("c.company_id=$2"));
         assert!(CART_ADD_LINE_SQL.contains("c.company_id=$9"));
         assert!(CART_ADD_LINE_SQL.contains("ch.company_id=$9"));
+        assert!(CART_ADD_LINE_SQL.contains("l.product_id=$5"));
+        assert!(CART_ADD_LINE_SQL.contains("l.price_minor=$7"));
         assert!(CHANNEL_REVIEW_SQL.contains("company_id=$8"));
         assert!(LISTING_REVIEW_SQL.contains("c.company_id=$8"));
     }
@@ -791,5 +1001,43 @@ mod tests {
         assert!(FULFILLMENT_EXISTS_SQL.contains("FROM commerce_fulfillments"));
         assert!(RETURN_EXISTS_SQL.contains("FROM commerce_returns"));
         assert!(RETURN_EXISTS_SQL.contains("order_id=$3"));
+        assert!(RETURN_EXISTS_SQL.contains("fulfillment_id=$4"));
+        assert!(RETURN_FULFILLMENT_SQL.contains("order_id=$2"));
+        assert!(RETURN_FULFILLMENT_SQL.contains("version=$3"));
+    }
+
+    #[test]
+    fn receipt_replay_requires_the_persisted_company_and_operation() {
+        assert!(RECEIPT_SQL.contains("operation"));
+        assert!(RECEIPT_SQL.contains("authority_json"));
+        let authority = r#"{"companyId":"company-1"}"#;
+        assert!(receipt_scope_matches(Some(WAVE2_OPERATION), Some(authority), "company-1"));
+        assert!(!receipt_scope_matches(Some(WAVE2_OPERATION), Some(authority), "company-2"));
+        assert!(!receipt_scope_matches(
+            Some("ecommerce.channel.create"),
+            Some(authority),
+            "company-1"
+        ));
+        assert!(!receipt_scope_matches(Some(WAVE2_OPERATION), None, "company-1"));
+        assert!(!receipt_scope_matches(Some(WAVE2_OPERATION), Some("not-json"), "company-1"));
+        assert!(!receipt_scope_matches(None, Some(authority), "company-1"));
+        assert!(!receipt_scope_matches(Some(WAVE2_OPERATION), Some(authority), ""));
+        assert!(!receipt_scope_matches(
+            Some(WAVE2_OPERATION),
+            Some(r#"{"companyId":""}"#),
+            ""
+        ));
+        assert!(!receipt_scope_matches(
+            Some(WAVE2_OPERATION),
+            Some(r#"{"companyId":""}"#),
+            "company-1"
+        ));
+        assert!(!receipt_scope_matches(Some(WAVE2_OPERATION), Some("{}"), "company-1"));
+        assert!(!receipt_scope_matches(
+            Some(WAVE2_OPERATION),
+            Some(r#"{"companyId":1}"#),
+            "company-1"
+        ));
+        assert!(!receipt_scope_matches(Some(WAVE2_OPERATION), Some("[]"), "company-1"));
     }
 }
