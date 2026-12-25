@@ -167,24 +167,33 @@ export function nativeProjectGuard(
   actor?: NativeProjectActor,
 ): SqlStatement {
   const bound = [...values];
-  const context: { companyId?: string; now?: number; actor?: NativeProjectActor } = {};
+  const context: { companyId?: string; now?: number; actor?: NativeProjectActor; db?: SqlDatabase; userId?: string; assignmentId?: string } = {};
+  const guardActor = (): NativeProjectActor | undefined =>
+    context.actor ?? actor ?? (context.userId ? { companyId: context.companyId ?? companyId, userId: context.userId, assignmentId: context.assignmentId } : undefined);
   const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
-    const planned = await plan(kind, bound, context.actor ?? actor);
+    const planned = await plan(kind, bound, guardActor());
     const condition = planned.sql;
     const effect = assertion(db, key, step, condition, planned.values as (string | number | null)[]);
     return effect
-      .withContext({ db, companyId: context.companyId ?? companyId, key, now: context.now ?? Date.now() })
+      .withContext({ db: context.db ?? db, companyId: context.companyId ?? companyId, userId: context.userId ?? context.actor?.userId, assignmentId: context.assignmentId ?? context.actor?.assignmentId, key, now: context.now ?? Date.now() })
       .run();
   };
   const descriptor = {
     __nativeWrite: true as const,
-    withContext(next: { companyId?: string; now?: number; actor?: NativeProjectActor }) {
+    withContext(next: { companyId?: string; now?: number; actor?: NativeProjectActor; db?: SqlDatabase; userId?: string; assignmentId?: string }) {
       Object.assign(context, next);
       return descriptor;
     },
     bind(...extra: unknown[]) {
       bound.push(...extra);
       return descriptor;
+    },
+    async planStatement() {
+      const planned = await plan(kind, bound, guardActor());
+      const effect = assertion(db, key, step, planned.sql, planned.values as (string | number | null)[]);
+      return effect
+        .withContext({ db: context.db ?? db, companyId: context.companyId ?? companyId, userId: context.userId ?? context.actor?.userId, assignmentId: context.assignmentId ?? context.actor?.assignmentId, key, now: context.now ?? Date.now() })
+        .planStatement();
     },
     async run() { return run(); },
     async first<T = Record<string, unknown>>(): Promise<T | null> { await run(); return null; },

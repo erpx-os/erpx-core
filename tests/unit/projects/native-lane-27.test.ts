@@ -5,8 +5,13 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const nextHeaders = vi.hoisted(() => ({ value: new Headers() }));
-vi.mock("next/headers", () => ({ headers: async () => nextHeaders.value }));
+const nextHeaders = vi.hoisted(() => ({ value: new Headers(), fail: false }));
+vi.mock("next/headers", () => ({
+  headers: async () => {
+    if (nextHeaders.fail) throw new Error("outside request scope");
+    return nextHeaders.value;
+  },
+}));
 
 import {
   nativeProjectCostSources,
@@ -584,6 +589,20 @@ describe("native lane 27 projects actuals transport", () => {
       expect(seen[1]!.headers["x-erpx-context-company"]).toBe("company-1");
       expect(seen[1]!.headers["x-erpx-context-user"]).toBe("user-1");
     } finally { await close(); }
+  });
+
+  it("binds the exact actor holding when no request scope exists", async () => {
+    const { seen, close } = await serveNative(
+      () => ({ status: 200, body: JSON.stringify({ project: projectRow }) }),
+      new Headers(),
+    );
+    nextHeaders.fail = true;
+    try {
+      await expect(nativeProjectVisibleProject(actor, "project-1")).resolves.toEqual(projectRow);
+      expect(seen[0]!.url).toBe("/api/v1/holdings/acme/projects/visible-project");
+      expect(seen[0]!.headers.host).toBe("acme.jesadakorn.com");
+      expect(seen[0]!.headers.origin).toBe("https://acme.jesadakorn.com");
+    } finally { nextHeaders.fail = false; await close(); }
   });
 
   it("fails closed on off-shape visible project replies", async () => {
