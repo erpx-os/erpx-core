@@ -450,7 +450,7 @@ export function createFlowPlanningApplication<Effect>(ports: FlowPlanningPorts<E
             add("preview", "Check payroll and submit review", "payroll_preparer", await roles(["payroll_preparer", "hr_admin"]));
             const payrollApprovers = await roles(["payroll_approver", "people_manager"], true);
             if (row.submitted_by) {
-                const submittedIdentities = new Set(await ports.personIdentityIds(scope.company_id, [String(row.submitted_by)], actor.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId } : undefined));
+                const submittedIdentities = new Set(await ports.personIdentityIds(scope.company_id, [String(row.submitted_by)], actor.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId, userId: actor.userId } : undefined));
                 for (let index = payrollApprovers.length - 1; index >= 0; index--)
                     if (submittedIdentities.has(payrollApprovers[index]))
                         payrollApprovers.splice(index, 1);
@@ -539,7 +539,7 @@ export function createFlowPlanningApplication<Effect>(ports: FlowPlanningPorts<E
                 known.set(member.user_id, { userId: member.user_id, name: member.user_id === actor.userId && 'name' in actor && typeof actor.name === 'string' ? actor.name : member.name, teamId: null, teamName: "Company" });
         const historyRows = shared ? shared.histories.get(`${kind}:${id}`) ?? [] : (await r.readReadFlowHistoryRows(actor.companyId, kind, id)).results;
         const history = historyRows.map(e => ({ action: e.action, actorName: e.actor_name, at: e.created_at, reason: e.reason, step: e.step_key }));
-        const identities = await ports.currentPersonPrincipals(actor.companyId, [...d.steps.flatMap(s => [...s.ids, ...(s.preferred ? [s.preferred] : [])]), ...Object.values(saved).flatMap(s => s.primaryUserId ? [s.primaryUserId] : []), ...defaults.map(d => d.primary_user_id)], actor.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId } : undefined);
+        const identities = await ports.currentPersonPrincipals(actor.companyId, [...d.steps.flatMap(s => [...s.ids, ...(s.preferred ? [s.preferred] : [])]), ...Object.values(saved).flatMap(s => s.primaryUserId ? [s.primaryUserId] : []), ...defaults.map(d => d.primary_user_id)], actor.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId, userId: actor.userId } : undefined);
         const steps: FlowStep[] = d.steps.map(s => {
             const candidates = [...new Set(s.ids.map(id => identities.get(id) ?? id))].flatMap(userId => known.has(userId) ? [known.get(userId)!] : []);
             const configured = defaults.find(v => v.step_key === s.key);

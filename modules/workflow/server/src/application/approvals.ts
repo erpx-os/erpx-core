@@ -321,7 +321,7 @@ async function initializeLegacyApproval(instance: ApprovalInstance): Promise<App
         }
         return ((await currentApproval(instance.record_type, instance.record_id, instance.company_id)) ?? instance);
     }
-async function stepBlock(instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[], actor?: Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId">): Promise<string | null> {
+async function stepBlock(instance: ApprovalInstance, step: ApprovalStep, steps: ApprovalStep[], actor?: Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId"> & Partial<Pick<StaffActor, "userId">>): Promise<string | null> {
         const snapshot = JSON.parse(step.route_snapshot_json ?? "{}") as Record<string, unknown>;
         if (step.stage === "department_approval" && "departmentPolicyVersion" in snapshot && !await ports.departmentStepEligible(instance.company_id, step.approver_user_id, snapshot))
             return "The selected department approver no longer occupies the saved position. Reroute with a reason.";
@@ -332,7 +332,7 @@ async function stepBlock(instance: ApprovalInstance, step: ApprovalStep, steps: 
                 ? null
                 : "No eligible independent reviewer remains. Resolve this approval in Administration.";
         try {
-            const principalMap = await ports.currentPersonPrincipals(instance.company_id, [step.approver_user_id, ...steps.map(s => s.approver_user_id), instance.requester_user_id, ...(instance.assignee_user_id ? [instance.assignee_user_id] : [])], actor?.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId } : undefined);
+            const principalMap = await ports.currentPersonPrincipals(instance.company_id, [step.approver_user_id, ...steps.map(s => s.approver_user_id), instance.requester_user_id, ...(instance.assignee_user_id ? [instance.assignee_user_id] : [])], actor?.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId, userId: actor.userId } : undefined);
             const principal = (id: string) => principalMap.get(id) ?? id;
             await ports.activeStaff(instance.company_id, step.approver_user_id);
             if (instance.assignee_user_id)
@@ -391,7 +391,7 @@ async function approvalView(kind: ApprovalKind, id: string, actor: Pick<StaffAct
         const policyStep = !!currentApprover && (currentApprover.stage === "department_approval" && "departmentPolicyVersion" in JSON.parse(currentApprover.route_snapshot_json ?? "{}") || currentApprover.stage === "hr_approval" && !!JSON.parse(currentApprover.route_snapshot_json ?? "{}").appointedPersonId);
         const activeScope = instance ? !!await r.readApprovalViewActiveScope(actor.assignmentId, actor.userId, actor.companyId, actor.role, ports.clock.now(), ports.clock.now(), policyStep, instance.branch_id, instance.department_id) : false;
         const history = (await r.readApprovalViewHistory(kind, id, actor.companyId)).results;
-        const eligibleApproverIds = blockedReason ? [] : await ports.personIdentityIds(actor.companyId, poolCandidates ?? (currentApprover ? [currentApprover.approver_user_id] : []), actor.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId } : undefined);
+        const eligibleApproverIds = blockedReason ? [] : await ports.personIdentityIds(actor.companyId, poolCandidates ?? (currentApprover ? [currentApprover.approver_user_id] : []), actor.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId, userId: actor.userId } : undefined);
         const canOverride = !!instance && !!currentApprover && await canOverrideDepartment(instance, currentApprover, actor);
         return {
             instance,

@@ -1,6 +1,6 @@
 import type { RecordScope, StaffActor } from "@erpx/operations-server/public/staff-policy";
 import type { ServiceTeam, ServiceHandler } from "@erpx/support-server/domain/service-teams";
-export type ServiceTeamActor = Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId">;
+export type ServiceTeamActor = Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId"> & Partial<Pick<StaffActor, "userId">>;
 export function createServiceTeamHandlers(ports: {
     members(scope: RecordScope, id: string): Promise<ServiceHandler[]>;
     principals(companyId: string, ids: string[], actor?: ServiceTeamActor): Promise<Map<string, string>>;
