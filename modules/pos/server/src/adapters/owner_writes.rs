@@ -265,6 +265,9 @@ pub const CORE_READPOSREFUNDS2LOCK_558: &str = "core_readposrefunds2lock_558";
 /// the `writeContext1` literal retired from `pos-core.ts` (lane939); the
 /// lock is taken on the caller's serializable unit exactly as before.
 pub const CORE_WRITECONTEXT1_559: &str = "core_writecontext1_559";
+pub const CORE_APPROVEACCOUNTING_560: &str = "core_approveaccounting_560";
+pub const CORE_WRITEPOSTABLE_561: &str = "core_writepostable_561";
+pub const CORE_READPOSTABLEBYNAME_562: &str = "core_readpostablebyname_562";
 pub const STRIPE_WRITEPOSSTRIPEEVENTS1_49: &str = "stripe_writeposstripeevents1_49";
 pub const STRIPE_WRITEPOSSTRIPEEVENTS2_53: &str = "stripe_writeposstripeevents2_53";
 pub const STRIPE_WRITEPOSCONNECTIONHISTORY1_58: &str = "stripe_writeposconnectionhistory1_58";
@@ -401,6 +404,9 @@ pub const KINDS: &[&str] = &[
     CORE_READPOSREFUNDPAYMENTS5LOCK_557,
     CORE_READPOSREFUNDS2LOCK_558,
     CORE_WRITECONTEXT1_559,
+    CORE_APPROVEACCOUNTING_560,
+    CORE_WRITEPOSTABLE_561,
+    CORE_READPOSTABLEBYNAME_562,
     STRIPE_WRITEPOSSTRIPEEVENTS1_49,
     STRIPE_WRITEPOSSTRIPEEVENTS2_53,
     STRIPE_WRITEPOSCONNECTIONHISTORY1_58,
@@ -806,6 +812,9 @@ fn sql(kind: &str) -> Option<&'static str> {
         CORE_READPOSREFUNDPAYMENTS5LOCK_557 => r#"SELECT * FROM pos_refund_payments WHERE id=? FOR UPDATE"#,
         CORE_READPOSREFUNDS2LOCK_558 => r#"SELECT * FROM pos_refunds WHERE id=? FOR UPDATE"#,
         CORE_WRITECONTEXT1_559 => r#"SELECT pg_advisory_xact_lock(hashtextextended('pos-daily:'||?,0))"#,
+        CORE_APPROVEACCOUNTING_560 => r#"UPDATE pos_settings SET accounting_approved_by=?,version=version+1 WHERE company_id=?"#,
+        CORE_WRITEPOSTABLE_561 => r#"INSERT INTO pos_tables(id,register_id,name,seats) VALUES(?,?,?,?)"#,
+        CORE_READPOSTABLEBYNAME_562 => r#"SELECT id FROM pos_tables WHERE register_id=? AND name=?"#,
         STRIPE_WRITEPOSSTRIPEEVENTS1_49 => r#"INSERT INTO pos_stripe_events(id,account_id,livemode,company_id,event_type,payload_json,received_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING"#,
         STRIPE_WRITEPOSSTRIPEEVENTS2_53 => r#"UPDATE pos_stripe_events SET provider_created_at=COALESCE(provider_created_at,?) WHERE id=?"#,
         STRIPE_WRITEPOSCONNECTIONHISTORY1_58 => r#"INSERT INTO pos_connection_history VALUES(?,?,?) ON CONFLICT DO NOTHING"#,
@@ -1628,7 +1637,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_kind_is_allow_listed_with_parameterized_owner_sql() {
-        assert_eq!(KINDS.len(), 280);
+        assert_eq!(KINDS.len(), 283);
         for kind in KINDS {
             assert!(supported(kind), "kind must be allow listed: {kind}");
             // Dynamic startup-entry kinds are planned (release-stamped /

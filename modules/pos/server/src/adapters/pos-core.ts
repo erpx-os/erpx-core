@@ -54,6 +54,7 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
         saveReversalRequest: async row => { await nativePosRun(db, String(row.company_id ?? ''), 'core_savereversalrequest_41', [row.id, row.sale_id, row.company_id, row.branch_id, row.property_id, row.sale_version, row.property_version, row.amount_minor, row.reason, row.restock_line_ids_json, row.requested_by, row.created_at, row.created_at]); },
         reviewReversalRequest: async (id,state,user,reason,now) => { await nativePosRun(db, '', 'core_reviewreversalrequest_42', [state, state, user, state, user, state, user, reason, now, id]); },
         prepareAccounting: async (company,accounts,user) => { await nativePosRun(db, company, 'core_prepareaccounting_43', [JSON.stringify(accounts), user, company]); },
+        approveAccounting: async (company,user) => { await nativePosRun(db, company, 'core_approveaccounting_560', [user, company]); },
         linkRegister: async (id,propertyId) => { await nativePosRun(db, '', 'core_linkregister_44', [propertyId, id]); },
         readPosSales1: (facts: {
             saleId: string;
@@ -262,6 +263,16 @@ function unit(db: SqlDatabase): PosUnit<SqlStatement> {
             mode: "retail" | "restaurant";
             active: boolean;
         }) => nativePosRun(db, facts.company, 'core_writeposregisters3_251', [facts.rid, facts.company, facts.branch_id, facts.warehouseId, facts.name, facts.mode, facts.active]),
+        readPosTables1: (facts: {
+            registerId: string;
+            name: string;
+        }) => nativePosOne(db, '', 'core_readpostablebyname_562', [facts.registerId, facts.name]),
+        writePosTables1: (facts: {
+            id: string;
+            registerId: string;
+            name: string;
+            seats: number;
+        }) => nativePosRun(db, '', 'core_writepostable_561', [facts.id, facts.registerId, facts.name, facts.seats]),
         readPosCatalog1: (facts: {
             productId: string;
             company: string;

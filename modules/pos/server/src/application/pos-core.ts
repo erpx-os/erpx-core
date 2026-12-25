@@ -20,6 +20,7 @@ export type PosUnit<Effect extends PosEffect> = {
     saveReversalRequest(row: PosRow): Promise<void>;
     reviewReversalRequest(id: string, state: string, actorId: string, reason: string, now: number): Promise<void>;
     prepareAccounting(companyId: string, accounts: PosAccounts, preparedBy: string): Promise<void>;
+    approveAccounting(companyId: string, userId: string): Promise<void>;
     assertHotelDay(companyId: string, registerId: unknown, date: string): Promise<void>;
     linkRegister(id: string, propertyId: string | null): Promise<void>;
     readPosSales1(facts: {
@@ -425,6 +426,16 @@ export type PosUnit<Effect extends PosEffect> = {
     readPosRegisters6(facts: {
         rid: string;
     }): Promise<PosRow | null>;
+    readPosTables1(facts: {
+        registerId: string;
+        name: string;
+    }): Promise<PosRow | null>;
+    writePosTables1(facts: {
+        id: string;
+        registerId: string;
+        name: string;
+        seats: number;
+    }): Promise<PosRows<Record<string, unknown>>>;
     writePosCatalog2(facts: {
         productId: string;
         company: string;
@@ -1253,6 +1264,29 @@ export function createPosApplication<Effect extends PosEffect>(ports: {
             await db.prepareAccounting(company, p.accounts, user);
             return { id: company, state: 'prepared' };
         }
+        if (op === 'accounting.approve') {
+            if (actor.branchId)
+                fail('POS_COMPANY_SETTINGS', 'Configure accounts from the company area', 403);
+            const p = z.object({ expectedVersion: z.number().int().positive() }).parse(input), old = await db.readPosSettings3({ company: company });
+            if (!old)
+                fail('POS_SETUP_REQUIRED', 'Configure accounts and sales points before use');
+            version(old, p);
+            const preparedBy = str(old, 'accounting_prepared_by');
+            if (!preparedBy)
+                fail('POS_ACCOUNTING_REVIEW_REQUIRED', 'Finance must approve the POS posting accounts before selling.');
+            if (samePerson(actor, preparedBy))
+                fail('POS_INDEPENDENT_REVIEW', 'A different manager must review this POS record.');
+            const policy = old.service_policy_json ? json<{ enabled?: boolean; revenue_account_id?: string | null }>(old.service_policy_json) : null;
+            if (policy?.enabled) {
+                const accounts = json<PosAccounts>(old.accounts_json);
+                if (!policy.revenue_account_id)
+                    fail('POS_SOURCE_INVALID', 'The current POS source could not be verified.', 503);
+                if (policy.revenue_account_id === accounts.revenue || !await db.readFinanceAccounts5({ fact0: policy.revenue_account_id, company: company, chartId: accounts.chartId }))
+                    fail('POS_SERVICE_CHARGE_ACCOUNT_INVALID', 'Mandatory gratuity requires a separate revenue account.', 422);
+            }
+            await db.approveAccounting(company, user);
+            return { id: company, version: p.expectedVersion + 1, state: 'approved' };
+        }
         if (op === 'register.save') {
             const p = z.object({ id: z.string().optional(), propertyId: z.string().min(1).nullable().optional(), warehouseId: z.string(), name: z.string().trim().min(1).max(100), mode: z.enum(['retail', 'restaurant']), active: z.boolean().default(true), expectedVersion: z.number().int().min(0).default(0) }).parse(input);
             const warehouse = scopeRow(actor, await db.readCommerceWarehouses3({ warehouseId: p.warehouseId }));
@@ -1272,6 +1306,15 @@ export function createPosApplication<Effect extends PosEffect>(ports: {
                 await db.writePosRegisters3({ rid: rid, company: company, branch_id: warehouse.branch_id, warehouseId: p.warehouseId, name: p.name, mode: p.mode, active: p.active });
             if (p.propertyId !== undefined) await db.linkRegister(rid, p.propertyId);
             return { id: rid };
+        }
+        if (op === 'table.create') {
+            const p = z.object({ registerId: z.string().min(1), name: z.string().trim().min(1).max(40), seats: z.number().int().min(1).max(100) }).parse(input);
+            const register = scopeRow(actor, await db.readPosRegisters6({ rid: p.registerId }));
+            if (await db.readPosTables1({ registerId: str(register, 'id'), name: p.name }))
+                fail('POS_TABLE_NAME_EXISTS', 'A table with this name already exists at this register.', 422);
+            const tableId = id();
+            await db.writePosTables1({ id: tableId, registerId: str(register, 'id'), name: p.name, seats: p.seats });
+            return { id: tableId };
         }
         if (op === 'catalog.image') {
             const p = z.object({ productId: z.string().min(1), imageId: z.string().min(1), expectedVersion: z.number().int().positive() }).parse(input);
