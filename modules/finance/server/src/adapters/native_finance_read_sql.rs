@@ -1541,7 +1541,7 @@ const SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO: &str = "SELECT a.*,c.status cha
 const READ_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO,
     sql: SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO,
-    bind_count: 4,
+    bind_count: 5,
     scope: "holding",
 };
 pub const FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE: &str = "finance_rd_sales_default_accounts_three";
@@ -1549,7 +1549,7 @@ const SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE: &str = "SELECT a.*,c.status c
 const READ_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE,
     sql: SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE,
-    bind_count: 5,
+    bind_count: 6,
     scope: "holding",
 };
 pub const FINANCE_RD_PMS_DAY_MISSING_DIRECT_INVOICES: &str =
@@ -23676,6 +23676,18 @@ mod tests {
             periods.sql,
             "SELECT * FROM finance_periods WHERE company_id=? ORDER BY start_date DESC"
         );
+    }
+
+    #[test]
+    fn sales_default_account_reads_bind_every_account_placeholder() {
+        let two = read_statement(FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO).expect("read kind");
+        assert_eq!(two.bind_count, 5);
+        assert_eq!(two.sql.matches('?').count(), two.bind_count);
+        assert!(two.sql.contains("a.id IN (?,?)"));
+        let three = read_statement(FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE).expect("read kind");
+        assert_eq!(three.bind_count, 6);
+        assert_eq!(three.sql.matches('?').count(), three.bind_count);
+        assert!(three.sql.contains("a.id IN (?,?,?)"));
     }
 
     /// The supplier-batch reads preserve the retired owner semantics: the
