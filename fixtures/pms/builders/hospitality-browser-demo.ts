@@ -24,6 +24,8 @@ export async function seedHospitalityBrowserDemo(input:{db:SqlDatabase;control:S
   const {posCommand}=await import("@erpx/pos-server/public/pos-core");
   const {saveMaster}=await import("@erpx/commerce-server/public/commerce");
   const {seedRequiredSupplierBillPolicy}=await import("../../procurement/supplier-bill-policy");
+  const preregistered=(process.env.ERPX_TEST_PREREGISTERED_COMPANIES??"").split(",").filter(Boolean);
+  process.env.ERPX_TEST_PREREGISTERED_COMPANIES=["riverside-co",...preregistered].join(",");
   const f=await seedExpenseCompany(input.db,input.files);
   await input.db.prepare("UPDATE organization_nodes SET display_name=? WHERE id=?").bind(fixture.legalEntity,f.company).run();
   await input.db.prepare("UPDATE organization_nodes SET display_name=? WHERE id=?").bind("Riverside Lantern Bangkok",f.branch).run();
