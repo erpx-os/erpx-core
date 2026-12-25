@@ -57,6 +57,7 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
 
 import { nativeCollaborationGuard } from '../../../modules/collaboration/server/src/adapters/native-owner-read';
 import { nativeSystemNotificationPlan } from '../../../modules/collaboration/server/src/adapters/native-system-notification';
+import { financeSalesDefaults } from '../../../modules/collaboration/server/src/adapters/native-finance-sales-defaults';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -247,5 +248,18 @@ describe('nativeSystemNotificationPlan actor header', () => {
   it('omits the context user header when no userId is supplied', async () => {
     await nativeSystemNotificationPlan('company-1', { ...input, userId: '' }, '', 0);
     expect(sentHeaders[0]).not.toHaveProperty('x-erpx-context-user');
+  });
+});
+
+describe('financeSalesDefaults actor forwarding', () => {
+  it('forwards the seeded userId to the context user header for create, supersede and decide', async () => {
+    const defaults = financeSalesDefaults(asDb(fakeDb('sales-defaults')), 'company-1');
+    await defaults.create({ id: 'sales-defaults-key-1', companyId: 'company-1', chartId: 'chart-1', currency: 'THB', receivableAccountId: 'recv-1', revenueAccountId: 'rev-1', taxAccountId: null, reason: 'seed', userId: 'user-9', now: 7 });
+    await defaults.supersede({ now: 8, companyId: 'company-1', currency: 'THB', userId: 'user-9' });
+    await defaults.decide({ status: 'approved', userId: 'user-9', reason: 'ok', now: 9, id: 'sales-defaults-key-1' });
+    expect(sentHeaders.map((headers) => headers['x-erpx-context-user'])).toEqual(['user-9', 'user-9', 'user-9']);
+    expect(bodies.map((body) => body['userId'])).toEqual(['user-9', 'user-9', 'user-9']);
+    expect(bodies.map((body) => body['kind'])).toEqual(['finance_sales_defaults_create', 'finance_sales_defaults_supersede', 'finance_sales_defaults_decide']);
+    expect(bodies[0]).toMatchObject({ idempotencyKey: 'sales-defaults-key-1', companyId: 'company-1' });
   });
 });

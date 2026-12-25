@@ -58,7 +58,7 @@ async function decideDefaults(tx:SqlDatabase,actor:WorkContext,id:string,input:z
  const status=input.action==='approve'?'approved' as const:'rejected' as const,now=Date.now();
  // Native owner writes carry receipt/audit/outbox for this decision.
  await tx.batch([
-  ...(status==='approved'?[await financeSalesDefaults(tx,actor.companyId).supersede({now,companyId:actor.companyId,currency:row.currency})]:[]),
+  ...(status==='approved'?[await financeSalesDefaults(tx,actor.companyId).supersede({now,companyId:actor.companyId,currency:row.currency,userId:actor.userId})]:[]),
   await financeSalesDefaults(tx,actor.companyId).decide({status,userId:actor.userId,reason:input.reason,now,id}),
  ]);
  return {id,status,version:input.expectedVersion+1};
