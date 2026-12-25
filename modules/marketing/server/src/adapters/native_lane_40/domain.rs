@@ -99,6 +99,7 @@ pub struct AttributionRow {
 /// Owner response. Every row carries the authorized `company_id`, including
 /// aggregate rows, so one invariant checks company isolation on all kinds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Lane40ReadResult {
     pub kind: &'static str,
     pub company_id: String,
@@ -489,5 +490,19 @@ mod tests {
         wide.campaign = "Unspecified".into();
         wide.source = "😀".repeat(301);
         assert!(check_attribution(&wide).is_err());
+    }
+
+    #[test]
+    fn envelope_serializes_company_id_camel_case_rows_stay_snake() {
+        let result = Lane40ReadResult {
+            kind: RD_CANDIDATE_LIST,
+            company_id: "company-1".into(),
+            rows: vec![serde_json::json!({"id": "row-1", "company_id": "company-1"})],
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["companyId"], "company-1");
+        assert!(value.get("company_id").is_none());
+        assert_eq!(value["kind"], RD_CANDIDATE_LIST);
+        assert_eq!(value["rows"][0]["company_id"], "company-1");
     }
 }
