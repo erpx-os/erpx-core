@@ -459,8 +459,18 @@ pub fn platform_router(targets: Vec<PlatformHttpTarget>) -> Result<Router, Busin
                 .options(provision_options)
                 .fallback(provision_method_not_allowed),
         )
-        .route("/api/v1/platform/operations/recover", post(recover))
-        .route("/api/v1/platform/operations/migrate", post(migrate))
+        .route(
+            "/api/v1/platform/operations/recover",
+            post(recover)
+                .options(command_options)
+                .fallback(command_method_not_allowed),
+        )
+        .route(
+            "/api/v1/platform/operations/migrate",
+            post(migrate)
+                .options(command_options)
+                .fallback(command_method_not_allowed),
+        )
         .with_state(Arc::new(PlatformHttpState { service })))
 }
 
@@ -543,6 +553,34 @@ async fn provision_method_not_allowed(
 ) -> Response {
     match state.service.target(&headers) {
         Ok(_) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn command_options(
+    State(state): State<Arc<PlatformHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = state.service.target(&headers) {
+        return error_response(error);
+    }
+    (
+        StatusCode::NO_CONTENT,
+        [(header::ALLOW, "OPTIONS, POST")],
+    )
+        .into_response()
+}
+
+async fn command_method_not_allowed(
+    State(state): State<Arc<PlatformHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    match state.service.target(&headers) {
+        Ok(_) => (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "OPTIONS, POST")],
+        )
+            .into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -821,6 +859,14 @@ mod tests {
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+        let (status, _, body) = http_full(addr, raw).await;
+        (status, body)
+    }
+
+    async fn http_full(
+        addr: std::net::SocketAddr,
+        raw: String,
+    ) -> (u16, String, serde_json::Value) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(raw.as_bytes()).await.unwrap();
@@ -833,9 +879,15 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|value| value.parse().ok())
             .unwrap();
+        let headers = text
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         (
             status,
+            headers,
             serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
         )
     }
@@ -1005,6 +1057,81 @@ mod tests {
         assert!(
             seen.iter()
                 .any(|value| value.contains("Migrate(RunHoldingMigrationInput"))
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recover_migrate_reject_non_post_methods_without_mutation() {
+        let probe = Arc::new(Probe::default());
+        let router = platform_router(vec![PlatformHttpTarget {
+            host: "erpx-internal.example.test".into(),
+            origin: "https://erpx-internal.example.test".into(),
+            backend: probe.clone(),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let request = |method: &str, path: &str, host: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+        };
+        for path in [
+            "/api/v1/platform/operations/recover",
+            "/api/v1/platform/operations/migrate",
+        ] {
+            for method in ["GET", "HEAD", "PUT", "DELETE"] {
+                let (status, headers, _) =
+                    http_full(addr, request(method, path, "erpx-internal.example.test")).await;
+                assert_eq!(status, 405, "{method} {path}");
+                assert!(
+                    headers.contains("allow: options, post"),
+                    "{method} {path}: {headers}"
+                );
+            }
+            let (status, headers, _) =
+                http_full(addr, request("OPTIONS", path, "erpx-internal.example.test")).await;
+            assert_eq!(status, 204, "OPTIONS {path}");
+            assert!(
+                headers.contains("allow: options, post"),
+                "OPTIONS {path}: {headers}"
+            );
+            let (status, _, body) =
+                http_full(addr, request("GET", path, "missing.example.test")).await;
+            assert_eq!(status, 404, "GET {path} on a missing host");
+            assert_eq!(body["error"]["code"], "NOT_FOUND");
+            let (status, _, _) =
+                http_full(addr, request("OPTIONS", path, "missing.example.test")).await;
+            assert_eq!(status, 404, "OPTIONS {path} on a missing host");
+        }
+        assert_eq!(probe.seen.lock().unwrap().clone(), Vec::<String>::new());
+        let recovery = serde_json::json!({
+            "holdingId":"h001","eventId":"platform-recovery-event",
+            "expectedAttempts":6,"expectedLastError":"PROJECTOR_TIMEOUT",
+            "reason":"Provider is healthy."
+        })
+        .to_string();
+        let (status, _) = http(
+            addr,
+            format!(
+                "POST /api/v1/platform/operations/recover HTTP/1.1\r\nHost: erpx-internal.example.test\r\nOrigin: https://erpx-internal.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: platform-http-recovery-01\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{recovery}",
+                recovery.len()
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|value| value.starts_with("command:platform-http-recovery-01"))
         );
         server.abort();
     }

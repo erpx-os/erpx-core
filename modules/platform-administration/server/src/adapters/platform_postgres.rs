@@ -184,6 +184,50 @@ fn migration_receipt(row: &sqlx::postgres::PgRow) -> Result<MigrationRunReceipt,
     })
 }
 
+fn provisioning_replay_matches(
+    requested_by: &str,
+    assignment_id: &str,
+    holding_id: &str,
+    plan: &ProvisioningPlan,
+) -> bool {
+    requested_by == plan.actor.user_id
+        && assignment_id == plan.actor.assignment_id
+        && holding_id == plan.input.holding_id
+}
+
+fn recovery_replay_matches(
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    authority_json: &str,
+    plan: &RecoveryPlan,
+) -> bool {
+    if operation != "platform.job.retry"
+        || actor_id != plan.actor.user_id
+        || record_id != plan.input.event_id
+    {
+        return false;
+    }
+    let Ok(authority) = serde_json::from_str::<serde_json::Value>(authority_json) else {
+        return false;
+    };
+    authority["holdingId"].as_str() == Some(plan.holding_id.as_str())
+        && authority["assignmentId"].as_str() == Some(plan.actor.assignment_id.as_str())
+}
+
+fn migration_replay_matches(
+    holding_id: &str,
+    requested_by: &str,
+    assignment_id: &str,
+    track: &str,
+    plan: &MigrationRunPlan,
+) -> bool {
+    holding_id == plan.holding.id
+        && requested_by == plan.actor.user_id
+        && assignment_id == plan.actor.assignment_id
+        && track == MIGRATION_TRACK
+}
+
 fn bounded_migration_error(
     error: &erpx_platform_runtime_server::public::postgres::PersistenceError,
 ) -> String {
@@ -237,6 +281,7 @@ impl PlatformAdministrationStore for PgPlatformAdministration {
             let unit = PgUnitOfWork::new(self.control.clone());
             let key = plan.key.clone();
             let digest = plan.digest.clone();
+            let actor_id = plan.actor.user_id.clone();
             let options = TransactionOptions {
                 session_lock: Some(SessionLock {
                     namespace: "platform-holding-provisioning".into(),
@@ -256,7 +301,9 @@ impl PlatformAdministrationStore for PgPlatformAdministration {
                     if error.sql_state() == Some("23505") =>
                 {
                     if let Some(receipt) = self.provisioning_receipt(&key).await? {
-                        if receipt.request_hash == digest {
+                        if receipt.request_hash == digest
+                            && receipt.row.requested_by == actor_id
+                        {
                             return provisioning_result(&receipt.row);
                         }
                         return Err(BusinessError::new(
@@ -384,9 +431,11 @@ impl PlatformAdministrationStore for PgPlatformAdministration {
         Box::pin(async move {
             let pool = &self.holding(holding_id)?.pool;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 \
+                 AND operation='platform.job.retry' AND authority_json::jsonb->>'holdingId'=$2",
             )
             .bind(key)
+            .bind(holding_id)
             .fetch_optional(pool.raw())
             .await
             .map_err(|_| database_error())?;
@@ -656,13 +705,25 @@ async fn start_migration_transaction(
     applied_before: i64,
 ) -> Result<MigrationStart, PgTransactionError<BusinessError>> {
     if let Some(row) = sqlx::query(
-        "SELECT request_hash,status,result_json,error FROM platform_migration_runs \
-         WHERE idempotency_key=$1 FOR UPDATE",
+        "SELECT request_hash,status,result_json,error,holding_id,requested_by,assignment_id,track \
+         FROM platform_migration_runs WHERE idempotency_key=$1 FOR UPDATE",
     )
     .bind(&plan.key)
     .fetch_optional(&mut *connection)
     .await?
     {
+        let holding_id: String = row.try_get("holding_id")?;
+        let requested_by: String = row.try_get("requested_by")?;
+        let assignment_id: String = row.try_get("assignment_id")?;
+        let track: String = row.try_get("track")?;
+        if !migration_replay_matches(&holding_id, &requested_by, &assignment_id, &track, plan) {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to a different migration request.",
+            )
+            .into());
+        }
         let receipt = migration_receipt(&row).map_err(PgTransactionError::Business)?;
         if receipt.request_hash != plan.digest {
             return Err(BusinessError::new(
@@ -721,8 +782,8 @@ async fn finalize_migration_success(
     .await?;
     if updated.is_none() {
         let row = sqlx::query(
-            "SELECT request_hash,status,result_json,error FROM platform_migration_runs \
-             WHERE idempotency_key=$1",
+            "SELECT request_hash,status,result_json,error,holding_id,requested_by,assignment_id,track \
+             FROM platform_migration_runs WHERE idempotency_key=$1",
         )
         .bind(&plan.key)
         .fetch_optional(&mut *connection)
@@ -737,6 +798,18 @@ async fn finalize_migration_success(
         };
         let receipt = migration_receipt(&row).map_err(PgTransactionError::Business)?;
         if receipt.request_hash != plan.digest {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to a different migration request.",
+            )
+            .into());
+        }
+        let holding_id: String = row.try_get("holding_id")?;
+        let requested_by: String = row.try_get("requested_by")?;
+        let assignment_id: String = row.try_get("assignment_id")?;
+        let track: String = row.try_get("track")?;
+        if !migration_replay_matches(&holding_id, &requested_by, &assignment_id, &track, plan) {
             return Err(BusinessError::new(
                 FailureKind::Conflict,
                 "IDEMPOTENCY_CONFLICT",
@@ -777,13 +850,24 @@ async fn provision_transaction(
 ) -> Result<ProvisionHoldingResult, PgTransactionError<BusinessError>> {
     if let Some(row) = sqlx::query(
         "SELECT id,holding_id,slug,display_name,write_binding,read_binding,files_binding,status,\
-         requested_by,reason,error,version,requested_at,activated_at,updated_at,request_hash \
+         requested_by,reason,error,version,requested_at,activated_at,updated_at,request_hash,assignment_id \
          FROM platform_holding_provisioning WHERE idempotency_key=$1 FOR UPDATE",
     )
     .bind(&plan.key)
     .fetch_optional(&mut *connection)
     .await?
     {
+        let requested_by: String = row.try_get("requested_by")?;
+        let assignment_id: String = row.try_get("assignment_id")?;
+        let holding_id: String = row.try_get("holding_id")?;
+        if !provisioning_replay_matches(&requested_by, &assignment_id, &holding_id, plan) {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to a different provisioning request.",
+            )
+            .into());
+        }
         let request_hash: String = row.try_get("request_hash")?;
         if request_hash != plan.digest {
             return Err(BusinessError::new(
@@ -1022,12 +1106,31 @@ async fn recover_transaction(
     plan: &RecoveryPlan,
 ) -> Result<RecoverDeadLetterResult, PgTransactionError<BusinessError>> {
     if let Some(row) = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(&plan.key)
     .fetch_optional(&mut *connection)
     .await?
     {
+        let operation: String = row.try_get("operation")?;
+        let actor_id: String = row.try_get("actor_id")?;
+        let record_id: String = row.try_get("record_id")?;
+        let authority_json: Option<String> = row.try_get("authority_json")?;
+        if !recovery_replay_matches(
+            &operation,
+            &actor_id,
+            &record_id,
+            authority_json.as_deref().unwrap_or_default(),
+            plan,
+        ) {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "IDEMPOTENCY_CONFLICT",
+                "This command key belongs to a different recovery request.",
+            )
+            .into());
+        }
         let request_hash: String = row.try_get("request_hash")?;
         if request_hash != plan.digest {
             return Err(BusinessError::new(
@@ -1134,4 +1237,215 @@ async fn recover_transaction(
     .execute(&mut *connection)
     .await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor() -> PlatformActor {
+        PlatformActor {
+            user_id: "operator-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "platform_admin".into(),
+        }
+    }
+
+    fn provisioning_plan() -> ProvisioningPlan {
+        ProvisioningPlan {
+            actor: actor(),
+            slot: PlatformResourceSlot {
+                id: "h004".into(),
+                write: "H004_DB".into(),
+                read: "H004_READ_DB".into(),
+                files: "H004_FILES".into(),
+                beta: false,
+                internal: false,
+            },
+            input: ProvisionHoldingInput {
+                holding_id: "h004".into(),
+                slug: "northstar".into(),
+                display_name: "Northstar".into(),
+                write_binding: "H004_DB".into(),
+                read_binding: "H004_READ_DB".into(),
+                files_binding: "H004_FILES".into(),
+                reason: "Reviewed onboarding and verified the isolated resource health.".into(),
+            },
+            key: "provision-key-01".into(),
+            digest: "digest".into(),
+            now: 10,
+        }
+    }
+
+    fn recovery_plan() -> RecoveryPlan {
+        RecoveryPlan {
+            actor: actor(),
+            holding_id: "h001".into(),
+            input: RecoverDeadLetterInput {
+                event_id: "platform-job-recovery-test-1".into(),
+                expected_attempts: 6,
+                expected_last_error: Some("PROJECTOR_TIMEOUT".into()),
+                reason: "Provider is healthy and the projection is safe to replay.".into(),
+            },
+            key: "recovery-key-01".into(),
+            digest: "digest".into(),
+            now: 10,
+        }
+    }
+
+    fn migration_plan() -> MigrationRunPlan {
+        MigrationRunPlan {
+            actor: actor(),
+            holding: PlatformHoldingIdentity {
+                id: "h001".into(),
+                slug: "acme".into(),
+                display_name: "Acme".into(),
+            },
+            input: RunHoldingMigrationInput {
+                holding_id: "h001".into(),
+                track: MIGRATION_TRACK.into(),
+                reason: "Apply the reviewed release schema before enabling the next workflow."
+                    .into(),
+            },
+            key: "migration-key-01".into(),
+            digest: "digest".into(),
+            now: 10,
+        }
+    }
+
+    #[test]
+    fn valid_persisted_context_preserves_receipt_replay() {
+        let provisioning = provisioning_plan();
+        assert!(provisioning_replay_matches(
+            &provisioning.actor.user_id,
+            &provisioning.actor.assignment_id,
+            &provisioning.input.holding_id,
+            &provisioning,
+        ));
+        let recovery = recovery_plan();
+        let authority = serde_json::json!({
+            "role": recovery.actor.role,
+            "assignmentId": recovery.actor.assignment_id,
+            "holdingId": recovery.holding_id,
+        })
+        .to_string();
+        assert!(recovery_replay_matches(
+            "platform.job.retry",
+            &recovery.actor.user_id,
+            &recovery.input.event_id,
+            &authority,
+            &recovery,
+        ));
+        let migration = migration_plan();
+        assert!(migration_replay_matches(
+            &migration.holding.id,
+            &migration.actor.user_id,
+            &migration.actor.assignment_id,
+            MIGRATION_TRACK,
+            &migration,
+        ));
+    }
+
+    #[test]
+    fn mismatched_persisted_context_denies_replay_across_users_holdings_and_operations() {
+        let provisioning = provisioning_plan();
+        assert!(!provisioning_replay_matches(
+            "operator-2",
+            &provisioning.actor.assignment_id,
+            &provisioning.input.holding_id,
+            &provisioning,
+        ));
+        assert!(!provisioning_replay_matches(
+            &provisioning.actor.user_id,
+            "assignment-2",
+            &provisioning.input.holding_id,
+            &provisioning,
+        ));
+        assert!(!provisioning_replay_matches(
+            &provisioning.actor.user_id,
+            &provisioning.actor.assignment_id,
+            "h005",
+            &provisioning,
+        ));
+        let recovery = recovery_plan();
+        let authority = |holding_id: &str, assignment_id: &str| {
+            serde_json::json!({
+                "role": "platform_admin",
+                "assignmentId": assignment_id,
+                "holdingId": holding_id,
+            })
+            .to_string()
+        };
+        assert!(!recovery_replay_matches(
+            "platform.job.retry",
+            "operator-2",
+            &recovery.input.event_id,
+            &authority("h001", "assignment-1"),
+            &recovery,
+        ));
+        assert!(!recovery_replay_matches(
+            "platform.job.retry",
+            &recovery.actor.user_id,
+            "other-event-1",
+            &authority("h001", "assignment-1"),
+            &recovery,
+        ));
+        assert!(!recovery_replay_matches(
+            "platform.job.retry",
+            &recovery.actor.user_id,
+            &recovery.input.event_id,
+            &authority("h002", "assignment-1"),
+            &recovery,
+        ));
+        assert!(!recovery_replay_matches(
+            "platform.job.retry",
+            &recovery.actor.user_id,
+            &recovery.input.event_id,
+            &authority("h001", "assignment-2"),
+            &recovery,
+        ));
+        assert!(!recovery_replay_matches(
+            "finance.invoice.post",
+            &recovery.actor.user_id,
+            &recovery.input.event_id,
+            &authority("h001", "assignment-1"),
+            &recovery,
+        ));
+        assert!(!recovery_replay_matches(
+            "platform.job.retry",
+            &recovery.actor.user_id,
+            &recovery.input.event_id,
+            "",
+            &recovery,
+        ));
+        let migration = migration_plan();
+        assert!(!migration_replay_matches(
+            &migration.holding.id,
+            "operator-2",
+            &migration.actor.assignment_id,
+            MIGRATION_TRACK,
+            &migration,
+        ));
+        assert!(!migration_replay_matches(
+            &migration.holding.id,
+            &migration.actor.user_id,
+            "assignment-2",
+            MIGRATION_TRACK,
+            &migration,
+        ));
+        assert!(!migration_replay_matches(
+            "h002",
+            &migration.actor.user_id,
+            &migration.actor.assignment_id,
+            MIGRATION_TRACK,
+            &migration,
+        ));
+        assert!(!migration_replay_matches(
+            &migration.holding.id,
+            &migration.actor.user_id,
+            &migration.actor.assignment_id,
+            "holding-read",
+            &migration,
+        ));
+    }
 }
