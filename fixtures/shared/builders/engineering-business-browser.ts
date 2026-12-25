@@ -14,6 +14,7 @@ import {saveCount,transitionCount,countSchema} from "@erpx/inventory-server/publ
 import {saveProductionResource,saveProductionResourceCalendar} from "../../../tests/support/planning";
 import {createChannel,createListing,createCart,addCartLine,changeEcommerce} from "@erpx/ecommerce-server/public/ecommerce";
 import {posCommand} from '@erpx/pos-server/public/pos-core';
+import {posCommerceAccountDefaults,posGeneratedAccountSpecs} from "@erpx/pos-ui/lib/pos-bootstrap";
 
 type Fixture=Awaited<ReturnType<typeof seedExpenseCompany>>;
 type Input={run:string;db:SqlDatabase;f:Fixture};
@@ -110,14 +111,42 @@ export async function seedEngineeringBusinessBrowser({run,db,f}:Input){
   const rawOpeningCount=await openingStock(String(warehouse.id),String(material.id),'10','5'),onlineOpeningCount=await openingStock(String(warehouse.id),String(online.id),'3','4'),spareOpeningCount=await openingStock(String(warehouse.id),String(spare.id),'3','3.33');
   const retailProduct=await saveMaster(source,'products',null,{sku:`BROWSER-RETAIL-${viewport}-${run}`,name:`${label} retail notebook`,price:'12.50',taxBps:0},key());
   const retailOpeningCount=await openingStock(String(warehouse.id),String(retailProduct.id),'3','3.33');
-  const retailRegister=viewport==='desktop'
-   ?await posCommand(db,source,'settings.bootstrap',{mode:'retail',warehouseId:String(warehouse.id),registerName:`${label} retail register`},key())
-   :await posCommand(db,source,'register.save',{mode:'retail',warehouseId:String(warehouse.id),name:`${label} retail register`,expectedVersion:0},key());
-  const retailRegisterId=String(retailRegister.registerId??retailRegister.id);
+  let retailRegisterId='';
   if(viewport==='desktop') {
+   const commerce=await db.prepare('SELECT chart_id,currency,cash_account_id,receivable_account_id,revenue_account_id,output_tax_account_id,cogs_account_id FROM commerce_settings WHERE company_id=?').bind(f.company).first<{chart_id:string;currency:string;cash_account_id:string;receivable_account_id:string;revenue_account_id:string;output_tax_account_id:string;cogs_account_id:string}>();
+   if(!commerce)throw new Error('POS_COMMERCE_SETUP_REQUIRED');
+   const accounts:Record<string,string>={chartId:commerce.chart_id};
+   for(const spec of posCommerceAccountDefaults){
+    const accountId=spec.key==='inventory'?inventoryId:String(commerce[spec.field]);
+    const account=await db.prepare("SELECT id FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND category=? AND status='active' AND (currency IS NULL OR currency=?)").bind(accountId,f.company,commerce.chart_id,spec.category,commerce.currency).first();
+    if(!account)throw new Error('POS_COMMERCE_ACCOUNT_INVALID');
+    accounts[spec.key]=accountId;
+   }
+   const bankAccounts=await db.prepare("SELECT id FROM finance_accounts WHERE company_id=? AND chart_id=? AND category='asset' AND control_kind='bank' AND status='active' AND (currency IS NULL OR currency=?) ORDER BY code,id").bind(f.company,commerce.chart_id,commerce.currency).all<{id:string}>();
+   if(bankAccounts.results.length>1)throw new Error('POS_BANK_ACCOUNT_SELECTION_REQUIRED');
+   const bankAccountId=bankAccounts.results[0]?.id??null;
+   for(const spec of posGeneratedAccountSpecs){
+    if(spec.key==='bank'&&bankAccountId){accounts.bank=bankAccountId;continue;}
+    let code:string=spec.code,suffix=2;
+    while(await db.prepare('SELECT id FROM finance_accounts WHERE chart_id=? AND code=?').bind(commerce.chart_id,code).first())code=`${spec.code}-${suffix++}`;
+    const accountId=key();
+    await db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)").bind(accountId,commerce.chart_id,f.company,code,spec.name,spec.category,spec.key==='bank'?commerce.currency:null,spec.key==='bank'?1:0,spec.controlKind,now,now).run();
+    accounts[spec.key]=accountId;
+   }
+   const warehouseRow=await db.prepare('SELECT branch_id FROM commerce_warehouses WHERE id=?').bind(String(warehouse.id)).first<{branch_id:string}>();
+   if(!warehouseRow)throw new Error('POS_WAREHOUSE_INVALID');
+   const baseRegisterName=`${label} retail register`;
+   let registerName=baseRegisterName,nameSuffix=2;
+   while(await db.prepare('SELECT id FROM pos_registers WHERE company_id=? AND branch_id=? AND name=?').bind(f.company,warehouseRow.branch_id,registerName).first())registerName=`${baseRegisterName} ${nameSuffix++}`;
+   retailRegisterId=key();
+   await db.prepare("INSERT INTO pos_registers(id,company_id,branch_id,warehouse_id,name,mode,active) VALUES(?,?,?,?,?,'retail',true)").bind(retailRegisterId,f.company,warehouseRow.branch_id,String(warehouse.id),registerName).run();
+   await db.prepare("INSERT INTO pos_settings(company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps,accounting_prepared_by) VALUES(?,true,?,'Asia/Bangkok',?,0,?)").bind(f.company,commerce.currency,JSON.stringify(accounts),source.userId).run();
    const mapping=await db.prepare('SELECT version FROM pos_settings WHERE company_id=?').bind(f.company).first<{version:number}>();
    if(!mapping)throw new Error('RETAIL_ACCOUNTING_MAPPING_REQUIRED');
    await posCommand(db,{...f.manager,holdingSlug:'simulation'},'accounting.approve',{expectedVersion:Number(mapping.version)},key());
+  } else {
+   const retailRegister=await posCommand(db,source,'register.save',{mode:'retail',warehouseId:String(warehouse.id),name:`${label} retail register`,expectedVersion:0},key());
+   retailRegisterId=String(retailRegister.id);
   }
   await posCommand(db,source,'catalog.save',{productId:String(retailProduct.id),barcode:`RETAIL-${viewport}-${run}`,category:'Fictional retail',kind:'stock',station:'Retail counter',recipe:[],modifiers:[],taxInclusive:false,expectedVersion:0,registerIds:[retailRegisterId]},key());
   const resource=await saveProductionResource(reviewer,null,{branchId:f.branch,code:`BROWSER-${viewport}-${run}`,name:`${label} assembly cell`,dailyMinutes:20,workWeekdays:[0,1,2,3,4,5,6]},key());
