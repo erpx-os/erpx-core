@@ -13195,9 +13195,19 @@ fn preregistered(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn preregistered_missing(simulation: bool, raw: &str, registered: &[String]) -> Vec<String> {
+    if !simulation {
+        return Vec::new();
+    }
+    preregistered(raw)
+        .into_iter()
+        .filter(|company| !registered.contains(company))
+        .collect()
+}
+
 #[cfg(test)]
 mod preregistered_tests {
-    use super::preregistered;
+    use super::{preregistered, preregistered_missing};
 
     #[test]
     fn parses_company_list() {
@@ -13205,6 +13215,22 @@ mod preregistered_tests {
         assert_eq!(
             preregistered("a,,b,"),
             vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn missing_honours_simulation_gate() {
+        assert_eq!(
+            preregistered_missing(false, "a,b", &[]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            preregistered_missing(true, "a,b,", &["b".to_owned()]),
+            vec!["a".to_string()]
+        );
+        assert_eq!(
+            preregistered_missing(true, "", &["a".to_owned()]),
+            Vec::<String>::new()
         );
     }
 }
@@ -26478,10 +26504,34 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
         }
         if !finance_owner_write_pools.is_empty() {
+            let mut finance_companies = finance_owner_write_pools.clone();
+            if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
+                let registered = finance_companies.keys().cloned().collect::<Vec<_>>();
+                let missing = preregistered_missing(
+                    std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
+                    &raw,
+                    &registered,
+                );
+                if !missing.is_empty() {
+                    let pool = match config.holdings.first() {
+                        Some(holding) => selected_product_pool(
+                            config,
+                            holding_product_pools,
+                            &holding.registration.holding_id,
+                            "finance",
+                            pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
+                        )?,
+                        None => pools[0].clone(),
+                    };
+                    for company in missing {
+                        finance_companies.entry(company).or_insert_with(|| pool.clone());
+                    }
+                }
+            }
             router = router.merge(
                 crate::finance_owner_write::finance_owner_write_companies_with_actor(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
-                    finance_owner_write_pools.clone(),
+                    finance_companies,
                     crate::finance_owner_write::finance_actor(matches!(
                         config.profile,
                         Profile::Test | Profile::Development
