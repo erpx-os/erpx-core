@@ -1683,7 +1683,7 @@ mod tests {
         let key = root_only.find("key: \"{epoch_now}\"").expect("reseat key");
         let body_call = root_only.find("{ ShellBody() }").expect("shell body");
         assert!(key < body_call);
-        let body = part(shell, "fn ShellBody", "fn root(");
+        let body = part(source, "fn ShellBody", "fn root(");
         let provider = body.find("provide_company_selector").expect("selector");
         let screen = body.find("FoundationScreen").expect("screen");
         assert!(provider < screen);

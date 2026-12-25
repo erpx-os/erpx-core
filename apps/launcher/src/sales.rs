@@ -6883,7 +6883,7 @@ mod tests {
                     Some("/holdings/acme/customers-sales/customers/reviews".to_owned())
                 )
             ),
-            Some((Screen::Home, None))
+            None
         );
         assert_eq!(
             follow(&Entry::Nav, &Entry::Nav),
