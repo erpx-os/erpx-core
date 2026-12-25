@@ -146,6 +146,17 @@ impl PosActor {
     pub fn require_pms_approve(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require_scope(now, "pms.approve")
     }
+    pub fn require_room_charge(
+        &self,
+        now: TimestampMillis,
+        pms: bool,
+    ) -> Result<(), BusinessError> {
+        self.require_sell(now)?;
+        if !pms {
+            return Err(room_charge_unavailable());
+        }
+        Ok(())
+    }
     pub fn require_accounting_approve(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         self.require_scope(now, "pos.accounting.approve")
     }
@@ -2376,6 +2387,13 @@ pub(crate) fn accounting_review_required() -> BusinessError {
     conflict(
         "POS_ACCOUNTING_REVIEW_REQUIRED",
         "Finance must approve the POS posting accounts before selling.",
+    )
+}
+pub(crate) fn room_charge_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_ROOM_CHARGE_UNAVAILABLE",
+        "Room charges need a linked PMS property. Sell at the counter instead.",
     )
 }
 pub(crate) fn setup_required() -> BusinessError {
@@ -5438,6 +5456,20 @@ mod tests {
                 .fresh_setup_command(&shift, &bad_mode, TimestampMillis::new(1))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn room_charge_requires_pms_but_selling_stays_open() {
+        let actor = setup_actor(&["pos.sell"]);
+        let now = TimestampMillis::new(1);
+        let err = actor.require_room_charge(now, false).unwrap_err();
+        assert_eq!(err.kind, FailureKind::Unavailable);
+        assert_eq!(err.code, "POS_ROOM_CHARGE_UNAVAILABLE");
+        assert!(actor.require_room_charge(now, true).is_ok());
+        assert!(actor.require_sell(now).is_ok());
+        let no_sell = setup_actor(&[]);
+        let err = no_sell.require_room_charge(now, true).unwrap_err();
+        assert_eq!(err.code, "POS_PERMISSION_REQUIRED");
     }
 
     #[test]
