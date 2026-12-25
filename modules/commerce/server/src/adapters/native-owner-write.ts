@@ -14,29 +14,93 @@ import { replayCommand } from '@erpx/workflow-server/public/commands';
 import { workContextGuards, financialConstraintError } from '@erpx/workflow-server/public/command-guards';
 import { executeWithNativeEffects } from '@erpx/workflow-server/public/native-workflow-evidence';
 
-/** Thin fail-closed transport to the single native Commerce owner axum router.
- * `values` is a positional data array, never SQL text. */
-type NativeConfig = Readonly<{ base: string; host: string; holdingSlug: string; origin: string; timeoutMs: number }>;
-function config(): NativeConfig {
-  const raw = process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG;
-  if (raw === undefined) throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_UNAVAILABLE', 503, 'The native Commerce service is not configured.');
-  let value: { privateBaseUrl?: unknown; host?: unknown; holdingSlug?: unknown; origin?: unknown; timeoutMs?: unknown };
-  try { value = JSON.parse(raw) as typeof value; } catch { throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_CONFIG_INVALID', 503, 'The native Commerce transport is misconfigured.'); }
-  let base: URL, origin: URL;
-  try { base = new URL(String(value.privateBaseUrl)); origin = new URL(String(value.origin)); }
-  catch { throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_CONFIG_INVALID', 503, 'The native Commerce transport is misconfigured.'); }
-  if (base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) || origin.protocol !== 'https:' ||
-      typeof value.host !== 'string' || value.host !== origin.host ||
-      typeof value.holdingSlug !== 'string' || !/^[a-z0-9_-]{1,128}$/.test(value.holdingSlug) ||
-      !Number.isInteger(value.timeoutMs) || (value.timeoutMs as number) < 250 || (value.timeoutMs as number) > 30000)
-    throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_CONFIG_INVALID', 503, 'The native Commerce transport is misconfigured.');
-  return { base: base.origin, host: value.host, holdingSlug: value.holdingSlug, origin: origin.origin, timeoutMs: value.timeoutMs as number };
-}
+type Holding = Readonly<{
+  host: string;
+  holdingSlug: string;
+  origin: string;
+  holdingId?: string;
+  companyId?: string;
+}>;
+type NativeConfig = Readonly<{
+  base: string;
+  timeoutMs: number;
+  holdings: readonly Holding[];
+}>;
+type HoldingSelection = Readonly<{
+  holdingId?: string;
+  holdingSlug?: string;
+  companyId?: string;
+}>;
 export class NativeCommerceOwnerWriteError extends Error {
   readonly code: string; readonly status: number;
   constructor(code: string, status: number, message: string) { super(message); this.name = 'NativeCommerceOwnerWriteError'; this.code = code; this.status = status; }
 }
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+function invalidConfig(): never {
+  throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_CONFIG_INVALID', 503, 'The native Commerce transport is misconfigured.');
+}
+function holding(value: unknown): Holding {
+  if (!isRecord(value)) invalidConfig();
+  const entry = value as Record<string, unknown>;
+  let origin: URL;
+  try { origin = new URL(String(entry.origin)); } catch { return invalidConfig(); }
+  if (origin.protocol !== 'https:' ||
+      typeof entry.host !== 'string' || entry.host !== origin.host ||
+      typeof entry.holdingSlug !== 'string' || !/^[a-z0-9_-]{1,128}$/.test(entry.holdingSlug) ||
+      (entry.holdingId !== undefined && (typeof entry.holdingId !== 'string' || !entry.holdingId || entry.holdingId.length > 200)) ||
+      (entry.companyId !== undefined && (typeof entry.companyId !== 'string' || !entry.companyId || entry.companyId.length > 200)))
+    invalidConfig();
+  return {
+    host: entry.host as string,
+    holdingSlug: entry.holdingSlug as string,
+    origin: origin.origin,
+    ...(typeof entry.holdingId === 'string' ? { holdingId: entry.holdingId } : {}),
+    ...(typeof entry.companyId === 'string' ? { companyId: entry.companyId } : {}),
+  };
+}
+function config(): NativeConfig {
+  const raw = process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG;
+  if (raw === undefined) throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_UNAVAILABLE', 503, 'The native Commerce service is not configured.');
+  let value: { privateBaseUrl?: unknown; host?: unknown; holdingSlug?: unknown; origin?: unknown; timeoutMs?: unknown; holdings?: unknown };
+  try { value = JSON.parse(raw) as typeof value; } catch { throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_CONFIG_INVALID', 503, 'The native Commerce transport is misconfigured.'); }
+  let base: URL;
+  try { base = new URL(String(value.privateBaseUrl)); }
+  catch { return invalidConfig(); }
+  if (base.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(base.hostname) ||
+      !Number.isInteger(value.timeoutMs) || (value.timeoutMs as number) < 250 || (value.timeoutMs as number) > 30000)
+    invalidConfig();
+  let holdings: Holding[];
+  if (Array.isArray(value.holdings)) {
+    if (value.holdings.length < 1 || value.holdings.length > 64) invalidConfig();
+    holdings = (value.holdings as unknown[]).map(holding);
+  } else {
+    holdings = [holding(value)];
+  }
+  const targets = new Set<string>();
+  const identities = new Set<string>();
+  for (const entry of holdings) {
+    const key = JSON.stringify([entry.host, entry.holdingSlug, entry.companyId ?? '']);
+    if (targets.has(key)) invalidConfig();
+    targets.add(key);
+    if (entry.holdingId !== undefined) {
+      const identity = JSON.stringify([entry.holdingId, entry.holdingSlug, entry.companyId ?? '']);
+      if (identities.has(identity)) invalidConfig();
+      identities.add(identity);
+    }
+  }
+  return { base: base.origin, timeoutMs: value.timeoutMs as number, holdings };
+}
+function target(cfg: NativeConfig, selection: HoldingSelection): Holding {
+  const matches = cfg.holdings.filter(entry =>
+    (selection.holdingId === undefined || entry.holdingId === undefined || entry.holdingId === selection.holdingId) &&
+    (selection.holdingSlug === undefined || entry.holdingSlug === selection.holdingSlug) &&
+    (selection.companyId === undefined || entry.companyId === undefined || entry.companyId === selection.companyId),
+  );
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length === 0 && cfg.holdings.length === 1 && cfg.holdings[0]!.holdingId === undefined && cfg.holdings[0]!.companyId === undefined)
+    return cfg.holdings[0]!;
+  throw new NativeCommerceOwnerWriteError('WORK_CONTEXT_CHANGED', 409, 'The selected Holding is unavailable.');
+}
 type CommerceOwnerWriteKind =
   | 'settings.initialize' | 'billing-test.document' | 'billing-test.entry' | 'billing-test.line' | 'billing-test.document-status'
   | 'supplier.fulfillment-version' | 'supplier.order-version' | 'supplier.fulfillment-links'
@@ -118,15 +182,16 @@ function envelope(value: CommerceReceiptEnvelope): Record<string, unknown> {
 }
 
 async function ownerWrite(
-  body: string, actorId: string, idempotencyKey: string, receipt: boolean,
+  body: string, actorId: string, idempotencyKey: string, receipt: boolean, selection: HoldingSelection = {},
 ): Promise<{ id: string; kind: string } | Record<string, unknown>> {
   const cfg = config();
+  const selected = target(cfg, selection);
   let response: { status: number; value: unknown };
   try {
     response = await post(
-      new URL(`/api/v1/holdings/${encodeURIComponent(cfg.holdingSlug)}/commerce/owner-write`, cfg.base),
+      new URL(`/api/v1/holdings/${encodeURIComponent(selected.holdingSlug)}/commerce/owner-write`, cfg.base),
       {
-        host: cfg.host, origin: cfg.origin, accept: 'application/json', 'content-type': 'application/json',
+        host: selected.host, origin: selected.origin, accept: 'application/json', 'content-type': 'application/json',
         'idempotency-key': idempotencyKey, 'x-erpx-context-user': actorId,
       },
       body,
@@ -147,10 +212,10 @@ async function ownerWrite(
 
 export async function nativeCommerceOwnerWrite(
   kind: CommerceOwnerWriteKind, values: readonly unknown[], recordId: string,
-  actorId: string, idempotencyKey: string, companyId?: string,
+  actorId: string, idempotencyKey: string, companyId?: string, holding?: HoldingSelection,
 ): Promise<{ id: string; kind: string }> {
   const body = JSON.stringify({ kind, values, recordId, companyId: companyId ?? recordId });
-  return (await ownerWrite(body, actorId, idempotencyKey, false)) as { id: string; kind: string };
+  return (await ownerWrite(body, actorId, idempotencyKey, false, { ...holding, companyId: holding?.companyId ?? companyId })) as { id: string; kind: string };
 }
 
 /** Ledger-preserving variant: one owner write carries the workflow receipt.
@@ -158,12 +223,12 @@ export async function nativeCommerceOwnerWrite(
 export async function nativeCommerceCommand(
   kind: CommerceOwnerWriteKind, values: readonly unknown[], recordId: string,
   actorId: string, idempotencyKey: string, companyId: string,
-  receipt: CommerceReceiptEnvelope,
+  receipt: CommerceReceiptEnvelope, holding?: HoldingSelection,
 ): Promise<Record<string, unknown>> {
   const body = JSON.stringify({
     kind, values, recordId, companyId, ...envelope(receipt),
   });
-  return (await ownerWrite(body, actorId, idempotencyKey, true)) as Record<string, unknown>;
+  return (await ownerWrite(body, actorId, idempotencyKey, true, { ...holding, companyId: holding?.companyId ?? companyId })) as Record<string, unknown>;
 }
 
 
@@ -181,11 +246,12 @@ export function nativeOwnerStatement(
   actorId: string,
   idempotencyKey: string,
   companyId?: string,
+  holding?: HoldingSelection,
 ): SqlStatement {
   const statement: SqlStatement = {
     bind() { return statement; },
     async run<T>(): Promise<SqlResult<T>> {
-      await nativeCommerceOwnerWrite(kind, values, recordId, actorId, idempotencyKey, companyId);
+      await nativeCommerceOwnerWrite(kind, values, recordId, actorId, idempotencyKey, companyId, holding);
       return { results: [], success: true, meta: { changes: 1, duration: 0 } };
     },
     async first<T>(): Promise<T | null> { throw new NativeCommerceOwnerWriteError('COMMERCE_OWNER_WRITE_READ_UNSUPPORTED', 503, 'This native statement is write-only.'); },
@@ -244,7 +310,7 @@ export async function nativePostingCommit<Result extends Record<string, unknown>
     });
   } catch (error) { throw financialConstraintError(error) ?? error; }
   try {
-    const stored = await nativeCommerceCommand(kind, values, recordId, actor.userId, key, actor.companyId, envelope);
+    const stored = await nativeCommerceCommand(kind, values, recordId, actor.userId, key, actor.companyId, envelope, { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug });
     if (!isRecord(stored) || stored.id !== result.id || stored.status !== result.status || stored.version !== result.version)
       throw new ApiError(503, 'COMMERCE_OWNER_WRITE_RECEIPT_INVALID', 'The native Commerce receipt did not match the requested command.');
   } catch (error) {
