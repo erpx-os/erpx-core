@@ -176,6 +176,15 @@ pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
     Ok(arguments)
 }
 
+pub fn standalone_statement(sql: &str) -> bool {
+    let head = sql.trim_start().to_ascii_lowercase();
+    head.starts_with("select")
+        || head.starts_with("with")
+        || head.starts_with("insert")
+        || head.starts_with("update")
+        || head.starts_with("delete")
+}
+
 pub fn returns_rows(sql: &str) -> bool {
     let head = sql.trim_start().to_ascii_lowercase();
     head.starts_with("select")
@@ -785,6 +794,9 @@ impl StatementBackend for PgCollaborationPlanExecutor {
                             Some(statement) => statement,
                             None => return Ok(None),
                         };
+                        if !standalone_statement(&statement.sql) {
+                            return Ok(None);
+                        }
                         let outcome = execute_statement(connection, &statement)
                             .await
                             .map_err(PgTransactionError::Business)?;
@@ -878,6 +890,22 @@ mod tests {
             serde_json::Number::from(u64::MAX)
         )])
         .is_err());
+    }
+
+    #[test]
+    fn standalone_classification_rejects_bare_guard_conditions() {
+        assert!(!standalone_statement(
+            "EXISTS(SELECT 1 FROM social_post_drafts WHERE id=? AND author_id=? AND version=? AND published_post_id IS NULL)"
+        ));
+        assert!(!standalone_statement("NOT EXISTS(SELECT 1 FROM t)"));
+        assert!(!standalone_statement("(SELECT count(*) FROM t WHERE id=?) = 1"));
+        assert!(!standalone_statement("NOT iam_same_person(?, ?, ?)"));
+        assert!(standalone_statement("SELECT 1 FROM t WHERE id=?"));
+        assert!(standalone_statement("  select id from t"));
+        assert!(standalone_statement("WITH x AS (SELECT 1) SELECT * FROM x"));
+        assert!(standalone_statement("INSERT INTO t VALUES(1)"));
+        assert!(standalone_statement("UPDATE t SET x=1"));
+        assert!(standalone_statement("DELETE FROM t WHERE id=1"));
     }
 
     #[test]
