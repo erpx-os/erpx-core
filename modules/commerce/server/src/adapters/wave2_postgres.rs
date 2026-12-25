@@ -61,16 +61,17 @@ impl<'c> PgWarehouseSave<'c> {
         let changed = sqlx::query(
             "INSERT INTO command_receipts\
              (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+             VALUES($1,$2,$3,$4,$5,$6::text,$7,$8::text) ON CONFLICT(command_id) DO NOTHING",
         )
+        .persistent(false)
         .bind(format!("wave2:{}", entry.key))
         .bind(entry.operation)
         .bind(entry.actor_id)
         .bind(entry.request_hash)
         .bind(entry.record_id)
-        .bind(entry.result)
+        .bind(entry.result.to_string())
         .bind(entry.now)
-        .bind(&authority)
+        .bind(authority.to_string())
         .execute(&mut *self.connection)
         .await?
         .rows_affected();
@@ -81,15 +82,16 @@ impl<'c> PgWarehouseSave<'c> {
             "INSERT INTO audit_events\
              (id,command_id,actor_id,assignment_id,action,record_type,record_id,\
              record_version,purpose,created_at,authority_json) \
-             VALUES(gen_random_uuid()::text,$1,$2,$2,$3,$4,$5,1,$3,$6,$7)",
+             VALUES(gen_random_uuid()::text,$1,$2,$2,$3,$4,$5,1,$3,$6,$7::text)",
         )
+        .persistent(false)
         .bind(entry.key)
         .bind(entry.actor_id)
         .bind(entry.operation)
         .bind(entry.record_type)
         .bind(entry.record_id)
         .bind(entry.now)
-        .bind(&authority)
+        .bind(authority.to_string())
         .execute(&mut *self.connection)
         .await?;
         let payload = serde_json::json!({
@@ -100,13 +102,14 @@ impl<'c> PgWarehouseSave<'c> {
         sqlx::query(
             "INSERT INTO outbox_events\
              (id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,\
-             payload_json,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,1,$5,$6)",
+             payload_json,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,1,$5::text,$6)",
         )
+        .persistent(false)
         .bind(entry.key)
         .bind(entry.operation)
         .bind(entry.record_type)
         .bind(entry.record_id)
-        .bind(&payload)
+        .bind(payload.to_string())
         .bind(entry.now)
         .execute(&mut *self.connection)
         .await?;
