@@ -13386,6 +13386,39 @@ mod tests {
     }
 
     #[test]
+    fn http_list_movements_success_shape_cursor_and_parse() {
+        let row = "{\"id\":\"movement-1\",\"warehouseId\":\"warehouse-1\",\"productId\":\"product-1\",\"sku\":\"AB-1\",\"warehouseName\":\"Main\",\"quantityMilli\":-500,\"valueMinor\":-990,\"movementDate\":\"2026-12-18\",\"sourceType\":\"purchase_receipt\",\"sourceId\":\"receipt-1\",\"orderNumber\":\"PO-1\",\"fulfillmentDate\":\"2026-12-17\",\"createdAt\":1734300000}";
+        let body = format!("{{\"data\":[{row}],\"nextCursor\":\"cursor-2\"}}");
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let page = run(port.list_movements(None)).expect("list");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "movement-1");
+        assert_eq!(page.items[0].quantity_milli, -500);
+        assert_eq!(page.next_cursor.as_deref(), Some("cursor-2"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/inventory/movements"), "{}", calls[0].1);
+        let rec = Rec::new(200, "{\"data\":[],\"nextCursor\":null}");
+        let port = http(rec.clone());
+        let page = run(port.list_movements(Some("cursor-2"))).expect("next page");
+        assert!(page.items.is_empty());
+        assert_eq!(page.next_cursor, None);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/inventory/movements?cursor=cursor-2"), "{}", calls[0].1);
+    }
+
+    #[test]
+    fn http_list_movements_denied_stays_typed_error() {
+        let denied = Rec::new(403, "{\"error\":{\"code\":\"INVENTORY_SCOPE_REQUIRED\",\"message\":\"Use a branch or holding inventory or finance assignment.\"}}");
+        let port = http(denied);
+        assert_eq!(run(port.list_movements(None)), Err(SupplyError::Forbidden));
+        let unauth = Rec::new(401, "{\"error\":{\"code\":\"UNAUTHORIZED\",\"message\":\"Sign in.\"}}");
+        let port = http(unauth);
+        assert_eq!(run(port.list_movements(None)), Err(SupplyError::Unauthorized));
+    }
+
+    #[test]
     fn http_detail_kind_not_found_is_none_and_generic_404_stays_error() {
         let kind = Rec::new(404, "{\"error\":{\"code\":\"INVENTORY_AVAILABILITY_NOT_FOUND\",\"message\":\"Stock position not found in this workspace.\"}}");
         let port = http(kind);
