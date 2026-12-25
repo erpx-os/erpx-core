@@ -1,6 +1,9 @@
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
+#[allow(dead_code)]
+#[path = "../../support/rust-account-revocation.rs"]
+mod account;
 use erpx_commerce_server::public::commerce_masters_backend::{
     CommerceMastersActor, CommerceMastersBackend, CommerceMastersBackendFuture,
     CommerceMastersSessionPort, CommerceMastersSnapshotPort,
@@ -21,6 +24,8 @@ use erpx_commerce_server::public::commerce_overview_http::{
 use erpx_finance_server::public::money_snapshot::{
     MoneySnapshotInput, lock_money_snapshot_sources, prepare_money_snapshot,
 };
+use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
+use erpx_platform_composition::commerce_masters::commerce_masters_composed_router;
 use erpx_platform_composition::rfq_bind::{
     RfqNoticeAdapter, rfq_actor_of, rfq_enforcement_mode, rfq_evidence_port,
 };
@@ -30,7 +35,7 @@ use erpx_platform_runtime_server::public::postgres::{
     migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, TimestampMillis,
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use erpx_procurement_server::public::native_r3_rfq::{
     RfqActor, RfqHttpBackend, RfqHttpTarget, pg_rfq_http_backend_with_staging, rfq_router,
@@ -830,6 +835,207 @@ async fn supply_live_supplier_save_replay_reread_and_denied_role() {
 
         let party_final = supplier_overview_party(addr, allowed, &want_id).await;
         assert_eq!(party_final, party_after_revise);
+    })
+    .await;
+}
+
+fn composed_supplier_headers(token: &str, key: &str) -> Vec<(String, String)> {
+    vec![
+        ("origin".to_owned(), "https://acme.example.test".to_owned()),
+        (
+            "cookie".to_owned(),
+            format!("__Host-erpx-product={token}"),
+        ),
+        ("x-erpx-context-company".to_owned(), "company".to_owned()),
+        (
+            "x-erpx-context-assignment".to_owned(),
+            "supply-composed-assignment".to_owned(),
+        ),
+        ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "3".to_owned(),
+        ),
+        ("idempotency-key".to_owned(), key.to_owned()),
+        ("content-type".to_owned(), "application/json".to_owned()),
+    ]
+}
+
+async fn supplier_retained(pool: &DatabasePool, key: &str, source_id: &str) -> (i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+         (SELECT count(*) FROM finance_parties WHERE company_id='company' AND kind='supplier'),\
+         (SELECT count(*) FROM command_receipts WHERE command_id=$1),\
+         (SELECT count(*) FROM money_transaction_snapshots WHERE source_type='commerce_party_revision' AND source_id=$2)",
+    )
+    .bind(key)
+    .bind(source_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+type SupplierPartyRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    Option<String>,
+    String,
+    i64,
+);
+
+async fn supplier_party_row(pool: &DatabasePool, want_id: &str) -> SupplierPartyRow {
+    sqlx::query_as(
+        "SELECT id,kind,code,name,currency,payment_terms_days,credit_limit_minor,status,notification_email,notification_consent,version \
+         FROM finance_parties WHERE id=$1 AND company_id='company'",
+    )
+    .bind(want_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn supply_live_supplier_save_through_composed_router_replay_reread() {
+    std::env::var("ERPX_TEST_ADMIN_URL")
+        .expect("ERPX_TEST_ADMIN_URL required for composed supplier leg");
+    account::with_system(|system| async move {
+        let central = account::login(&system, "a@example.test", None).await;
+        let child = account::child(&system, &central, account::ACME).await;
+        let pool = system.holdings[0].clone();
+        let clock = system.scenario.clock.clone();
+        let now = clock.now().get();
+        let expires = now + 3_600_000;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES \
+             ('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active');\
+             INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','supply_composed_buyer','Supply composed buyer',false,1,'active');\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','supply_composed_buyer',1,'[\"commerce.read\",\"commerce.purchase\"]','[]','[\"holding\",\"branch\"]','fixture',0);\
+             INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+             ('chart-1','company','Main chart','THB','fixture',0,0);\
+             INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,status,created_at,updated_at) VALUES \
+             ('clearing','chart-1','company','1100','Goods receipt clearing','asset','THB','active',0,0),\
+             ('inventory-acc','chart-1','company','1200','Inventory','asset','THB','active',0,0),\
+             ('payable','chart-1','company','2100','Accounts payable','liability','THB','active',0,0),\
+             ('tax-acc','chart-1','company','2200','Input tax','asset','THB','active',0,0),\
+             ('receivable','chart-1','company','1101','Accounts receivable','asset','THB','active',0,0),\
+             ('revenue','chart-1','company','4000','Revenue','revenue','THB','active',0,0),\
+             ('cogs','chart-1','company','5000','COGS','expense','THB','active',0,0),\
+             ('output-tax','chart-1','company','2201','Output tax','liability','THB','active',0,0),\
+             ('cash','chart-1','company','1000','Cash','asset','THB','active',0,0);\
+             INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES \
+             ('company','chart-1','THB','receivable','payable','revenue','inventory-acc','clearing','cogs','tax-acc','output-tax','cash');\
+             INSERT INTO company_currency_scales(company_id,currency,scale,configured_by,configured_at) VALUES \
+             ('company','THB',2,'fixture',0);\
+             INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES \
+             ('supply-composed-thb-rate','company','THB','2020-01-01',30,'fixture',10,'fixture rate')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
+             VALUES('supply-composed-assignment','fixture-a','supply_composed_buyer','[\"finance\"]','company',$1,$2,3,'holding')",
+        )
+        .bind(now - 1000)
+        .bind(expires)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) \
+             VALUES($1,'fixture-a','company','supply-composed-assignment',3,7,$2,$3)",
+        )
+        .bind(&child.result.session_id)
+        .bind(expires)
+        .bind(now)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let policy = account::fixture::account::policy();
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                system.control.clone(),
+                pool.clone(),
+                HoldingId::new("h001").unwrap(),
+                policy.clone(),
+                clock.clone(),
+                account::fixture::account::holding_registry(),
+            )
+            .unwrap(),
+        );
+        let app = commerce_masters_composed_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            pool.clone(),
+            clock.clone(),
+            authorizer,
+            Arc::new(policy),
+        )
+        .unwrap();
+        let addr = serve(app).await;
+        let key = "supply-composed-supplier-1";
+        let want_id = format!("parties-{key}");
+        let body = supplier_body(45, None);
+        let headers = composed_supplier_headers(child.token.expose(), key);
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/commerce/parties",
+            headers.clone(),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        assert_eq!(created["data"]["id"], want_id, "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let row = supplier_party_row(&pool, &want_id).await;
+        assert_eq!(
+            row,
+            (
+                want_id.clone(),
+                "supplier".into(),
+                "SUP-9".into(),
+                "Acme Supply".into(),
+                "THB".into(),
+                45,
+                250050,
+                "active".into(),
+                None,
+                "unknown".into(),
+                1,
+            )
+        );
+        assert_eq!(
+            supplier_retained(&pool, key, &format!("{want_id}:1")).await,
+            (1, 1, 1)
+        );
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/commerce/parties",
+            headers,
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed, created);
+
+        assert_eq!(
+            supplier_retained(&pool, key, &format!("{want_id}:1")).await,
+            (1, 1, 1)
+        );
+        assert_eq!(supplier_party_row(&pool, &want_id).await, row);
     })
     .await;
 }
