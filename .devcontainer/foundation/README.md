@@ -15,7 +15,7 @@ Use this Linux workspace for Foundation development from the first change. A Git
 
 The Foundation Linux workspace in this directory is the default for all contributors and agents. The root `.devcontainer/` plus `ops/containers/development-services.compose.yaml` lifecycle is a separate, isolated legacy demo: a cloned source volume at one committed ref on the `erpx-opensource-dev` Colima profile, with its own PostgreSQL, scanner, mailbox and HTTPS sidecar on loopback 3443. It is not the Foundation onboarding path, and neither path promotes uncommitted work in progress to a supported path or to evidence. See [transitional development containers](../../ops/containers/README.md).
 
-- Foundation prerequisites: a Git checkout and a Docker engine with Compose (v2 plugin or `docker-compose` fallback, as in the quickstart helper). No Compose `profiles:` are defined in any of these files; selection is by compose-file set and, for the editor, `devcontainer.json`. On WSL 2 run every step inside the distro with the checkout in the WSL filesystem, not under `/mnt/c`; bind-mount performance differs there. On macOS use Docker Desktop or the dedicated Colima profile. Linux volumes are container storage only and are never a native macOS `target/`.
+- Foundation prerequisites: a Git checkout and a Docker engine with Compose (v2 plugin or `docker-compose` fallback, as in the quickstart helper). Selection is by compose-file set and, for the editor, `devcontainer.json`; the single Compose `profiles:` entry is the opt-in `pgtools` tools service in the Foundation file (see Contents). On WSL 2 run every step inside the distro with the checkout in the WSL filesystem, not under `/mnt/c`; bind-mount performance differs there. On macOS use Docker Desktop or the dedicated Colima profile. Linux volumes are container storage only and are never a native macOS `target/`.
 - Reuse: one shared workspace per checkout key. Start it once with `--no-recreate --pull never`, check `foundation_compose ps`, and attach or `exec` into it. Only the workspace owner stops it, after all users finish. Do not create a container per worker.
 - Persistence: caches live in keyed named volumes (`erpx-foundation-<ERPX_FOUNDATION_KEY>-rust1.99.1-*`); stopping the workspace preserves them. Never prune other projects' volumes, and remove only your own test key's volumes when no one else is using that key.
 - Limits: this variant runs no database, scanner, mailbox or HTTPS sidecar, and full-workspace builds needing libvips stay with the default `.devcontainer/` variant (see Contents below). Starting it provisions, migrates and seeds nothing.
@@ -73,9 +73,11 @@ This Foundation workspace runs no edge, no native API, and no database, and star
 | File | Role |
 | --- | --- |
 | `Dockerfile` | Pinned Rust base plus six system packages, rustfmt, Clippy, sccache, the dev-scripts layer (Node.js, Bun, Python 3 with pip), and the web layer (wasm32 target, Dioxus CLI) |
-| `compose.yaml` | One `workspace` service, bind-mounted checkout, four segregated cache volumes |
+| `compose.yaml` | One `workspace` service, bind-mounted checkout, four segregated cache volumes, plus the opt-in profile-gated `pgtools` service |
 | `devcontainer.json` | VS Code Dev Containers entry point referencing `compose.yaml` |
 | `measure-cache.sh` | Opt-in read-only cache label, sizes, and `sccache --show-stats` snapshot helper; never builds, downloads, or prunes |
+
+Opt-in PostgreSQL 18.6 client tools: the profile-gated `pgtools` service uses the same digest-pinned `postgres:18.6-trixie@sha256:979bccfd…` image as `ops/containers/development-services.compose.yaml`. The default `foundation_compose up workspace` does not start it and it runs no database server and publishes no port; run `foundation_compose --profile pgtools run --rm pgtools pg_dump --version` (or `psql --version`) for a one-off client-tool invocation.
 
 Base image: `rust:1.99.1-trixie` at digest `sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137`, reused verbatim from `.devcontainer/Dockerfile` so both variants start from the same tested toolchain image. The build fails unless `rustc` reports 1.99.1 and `cargo`, `rustfmt`, `cargo-clippy`, and `sccache` are executable.
 
