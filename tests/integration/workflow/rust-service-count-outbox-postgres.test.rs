@@ -184,13 +184,13 @@ async fn dead_letter_retry_denies_changed_actor_after_success_without_repeated_e
   let eligible="EXISTS(SELECT 1 FROM command_receipts r WHERE r.command_id=e.command_id AND r.actor_id='actor' AND (CASE WHEN r.authority_json IS JSON OBJECT THEN r.authority_json::jsonb ELSE '{}'::jsonb END)->>'companyId'=e.payload_json::jsonb->>'companyId')";
   let mut now=1000i64;let mut dead=0i64;
   for n in 1..=6 {let event=claim(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,&format!("retry-lease-{n}"),now).await.unwrap().unwrap();assert_eq!(event.attempts,n);assert!(fail(&mut c,&event,now,"SOURCE_INVALID").await.unwrap());dead=now;now+=60_001;}
-  let retry=|audit:&str,dead_at:i64,at:i64|DeadLetterRetry{event_id:"retry-event",dead_letter_at:dead_at,now:at,holding_id:"h001",reason:"Retry after correcting native owner evidence",audit_id:audit};
-  assert!(retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,&retry("retry-audit-1",dead,now)).await.unwrap());
-  assert!(!retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,&retry("retry-audit-2",dead,now)).await.unwrap());
+  let retry=|audit:&'static str,dead_at:i64,at:i64|->DeadLetterRetry<'static>{DeadLetterRetry{event_id:"retry-event",dead_letter_at:dead_at,now:at,holding_id:"h001",reason:"Retry after correcting native owner evidence",audit_id:audit}};
+  assert!(retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,retry("retry-audit-1",dead,now)).await.unwrap());
+  assert!(!retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,retry("retry-audit-2",dead,now)).await.unwrap());
   let (attempts,dead_at,audits,error):(i64,Option<i64>,i64,Option<String>)=sqlx::query_as("SELECT attempts,dead_letter_at,(SELECT count(*) FROM audit_events WHERE action='runtime.job.retry' AND record_id='retry-event'),last_error FROM outbox_events WHERE id='retry-event'").fetch_one(&mut *c).await.unwrap();assert_eq!((attempts,dead_at,audits,error.as_deref()),(0,None,1,None));
   for n in 1..=6 {let event=claim(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,&format!("retry-again-{n}"),now).await.unwrap().unwrap();assert_eq!(event.attempts,n);assert!(fail(&mut c,&event,now,"SOURCE_INVALID").await.unwrap());dead=now;now+=60_001;}
   sqlx::query("UPDATE command_receipts SET actor_id='other-user' WHERE command_id='retry-create'").execute(&mut *c).await.unwrap();
-  assert!(!retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,&retry("retry-audit-3",dead,now)).await.unwrap());
+  assert!(!retry_owned_dead_letter(&mut c,SERVICE_COUNT_OUTBOX_QUARANTINE,eligible,retry("retry-audit-3",dead,now)).await.unwrap());
   let (attempts,dead_at,audits,error):(i64,Option<i64>,i64,Option<String>)=sqlx::query_as("SELECT attempts,dead_letter_at,(SELECT count(*) FROM audit_events WHERE action='runtime.job.retry' AND record_id='retry-event'),last_error FROM outbox_events WHERE id='retry-event'").fetch_one(&mut *c).await.unwrap();assert_eq!((attempts,dead_at,audits,error.as_deref()),(6,Some(dead),1,Some("SOURCE_INVALID")));
  }).await;
 }
