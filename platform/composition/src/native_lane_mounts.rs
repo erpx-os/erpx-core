@@ -2357,6 +2357,10 @@ async fn push_get_edge(
     }
 }
 
+fn pms_owner_write_enabled(is_test: bool, simulation: bool) -> bool {
+    is_test || simulation
+}
+
 /// Merge every ready native lane router into the private API router.
 ///
 /// `pools[0]` is the control plane; `pools[i + 1]` is the pool for
@@ -4238,7 +4242,10 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_PMS_COMMAND_LEDGER_INVALID")?,
     );
 
-    if config.is_test() {
+    if pms_owner_write_enabled(
+        config.is_test(),
+        std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
+    ) {
         let mut by_company: BTreeMap<String, DatabasePool> = BTreeMap::new();
         let mut holding_of: BTreeMap<String, HoldingId> = BTreeMap::new();
         let mut targets: Vec<(String, String, String, Arc<dyn crate::pms_owner_write::PmsOwnerWriteExecutor>)> =
@@ -7018,7 +7025,10 @@ pub fn mount_people_org_readiness(
 
 #[cfg(test)]
 mod tests {
-    use super::{LearnerPageTarget, learning_learner_pages_router, operations_read_exec_router};
+    use super::{
+        LearnerPageTarget, learning_learner_pages_router, operations_read_exec_router,
+        pms_owner_write_enabled,
+    };
     use axum::Router;
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
@@ -7030,6 +7040,14 @@ mod tests {
         DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
     };
     use tower::ServiceExt;
+
+    #[test]
+    fn pms_owner_write_gate_honours_test_and_simulation() {
+        assert!(!pms_owner_write_enabled(false, false));
+        assert!(pms_owner_write_enabled(true, false));
+        assert!(pms_owner_write_enabled(false, true));
+        assert!(pms_owner_write_enabled(true, true));
+    }
 
     fn pool() -> DatabasePool {
         connect_pool_lazy(
