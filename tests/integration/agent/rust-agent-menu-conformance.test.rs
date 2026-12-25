@@ -5,6 +5,7 @@ use erpx_agent_server::public::supplementary_menu::{
     FieldAccess, MenuDefinition, MenuDefinitionState, MenuDraftRecord, MenuFieldKind,
     MenuGenerationFunding, MenuGenerationInput, MenuGenerationPorts, MenuGenerationRecord,
     MenuHumanDecision, MenuImpactLevel, MenuProviderSnapshot, MenuPublishInput,
+    MenuPublishOutcome,
     MenuResolvedEndpoint, MenuSubmissionInput, MenuSubmissionReadInput, MenuSubmissionValue,
     PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts, ValidatedMenuSubmission,
     VisibleMenuSubmission, classify_menu_impact, generate_menu_draft,
@@ -71,8 +72,20 @@ async fn migrate(pool: &DatabasePool) {
 }
 
 async fn bootstrap(pool: &DatabasePool) {
+    let draft = draft_value("Shift record", 1, false);
+    let submitted = MenuPublishInput {
+        draft: draft.clone(),
+        approved_extension_fields: approved(),
+        decision: MenuHumanDecision::Pending,
+        actor_id: Some("author-1".to_owned()),
+        has_publish_permission: true,
+        version_in_use: 0,
+        approver_roles: BTreeSet::new(),
+        organization_approver: true,
+        author_id: None,
+    };
     let value = MenuPublishInput {
-        draft: draft_value("Shift record", 1, false),
+        draft,
         approved_extension_fields: approved(),
         decision: MenuHumanDecision::PublishApproved,
         actor_id: Some("editor-1".to_owned()),
@@ -86,10 +99,19 @@ async fn bootstrap(pool: &DatabasePool) {
         .run::<(), BusinessError, _>(
             TransactionOptions::default(),
             move |connection| {
+                let submitted = submitted.clone();
                 let value = value.clone();
                 Box::pin(async move {
                     let mut ports = PgSupplementaryMenu::new(connection);
-                    publish_initial_menu_definition(&mut ports, &value).await?;
+                    let submitted_gate =
+                        publish_initial_menu_definition(&mut ports, &submitted).await?;
+                    assert_eq!(
+                        submitted_gate.outcome,
+                        MenuPublishOutcome::RequiresReview
+                    );
+                    let gate =
+                        publish_initial_menu_definition(&mut ports, &value).await?;
+                    assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
                     Ok(())
                 })
             },
@@ -501,7 +523,7 @@ async fn three_funding_conformance_leaves_core_unchanged_and_published_serving()
         assert_eq!(published.state, MenuDefinitionState::Published);
         assert_eq!(published.content_hash().len(), 64);
         assert_eq!(count(&pool, "supplementary_menu_published").await, 1);
-        assert_eq!(count(&pool, "supplementary_menu_assessments").await, 1);
+        assert_eq!(count(&pool, "supplementary_menu_assessments").await, 2);
         assert_eq!(count(&pool, "supplementary_menu_generation_drafts").await, 0);
         assert_eq!(count(&pool, "supplementary_menu_pending_review").await, 0);
 
@@ -582,7 +604,7 @@ async fn three_funding_conformance_leaves_core_unchanged_and_published_serving()
             assert_eq!(funding_count(&pool, funding.as_str()).await, 1);
         }
         assert_eq!(count(&pool, "supplementary_menu_generation_drafts").await, 3);
-        assert_eq!(count(&pool, "supplementary_menu_assessments").await, 1);
+        assert_eq!(count(&pool, "supplementary_menu_assessments").await, 2);
 
         for (funding, _, resolved) in cases {
             let double = Double::new(
@@ -643,7 +665,7 @@ async fn three_funding_conformance_leaves_core_unchanged_and_published_serving()
 
         assert_eq!(count(&pool, "supplementary_menu_published").await, 1);
         assert_eq!(count(&pool, "supplementary_menu_pending_review").await, 0);
-        assert_eq!(count(&pool, "supplementary_menu_assessments").await, 1);
+        assert_eq!(count(&pool, "supplementary_menu_assessments").await, 2);
         assert_eq!(count(&pool, "supplementary_menu_generation_drafts").await, 3);
         assert_eq!(core_snapshot(&pool).await, core_before);
     })
