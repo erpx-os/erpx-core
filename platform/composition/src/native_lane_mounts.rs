@@ -4072,7 +4072,7 @@ pub fn mount(
     // Finance: browser owner-write envelope. The same registered Holding
     // targets as the command-plan read, with the ledger-preserving backend.
     router = router.merge(
-        erpx_finance_server::public::finance_owner_write_http::owner_write_router(
+        erpx_finance_server::public::finance_owner_write_http::owner_write_router_with_actor(
             config
                 .holdings
                 .iter()
@@ -4090,6 +4090,7 @@ pub fn mount(
                     }
                 })
                 .collect(),
+            crate::finance_owner_write::finance_actor(config.environment() == "development"),
         )
         .map_err(|_| "PRIVATE_API_FINANCE_OWNER_WRITE_INVALID")?,
     );

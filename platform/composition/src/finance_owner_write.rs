@@ -6,8 +6,8 @@
 //! receipt/audit/outbox effects. The owner crate owns the typed kind allow-list
 //! and SQL; this module only owns the pool and unit.
 use erpx_finance_server::public::finance_actor_context::{
-    FinanceActorContext, FinanceActorContextFuture, FinanceActorContextPort, scope_mismatch,
-    session_required,
+    DenyFinanceActorContext, FinanceActorContext, FinanceActorContextFuture,
+    FinanceActorContextPort, scope_mismatch, session_required,
 };
 use erpx_finance_server::public::finance_owner_write_application::{
     OwnerWriteOutcome, OwnerWriteRepository, execute_command,
@@ -31,6 +31,10 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind,
 use std::{collections::BTreeMap, sync::Arc};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
+const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department");
 
 fn invalid() -> BusinessError {
     BusinessError::new(
@@ -74,6 +78,37 @@ fn claimed_company(headers: &HeaderMap) -> Result<String, BusinessError> {
         return Err(session_required());
     }
     company.ok_or_else(session_required)
+}
+
+fn required_header(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .map(str::to_owned);
+    if values.next().is_some() {
+        return Err(session_required());
+    }
+    value.ok_or_else(session_required)
+}
+
+fn optional_header(
+    headers: &HeaderMap,
+    name: HeaderName,
+) -> Result<Option<String>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next();
+    if values.next().is_some() {
+        return Err(session_required());
+    }
+    match value {
+        None => Ok(None),
+        Some(value) => value
+            .to_str()
+            .map(|value| Some(value.to_owned()))
+            .map_err(|_| session_required()),
+    }
 }
 
 pub struct SessionFinanceActorContextPort {
@@ -198,6 +233,44 @@ impl FinanceActorContextPort for SessionFinanceActorContextPort {
     }
 }
 
+pub struct DevelopmentFinanceActorContextPort;
+
+impl FinanceActorContextPort for DevelopmentFinanceActorContextPort {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> FinanceActorContextFuture<'a> {
+        Box::pin(async move {
+            let company = claimed_company(headers)?;
+            if host.is_empty() && !holding_slug.is_empty() && holding_slug != company {
+                return Err(scope_mismatch());
+            }
+            let user = required_header(headers, CONTEXT_USER)?;
+            let assignment = required_header(headers, CONTEXT_ASSIGNMENT)?;
+            let branch = optional_header(headers, CONTEXT_BRANCH)?;
+            let department = optional_header(headers, CONTEXT_DEPARTMENT)?;
+            Ok(FinanceActorContext::new(
+                &user,
+                &assignment,
+                &company,
+                branch.as_deref(),
+                department.as_deref(),
+                vec!["finance.read".to_owned(), "finance.write".to_owned()],
+            ))
+        })
+    }
+}
+
+pub fn finance_actor(test_or_development: bool) -> Arc<dyn FinanceActorContextPort> {
+    if test_or_development {
+        Arc::new(DevelopmentFinanceActorContextPort)
+    } else {
+        Arc::new(DenyFinanceActorContext)
+    }
+}
+
 pub struct FinanceOwnerWriteBackendImpl {
     holding: DatabasePool,
     companies: BTreeMap<String, DatabasePool>,
@@ -312,4 +385,126 @@ pub fn finance_owner_write_companies_with_actor(
             .collect(),
         actor,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_finance_server::public::finance_actor_context::resolve_actor;
+    use erpx_platform_runtime_server::public::http_support::HeaderValue;
+
+    fn seeded_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("acme-co"));
+        headers.insert(CONTEXT_USER, HeaderValue::from_static("user-1"));
+        headers.insert(
+            CONTEXT_ASSIGNMENT,
+            HeaderValue::from_static("assignment-1"),
+        );
+        headers.insert(CONTEXT_BRANCH, HeaderValue::from_static("branch-1"));
+        headers.insert(CONTEXT_DEPARTMENT, HeaderValue::from_static("dept-1"));
+        headers
+    }
+
+    #[tokio::test]
+    async fn finance_development_actor_resolves_seeded_context() {
+        let headers = seeded_headers();
+        let actor = resolve_actor(
+            &DevelopmentFinanceActorContextPort,
+            "simulation.erpxbrowser.test",
+            "simulation",
+            &headers,
+            "finance.write",
+        )
+        .await
+        .unwrap();
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(actor.company_id, "acme-co");
+        assert_eq!(actor.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(actor.department_id.as_deref(), Some("dept-1"));
+        assert!(actor.has_permission("finance.read"));
+        assert!(actor.has_permission("finance.write"));
+    }
+
+    #[tokio::test]
+    async fn finance_development_actor_denies_missing_context() {
+        let port = DevelopmentFinanceActorContextPort;
+        let mut no_user = seeded_headers();
+        no_user.remove(CONTEXT_USER);
+        assert_eq!(
+            resolve_actor(&port, "", "acme-co", &no_user, "finance.write")
+                .await
+                .unwrap_err()
+                .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        let mut no_assignment = seeded_headers();
+        no_assignment.remove(CONTEXT_ASSIGNMENT);
+        assert_eq!(
+            resolve_actor(&port, "", "acme-co", &no_assignment, "finance.write")
+                .await
+                .unwrap_err()
+                .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        assert_eq!(
+            resolve_actor(&port, "", "acme-co", &HeaderMap::new(), "finance.write")
+                .await
+                .unwrap_err()
+                .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+    }
+
+    #[tokio::test]
+    async fn finance_development_actor_rejects_duplicate_and_mismatch() {
+        let port = DevelopmentFinanceActorContextPort;
+        let mut duplicate = seeded_headers();
+        duplicate.append(CONTEXT_USER, HeaderValue::from_static("user-2"));
+        assert_eq!(
+            resolve_actor(&port, "", "acme-co", &duplicate, "finance.write")
+                .await
+                .unwrap_err()
+                .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        let headers = seeded_headers();
+        assert_eq!(
+            resolve_actor(&port, "", "other-co", &headers, "finance.write")
+                .await
+                .unwrap_err()
+                .code,
+            "FINANCE_ACTOR_SCOPE_MISMATCH"
+        );
+    }
+
+    #[tokio::test]
+    async fn finance_actor_selector_denies_outside_test_and_development() {
+        let headers = seeded_headers();
+        assert_eq!(
+            resolve_actor(
+                finance_actor(false).as_ref(),
+                "",
+                "acme-co",
+                &headers,
+                "finance.write",
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        assert!(
+            resolve_actor(
+                finance_actor(true).as_ref(),
+                "",
+                "acme-co",
+                &headers,
+                "finance.write",
+            )
+            .await
+            .is_ok()
+        );
+    }
 }

@@ -26442,9 +26442,13 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         if !finance_owner_write_pools.is_empty() {
             router = router.merge(
-                crate::finance_owner_write::finance_owner_write_companies(
+                crate::finance_owner_write::finance_owner_write_companies_with_actor(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     finance_owner_write_pools.clone(),
+                    crate::finance_owner_write::finance_actor(matches!(
+                        config.profile,
+                        Profile::Test | Profile::Development
+                    )),
                 )
                 .map_err(|_| "PRIVATE_API_FINANCE_OWNER_WRITE_CONFIGURATION_INVALID")?,
             );
