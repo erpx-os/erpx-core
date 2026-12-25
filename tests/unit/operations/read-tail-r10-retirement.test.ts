@@ -115,6 +115,30 @@ describe('operations r10 owner-local exception candidate native cut', () => {
     }
   });
 
+  it('resolves a second company registered under the same Holding without an actor', async () => {
+    const previous = process.env[ENV];
+    process.env[ENV] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:3999', timeoutMs: 1000,
+      holdings: [
+        { origin: 'https://acme.jesadakorn.com', host: 'acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company' },
+        { origin: 'https://acme.jesadakorn.com', host: 'acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company-2' },
+      ],
+    });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ data: { candidates: [row] } }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      }),
+    );
+    try {
+      await expect(nativeLane28ExceptionCandidates('company-2', null, null)).resolves.toEqual([row]);
+      expect(new Headers(fetchMock.mock.calls[0]![1]!.headers).get('x-erpx-context-company')).toBe('company-2');
+    } finally {
+      fetchMock.mockRestore();
+      if (previous === undefined) delete process.env[ENV];
+      else process.env[ENV] = previous;
+    }
+  });
+
   it('fails closed on a malformed payload and without configuration', async () => {
     const previous = process.env[ENV];
     process.env[ENV] = config;
