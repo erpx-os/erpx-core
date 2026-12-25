@@ -373,6 +373,28 @@ describe('native Files guard actor forwarding', () => {
     expect(batchCalls).toBe(1);
   });
 
+  it('derives a distinct idempotency key per statement kind under one shared batch key', async () => {
+    planBody = { data: { statements: [{ sql: 'SELECT 1', values: [] }] } };
+    captured.length = 0;
+    const context = {
+      companyId: 'company-1',
+      userId: 'user-1',
+      assignmentId: 'assignment-1',
+      db: fakeDb(),
+      key: '0db20a8f-3a5e-4eb8-85cf-b39ccfb33e7a',
+      now: 1700000000000,
+    };
+    await nativeWrite('SR_002', ['set-1', 'company-1']).withContext(context).run();
+    await nativeWrite('SR_003', ['event-1', 'company-1']).withContext(context).run();
+    await nativeWrite('SR_002', ['set-1', 'company-1']).withContext(context).run();
+    const keys = captured.map(request => request.headers['idempotency-key']);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(/^0db20a8f-3a5e-4eb8-85cf-b39ccfb33e7a-[0-9a-f]{32}$/);
+    expect(keys[1]).toMatch(/^0db20a8f-3a5e-4eb8-85cf-b39ccfb33e7a-[0-9a-f]{32}$/);
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
+  });
+
   it('omits actor headers when the caller context carries no actor', async () => {
     planBody = { data: { statements: [{ sql: 'SELECT 1', values: [] }] } };
     captured.length = 0;

@@ -70,11 +70,17 @@ function effective(kind: string, values: unknown[], context?: NativeContext) {
     ? config.holdings.find(h => h.holdingId === context.holdingId && h.holdingSlug === context.holdingSlug)
     : config.holdings.find(h => h.companyId === context?.companyId);
   const selected = holding ?? config.holdings[0]!;
+  const digest = createHash('sha256').update(JSON.stringify([kind, values])).digest('hex').slice(0, 32);
+  const key = !context?.key
+    ? `files-${digest}`
+    : context.key.length <= 147
+      ? `${context.key}-${digest}`
+      : `files-${createHash('sha256').update(JSON.stringify([context.key, kind, values])).digest('hex').slice(0, 32)}`;
   return {
     config,
     holding: selected,
     companyId: context?.companyId || selected.companyId,
-    key: context?.key || `files-${createHash('sha256').update(JSON.stringify([kind, values])).digest('hex').slice(0, 32)}`,
+    key,
     now: context?.now || Date.now(),
   };
 }
