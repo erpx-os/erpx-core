@@ -25,6 +25,7 @@ import {
   type NativePmsReportEntriesData,
 } from '../../../modules/pms/ui/src/adapters/server/native-pms';
 import {nativePmsAvailable} from '../../../platform/workplace/src/lib/native-pms';
+import {nativePmsOwnerWrite} from '../../../modules/pms/ui/src/adapters/server/native-pms-owner-write';
 
 const config=(overrides:Record<string,unknown>={})=>JSON.stringify({
   privateBaseUrl:'http://127.0.0.1:44994',
@@ -407,6 +408,39 @@ describe('native PMS staff booking search route pins',()=>{
   const paths=read('scripts/local/native-api-paths.json');
   expect(paths).toContain('pms/availability');
   expect(paths).toContain('pms/quote');
+ });
+});
+
+describe('native PMS owner-write idempotency key derivation',()=>{
+ it('keys distinct writes sharing kind and first value separately and repeats one write identically',async()=>{
+  const previous=process.env.ERPX_NATIVE_PMS_CONFIG;
+  process.env.ERPX_NATIVE_PMS_CONFIG=config();
+  const seen:string[]=[];
+  vi.stubGlobal('fetch',async(_url:unknown,init?:RequestInit)=>{
+   seen.push(new Headers(init?.headers).get('idempotency-key')??'');
+   return ok({data:{ok:true,kind:'pms_w090',now:1,key:'synthetic',row:null}});
+  });
+  try{
+   const first=['Riverside Lantern Hotel & Kitchen','2026-12-25','setup','{"chartId":""}',2];
+   const second=['Riverside Lantern Hotel & Kitchen','2026-12-25','setup','{"chartId":"chart-1"}',3];
+   await nativePmsOwnerWrite('company','pms_w090',first,undefined,1).run();
+   await nativePmsOwnerWrite('company','pms_w090',second,undefined,1).run();
+   await nativePmsOwnerWrite('company','pms_w090',[...first],undefined,999).run();
+   await nativePmsOwnerWrite('company','pms_w090',first,'owner-supplied-key-1',1).run();
+   expect(seen[0]).toMatch(/^pms_w090:[0-9a-f]{64}$/);
+   expect(seen[1]).not.toBe(seen[0]);
+   expect(seen[2]).toBe(seen[0]);
+   expect(seen[3]).toBe('owner-supplied-key-1');
+   for(const key of seen){
+    expect(key.length).toBeGreaterThanOrEqual(8);
+    expect(key.length).toBeLessThanOrEqual(180);
+    expect(key).toMatch(/^[a-zA-Z0-9:._-]+$/);
+   }
+  }finally{
+   vi.unstubAllGlobals();
+   if(previous===undefined)delete process.env.ERPX_NATIVE_PMS_CONFIG;
+   else process.env.ERPX_NATIVE_PMS_CONFIG=previous;
+  }
  });
 });
 

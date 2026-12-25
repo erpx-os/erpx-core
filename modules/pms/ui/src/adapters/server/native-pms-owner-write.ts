@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 
@@ -38,9 +39,19 @@ function configuration(): Settings {
 
 /** Idempotency-Key accepted by the native CommandKey validator. */
 function safeKey(kind: string, values: readonly unknown[], supplied?: string): string {
-  const source = supplied || `${kind}:${String(values[0] ?? '')}`;
-  const cleaned = source.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 160);
-  return cleaned.length >= 8 ? cleaned : `pms-owner:${cleaned}`;
+  if (supplied) {
+    const cleaned = supplied.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 160);
+    return cleaned.length >= 8 ? cleaned : `pms-owner:${cleaned}`;
+  }
+  try {
+    const digest = createHash('sha256')
+      .update(JSON.stringify([kind, values], (_key, value) => typeof value === 'bigint' ? value.toString() : value))
+      .digest('hex');
+    return `${kind}:${digest}`;
+  } catch {
+    const cleaned = `${kind}:${String(values[0] ?? '')}`.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 160);
+    return cleaned.length >= 8 ? cleaned : `pms-owner:${cleaned}`;
+  }
 }
 
 function parse(response: Response, body: unknown): NativePmsOwnerWriteResult {
