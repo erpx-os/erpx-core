@@ -2361,6 +2361,112 @@ fn pms_owner_write_enabled(is_test: bool, simulation: bool) -> bool {
     is_test || simulation
 }
 
+pub(crate) fn pos_development_actor_enabled(is_test: bool, simulation: bool) -> bool {
+    is_test || simulation
+}
+
+pub(crate) struct DevelopmentPosActorContextPort {
+    company_holdings: BTreeMap<String, HoldingId>,
+}
+
+impl DevelopmentPosActorContextPort {
+    pub(crate) fn new(company_holdings: BTreeMap<String, HoldingId>) -> Self {
+        Self { company_holdings }
+    }
+}
+
+fn pos_context_header(
+    headers: &HeaderMap,
+    name: &'static str,
+) -> Result<String, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+        .map(str::to_owned);
+    if values.next().is_some() {
+        return Err(erpx_pos_server::public::actor_context::session_required());
+    }
+    value.ok_or_else(erpx_pos_server::public::actor_context::session_required)
+}
+
+fn pos_context_header_optional(
+    headers: &HeaderMap,
+    name: &'static str,
+) -> Result<Option<String>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next();
+    if values.next().is_some() {
+        return Err(erpx_pos_server::public::actor_context::session_required());
+    }
+    match value {
+        None => Ok(None),
+        Some(value) => value
+            .to_str()
+            .map(|value| Some(value.to_owned()))
+            .map_err(|_| erpx_pos_server::public::actor_context::session_required()),
+    }
+}
+
+impl erpx_pos_server::public::actor_context::PosActorContextPort
+    for DevelopmentPosActorContextPort
+{
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> erpx_pos_server::public::actor_context::PosActorContextFuture<'a> {
+        Box::pin(async move {
+            let company = pos_context_header(headers, "x-erpx-context-company")?;
+            if !erpx_pos_server::public::actor_context::valid_id(&company) {
+                return Err(erpx_pos_server::public::actor_context::session_required());
+            }
+            if host.is_empty() && !holding_slug.is_empty() && holding_slug != company {
+                return Err(erpx_pos_server::public::actor_context::scope_mismatch());
+            }
+            let user = pos_context_header(headers, "x-erpx-context-user")?;
+            let assignment = pos_context_header(headers, "x-erpx-context-assignment")?;
+            let branch = pos_context_header_optional(headers, "x-erpx-context-branch")?;
+            let department =
+                pos_context_header_optional(headers, "x-erpx-context-department")?;
+            let holding = self.company_holdings.get(&company).or_else(|| {
+                if company == "system" || company == "pos-system" {
+                    self.company_holdings.values().next()
+                } else {
+                    None
+                }
+            });
+            let Some(holding) = holding else {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "POS_ACTOR_UNAVAILABLE",
+                    "The native POS actor is unavailable.",
+                ));
+            };
+            let company_id = CompanyId::new(&company)?;
+            use crate::pos_owner_writes::PosPackageAccessPort as _;
+            let (enforced, history, settle_existing) =
+                crate::pos_owner_writes::UnboundPosPackageAccess
+                    .decide(holding, &company_id)
+                    .await?;
+            Ok(erpx_pos_server::public::actor_context::PosActorContext::new(
+                &user,
+                &assignment,
+                &company,
+                branch.as_deref(),
+                department.as_deref(),
+                vec!["pos.read".to_owned(), "pos.write".to_owned()],
+                Vec::new(),
+                enforced,
+                history,
+                settle_existing,
+            ))
+        })
+    }
+}
+
 /// Merge every ready native lane router into the private API router.
 ///
 /// `pools[0]` is the control plane; `pools[i + 1]` is the pool for
@@ -7027,8 +7133,8 @@ pub fn mount_people_org_readiness(
 #[cfg(test)]
 mod tests {
     use super::{
-        LearnerPageTarget, learning_learner_pages_router, operations_read_exec_router,
-        pms_owner_write_enabled,
+        DevelopmentPosActorContextPort, LearnerPageTarget, learning_learner_pages_router,
+        operations_read_exec_router, pms_owner_write_enabled, pos_development_actor_enabled,
     };
     use axum::Router;
     use axum::body::{Body, to_bytes};
@@ -7048,6 +7154,49 @@ mod tests {
         assert!(pms_owner_write_enabled(true, false));
         assert!(pms_owner_write_enabled(false, true));
         assert!(pms_owner_write_enabled(true, true));
+    }
+
+    #[test]
+    fn pos_development_actor_gate_honours_test_and_simulation() {
+        assert!(!pos_development_actor_enabled(false, false));
+        assert!(pos_development_actor_enabled(true, false));
+        assert!(pos_development_actor_enabled(false, true));
+        assert!(pos_development_actor_enabled(true, true));
+    }
+
+    #[tokio::test]
+    async fn development_pos_actor_claims_context_headers() {
+        use erpx_pos_server::public::actor_context::PosActorContextPort as _;
+        use erpx_platform_shared_server::public::HoldingId;
+        let port = DevelopmentPosActorContextPort::new(
+            [("riverside-co".to_owned(), HoldingId::new("h002").unwrap())].into(),
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company",
+            axum::http::HeaderValue::from_static("riverside-co"),
+        );
+        headers.insert(
+            "x-erpx-context-user",
+            axum::http::HeaderValue::from_static("user-1"),
+        );
+        headers.insert(
+            "x-erpx-context-assignment",
+            axum::http::HeaderValue::from_static("assignment-1"),
+        );
+        let actor = port
+            .resolve("127.0.0.1:1", "riverside-co", &headers)
+            .await
+            .unwrap();
+        assert_eq!(actor.company_id, "riverside-co");
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.assignment_id, "assignment-1");
+        let mut bare = axum::http::HeaderMap::new();
+        bare.insert(
+            "x-erpx-context-company",
+            axum::http::HeaderValue::from_static("riverside-co"),
+        );
+        assert!(port.resolve("127.0.0.1:1", "riverside-co", &bare).await.is_err());
     }
 
     fn pool() -> DatabasePool {

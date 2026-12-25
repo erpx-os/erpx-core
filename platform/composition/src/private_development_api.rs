@@ -26603,12 +26603,29 @@ if !finance_payment_export_stub_targets.is_empty() {
                     ),
                 );
             }
+            let mut pos_company_holdings = std::collections::BTreeMap::new();
+            for holding in &config.holdings {
+                for company in config.holding_companies(&holding.registration.holding_id) {
+                    pos_company_holdings
+                        .entry(company.as_str().to_owned())
+                        .or_insert_with(|| holding.registration.holding_id.clone());
+                }
+            }
             let pos_actor: Arc<
                 dyn erpx_pos_server::public::actor_context::PosActorContextPort,
-            > = Arc::new(crate::pos_owner_writes::SessionPosActorContextPort::new(
-                config.policy.clone(),
-                pos_actor_authorities,
-            ));
+            > = if crate::native_lane_mounts::pos_development_actor_enabled(
+                matches!(config.profile, Profile::Test),
+                std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
+            ) {
+                Arc::new(crate::native_lane_mounts::DevelopmentPosActorContextPort::new(
+                    pos_company_holdings,
+                ))
+            } else {
+                Arc::new(crate::pos_owner_writes::SessionPosActorContextPort::new(
+                    config.policy.clone(),
+                    pos_actor_authorities,
+                ))
+            };
             if !pos_owner_write_company_pools.is_empty() {
                 let pos_default_pool = match config.holdings.first() {
                     Some(holding) => selected_product_pool(
