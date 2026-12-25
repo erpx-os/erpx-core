@@ -117,7 +117,7 @@ pub const KINDS: &[&str] = &[
     "pms_w099", // pos-stripe-facts.ts
 ];
 
-pub const PLANNED_ONLY: &[&str] = &["pms_w090"];
+pub const PLANNED_ONLY: &[&str] = &["pms_w090", "pms_w097"];
 
 pub fn supported(kind: &str) -> bool {
     KINDS.contains(&kind)
@@ -449,10 +449,11 @@ mod tests {
         assert!(statement(kind, vec![]).is_err());
     }
     #[test]
-    fn planned_only_registry_is_exactly_the_property_config_write() {
+    fn planned_only_registry_is_exactly_the_property_config_and_record_batch_writes() {
         assert!(planned_only("pms_w090"));
+        assert!(planned_only("pms_w097"));
         for kind in KINDS {
-            if *kind != "pms_w090" {
+            if *kind != "pms_w090" && *kind != "pms_w097" {
                 assert!(!planned_only(kind), "{kind}");
             }
         }

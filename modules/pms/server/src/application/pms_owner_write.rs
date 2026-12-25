@@ -253,4 +253,29 @@ mod tests {
         );
         assert_eq!(result["statement"]["values"], serde_json::to_value(values).unwrap());
     }
+
+    #[tokio::test]
+    async fn planned_record_batch_write_returns_statement_without_repository() {
+        let actor = PmsOwnerWriteActor {
+            user_id: "user-1".to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            authority_json: "{}".to_owned(),
+        };
+        let values = vec![json!(
+            "[{\"id\":\"record-1\",\"id2\":\"property-1\",\"kind\":\"room_type\",\"fact3\":\"{}\",\"version\":1,\"updatedAt\":1000}]"
+        )];
+        let result = execute(&actor, "pms_w097", values.clone(), 1000, "key-1", &mut UnusedRepository)
+            .await
+            .unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["kind"], "pms_w097");
+        assert_eq!(result["key"], "key-1");
+        assert_eq!(result["row"], Value::Null);
+        assert_eq!(
+            result["statement"]["sql"],
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at)\n          SELECT row->>'id',row->>'id2',row->>'kind',row->>'fact3',\n            (row->>'version')::bigint,(row->>'updatedAt')::bigint\n          FROM jsonb_array_elements(?::jsonb) WITH ORDINALITY AS input(row,ordinal)\n          ORDER BY ordinal\n          ON CONFLICT(id) DO UPDATE SET data_json=excluded.data_json,version=excluded.version,updated_at=excluded.updated_at"
+        );
+        assert_eq!(result["statement"]["values"], serde_json::to_value(values).unwrap());
+    }
 }
