@@ -1,5 +1,6 @@
 use crate::domain::effective_authority::AuthorizedWorkContext;
 use crate::domain::permission_catalog::{PermissionAvailability, PermissionCatalog};
+use crate::domain::workflow_access::WorkflowOfflineGrant;
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
@@ -2516,6 +2517,32 @@ pub fn require_pair_manage(context: &AuthorizedWorkContext) -> Result<(), Busine
     context.require_permission(PAIR_MANAGE_PERMISSION)
 }
 
+pub fn offline_grant_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "OFFLINE_GRANT_REQUIRED",
+        "Your user needs an approved offline grant before queueing for this pair.",
+    )
+}
+
+pub fn require_offline_grant(
+    pair: &InstallationPair,
+    grant: Option<&WorkflowOfflineGrant>,
+    context: &AuthorizedWorkContext,
+    now: i64,
+) -> Result<(), BusinessError> {
+    let grant = grant.ok_or_else(offline_grant_required)?;
+    pair.require_active()?;
+    require_pair_unexpired(pair, now)?;
+    if grant.holding_id != pair.holding_id {
+        return Err(offline_grant_required());
+    }
+    if grant.company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    grant.require_fresh(context, now)
+}
+
 pub fn pair_app_permission_ids(package_id: &str) -> Option<&'static [&'static str]> {
     match package_id {
         "crm" => Some(&["module.crm.read"]),
@@ -4730,6 +4757,39 @@ mod tests {
         assert_eq!(
             code(&require_pair_manage(&denied).unwrap_err()),
             "PERMISSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn offline_grant_allows_only_fresh_granted_user_on_pair() {
+        const NOW: i64 = 1_800_000_000_000;
+        let mut pair = active();
+        pair.expires_at = Some(NOW + 3_600_000);
+        let context = pair_manage_context(&[PAIR_MANAGE_PERMISSION]);
+        let grant = WorkflowOfflineGrant::issue(&context);
+        require_offline_grant(&pair, Some(&grant), &context, NOW).unwrap();
+        assert_eq!(
+            code(&require_offline_grant(&pair, None, &context, NOW).unwrap_err()),
+            "OFFLINE_GRANT_REQUIRED"
+        );
+        assert_eq!(
+            code(
+                &require_offline_grant(&pair, Some(&grant), &context, grant.expires_at)
+                    .unwrap_err()
+            ),
+            "WORKFLOW_GRANT_EXPIRED"
+        );
+        let mut other = pair_manage_context(&[PAIR_MANAGE_PERMISSION]);
+        other.user_id = UserId::new("user-2").unwrap();
+        assert_eq!(
+            code(&require_offline_grant(&pair, Some(&grant), &other, NOW).unwrap_err()),
+            "WORKFLOW_AUTHORITY_CHANGED"
+        );
+        let mut foreign = grant.clone();
+        foreign.company_id = CompanyId::new("company-2").unwrap();
+        assert_eq!(
+            code(&require_offline_grant(&pair, Some(&foreign), &context, NOW).unwrap_err()),
+            "CROSS_COMPANY_PAIRING_FORBIDDEN"
         );
     }
 

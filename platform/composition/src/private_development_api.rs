@@ -10095,6 +10095,11 @@ async fn pos_room_charge_submit(
                             holding_id: current.holding_id().clone(),
                             user_id: current.user_id().clone(),
                             local_installation_id,
+                            offline_grant: Some(
+                                erpx_identity_access_server::public::workflow_access::WorkflowOfflineGrant::issue(
+                                    current,
+                                ),
+                            ),
                         },
                         assignment_id,
                     ))
@@ -10182,6 +10187,7 @@ mod pos_pair_source_registry_tests {
             holding_id: HoldingId::new("holding-1").unwrap(),
             user_id: UserId::new("user-1").unwrap(),
             local_installation_id: InstallationId::new("install-a").unwrap(),
+            offline_grant: None,
         }
     }
 

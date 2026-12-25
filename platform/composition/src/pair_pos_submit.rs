@@ -8,9 +8,11 @@ use erpx_identity_access_server::public::field_sharing::{
     CommandTransportOutcome, FieldSharingKey, InstallationId, InstallationPair, PairCommandPrepare,
     PairCommandRepository, PairCommandTransport, PairVerifyPrepare, PgFieldSharing,
     TransportReply, cross_company_forbidden, finalize_verify_pair_command,
-    lookup_prepared_pair_verify, prepare_pair_command, prepare_verify_pair_command,
-    record_pair_command_reply, transport_invalid, verify_pair_command,
+    lookup_prepared_pair_verify, offline_grant_required, prepare_pair_command,
+    prepare_verify_pair_command, record_pair_command_reply, transport_invalid,
+    verify_pair_command,
 };
+use erpx_identity_access_server::public::workflow_access::WorkflowOfflineGrant;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -45,6 +47,40 @@ pub struct PosPairSubmitAuthority {
     pub holding_id: HoldingId,
     pub user_id: UserId,
     pub local_installation_id: InstallationId,
+    pub offline_grant: Option<WorkflowOfflineGrant>,
+}
+
+fn require_pos_offline_grant(
+    authority: &PosPairSubmitAuthority,
+    pair: &InstallationPair,
+    now: i64,
+    sale_retry: bool,
+) -> Result<(), BusinessError> {
+    let grant = authority
+        .offline_grant
+        .as_ref()
+        .ok_or_else(offline_grant_required)?;
+    if grant.holding_id != pair.holding_id {
+        return Err(offline_grant_required());
+    }
+    if grant.company_id != pair.company_id {
+        return Err(cross_company_forbidden());
+    }
+    if (!sale_retry
+        && (grant.user_id != authority.user_id
+            || grant.branch_id.as_ref() != Some(&authority.branch_id)))
+        || grant.expires_at <= now
+        || grant.emergency_until.is_some_and(|until| until <= now)
+        || grant.assignment_version < 1
+        || grant.role.is_empty()
+        || grant.role_revision < 1
+        || grant.identity_version < 0
+        || grant.selection_revision < 0
+        || grant.hr_appointment_version.is_some_and(|version| version < 1)
+    {
+        return Err(offline_grant_required());
+    }
+    Ok(())
 }
 
 fn pair_not_found() -> BusinessError {
@@ -591,6 +627,11 @@ where
             return Err(pair_not_found().into());
         }
         None => {}
+    }
+    if let Err(error) =
+        require_pos_offline_grant(authority, &pair, now, request.sale_operation_id.is_some())
+    {
+        return Err(error.into());
     }
     let prepared = prepare_pair_command(repository, &input, now).await?;
     if let PairCommandPrepare::Done(mut outcome) = prepared {
@@ -1163,7 +1204,7 @@ mod tests {
         PublicationRegistry, PublishedField, ReceiptOutcome, SharingDisposition,
         SnapshotFreshness, TransportReply,
     };
-    use erpx_platform_shared_server::public::HoldingId;
+    use erpx_platform_shared_server::public::{AssignmentId, HoldingId};
 
     const NOW: i64 = 300;
 
@@ -1273,6 +1314,23 @@ mod tests {
             holding_id: HoldingId::new("holding-1").unwrap(),
             user_id: UserId::new("user-cashier").unwrap(),
             local_installation_id: InstallationId::new("install-a").unwrap(),
+            offline_grant: Some(WorkflowOfflineGrant {
+                holding_id: HoldingId::new("holding-1").unwrap(),
+                company_id: CompanyId::new("company-1").unwrap(),
+                branch_id: Some(RecordId::new("branch-1").unwrap()),
+                department_id: None,
+                user_id: UserId::new("user-cashier").unwrap(),
+                session_id: RecordId::new("session-1").unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+                assignment_version: 1,
+                role: "cashier".to_owned(),
+                role_revision: 1,
+                identity_version: 1,
+                selection_revision: 1,
+                hr_appointment_version: None,
+                emergency_until: None,
+                expires_at: 2_000_000_000,
+            }),
         }
     }
 

@@ -10,11 +10,14 @@ use crate::domain::field_sharing::{
     decide_field_sharing,
     detach_revision_stale, field_not_registered, field_policy_stale, field_publication_invalid,
     field_revoked, field_write_denied, pair_expired, pair_revision_stale, pending_tombstones_since,
-    project_publication, propose_pair, require_field_not_revoked_for_key, resolve_field_policy,
+    project_publication, propose_pair, require_field_not_revoked_for_key, require_offline_grant,
+    resolve_field_policy,
     transport_command_not_found, transport_invalid, validate_field_sharing_register,
     validate_revocation_tombstones,
 };
+use crate::domain::effective_authority::AuthorizedWorkContext;
 use crate::domain::permission_catalog::PermissionCatalog;
+use crate::domain::workflow_access::WorkflowOfflineGrant;
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
@@ -1384,6 +1387,28 @@ where
         )));
     }
     Ok(PairCommandPrepare::Ready { intent, envelope })
+}
+
+pub async fn prepare_pair_command_offline<R>(
+    repository: &mut R,
+    input: &CommandInput,
+    grant: Option<&WorkflowOfflineGrant>,
+    context: &AuthorizedWorkContext,
+    now: i64,
+) -> Result<PairCommandPrepare, R::Error>
+where
+    R: PairCommandRepository,
+{
+    input.validate()?;
+    let pair = repository
+        .load_pair(input.pair_id.as_str())
+        .await?
+        .ok_or_else(pair_not_found)?;
+    if pair.id != input.pair_id {
+        return Err(pair_not_found().into());
+    }
+    require_offline_grant(&pair, grant, context, now)?;
+    prepare_pair_command(repository, input, now).await
 }
 
 pub async fn record_pair_command_reply<R>(
@@ -3457,6 +3482,123 @@ mod tests {
             access: vec![cmd_access()],
             ..FakeCommands::default()
         }
+    }
+
+    fn offline_context(expires_at: i64) -> AuthorizedWorkContext {
+        use crate::domain::effective_authority::{
+            CommandIamMetadata, WorkAuthorizationRequest, WorkPermissionRequirement,
+        };
+        use crate::domain::work_context::{
+            CurrentWorkSelection, WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact,
+        };
+        use erpx_platform_shared_server::public::AssignmentId;
+        use std::collections::BTreeSet;
+
+        let user = UserId::new("user-initiator").unwrap();
+        AuthorizedWorkContext {
+            prepared_holding_token: None,
+            admitted_access: WorkAuthorizationRequest {
+                permission: WorkPermissionRequirement::Exact("module.crm.read".to_owned()),
+                module: Some("crm".to_owned()),
+                destination: "/crm".into(),
+                api: true,
+            },
+            selected_unit: None,
+            selected_request: None,
+            #[cfg(feature = "directory-ldaps")]
+            directory_administration: None,
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            user_id: user.clone(),
+            session_id: RecordId::new("session-1").unwrap(),
+            selection: CurrentWorkSelection {
+                workspace: WorkspaceLineageFact {
+                    company_id: CompanyId::new("company-1").unwrap(),
+                    branch_id: None,
+                    department_id: None,
+                    branch_slug: None,
+                    department_slug: None,
+                },
+                assignment: WorkAssignmentFact {
+                    id: AssignmentId::new("assignment-1").unwrap(),
+                    user_id: user.clone(),
+                    company_id: CompanyId::new("company-1").unwrap(),
+                    role: "counter".to_owned(),
+                    modules: vec!["crm".to_owned()],
+                    scope_kind: WorkScopeKind::Holding,
+                    scope_node_id: None,
+                    version: 2,
+                    valid_from: 100,
+                    valid_until: 100_000,
+                    revoked: false,
+                },
+                revision: 5,
+                role_revision: 2,
+                expires_at,
+            },
+            beta: false,
+            edition: PermissionEdition::Community,
+            permissions: BTreeSet::from(["module.crm.read".to_owned()]),
+            grantable_permissions: vec![],
+            modules: vec!["crm".to_owned()],
+            person_user_ids: BTreeSet::from([user]),
+            person_id: None,
+            principal_id: "principal-1".to_owned(),
+            identity_version: 3,
+            hr_appointment_version: Some(2),
+            emergency_until: None,
+            expires_at,
+            command_iam: CommandIamMetadata {
+                person_user_ids: vec![],
+                emergency_until: None,
+                role_revision: 2,
+                identity_version: 3,
+                permissions: vec!["module.crm.read".to_owned()],
+                hr_appointment_version: Some(2),
+                grantable_permissions: vec![],
+                principal_id: "principal-1".to_owned(),
+                person_id: None,
+                fresh_until: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_prepare_without_grant_queues_nothing() {
+        let mut repo = cmd_repo();
+        let context = offline_context(300);
+        let error = prepare_pair_command_offline(&mut repo, &cmd_input(1500), None, &context, 200)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "OFFLINE_GRANT_REQUIRED");
+        assert!(repo.intents.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn offline_prepare_with_expired_grant_queues_nothing() {
+        let mut repo = cmd_repo();
+        let context = offline_context(300);
+        let grant = WorkflowOfflineGrant::issue(&context);
+        let error =
+            prepare_pair_command_offline(&mut repo, &cmd_input(1500), Some(&grant), &context, 300)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_GRANT_EXPIRED");
+        assert!(repo.intents.is_empty());
+        assert!(repo.receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn offline_prepare_with_unexpired_grant_queues_command() {
+        let mut repo = cmd_repo();
+        let context = offline_context(300);
+        let grant = WorkflowOfflineGrant::issue(&context);
+        let prepared =
+            prepare_pair_command_offline(&mut repo, &cmd_input(1500), Some(&grant), &context, 200)
+                .await
+                .unwrap();
+        assert!(matches!(prepared, PairCommandPrepare::Ready { .. }));
+        assert_eq!(repo.intents.len(), 1);
     }
 
     impl PairCommandRepository for FakeCommands {

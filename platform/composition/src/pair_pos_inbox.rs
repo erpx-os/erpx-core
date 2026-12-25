@@ -527,6 +527,7 @@ mod tests {
             holding_id: HoldingId::new("holding-1").unwrap(),
             user_id: UserId::new("user-cashier").unwrap(),
             local_installation_id: InstallationId::new("install-a").unwrap(),
+            offline_grant: None,
         }
     }
 

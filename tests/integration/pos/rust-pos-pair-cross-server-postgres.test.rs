@@ -32,8 +32,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
     migrate_database,
 };
+use erpx_identity_access_server::public::workflow_access::WorkflowOfflineGrant;
 use erpx_platform_shared_server::public::{
-    BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
+    AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
 use erpx_pms_server::public::guest_account::PmsGuestAccountActor;
 use erpx_pms_server::public::room_board::PmsBoardActor;
@@ -597,6 +598,23 @@ fn submit_authority() -> PosPairSubmitAuthority {
         holding_id: HoldingId::new("holding-1").unwrap(),
         user_id: UserId::new("user-1").unwrap(),
         local_installation_id: InstallationId::new("install-a").unwrap(),
+        offline_grant: Some(WorkflowOfflineGrant {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: Some(RecordId::new("north").unwrap()),
+            department_id: None,
+            user_id: UserId::new("user-1").unwrap(),
+            session_id: RecordId::new("session-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            assignment_version: 1,
+            role: "cashier".to_owned(),
+            role_revision: 1,
+            identity_version: 1,
+            selection_revision: 1,
+            hr_appointment_version: None,
+            emergency_until: None,
+            expires_at: 2_000_000_000,
+        }),
     }
 }
 
