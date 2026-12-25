@@ -1743,8 +1743,11 @@ async fn assets_live_preventive_plan_dst_generation_round_trip() {
             .await
             .unwrap();
         assert_eq!(
-            outcome.result.as_str(),
-            r#"{"id":"maintenance-plan-assets-plan-create","status":"draft","version":1}"#
+            serde_json::from_str::<serde_json::Value>(outcome.result.as_str()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                r#"{"id":"maintenance-plan-assets-plan-create","status":"draft","version":1}"#
+            )
+            .unwrap()
         );
         let activate = plan_action_command(
             "assets-plan-activate",
@@ -1763,8 +1766,11 @@ async fn assets_live_preventive_plan_dst_generation_round_trip() {
             .await
             .unwrap();
         assert_eq!(
-            activated.result.as_str(),
-            r#"{"id":"maintenance-plan-assets-plan-create","status":"active","version":2}"#
+            serde_json::from_str::<serde_json::Value>(activated.result.as_str()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                r#"{"id":"maintenance-plan-assets-plan-create","status":"active","version":2}"#
+            )
+            .unwrap()
         );
         let generate = plan_action_command(
             "assets-plan-generate-one",
@@ -1776,8 +1782,11 @@ async fn assets_live_preventive_plan_dst_generation_round_trip() {
             .await
             .unwrap();
         assert_eq!(
-            generated.result.as_str(),
-            r#"{"id":"maintenance-plan-assets-plan-create","nextDueAt":1772953200000,"nextDueLocal":"2026-03-08T02:30","status":"active","version":3,"workOrderId":"maintenance-assets-plan-generate-one:work"}"#
+            serde_json::from_str::<serde_json::Value>(generated.result.as_str()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                r#"{"id":"maintenance-plan-assets-plan-create","nextDueAt":1772953200000,"nextDueLocal":"2026-03-08T02:30","status":"active","version":3,"workOrderId":"maintenance-assets-plan-generate-one:work"}"#
+            )
+            .unwrap()
         );
         let replayed = plan_run(&holding, "plan-owner", "branch", false, &generate)
             .await
@@ -1867,8 +1876,11 @@ async fn assets_live_preventive_plan_dst_generation_round_trip() {
             .await
             .unwrap();
         assert_eq!(
-            second.result.as_str(),
-            r#"{"id":"maintenance-plan-assets-plan-create","nextDueAt":1773037800000,"nextDueLocal":"2026-03-09T02:30","status":"active","version":4,"workOrderId":"maintenance-assets-plan-generate-two:work"}"#
+            serde_json::from_str::<serde_json::Value>(second.result.as_str()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                r#"{"id":"maintenance-plan-assets-plan-create","nextDueAt":1773037800000,"nextDueLocal":"2026-03-09T02:30","status":"active","version":4,"workOrderId":"maintenance-assets-plan-generate-two:work"}"#
+            )
+            .unwrap()
         );
         let pause = plan_action_command(
             "assets-plan-pause",
@@ -1880,8 +1892,11 @@ async fn assets_live_preventive_plan_dst_generation_round_trip() {
             .await
             .unwrap();
         assert_eq!(
-            paused.result.as_str(),
-            r#"{"id":"maintenance-plan-assets-plan-create","status":"paused","version":5}"#
+            serde_json::from_str::<serde_json::Value>(paused.result.as_str()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                r#"{"id":"maintenance-plan-assets-plan-create","status":"paused","version":5}"#
+            )
+            .unwrap()
         );
         let inactive = plan_action_command(
             "assets-plan-generate-paused",
@@ -1962,6 +1977,7 @@ fn m901_cmd(
         erpx_platform_shared_server::public::RecordId::new("work").unwrap(),
     )
 }
+#[derive(Clone)]
 struct M901ReadSources;
 impl erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation
     for M901ReadSources
@@ -2401,7 +2417,7 @@ async fn assets_live_maintenance_transitions_persist_without_partial_writes() {
             .unwrap_or_else(|_| panic!("maint874 prepare f"));
         sqlx::query("UPDATE operational_assets SET version=version+1,updated_at=1700000006000 WHERE id=$1 AND company_id='company'")
             .bind(&asset_id)
-            .execute(&mut tx)
+            .execute(&mut *tx)
             .await
             .unwrap_or_else(|_| panic!("maint874 raw f"));
         assert!(prepared.apply(&mut tx, &source).await.is_err());
@@ -2409,7 +2425,7 @@ async fn assets_live_maintenance_transitions_persist_without_partial_writes() {
             "SELECT count(*) FROM operational_asset_events WHERE asset_id=$1",
         )
         .bind(&asset_id)
-        .fetch_one(&mut tx)
+        .fetch_one(&mut *tx)
         .await
         .unwrap_or_else(|_| panic!("maint874 events f"));
         assert_eq!(events, 3);
