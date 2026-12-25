@@ -340,6 +340,16 @@ async fn plan_command(
                 key: &key,
             })
             .await?;
+        if crate::domain::files_wave1b::guard_statement(&kind).is_some()
+            && statements.len() == 1
+            && statements[0]
+                .sql
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("insert into command_assertions")
+        {
+            return Ok(serde_json::json!({"statements": statements}));
+        }
         if let Some(executor) = &state.plan_executor
             && statements.len() == 1
             && crate::adapters::files_plan_execute::executable_read(&kind, &statements[0].sql)
@@ -420,6 +430,12 @@ mod tests {
                     )),
                     "SR_001" => Ok(statement(
                         "INSERT INTO attachments(id,company_id) VALUES(?,?)",
+                    )),
+                    "files_guard_social_no_pending_uploads" => Ok(statement(
+                        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (NOT EXISTS(SELECT 1 FROM upload_intents WHERE owner_type='social_draft' AND owner_id=? AND status IN ('pending','uploaded') AND expires_at>?)) THEN 1 ELSE 0 END)",
+                    )),
+                    "files_guard_social_publish_image" => Ok(statement(
+                        "SELECT id FROM attachments WHERE id=? AND company_id=?",
                     )),
                     _ => Err(malformed()),
                 }
@@ -582,6 +598,73 @@ mod tests {
             serde_json::json!("FILES_COMMAND_PLAN_UNAVAILABLE")
         );
         assert!(!body.to_string().contains("SELECT"));
+    }
+
+    #[tokio::test]
+    async fn command_plan_returns_guard_assertion_statements_without_executor() {
+        for with_executor in [true, false] {
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let executor: Option<Arc<dyn FilesPlanExecutePort>> = with_executor.then_some(
+                Arc::new(ProbeExecutor {
+                    seen: seen.clone(),
+                    deny: false,
+                }) as Arc<dyn FilesPlanExecutePort>,
+            );
+            let state = plan_state(executor);
+            let (status, body) = plan_response(
+                plan_command(
+                    State(state),
+                    Path("acme".into()),
+                    plan_post(
+                        "files_guard_social_no_pending_uploads",
+                        serde_json::json!(["draft-1", 1]),
+                    ),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "with_executor={with_executor}");
+            let statements = body["data"]["statements"].as_array().unwrap();
+            assert_eq!(statements.len(), 1, "with_executor={with_executor}");
+            assert!(
+                statements[0]["sql"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("INSERT INTO command_assertions"),
+                "with_executor={with_executor}"
+            );
+            assert!(body["data"].get("rows").is_none(), "with_executor={with_executor}");
+            assert!(seen.lock().unwrap().is_empty(), "with_executor={with_executor}");
+        }
+    }
+
+    #[tokio::test]
+    async fn command_plan_refuses_guard_kind_without_assertion_statement() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor));
+        let (status, body) = plan_response(
+            plan_command(
+                State(state),
+                Path("acme".into()),
+                plan_post(
+                    "files_guard_social_publish_image",
+                    serde_json::json!(["set-1", "company-1"]),
+                ),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["error"]["code"],
+            serde_json::json!("FILES_COMMAND_PLAN_UNAVAILABLE")
+        );
+        assert!(!body.to_string().contains("SELECT"));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
