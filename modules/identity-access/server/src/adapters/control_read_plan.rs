@@ -1556,9 +1556,9 @@ pub const SQL_PROTECTED_PERSON_GUARD: &str =
 /// order, and executes the reply there; the FOR SHARE lock travels with
 /// its statement.
 pub const SQL_POS_ASSIGNMENT_LOCK: &str =
-    "SELECT id FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3 AND role=$4 AND revoked_at IS NULL AND valid_from<=$5 AND valid_until>$6 AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=$7)) FOR SHARE";
+    "SELECT id FROM assignments WHERE id=? AND user_id=? AND company_id=? AND role=? AND revoked_at IS NULL AND valid_from<=? AND valid_until>? AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=?)) FOR SHARE";
 pub const SQL_PMS_HOSPITALITY_ROLES: &str =
-    "SELECT DISTINCT role,user_id FROM assignments WHERE company_id=$1 AND revoked_at IS NULL AND valid_from<=$2 AND valid_until>$3 AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=$4))";
+    "SELECT DISTINCT role,user_id FROM assignments WHERE company_id=? AND revoked_at IS NULL AND valid_from<=? AND valid_until>? AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=?))";
 /// r36 read-tail retirement: complete fixed SELECTs whose TypeScript literals
 /// were deleted. Each caller still opens its own unit, binds in the original
 /// order, and executes the reply there; locks travel with their statement.
@@ -4046,8 +4046,8 @@ mod tests {
             (
                 PC_POS_ASSIGNMENT_LOCK,
                 SQL_POS_ASSIGNMENT_LOCK,
-                "eb6a07880e0f49c5671b0d17b5c1213bcfdfa004cefa70dd9e8cdac8f0cf4b3f",
-                227,
+                "1701e6f22570c8e6c6b6672339926a6f4468ade54add55e2fdce7d277b4c0186",
+                220,
                 vec![
                     Value::from("assignment-1"),
                     Value::from("user-1"),
@@ -4061,8 +4061,8 @@ mod tests {
             (
                 PC_PMS_HOSPITALITY_ROLES,
                 SQL_PMS_HOSPITALITY_ROLES,
-                "1f977359d6f36d2e068fcea4a110f093e53af4bce1e16ca8c35797b05ae2261b",
-                199,
+                "da8d61de024f0dc9f14151721318d37c268dd86a317d350c07f2e25245e74bde",
+                195,
                 vec![
                     Value::from("company-1"),
                     Value::from(1_700_000_000_000_i64),

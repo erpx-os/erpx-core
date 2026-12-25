@@ -20,9 +20,9 @@ const ORACLES = [
     name: 'pos assignment lock read',
     kind: 'pc_pos_assignment_lock',
     symbol: "'pc_pos_assignment_lock'",
-    sql: 'SELECT id FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3 AND role=$4 AND revoked_at IS NULL AND valid_from<=$5 AND valid_until>$6 AND (scope_kind=\'holding\' OR (scope_kind=\'branch\' AND scope_node_id=$7)) FOR SHARE',
-    bytes: 227,
-    sha: 'eb6a07880e0f49c5671b0d17b5c1213bcfdfa004cefa70dd9e8cdac8f0cf4b3f',
+    sql: 'SELECT id FROM assignments WHERE id=? AND user_id=? AND company_id=? AND role=? AND revoked_at IS NULL AND valid_from<=? AND valid_until>? AND (scope_kind=\'holding\' OR (scope_kind=\'branch\' AND scope_node_id=?)) FOR SHARE',
+    bytes: 220,
+    sha: '1701e6f22570c8e6c6b6672339926a6f4468ade54add55e2fdce7d277b4c0186',
     values: ['assignment-1', 'user-1', 'company-1', 'manager', 1_700_000_000_000, 1_700_000_001_000, null],
     file: 'adapters/pos-core-facts.ts',
   },
@@ -30,9 +30,9 @@ const ORACLES = [
     name: 'pms hospitality roles read',
     kind: 'pc_pms_hospitality_roles',
     symbol: "'pc_pms_hospitality_roles'",
-    sql: 'SELECT DISTINCT role,user_id FROM assignments WHERE company_id=$1 AND revoked_at IS NULL AND valid_from<=$2 AND valid_until>$3 AND (scope_kind=\'holding\' OR (scope_kind=\'branch\' AND scope_node_id=$4))',
-    bytes: 199,
-    sha: '1f977359d6f36d2e068fcea4a110f093e53af4bce1e16ca8c35797b05ae2261b',
+    sql: 'SELECT DISTINCT role,user_id FROM assignments WHERE company_id=? AND revoked_at IS NULL AND valid_from<=? AND valid_until>? AND (scope_kind=\'holding\' OR (scope_kind=\'branch\' AND scope_node_id=?))',
+    bytes: 195,
+    sha: 'da8d61de024f0dc9f14151721318d37c268dd86a317d350c07f2e25245e74bde',
     values: ['company-1', 1_700_000_000_000, 1_700_000_001_000, 'branch-1'],
     file: 'adapters/pms-hospitality-setup-facts.ts',
   },
@@ -42,7 +42,7 @@ describe('Identity access read-tail r47 byte oracles', () => {
   test('the two retired assignment reads carry their recorded SHA-256', () => {
     for (const o of ORACLES) {
       expect(Buffer.byteLength(o.sql), o.name).toBe(o.bytes);
-      expect((o.sql.match(/\$\d+/g) ?? []).length, o.name).toBe(o.values.length);
+      expect((o.sql.match(/\?/g) ?? []).length, o.name).toBe(o.values.length);
       expect(sha256(o.sql), o.name).toBe(o.sha);
       expect(o.sql, o.name).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i);
     }
