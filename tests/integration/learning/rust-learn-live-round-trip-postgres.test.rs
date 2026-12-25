@@ -801,3 +801,809 @@ async fn learn_live_course_assignment_completion_round_trip_and_denied_role() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn learn_live_reject_retire_waive_cancel_round_trip_and_self_review_denied() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.learning.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+        let maker = p.maker_token.expose();
+        let reviewer = p.reviewer_token.expose();
+
+        let reject_course_body = serde_json::json!({
+            "title": "Lifecycle reject course",
+            "description": "Lifecycle reject course description.",
+            "provider": "Internal academy",
+            "durationMinutes": 30,
+            "requiredFor": null
+        })
+        .to_string();
+        let mut ch = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("learn-live-lifecycle-course-reject"),
+        );
+        ch.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/courses",
+            ch,
+            Some(reject_course_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let reject_cid = created["data"]["id"].as_str().expect("course id").to_owned();
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let reject_body = serde_json::json!({
+            "action": "reject",
+            "expectedVersion": 1,
+            "reason": "Creator cannot reject own course draft"
+        })
+        .to_string();
+        let mut srh = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("learn-live-self-reject"),
+        );
+        srh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, self_rejected) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/courses/{reject_cid}"),
+            srh,
+            Some(reject_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{self_rejected}");
+        assert_eq!(
+            self_rejected["error"]["code"], "LEARNING_REVIEW_REQUIRED",
+            "{self_rejected}"
+        );
+
+        let rejected_row: (String, String, Option<String>, i64) = sqlx::query_as(
+            "SELECT status,created_by,reviewed_by,version FROM learning_courses WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&reject_cid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rejected_row,
+            ("draft".into(), "fixture-a".into(), None, 1),
+            "{rejected_row:?}"
+        );
+
+        let (status, draft) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/learning/courses/{reject_cid}"),
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{draft}");
+        assert_eq!(draft["data"]["status"], "draft", "{draft}");
+        assert_eq!(draft["data"]["version"], 1, "{draft}");
+
+        let mut rh = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-reject-1"),
+        );
+        rh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, rejected) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/courses/{reject_cid}"),
+            rh,
+            Some(reject_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{rejected}");
+        assert_eq!(rejected["data"]["id"], reject_cid, "{rejected}");
+        assert_eq!(rejected["data"]["status"], "rejected", "{rejected}");
+        assert_eq!(rejected["data"]["version"], 2, "{rejected}");
+        assert_eq!(rejected["context"]["userId"], "fixture-b", "{rejected}");
+
+        let rejected_row: (String, String, Option<String>, i64) = sqlx::query_as(
+            "SELECT status,created_by,reviewed_by,version FROM learning_courses WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&reject_cid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rejected_row,
+            (
+                "rejected".into(),
+                "fixture-a".into(),
+                Some("fixture-b".into()),
+                2
+            ),
+            "{rejected_row:?}"
+        );
+        let reject_event: (String, String, String, i64) = sqlx::query_as(
+            "SELECT action,actor_id,status,version FROM learning_course_events WHERE course_id=$1 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(&reject_cid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reject_event,
+            ("reject".into(), "fixture-b".into(), "rejected".into(), 2),
+            "{reject_event:?}"
+        );
+
+        let (status, rejected_read) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/learning/courses/{reject_cid}"),
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{rejected_read}");
+        assert_eq!(rejected_read["data"]["status"], "rejected", "{rejected_read}");
+        assert_eq!(rejected_read["data"]["version"], 2, "{rejected_read}");
+
+        let retire_course_body = serde_json::json!({
+            "title": "Lifecycle retire course",
+            "description": "Lifecycle retire course description.",
+            "provider": "Internal academy",
+            "durationMinutes": 45,
+            "requiredFor": null
+        })
+        .to_string();
+        let mut ch = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("learn-live-lifecycle-course-retire"),
+        );
+        ch.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/courses",
+            ch,
+            Some(retire_course_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let retire_cid = created["data"]["id"].as_str().expect("course id").to_owned();
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let publish_body = serde_json::json!({
+            "action": "publish",
+            "expectedVersion": 1,
+            "reason": "Independent reviewer checked the current course source"
+        })
+        .to_string();
+        let mut ph = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-lifecycle-publish-retire"),
+        );
+        ph.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, published) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/courses/{retire_cid}"),
+            ph,
+            Some(publish_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{published}");
+        assert_eq!(published["data"]["status"], "published", "{published}");
+        assert_eq!(published["data"]["version"], 2, "{published}");
+
+        let retire_body = serde_json::json!({
+            "action": "retire",
+            "expectedVersion": 2,
+            "reason": "Creator cannot retire own published course"
+        })
+        .to_string();
+        let mut srt = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("learn-live-self-retire"),
+        );
+        srt.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, self_retired) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/courses/{retire_cid}"),
+            srt,
+            Some(retire_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{self_retired}");
+        assert_eq!(
+            self_retired["error"]["code"], "LEARNING_REVIEW_REQUIRED",
+            "{self_retired}"
+        );
+
+        let retired_row: (String, String, Option<String>, i64) = sqlx::query_as(
+            "SELECT status,created_by,reviewed_by,version FROM learning_courses WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&retire_cid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            retired_row,
+            (
+                "published".into(),
+                "fixture-a".into(),
+                Some("fixture-b".into()),
+                2
+            ),
+            "{retired_row:?}"
+        );
+
+        let mut rth = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-retire-1"),
+        );
+        rth.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, retired) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/courses/{retire_cid}"),
+            rth,
+            Some(retire_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{retired}");
+        assert_eq!(retired["data"]["id"], retire_cid, "{retired}");
+        assert_eq!(retired["data"]["status"], "retired", "{retired}");
+        assert_eq!(retired["data"]["version"], 3, "{retired}");
+        assert_eq!(retired["context"]["userId"], "fixture-b", "{retired}");
+
+        let retired_row: (String, String, Option<String>, i64) = sqlx::query_as(
+            "SELECT status,created_by,reviewed_by,version FROM learning_courses WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&retire_cid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            retired_row,
+            (
+                "retired".into(),
+                "fixture-a".into(),
+                Some("fixture-b".into()),
+                3
+            ),
+            "{retired_row:?}"
+        );
+        let retire_event: (String, String, String, i64) = sqlx::query_as(
+            "SELECT action,actor_id,status,version FROM learning_course_events WHERE course_id=$1 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(&retire_cid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            retire_event,
+            ("retire".into(), "fixture-b".into(), "retired".into(), 3),
+            "{retire_event:?}"
+        );
+
+        let (status, retired_read) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/learning/courses/{retire_cid}"),
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{retired_read}");
+        assert_eq!(retired_read["data"]["status"], "retired", "{retired_read}");
+        assert_eq!(retired_read["data"]["version"], 3, "{retired_read}");
+
+        let waive_course_body = serde_json::json!({
+            "title": "Lifecycle waive course",
+            "description": "Lifecycle waive course description.",
+            "provider": "Internal academy",
+            "durationMinutes": 60,
+            "requiredFor": "equipment_operator"
+        })
+        .to_string();
+        let mut ch = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("learn-live-lifecycle-course-waive"),
+        );
+        ch.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/courses",
+            ch,
+            Some(waive_course_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let waive_cid = created["data"]["id"].as_str().expect("course id").to_owned();
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let publish_body = serde_json::json!({
+            "action": "publish",
+            "expectedVersion": 1,
+            "reason": "Independent reviewer checked the current course source"
+        })
+        .to_string();
+        let mut ph = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-lifecycle-publish-waive"),
+        );
+        ph.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, published) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/courses/{waive_cid}"),
+            ph,
+            Some(publish_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{published}");
+        assert_eq!(published["data"]["status"], "published", "{published}");
+        assert_eq!(published["data"]["version"], 2, "{published}");
+
+        let assign_body = serde_json::json!({
+            "courseId": waive_cid,
+            "courseVersion": 2,
+            "learnerId": "fixture-a",
+            "dueDate": "2026-11-30",
+            "reason": "Required before operating production equipment"
+        })
+        .to_string();
+        let mut ah = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-lifecycle-assign-waive"),
+        );
+        ah.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, assigned) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/assignments",
+            ah,
+            Some(assign_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{assigned}");
+        let waive_aid = assigned["data"]["id"]
+            .as_str()
+            .expect("assignment id")
+            .to_owned();
+        assert_eq!(assigned["data"]["status"], "assigned", "{assigned}");
+        assert_eq!(assigned["data"]["version"], 1, "{assigned}");
+
+        let mut ah = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-lifecycle-assign-cancel"),
+        );
+        ah.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, assigned) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/learning/assignments",
+            ah,
+            Some(assign_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{assigned}");
+        let cancel_aid = assigned["data"]["id"]
+            .as_str()
+            .expect("assignment id")
+            .to_owned();
+        assert_eq!(assigned["data"]["status"], "assigned", "{assigned}");
+        assert_eq!(assigned["data"]["version"], 1, "{assigned}");
+
+        let start_body = serde_json::json!({
+            "action": "start",
+            "expectedVersion": 1,
+            "reason": "Learner opened the assigned course"
+        })
+        .to_string();
+        let mut sth = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("learn-live-lifecycle-start-cancel"),
+        );
+        sth.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, started) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/assignments/{cancel_aid}"),
+            sth,
+            Some(start_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{started}");
+        assert_eq!(started["data"]["status"], "in_progress", "{started}");
+        assert_eq!(started["data"]["version"], 2, "{started}");
+
+        grant(
+            &p,
+            3,
+            &["records.read", "records.write", "module.learning.read"],
+            5,
+        )
+        .await;
+
+        let waive_body = serde_json::json!({
+            "action": "waive",
+            "expectedVersion": 1,
+            "reason": "Reviewer waiver for prior recognised learning"
+        })
+        .to_string();
+        let mut dwh = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("learn-live-denied-waive"),
+        );
+        dwh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, denied_waive) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/assignments/{waive_aid}"),
+            dwh,
+            Some(waive_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_waive}");
+        assert_eq!(
+            denied_waive["error"]["code"], "LEARNING_REVIEW_REQUIRED",
+            "{denied_waive}"
+        );
+
+        let cancel_body = serde_json::json!({
+            "action": "cancel",
+            "expectedVersion": 2,
+            "reason": "Reviewer cancellation of this learning assignment"
+        })
+        .to_string();
+        let mut dch = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("learn-live-denied-cancel"),
+        );
+        dch.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, denied_cancel) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/assignments/{cancel_aid}"),
+            dch,
+            Some(cancel_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_cancel}");
+        assert_eq!(
+            denied_cancel["error"]["code"], "LEARNING_REVIEW_REQUIRED",
+            "{denied_cancel}"
+        );
+
+        let denied_rows: (String, i64, String, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT status FROM learning_assignments WHERE id=$1),\
+             (SELECT version FROM learning_assignments WHERE id=$1),\
+             (SELECT status FROM learning_assignments WHERE id=$2),\
+             (SELECT version FROM learning_assignments WHERE id=$2),\
+             (SELECT count(*)::bigint FROM learning_assignment_events WHERE assignment_id=$1),\
+             (SELECT count(*)::bigint FROM learning_assignment_events WHERE assignment_id=$2)",
+        )
+        .bind(&waive_aid)
+        .bind(&cancel_aid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            denied_rows,
+            ("assigned".into(), 1, "in_progress".into(), 2, 1, 2),
+            "{denied_rows:?}"
+        );
+
+        grant(
+            &p,
+            4,
+            &[
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.learning.read",
+            ],
+            6,
+        )
+        .await;
+
+        let mut wh = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-waive-1"),
+        );
+        wh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, waived) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/assignments/{waive_aid}"),
+            wh,
+            Some(waive_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{waived}");
+        assert_eq!(waived["data"]["id"], waive_aid, "{waived}");
+        assert_eq!(waived["data"]["status"], "waived", "{waived}");
+        assert_eq!(waived["data"]["version"], 2, "{waived}");
+        assert_eq!(waived["context"]["userId"], "fixture-b", "{waived}");
+
+        let waived_row: (String, i64, String) = sqlx::query_as(
+            "SELECT status,version,completion_reason FROM learning_assignments WHERE id=$1",
+        )
+        .bind(&waive_aid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            waived_row,
+            (
+                "waived".into(),
+                2,
+                "Reviewer waiver for prior recognised learning".into()
+            ),
+            "{waived_row:?}"
+        );
+        let waive_event: (String, String, String, i64) = sqlx::query_as(
+            "SELECT action,actor_id,status,version FROM learning_assignment_events WHERE assignment_id=$1 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(&waive_aid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            waive_event,
+            ("waive".into(), "fixture-b".into(), "waived".into(), 2),
+            "{waive_event:?}"
+        );
+        let waive_counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM learning_assignment_events WHERE assignment_id=$1),\
+             (SELECT count(*)::bigint FROM learning_certificates WHERE assignment_id=$1),\
+             (SELECT count(*)::bigint FROM learning_eligibility_handoffs WHERE assignment_id=$1)",
+        )
+        .bind(&waive_aid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(waive_counts, (2, 1, 1), "{waive_counts:?}");
+
+        let (status, waived_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/learning/assignments/{waive_aid}"),
+            hdrs(&maker, "finance-fixture-a", "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{waived_detail}");
+        assert_eq!(
+            waived_detail["data"]["assignment"]["status"], "waived",
+            "{waived_detail}"
+        );
+        let waive_history = waived_detail["data"]["history"]
+            .as_array()
+            .expect("history");
+        assert_eq!(waive_history.len(), 2, "{waived_detail}");
+        assert_eq!(waive_history[1]["action"], "waive", "{waived_detail}");
+        assert_eq!(waive_history[1]["status"], "waived", "{waived_detail}");
+        assert_eq!(
+            waived_detail["data"]["certificate"]["completion_kind"], "waived",
+            "{waived_detail}"
+        );
+
+        let mut cnh = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("learn-live-cancel-1"),
+        );
+        cnh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, cancelled) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/learning/assignments/{cancel_aid}"),
+            cnh,
+            Some(cancel_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{cancelled}");
+        assert_eq!(cancelled["data"]["id"], cancel_aid, "{cancelled}");
+        assert_eq!(cancelled["data"]["status"], "cancelled", "{cancelled}");
+        assert_eq!(cancelled["data"]["version"], 3, "{cancelled}");
+        assert_eq!(cancelled["context"]["userId"], "fixture-b", "{cancelled}");
+
+        let cancelled_row: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM learning_assignments WHERE id=$1",
+        )
+        .bind(&cancel_aid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            cancelled_row,
+            ("cancelled".into(), 3),
+            "{cancelled_row:?}"
+        );
+        let cancel_event: (String, String, String, i64) = sqlx::query_as(
+            "SELECT action,actor_id,status,version FROM learning_assignment_events WHERE assignment_id=$1 ORDER BY version DESC LIMIT 1",
+        )
+        .bind(&cancel_aid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            cancel_event,
+            ("cancel".into(), "fixture-b".into(), "cancelled".into(), 3),
+            "{cancel_event:?}"
+        );
+        let cancel_counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM learning_assignment_events WHERE assignment_id=$1),\
+             (SELECT count(*)::bigint FROM learning_certificates WHERE assignment_id=$1),\
+             (SELECT count(*)::bigint FROM learning_eligibility_handoffs WHERE assignment_id=$1)",
+        )
+        .bind(&cancel_aid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cancel_counts, (3, 0, 0), "{cancel_counts:?}");
+
+        let (status, cancelled_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/learning/assignments/{cancel_aid}"),
+            hdrs(&maker, "finance-fixture-a", "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{cancelled_detail}");
+        assert_eq!(
+            cancelled_detail["data"]["assignment"]["status"], "cancelled",
+            "{cancelled_detail}"
+        );
+        let cancel_history = cancelled_detail["data"]["history"]
+            .as_array()
+            .expect("history");
+        assert_eq!(cancel_history.len(), 3, "{cancelled_detail}");
+        assert_eq!(cancel_history[2]["action"], "cancel", "{cancelled_detail}");
+        assert_eq!(
+            cancel_history[2]["status"], "cancelled",
+            "{cancelled_detail}"
+        );
+
+        let (status, workspace) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/learning/workspace",
+            hdrs(&maker, "finance-fixture-a", "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{workspace}");
+        let courses = workspace["data"]["courses"].as_array().expect("courses");
+        let rejected_course = find(courses, &reject_cid).expect("rejected course reread");
+        assert_eq!(rejected_course["status"], "rejected", "{rejected_course}");
+        assert_eq!(rejected_course["version"], 2, "{rejected_course}");
+        let retired_course = find(courses, &retire_cid).expect("retired course reread");
+        assert_eq!(retired_course["status"], "retired", "{retired_course}");
+        assert_eq!(retired_course["version"], 3, "{retired_course}");
+        let waive_course = find(courses, &waive_cid).expect("waive course reread");
+        assert_eq!(waive_course["status"], "published", "{waive_course}");
+        assert_eq!(waive_course["version"], 2, "{waive_course}");
+        let assignments = workspace["data"]["assignments"]
+            .as_array()
+            .expect("assignments");
+        let waived_row_read = find(assignments, &waive_aid).expect("waived assignment reread");
+        assert_eq!(waived_row_read["status"], "waived", "{waived_row_read}");
+        assert_eq!(waived_row_read["version"], 2, "{waived_row_read}");
+        let cancelled_row_read =
+            find(assignments, &cancel_aid).expect("cancelled assignment reread");
+        assert_eq!(cancelled_row_read["status"], "cancelled", "{cancelled_row_read}");
+        assert_eq!(cancelled_row_read["version"], 3, "{cancelled_row_read}");
+
+        let totals: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM learning_courses WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM learning_assignments WHERE company_id='company')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(totals, (3, 2), "{totals:?}");
+    })
+    .await;
+}
+
