@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_booking_product_ui::{
     BookingPort, DirectoryRecord, HotelList, HotelRecordScreen, HttpBookingPort, ManageRecord,
-    SearchInput, hash_token, valid_link,
+    SearchInput, hash_clears_token, hash_token, valid_link,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,7 +11,7 @@ enum Route {
     Entry,
     List(String),
     Hotel(String, String),
-    Manage(String, String),
+    Manage(String, String, bool),
     Missing,
 }
 
@@ -50,6 +50,11 @@ fn slug_ok(slug: &str) -> bool {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+fn registered_holding(slug: &str) -> bool {
+    matches!(slug, "acme" | "northstar" | "erpx" | "ezze")
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn route_from_path(path: &str, hash: &str) -> Route {
     let path = strip_base(path);
     match path {
@@ -61,6 +66,7 @@ fn route_from_path(path: &str, hash: &str) -> Route {
                     Route::Manage(
                         holding.to_string(),
                         hash_token(hash).unwrap_or_default(),
+                        hash_clears_token(hash),
                     )
                 } else if erpx_client::wire::booking::valid_property_id(tail) {
                     Route::Hotel(holding.to_string(), tail.to_string())
@@ -70,6 +76,32 @@ fn route_from_path(path: &str, hash: &str) -> Route {
             }
             _ => Route::Missing,
         },
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn route_for_host(path: &str, hash: &str, host: Option<&str>) -> Route {
+    let Some(holding) = host
+        .and_then(|host| erpx_client::slug_for_host(host))
+        .filter(|slug| *slug != "local")
+    else {
+        return route_from_path(path, hash);
+    };
+    match strip_base(path).split('/').collect::<Vec<_>>().as_slice() {
+        [""] | ["", ""] | ["", "product-entry"] => Route::List(holding.to_string()),
+        ["", "book"] | ["", "book", ""] => Route::List(holding.to_string()),
+        ["", "book", "manage"] => Route::Manage(
+            holding.to_string(),
+            hash_token(hash).unwrap_or_default(),
+            hash_clears_token(hash),
+        ),
+        ["", "book", tail] if *tail == holding => Route::List(holding.to_string()),
+        ["", "book", tail] if registered_holding(tail) => Route::Missing,
+        ["", "book", tail] if erpx_client::wire::booking::valid_property_id(tail) => {
+            Route::Hotel(holding.to_string(), tail.to_string())
+        }
+        ["", "book", other, ..] if *other != holding => Route::Missing,
+        _ => route_from_path(path, hash),
     }
 }
 
@@ -96,13 +128,15 @@ fn route_from_args(args: &[String]) -> Route {
             .filter(|value| valid_link(value))
             .unwrap_or_default()
             .to_owned();
-        return Route::Manage(holding.to_owned(), token);
+        let cleared = arg_value(args, "--token") == Some("");
+        return Route::Manage(holding.to_owned(), token, cleared);
     }
-    let property = arg_value(args, "--property").unwrap_or_default();
-    if erpx_client::wire::booking::valid_property_id(property) {
-        Route::Hotel(holding.to_owned(), property.to_owned())
-    } else {
-        Route::List(holding.to_owned())
+    match arg_value(args, "--property") {
+        Some(property) if erpx_client::wire::booking::valid_property_id(property) => {
+            Route::Hotel(holding.to_owned(), property.to_owned())
+        }
+        Some(property) if !property.is_empty() => Route::Missing,
+        _ => Route::List(holding.to_owned()),
     }
 }
 
@@ -122,7 +156,66 @@ fn entry_hash() -> String {
 
 #[cfg(target_arch = "wasm32")]
 fn entry() -> Route {
-    route_from_path(&entry_path(), &entry_hash())
+    route_for_host(&entry_path(), &entry_hash(), entry_host().as_deref())
+}
+
+#[cfg(target_arch = "wasm32")]
+struct HashGuard {
+    callback:
+        Option<web_sys::wasm_bindgen::closure::Closure<dyn FnMut(web_sys::wasm_bindgen::JsValue)>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl HashGuard {
+    fn listen(mut tick: dioxus::prelude::Signal<u64>) -> Self {
+        use dioxus::prelude::{ReadableExt, WritableExt};
+        use web_sys::wasm_bindgen::JsCast;
+        let Some(window) = web_sys::window() else {
+            return Self { callback: None };
+        };
+        let callback = web_sys::wasm_bindgen::closure::Closure::wrap(Box::new(
+            move |_event: web_sys::wasm_bindgen::JsValue| {
+                let next = tick.read().wrapping_add(1);
+                tick.set(next);
+            },
+        ) as Box<dyn FnMut(web_sys::wasm_bindgen::JsValue)>);
+        if window
+            .add_event_listener_with_callback("hashchange", callback.as_ref().unchecked_ref())
+            .is_err()
+        {
+            return Self { callback: None };
+        }
+        Self {
+            callback: Some(callback),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for HashGuard {
+    fn drop(&mut self) {
+        use web_sys::wasm_bindgen::JsCast;
+        if let (Some(callback), Some(window)) = (&self.callback, web_sys::window()) {
+            let _ = window.remove_event_listener_with_callback(
+                "hashchange",
+                callback.as_ref().unchecked_ref(),
+            );
+        }
+    }
+}
+
+fn use_hash_tick() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use dioxus::prelude::{ReadableExt, use_signal};
+        let tick = use_signal(|| 0u64);
+        let _guard = use_signal(|| HashGuard::listen(tick));
+        *tick.read()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
 }
 
 fn host_ok(host: Option<&str>) -> bool {
@@ -237,7 +330,6 @@ fn origin_from_base(base: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
 fn origin_host(authority: &str) -> &str {
     if let Some(inner) = authority.strip_prefix('[') {
         inner.split(']').next().unwrap_or_default()
@@ -282,6 +374,14 @@ fn entry_origin(_base: &str) -> Option<String> {
         .filter(|origin| !origin.is_empty() && origin != "null")
 }
 
+fn port_origin(raw: Option<&str>) -> String {
+    let raw = raw.unwrap_or_default().trim_end_matches('/');
+    if raw.contains(['@', '#']) || !erpx_client::wire::booking::valid_origin(raw) {
+        return String::new();
+    }
+    raw.to_owned()
+}
+
 fn port_base(base: &str, origin: Option<&str>) -> String {
     let base = base.trim_end_matches('/');
     if !base.is_empty() {
@@ -290,20 +390,45 @@ fn port_base(base: &str, origin: Option<&str>) -> String {
     origin.unwrap_or_default().trim_end_matches('/').to_owned()
 }
 
+fn token_tag(token: &str) -> String {
+    if token.is_empty() {
+        return String::new();
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in token.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    hash ^= hash >> 33;
+    format!("{hash:016x}")
+}
+
 fn route_tag(route: &Route) -> String {
     match route {
         Route::Entry => "entry".to_owned(),
         Route::List(holding) => format!("list|{holding}"),
         Route::Hotel(holding, property) => format!("hotel|{holding}|{property}"),
-        Route::Manage(holding, _) => format!("manage|{holding}"),
+        Route::Manage(holding, token, cleared) => {
+            format!("manage|{holding}|{}|{}", token_tag(token), u8::from(*cleared))
+        }
         Route::Missing => "missing".to_owned(),
     }
 }
 
 fn port_slug<'a>(route: &'a Route, fallback: &'a str) -> &'a str {
     match route {
-        Route::List(holding) | Route::Hotel(holding, _) | Route::Manage(holding, _) => holding,
+        Route::List(holding) | Route::Hotel(holding, _) | Route::Manage(holding, _, _) => holding,
         Route::Entry | Route::Missing => fallback,
+    }
+}
+
+fn manage_prop(token: &str, cleared: bool) -> String {
+    if cleared {
+        String::new()
+    } else {
+        token.to_owned()
     }
 }
 
@@ -343,6 +468,8 @@ fn search_input() -> SearchInput {
 pub fn BookingStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let _seen_route = route_tick;
+    let hash_tick = use_hash_tick();
+    let _seen_hash = hash_tick;
     let stand = crate::select::stand("BOOKING");
     let route = entry();
     let authorized = host_ok(entry_host().as_deref());
@@ -390,7 +517,7 @@ pub fn BookingStandalone() -> Element {
                 let built = HttpBookingPort::new(
                     base.clone(),
                     slug.clone(),
-                    origin.clone().unwrap_or_default(),
+                    port_origin(origin.as_deref()),
                     stand.headers.clone(),
                     erpx_ui::live_transport(),
                 )
@@ -419,8 +546,8 @@ pub fn BookingStandalone() -> Element {
             property.clone(),
             search_input(),
         ),
-        (_, Route::Manage(holding, token), Some(port)) => {
-            ManageRecord(port.clone(), holding.clone(), token.clone())
+        (_, Route::Manage(holding, token, cleared), Some(port)) => {
+            ManageRecord(port.clone(), holding.clone(), manage_prop(token, *cleared))
         }
         _ => rsx! {
             section { class: "bk-card", role: "alert", aria_label: "Booking not found",
@@ -520,20 +647,51 @@ mod tests {
     fn manage_route_reserves_the_segment_and_reads_only_the_hash_token() {
         assert_eq!(
             super::route_from_path("/book/acme/manage", "#token=link-token-1"),
-            Route::Manage("acme".to_owned(), "link-token-1".to_owned())
+            Route::Manage("acme".to_owned(), "link-token-1".to_owned(), false)
         );
         assert_eq!(
             super::route_from_path("/book/acme/manage", "#token=has%20space"),
-            Route::Manage("acme".to_owned(), String::new())
+            Route::Manage("acme".to_owned(), String::new(), false)
+        );
+        assert_eq!(
+            super::route_from_path("/book/acme/manage", "#token=a&token=b"),
+            Route::Manage("acme".to_owned(), String::new(), false)
         );
         assert_eq!(
             super::route_from_path("/book/acme/manage", ""),
-            Route::Manage("acme".to_owned(), String::new())
+            Route::Manage("acme".to_owned(), String::new(), false)
+        );
+        assert_eq!(
+            super::route_from_path("/book/acme/manage", "#token="),
+            Route::Manage("acme".to_owned(), String::new(), true)
+        );
+        assert_eq!(
+            super::route_from_path("/book/acme/manage", "#token"),
+            Route::Manage("acme".to_owned(), String::new(), true)
+        );
+        assert_eq!(
+            super::route_from_path("/book/acme/manage", "#from=pay&token="),
+            Route::Manage("acme".to_owned(), String::new(), true)
         );
         assert_eq!(
             super::route_from_path("/book/acme/Manage", ""),
             Route::Hotel("acme".to_owned(), "Manage".to_owned())
         );
+        assert_eq!(
+            super::route_from_path("/dom/book/acme/manage", "#token=link-token-1"),
+            Route::Manage("acme".to_owned(), "link-token-1".to_owned(), false)
+        );
+        assert_eq!(
+            super::route_from_path("/blitz/book/acme/manage", ""),
+            Route::Manage("acme".to_owned(), String::new(), false)
+        );
+        assert_eq!(
+            super::route_from_path("/dom/book/acme/manage", "#token="),
+            Route::Manage("acme".to_owned(), String::new(), true)
+        );
+        for path in ["/book/../manage", "/book/./manage", "/book/has space/manage"] {
+            assert_eq!(super::route_from_path(path, "#token=link-token-1"), Route::Missing, "{path:?}");
+        }
     }
 
     #[test]
@@ -557,7 +715,7 @@ mod tests {
             .collect();
         assert_eq!(
             super::route_from_args(&args),
-            Route::Manage("acme".to_owned(), String::new())
+            Route::Manage("acme".to_owned(), String::new(), false)
         );
         let args: Vec<String> = ["--holding=acme", "--manage=true", "--token=has space"]
             .iter()
@@ -565,7 +723,23 @@ mod tests {
             .collect();
         assert_eq!(
             super::route_from_args(&args),
-            Route::Manage("acme".to_owned(), String::new())
+            Route::Manage("acme".to_owned(), String::new(), false)
+        );
+        let args: Vec<String> = ["--holding=acme", "--manage", "--token="]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            super::route_from_args(&args),
+            Route::Manage("acme".to_owned(), String::new(), true)
+        );
+        let args: Vec<String> = ["--holding", "acme", "--manage", "--token", ""]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            super::route_from_args(&args),
+            Route::Manage("acme".to_owned(), String::new(), true)
         );
         assert_eq!(super::route_from_args(&[]), Route::Entry);
         let args: Vec<String> = ["--holding=..", "--property=hotel-1"]
@@ -573,6 +747,41 @@ mod tests {
             .map(|arg| arg.to_string())
             .collect();
         assert_eq!(super::route_from_args(&args), Route::Entry);
+        let args: Vec<String> = ["--holding=..", "--manage", "--token=link-token-1"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(super::route_from_args(&args), Route::Entry);
+    }
+
+    #[test]
+    fn arg_route_rejects_a_present_invalid_property_instead_of_listing() {
+        for property in ["has space", "has\ttab"] {
+            let args: Vec<String> = ["--holding=acme", "--property", property]
+                .iter()
+                .map(|arg| arg.to_string())
+                .collect();
+            assert_eq!(super::route_from_args(&args), Route::Missing, "{property:?}");
+        }
+        let long = format!("--holding=acme --property={}", "x".repeat(129));
+        let args: Vec<String> = long.split(' ').map(|arg| arg.to_string()).collect();
+        assert_eq!(super::route_from_args(&args), Route::Missing);
+        let args: Vec<String> = ["--holding=acme", "--property="]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            super::route_from_args(&args),
+            Route::List("acme".to_owned())
+        );
+        let args: Vec<String> = ["--holding=acme"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        assert_eq!(
+            super::route_from_args(&args),
+            Route::List("acme".to_owned())
+        );
     }
 
     #[test]
@@ -667,11 +876,27 @@ mod tests {
 
     #[test]
     fn mount_key_never_carries_the_manage_token() {
-        let first = super::Route::Manage("acme".to_owned(), "link-token-1".to_owned());
-        let second = super::Route::Manage("acme".to_owned(), "link-token-2".to_owned());
-        assert_eq!(
+        let first = super::Route::Manage("acme".to_owned(), "link-token-1".to_owned(), false);
+        let second = super::Route::Manage("acme".to_owned(), "link-token-2".to_owned(), false);
+        assert_ne!(
             super::route_tag(&first),
             super::route_tag(&second)
+        );
+        assert_eq!(
+            super::route_tag(&first),
+            super::route_tag(&super::Route::Manage(
+                "acme".to_owned(),
+                "link-token-1".to_owned(),
+                false
+            ))
+        );
+        assert_ne!(
+            super::route_tag(&first),
+            super::route_tag(&super::Route::Manage("acme".to_owned(), String::new(), false))
+        );
+        assert_ne!(
+            super::route_tag(&super::Route::Manage("acme".to_owned(), String::new(), false)),
+            super::route_tag(&super::Route::Manage("acme".to_owned(), String::new(), true))
         );
         let origin = Some("https://acme.example.test");
         let key = super::mount_key(
@@ -685,7 +910,16 @@ mod tests {
             key,
             super::mount_key(
                 "https://api.example.test",
-                &super::route_tag(&super::Route::Manage("northstar".to_owned(), String::new())),
+                &super::route_tag(&second),
+                origin,
+                None,
+            )
+        );
+        assert_ne!(
+            key,
+            super::mount_key(
+                "https://api.example.test",
+                &super::route_tag(&super::Route::Manage("northstar".to_owned(), String::new(), false)),
                 origin,
                 None,
             )
@@ -698,7 +932,37 @@ mod tests {
             super::port_slug(&Route::Hotel("acme".to_owned(), "hotel-1".to_owned()), "local"),
             "acme"
         );
+        assert_eq!(
+            super::port_slug(&Route::List("acme".to_owned()), "local"),
+            "acme"
+        );
+        assert_eq!(
+            super::port_slug(
+                &Route::Manage("acme".to_owned(), "link-token-1".to_owned(), false),
+                "local"
+            ),
+            "acme"
+        );
         assert_eq!(super::port_slug(&Route::Entry, "local"), "local");
+    }
+
+    #[test]
+    fn catalog_list_route_is_scoped_to_its_own_holding() {
+        assert_eq!(
+            super::route_from_path("/dom/book/acme", ""),
+            Route::List("acme".to_owned())
+        );
+        let acme = super::route_tag(&Route::List("acme".to_owned()));
+        let northstar = super::route_tag(&Route::List("northstar".to_owned()));
+        assert_ne!(acme, northstar);
+        assert_ne!(
+            super::mount_key("", &acme, None, None),
+            super::mount_key("", &northstar, None, None)
+        );
+        assert_eq!(
+            super::resolve_entry(Route::List("acme".to_owned()), Some("northstar")),
+            Route::List("acme".to_owned())
+        );
     }
 
     #[test]
@@ -761,6 +1025,82 @@ mod tests {
     }
 
     #[test]
+    fn port_origin_passes_valid_https_and_rejects_insecure_origins() {
+        assert_eq!(
+            super::port_origin(Some("https://acme.jesadakorn.com")),
+            "https://acme.jesadakorn.com"
+        );
+        assert_eq!(
+            super::port_origin(Some("https://acme.jesadakorn.com:8443")),
+            "https://acme.jesadakorn.com:8443"
+        );
+        for origin in [
+            "https://127.0.0.1",
+            "https://127.0.0.1:3100",
+            "https://localhost",
+            "https://localhost:3100",
+            "https://LOCALHOST:3100",
+        ] {
+            assert_eq!(super::port_origin(Some(origin)), origin, "{origin:?}");
+        }
+        for origin in [
+            None,
+            Some(""),
+            Some("null"),
+            Some("http://127.0.0.1:3100"),
+            Some("http://localhost:3100"),
+            Some("http://[::1]:3100"),
+            Some("http://[::1]"),
+            Some("https://[::1]:3100"),
+            Some("http://acme.jesadakorn.com"),
+            Some("https://user@acme.jesadakorn.com"),
+            Some("https://user:pass@acme.jesadakorn.com"),
+            Some("https://acme.jesadakorn.com#frag"),
+            Some("https://acme.jesadakorn.com#"),
+            Some("https://user@acme.jesadakorn.com#frag"),
+            Some("https://acme.jesadakorn.com/#frag"),
+            Some("https://acme.jesadakorn.com/path"),
+            Some("http://127.0.0.1:99999"),
+            Some("ftp://127.0.0.1:3100"),
+            Some("http://127.0.0.1:3100/path"),
+        ] {
+            assert_eq!(super::port_origin(origin), "", "{origin:?}");
+        }
+        assert_eq!(
+            super::port_origin(
+                super::native_origin(&[], "http://127.0.0.1:3100").as_deref()
+            ),
+            ""
+        );
+        let source = include_str!("booking.rs");
+        let head = source.split("#[cfg(test)]").next().expect("head");
+        assert!(head.contains("port_origin(origin.as_deref())"));
+        assert!(!head.contains("origin.clone().unwrap_or_default()"));
+    }
+
+    #[test]
+    fn native_probe_is_noop_and_wasm_probe_uses_transport() {
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(!super::server_off("http://127.0.0.1:3100", "acme"));
+        let source = include_str!("booking.rs");
+        let head = source.split("#[cfg(test)]").next().expect("head");
+        let wasm_at = head
+            .find("#[cfg(target_arch = \"wasm32\")]\nfn server_off(base: &str, slug: &str) -> bool")
+            .expect("wasm probe");
+        let wasm_probe = &head[wasm_at..];
+        let probe = wasm_probe.get(..600).unwrap_or(wasm_probe);
+        assert!(probe.contains("live_transport()"));
+        assert!(probe.contains("probe_disabled(reply.status, &reply.body)"));
+        let native_at = head
+            .find("#[cfg(not(target_arch = \"wasm32\"))]\nfn server_off(_base: &str, _slug: &str) -> bool")
+            .expect("native probe");
+        let native_probe = &head[native_at..];
+        let stub = native_probe.get(..200).unwrap_or(native_probe);
+        assert!(stub.contains("\n    false\n}"));
+        assert!(!stub.contains("live_transport()"));
+    }
+
+    #[test]
     fn entry_route_uses_directory_until_an_authenticated_holding_resolves() {
         for company in [None, Some(""), Some(".."), Some("has space")] {
             assert_eq!(
@@ -780,7 +1120,7 @@ mod tests {
         let routes = [
             Route::List("northstar".to_owned()),
             Route::Hotel("northstar".to_owned(), "hotel-1".to_owned()),
-            Route::Manage("northstar".to_owned(), "link-token-1".to_owned()),
+            Route::Manage("northstar".to_owned(), "link-token-1".to_owned(), false),
             Route::Missing,
         ];
         for company in [None, Some("acme")] {
@@ -803,5 +1143,221 @@ mod tests {
         assert!(mount.contains("resolve_entry(route, company.as_deref())"));
         assert!(mount.contains("DirectoryRecord(port.clone(), Some(\"booking\".to_owned()))"));
         assert!(!mount.contains("DirectoryRecord(port.clone(), None)"));
+    }
+
+    #[test]
+    fn manage_token_switch_through_hash_reread_remounts_without_the_raw_token() {
+        let first = super::route_from_path("/book/acme/manage", "#token=link-token-1");
+        let second = super::route_from_path("/book/acme/manage", "#token=link-token-2");
+        assert_ne!(first, second);
+        assert_ne!(
+            super::route_tag(&first),
+            super::route_tag(&second)
+        );
+        let key = super::mount_key("", &super::route_tag(&second), None, None);
+        assert!(!key.contains("link-token"));
+        let cleared = super::route_from_path("/book/acme/manage", "");
+        assert_ne!(
+            super::route_tag(&second),
+            super::route_tag(&cleared)
+        );
+        let absent = super::route_from_path("/book/acme/manage", "");
+        let empty = super::route_from_path("/book/acme/manage", "#token=");
+        let bare = super::route_from_path("/book/acme/manage", "#token");
+        assert_eq!(empty, bare);
+        assert_ne!(super::route_tag(&absent), super::route_tag(&empty));
+        assert_eq!(
+            absent,
+            super::route_from_path("/book/acme/manage", "#token=a&token=b")
+        );
+        assert_eq!(
+            absent,
+            super::route_from_path("/book/acme/manage", "#token=has%20space")
+        );
+        assert_eq!(
+            absent,
+            super::route_from_path("/book/acme/manage", "#from=pay")
+        );
+    }
+
+    #[test]
+    fn manage_clear_forwards_no_prop_token_to_the_record() {
+        assert_eq!(super::manage_prop("link-token-1", true), "");
+        assert_eq!(super::manage_prop("link-token-1", false), "link-token-1");
+        assert_eq!(super::manage_prop("", false), "");
+        assert_eq!(super::manage_prop("", true), "");
+        let source = include_str!("booking.rs");
+        let head = source.split("#[cfg(test)]").next().expect("head");
+        assert!(head.contains("manage_prop(token, *cleared)"));
+        assert!(!head.contains("Route::Manage(holding, token, _)"));
+    }
+
+    #[test]
+    fn standalone_listens_for_hashchange_to_reread_the_manage_token() {
+        let source = include_str!("booking.rs");
+        let head = source.split("#[cfg(test)]").next().expect("head");
+        assert!(head.contains("hash_clears_token(hash)"));
+        assert!(head.contains("add_event_listener_with_callback(\"hashchange\""));
+        assert!(head.contains("remove_event_listener_with_callback(\n                \"hashchange\""));
+        let start = source.find("pub fn BookingStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("use_hash_tick()"));
+        assert!(mount.contains("let route = entry();"));
+    }
+
+    #[test]
+    fn holding_short_links_resolve_the_holding_from_the_host() {
+        let acme = Some("acme.jesadakorn.com");
+        let northstar = Some("northstar.jesadakorn.com");
+        assert_eq!(
+            super::route_for_host("/book", "", acme),
+            Route::List("acme".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/book/manage", "#token=link-token-1", acme),
+            Route::Manage("acme".to_owned(), "link-token-1".to_owned(), false)
+        );
+        assert_eq!(
+            super::route_for_host("/book/hotel-1", "", northstar),
+            Route::Hotel("northstar".to_owned(), "hotel-1".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/dom/book", "", acme),
+            Route::List("acme".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/blitz/book/manage", "#token=", acme),
+            Route::Manage("acme".to_owned(), String::new(), true)
+        );
+        assert_eq!(
+            super::route_for_host("/book/acme/hotel-1", "", acme),
+            Route::Hotel("acme".to_owned(), "hotel-1".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/book/acme/manage", "#token=link-token-1", acme),
+            Route::Manage("acme".to_owned(), "link-token-1".to_owned(), false)
+        );
+        assert_eq!(
+            super::route_for_host("/book/acme", "", acme),
+            Route::List("acme".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/book/", "", acme),
+            Route::List("acme".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/dom/book/", "", acme),
+            Route::List("acme".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/book/acme/acme", "", acme),
+            Route::Hotel("acme".to_owned(), "acme".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/book/hotel-1", "", acme),
+            Route::Hotel("acme".to_owned(), "hotel-1".to_owned())
+        );
+    }
+
+    #[test]
+    fn holding_host_root_and_product_entry_pin_the_host_holding() {
+        let acme = Some("acme.jesadakorn.com");
+        for path in ["", "/", "/product-entry", "/dom", "/dom/product-entry"] {
+            assert_eq!(
+                super::route_for_host(path, "", acme),
+                Route::List("acme".to_owned()),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            super::resolve_entry(
+                super::route_for_host("/", "", acme),
+                Some("northstar")
+            ),
+            Route::List("acme".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/product-entry", "", Some("northstar.jesadakorn.com")),
+            Route::List("northstar".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host("/product-entry/", "", acme),
+            Route::Missing
+        );
+    }
+
+    #[test]
+    fn holding_host_rejects_cross_holding_and_unsupported_short_paths() {
+        let acme = Some("acme.jesadakorn.com");
+        for path in [
+            "/book/northstar/hotel-1",
+            "/book/northstar/manage",
+            "/book/has space",
+            "/book/hotel-1/extra",
+            "/other/hotel-1",
+        ] {
+            assert_eq!(
+                super::route_for_host(path, "#token=link-token-1", acme),
+                Route::Missing,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            super::route_for_host("/book/northstar", "", acme),
+            Route::Missing
+        );
+        for slug in ["northstar", "erpx", "ezze"] {
+            assert_eq!(
+                super::route_for_host(&format!("/book/{slug}"), "", acme),
+                Route::Missing,
+                "{slug}"
+            );
+        }
+        assert_eq!(
+            super::route_for_host("/book/acme", "", Some("northstar.jesadakorn.com")),
+            Route::Missing
+        );
+        assert_eq!(
+            super::route_for_host("/book/acme/northstar", "", acme),
+            Route::Hotel("acme".to_owned(), "northstar".to_owned())
+        );
+        assert_eq!(
+            super::route_for_host(
+                "/book/northstar/northstar",
+                "",
+                Some("northstar.jesadakorn.com")
+            ),
+            Route::Hotel("northstar".to_owned(), "northstar".to_owned())
+        );
+    }
+
+    #[test]
+    fn registered_holding_covers_only_the_registered_slugs() {
+        for slug in ["acme", "northstar", "erpx", "ezze"] {
+            assert!(super::registered_holding(slug), "{slug}");
+        }
+        for slug in ["hotel-1", "local", "manage", "Northstar", "globex", ""] {
+            assert!(!super::registered_holding(slug), "{slug:?}");
+        }
+    }
+
+    #[test]
+    fn generic_and_loopback_hosts_keep_the_canonical_reading() {
+        for host in [None, Some("127.0.0.1"), Some("evil.example.test")] {
+            assert_eq!(
+                super::route_for_host("/book/acme", "", host),
+                Route::List("acme".to_owned())
+            );
+            assert_eq!(
+                super::route_for_host("/book/acme/hotel-1", "", host),
+                Route::Hotel("acme".to_owned(), "hotel-1".to_owned())
+            );
+            assert_eq!(super::route_for_host("/book", "", host), Route::Missing);
+            assert_eq!(super::route_for_host("/", "", host), Route::Entry);
+        }
+        let source = include_str!("booking.rs");
+        assert!(source.contains("route_for_host(&entry_path(), &entry_hash(), entry_host().as_deref())"));
     }
 }
