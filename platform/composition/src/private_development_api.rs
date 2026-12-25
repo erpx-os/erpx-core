@@ -24949,6 +24949,31 @@ if !finance_payment_export_stub_targets.is_empty() {
                 }
             }
         }
+        if let Some(holding) = config.holdings.first() {
+            if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
+                let registered = commerce_companies
+                    .get(&holding.registration.holding_id)
+                    .map(|companies| {
+                        companies
+                            .iter()
+                            .map(|company| company.as_str().to_owned())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                for company in preregistered_missing(
+                    std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
+                    &raw,
+                    &registered,
+                ) {
+                    if let Ok(company) = CompanyId::new(&company) {
+                        commerce_companies
+                            .entry(holding.registration.holding_id.clone())
+                            .or_default()
+                            .insert(company);
+                    }
+                }
+            }
+        }
         for (i, holding) in config.holdings.iter().enumerate() {
             let Some(companies) = commerce_companies.get(&holding.registration.holding_id) else {
                 continue;
