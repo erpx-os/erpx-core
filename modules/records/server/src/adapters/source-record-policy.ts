@@ -10,7 +10,7 @@ import { readablePmsSource, pmsSourceLink } from '@erpx/pms-server/public/pms/so
 import {getTask,taskSourceReadGuard} from '@erpx/operations-server/public/staff-task-read';
 import {readablePost,sourceGuard} from '@erpx/collaboration-server/public/social-source';
 import{createNativeSupportTicketRead}from '@erpx/support-server/public/support-ticket-read';
-import { nativeRecordsGuard, nativeRecordsReadFirst } from './native-records-read';
+import { nativeRecordsActorContext, nativeRecordsGuard, nativeRecordsReadFirst } from './native-records-read';
 // The owner read callbacks preserve recursive source references on the same DB.
 const{getSupportTicket,supportTicketSourceGuards}=createNativeSupportTicketRead({read:readSourceRecord,visible:visibleSourceRecord,guards:sourceRecordGuards});
 import { createSourceRecordApplication } from '@erpx/records-server/application/source-record-policy';
@@ -363,7 +363,7 @@ export async function nativeFieldSourceRecord(actor: WorkContext, id: string, ve
 // boundary. Mirrors the retired POS `ownedRecordSource` wrapper exactly.
 function application(provided?: SqlDatabase, requestedVersion?: number): ReturnType<typeof createSourceRecordApplication<SqlStatement>> {
     let database = provided!;
-    return createSourceRecordApplication<SqlStatement>({ clock: { now: Date.now }, prepare: async (holding) => { database = provided ?? (await holdingResources(holding)).write; }, authorize: (a, permission) => fromNativeSync(() => requirePermission(a, permission)), taskGrant: async (a, now) => !!await nativeRecordsReadFirst('records_rd_source_policy_assignment_grant', [a.assignmentId, a.companyId, a.userId, a.role, now, now], a.companyId, database), task: (a, id) => fromNative(() => getTask(database, a, id)), pms: (a, id) => fromNative(() => readablePmsSource(database, a, id)), pmsLink: pmsSourceLink, support: (a, id) => fromNative(() => getSupportTicket(a, id, database)), source: (a, kind, id) => {
+    return createSourceRecordApplication<SqlStatement>({ clock: { now: Date.now }, prepare: async (holding) => { database = provided ?? (await holdingResources(holding)).write; }, authorize: (a, permission) => fromNativeSync(() => requirePermission(a, permission)), taskGrant: async (a, now) => !!await nativeRecordsReadFirst('records_rd_source_policy_assignment_grant', [a.assignmentId, a.companyId, a.userId, a.role, now, now], a.companyId, database, undefined, nativeRecordsActorContext(a)), task: (a, id) => fromNative(() => getTask(database, a, id)), pms: (a, id) => fromNative(() => readablePmsSource(database, a, id)), pmsLink: pmsSourceLink, support: (a, id) => fromNative(() => getSupportTicket(a, id, database)), source: (a, kind, id) => {
             switch (kind) {
                 case 'commerce_order': return commerceSource(database).read(a, kind, id);
                 case 'field_service_order': return fromNative(async () => {
