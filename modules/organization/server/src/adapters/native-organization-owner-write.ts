@@ -288,7 +288,7 @@ async function planDynamicGuard(
  * Workflow assertion writer, which records the audit row and executes the
  * condition on the caller's open unit. The condition is selected by the Rust
  * owner registry; this bridge accepts no SQL from a caller. Caller-unit
- * flushes supply `{holdingId, companyId, db, key, now}` through withContext;
+ * flushes supply `{holdingId, companyId, userId, assignmentId, db, key, now}` through withContext;
  * forward it merged with the creation defaults to the Workflow assertion so
  * it executes on that unit. Without a caller context the creation defaults
  * are forwarded unchanged, as before (the Organization commit flush runs
@@ -302,7 +302,7 @@ export function nativeOrgGuard(
   companyId: string,
 ): SqlStatement {
   const bound = [...values];
-  let context: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
+  let context: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const run = async () => {
     const effectiveCompanyId = context?.companyId ?? companyId;
     if (DYNAMIC_KINDS.has(kind)) {
@@ -324,7 +324,7 @@ export function nativeOrgGuard(
   };
   const descriptor = {
     __nativeWrite: true as const,
-    withContext(next: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }) {
+    withContext(next: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number }) {
       context = { ...context, ...next };
       return descriptor;
     },

@@ -54,7 +54,10 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
   nativeCollaborationCommand: async () => ({}),
 }));
 
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { nativeOrgGuard } from '../../../modules/organization/server/src/adapters/native-organization-owner-write';
+import { nativeOrganizationCommandCommit } from '../../../modules/organization/server/src/adapters/native-organization-command';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -64,7 +67,7 @@ const GUARD_VALUES = ['branch-1', 'company-1'];
 const KIND = 'org_guard_branch_active';
 const VALUES = ['branch-1', 'company-1'];
 
-type AssertionContext = { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number };
+type AssertionContext = { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number };
 type Guard = SqlStatement & { withContext(next: AssertionContext): Guard };
 
 function fakeDb(label: string) {
@@ -223,5 +226,46 @@ describe('nativeOrgGuard through the Collaboration guard flush', () => {
     const effects = [foreign.prepare('foreign-sql'), guard(captured)] as unknown as SqlStatement[];
     await expect(nativeCollaborationCommit(asDb(caller), actor, 'flush-key', 'guard.flush', {}, 'record-1', 1, {}, effects)).rejects.toThrow('CROSS_DATABASE_TRANSACTION');
     expect(workflow.calls).toHaveLength(0);
+  });
+});
+
+describe('nativeOrgGuard actor context', () => {
+  it('forwards userId and assignmentId from withContext to the Workflow assertion', async () => {
+    const captured = fakeDb('captured');
+    const caller = fakeDb('caller');
+    await guard(captured).withContext({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', db: asDb(caller), key: 'actor-key', now: 42 }).run();
+    expect(workflow.calls).toHaveLength(1);
+    expect(workflow.calls[0]!.context).toMatchObject({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'actor-key', now: 42 });
+  });
+
+  it('injects the commit actor into nativeOrgGuard effects that only ever saw a bare run()', async () => {
+    const captured = fakeDb('captured');
+    const caller = fakeDb('caller');
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { kind: 'command.receipt', rows: 0 } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      process.env.ERPX_NATIVE_ORGANIZATION_CONFIG = JSON.stringify({
+        privateBaseUrl: `http://127.0.0.1:${port}`,
+        timeoutMs: 1_000,
+        holdings: [{ origin: 'https://acme.example.test', holdingSlug: 'acme', holdingId: 'holding-1' }],
+      });
+      const orgActor = {
+        companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1',
+        holdingId: 'holding-1', holdingSlug: 'acme', role: 'admin', authority: {},
+      } as unknown as Parameters<typeof nativeOrganizationCommandCommit>[1];
+      const effects = [guard(captured)] as unknown as SqlStatement[];
+      await nativeOrganizationCommandCommit(asDb(caller), orgActor, 'org-flush-key', 'guard.flush', {}, 'record-1', 1, {}, effects);
+      expect(workflow.calls).toHaveLength(1);
+      expect(workflow.calls[0]!.db).toBe(asDb(caller));
+      expect(workflow.calls[0]!.context).toMatchObject({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'org-flush-key' });
+      expect((workflow.calls[0]!.context as AssertionContext).db).toBe(asDb(caller));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
