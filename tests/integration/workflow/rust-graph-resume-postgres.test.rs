@@ -240,6 +240,7 @@ async fn seed_at_split(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .unwrap();
     seed_selection(&mut *tx, &company).await;
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -248,6 +249,7 @@ async fn seed_at_split(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let leased = {
         let mut connection = pool.raw().acquire().await.unwrap();
@@ -279,6 +281,7 @@ async fn seed_at_split(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -287,6 +290,7 @@ async fn seed_at_split(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let row = run_row(pool, run_key).await.unwrap();
     assert_eq!(row.0, "paused");
     assert_eq!(row.1.as_deref(), Some("sp"));
@@ -333,6 +337,7 @@ async fn seed_at_split2(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .unwrap();
     seed_selection(&mut *tx, &company).await;
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -341,6 +346,7 @@ async fn seed_at_split2(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let leased = {
         let mut connection = pool.raw().acquire().await.unwrap();
@@ -372,6 +378,7 @@ async fn seed_at_split2(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -380,6 +387,7 @@ async fn seed_at_split2(pool: &DatabasePool, run_key: &str) -> GraphRunScope {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let row = run_row(pool, run_key).await.unwrap();
     assert_eq!(row.0, "paused");
     assert_eq!(row.1.as_deref(), Some("sp"));
@@ -484,6 +492,7 @@ async fn seed_at_split_scoped(pool: &DatabasePool, scope: &GraphRunScope) -> Gra
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -492,6 +501,7 @@ async fn seed_at_split_scoped(pool: &DatabasePool, scope: &GraphRunScope) -> Gra
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let leased = {
         let mut connection = pool.raw().acquire().await.unwrap();
@@ -523,6 +533,7 @@ async fn seed_at_split_scoped(pool: &DatabasePool, scope: &GraphRunScope) -> Gra
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -531,6 +542,7 @@ async fn seed_at_split_scoped(pool: &DatabasePool, scope: &GraphRunScope) -> Gra
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let row = run_row_in(pool, scope).await.unwrap();
     assert_eq!(row.0, "paused");
     assert_eq!(row.1.as_deref(), Some("sp"));
@@ -782,6 +794,7 @@ async fn seed_at_subflow(pool: &DatabasePool, run_key: &str) -> (GraphRunScope, 
     );
     seed_selection(&mut *tx, &company).await;
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -790,6 +803,7 @@ async fn seed_at_subflow(pool: &DatabasePool, run_key: &str) -> (GraphRunScope, 
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let leased = {
         let mut connection = pool.raw().acquire().await.unwrap();
@@ -821,6 +835,7 @@ async fn seed_at_subflow(pool: &DatabasePool, run_key: &str) -> (GraphRunScope, 
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let now = db_now(pool).await;
     let mut connection = pool.raw().acquire().await.unwrap();
     let mut tx = connection.begin().await.unwrap();
@@ -829,6 +844,7 @@ async fn seed_at_subflow(pool: &DatabasePool, run_key: &str) -> (GraphRunScope, 
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(connection);
     let row = run_row(pool, run_key).await.unwrap();
     assert_eq!(row.0, "paused");
     assert_eq!(row.1.as_deref(), Some("sf"));
@@ -927,7 +943,7 @@ async fn waiting_branch_restarts_without_reexecuting_first_receipt() {
         let paused = run_row(&pool, "run-1").await.unwrap();
         assert_eq!(paused.0, "paused");
         assert_eq!(paused.1.as_deref(), Some("sp"));
-        assert_eq!(paused.2, seeded.2 + 1);
+        assert_eq!(paused.2, seeded.2 + 2);
         assert_eq!(paused.4, None);
         assert!(!paused.5);
         assert_eq!(step_rows(&pool, "run-1").await.len(), 1);
@@ -1247,6 +1263,7 @@ async fn foreign_live_lease_holds_resume_without_effects() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(connection);
         let finished = resume(&pool, &scope, &valid, &mut executor).await;
         assert_eq!(finished.kind, ResumeKind::Completed);
         assert_eq!(executor.nodes(), ["a", "b"]);
@@ -1329,7 +1346,7 @@ async fn multi_step_branch_resumes_after_first_action_without_duplicates() {
         let paused = run_row(&pool, "run-1").await.unwrap();
         assert_eq!(paused.0, "paused");
         assert_eq!(paused.1.as_deref(), Some("sp"));
-        assert_eq!(paused.2, seeded.2 + 1);
+        assert_eq!(paused.2, seeded.2 + 2);
         assert_eq!(paused.4, None);
         assert!(!paused.5);
         assert_eq!(step_rows(&pool, "run-1").await.len(), 1);
@@ -1579,26 +1596,33 @@ async fn restart_with_pre1144_receipt_lacking_instance_never_executes_grants_or_
             .unwrap()
             .remove("instance");
         receipt["key"] = json!("k1");
-        state["revision"] = json!(pending.1);
+        state["receipts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"branch": "b", "key": "k2"}));
+        state["status"] = json!("joined");
+        state["revision"] = json!(pending.1 + 1);
+        let forged_at = db_now(&pool).await;
         let updated = sqlx::query(
-            "UPDATE workflow_graph_joins SET state=$1,revision=$2,version=$3,updated_at=$4 \
+            "UPDATE workflow_graph_joins SET state=$1,revision=$2,version=$3,updated_at=$4,status='joined',joined_at=$5 \
              WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
              AND run_key='run-1' AND node_id='j' AND iteration=0",
         )
         .bind(state)
-        .bind(pending.1)
-        .bind(pending.2)
-        .bind(db_now(&pool).await)
+        .bind(pending.1 + 1)
+        .bind(pending.2 + 1)
+        .bind(forged_at)
+        .bind(forged_at)
         .execute(pool.raw())
         .await
         .unwrap();
         assert_eq!(updated.rows_affected(), 1);
         let legacy = join_row(&pool, "run-1").await.unwrap();
-        assert_eq!(legacy.0, "pending");
-        assert_eq!(legacy.1, pending.1);
-        assert_eq!(legacy.2, pending.2);
-        assert_eq!(legacy.3, None);
-        assert_eq!(legacy.4, 1);
+        assert_eq!(legacy.0, "joined");
+        assert_eq!(legacy.1, pending.1 + 1);
+        assert_eq!(legacy.2, pending.2 + 1);
+        assert_eq!(legacy.3, Some(forged_at));
+        assert_eq!(legacy.4, 2);
         let legacy_state: serde_json::Value = sqlx::query_scalar(
             "SELECT state FROM workflow_graph_joins \
              WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
@@ -1611,6 +1635,10 @@ async fn restart_with_pre1144_receipt_lacking_instance_never_executes_grants_or_
         assert_eq!(legacy_receipt["branch"], json!("a"));
         assert_eq!(legacy_receipt["key"], json!("k1"));
         assert!(legacy_receipt.get("instance").is_none());
+        let legacy_receipt_b = &legacy_state["receipts"][1];
+        assert_eq!(legacy_receipt_b["branch"], json!("b"));
+        assert_eq!(legacy_receipt_b["key"], json!("k2"));
+        assert!(legacy_receipt_b.get("instance").is_none());
         let legacy_joins: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM workflow_graph_joins \
              WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
@@ -1803,6 +1831,7 @@ async fn restart_after_lease_expiry_fences_stale_late_completion() {
             .await;
         assert!(stale_foreign.is_err());
         tx.commit().await.unwrap();
+        drop(connection);
         let now = db_now(&pool).await;
         let mut connection = pool.raw().acquire().await.unwrap();
         let mut tx = connection.begin().await.unwrap();
@@ -1823,6 +1852,7 @@ async fn restart_after_lease_expiry_fences_stale_late_completion() {
             .await;
         assert!(stale_owner.is_err());
         tx.commit().await.unwrap();
+        drop(connection);
         assert_eq!(run_row(&pool, "run-1").await.unwrap(), run);
         assert_eq!(step_rows(&pool, "run-1").await, steps);
         assert_eq!(branch_rows(&pool, "run-1").await, branches);
@@ -1932,6 +1962,7 @@ async fn stale_checkpoint_from_other_company_or_graph_cannot_replace_active_curs
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(connection);
         lease_as(&pool, &scope, OWNER, LEASE_SPAN).await;
         let home_before = run_row_in(&pool, &scope).await.unwrap();
         let home_steps_before = step_rows_in(&pool, &scope).await;
@@ -2008,6 +2039,7 @@ async fn stale_checkpoint_from_other_company_or_graph_cannot_replace_active_curs
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(connection);
         let valid = authority(db_now(&pool).await + LEASE_SPAN);
         let mut executor = Executor::new(Vec::new());
         let done = resume(&pool, &scope, &valid, &mut executor).await;
@@ -2103,7 +2135,7 @@ async fn pg_subflow_durable_resume_after_process_loss_never_replays_committed_ef
         )
         .await
         .unwrap();
-        assert_eq!(uncertain.kind, ResumeKind::Uncertain);
+        assert_eq!(uncertain.kind, ResumeKind::Waiting);
         assert_eq!(uncertain.node_id.as_deref(), Some("sf"));
         assert_eq!(uncertain.steps_executed, 0);
         let fence_b = uncertain.lease_fence.unwrap();
@@ -2214,6 +2246,7 @@ async fn pg_subflow_durable_resume_after_process_loss_never_replays_committed_ef
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(connection);
         lease_as(&pool, &scope, OWNER, LEASE_SPAN).await;
         let (fence_d, revision_d) = {
             let mut connection = pool.raw().acquire().await.unwrap();
@@ -2235,14 +2268,19 @@ async fn pg_subflow_durable_resume_after_process_loss_never_replays_committed_ef
         step_d.revision = revision_d;
         let held_d = run_row(&pool, "run-1").await.unwrap();
         let mut fourth_sub = pg_subflow(&pool, &valid, &root_digest, &child_digest);
-        assert!(
-            fourth_sub
-                .complete(
-                    &step_d,
-                    BTreeMap::from([("result".to_owned(), json!("ok"))])
-                )
-                .await
-                .is_err()
+        let replayed_d = fourth_sub
+            .complete(
+                &step_d,
+                BTreeMap::from([("result".to_owned(), json!("ok"))]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replayed_d.transition, GraphSubflowTransition::Replayed);
+        assert_eq!(replayed_d.stack.depth(), 1);
+        assert_eq!(replayed_d.stack.revision(), 2);
+        assert_eq!(
+            replayed_d.outputs,
+            BTreeMap::from([("result".to_owned(), json!("ok"))])
         );
         assert!(
             fourth_sub
@@ -2278,6 +2316,7 @@ async fn pg_subflow_durable_resume_after_process_loss_never_replays_committed_ef
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(connection);
         let steps = step_rows(&pool, "run-1").await;
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[1].2, "sf");
@@ -2292,6 +2331,7 @@ async fn pg_subflow_durable_resume_after_process_loss_never_replays_committed_ef
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(connection);
         let mut fin_exec = Executor::new(Vec::new());
         let done = resume(&pool, &scope, &valid, &mut fin_exec).await;
         assert_eq!(done.kind, ResumeKind::Completed);
