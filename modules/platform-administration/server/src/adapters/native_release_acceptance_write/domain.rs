@@ -477,6 +477,18 @@ mod tests {
     }
 
     #[test]
+    fn receipt_select_matches_caller_single_bind_and_conflict_contract() {
+        assert_eq!(
+            RECEIPT_SELECT_SQL,
+            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1"
+        );
+        assert!(!RECEIPT_SELECT_SQL.contains("$2"));
+        assert_eq!(idempotency_conflict().code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(idempotency_conflict().kind, FailureKind::Conflict);
+        assert!(RECEIPT_INSERT_SQL.contains("ON CONFLICT(command_id) DO NOTHING"));
+    }
+
+    #[test]
     fn reviewer_user_bound_counts_unicode_scalars() {
         let actor = |user_id: String| ReleaseAcceptanceActor {
             company_id: "company-001".into(),
