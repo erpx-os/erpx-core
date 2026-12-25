@@ -82,7 +82,7 @@ function repository(control:SqlDatabase,actors?:ReadonlyMap<string,Lane37Actor>)
         executeNativeAll<{ month: string }>(control,{sql:await nativeCommercialOwnerRead('projection.history-months'),values:[binding.id]}),
       ]);
       return {ai,storage,existing:existing.results};}};}
-function application(control:SqlDatabase,actors?:ReadonlyMap<string,Lane37Actor>){return createUsageProjectionApplication({repository:repository(control,actors),transactions:isTransactionalSqlDatabase(control)?{run:action=>control.transaction(tx=>action(transaction(tx)))}:undefined,clock:{now:()=>Date.now()},identifiers:{next:randomUUID},hash:value=>createHash('sha256').update(value).digest('hex'),readHolding:readHoldingUsage});}
+function application(control:SqlDatabase,actors?:ReadonlyMap<string,Lane37Actor>){return createUsageProjectionApplication({repository:repository(control,actors),transactions:isTransactionalSqlDatabase(control)?{run:action=>action(transaction(control))}:undefined,clock:{now:()=>Date.now()},identifiers:{next:randomUUID},hash:value=>createHash('sha256').update(value).digest('hex'),readHolding:readHoldingUsage});}
 export function readPlatformUsageProjection(control:SqlDatabase,bindings:Binding[],month:string,selectedId:string|null=null){
   const selected=selectedId?bindings.filter(binding=>binding.id===selectedId):bindings;
   const actors=new Map(selected.map(binding=>[binding.id,{holdingId:binding.id,holdingSlug:binding.slug}]));
