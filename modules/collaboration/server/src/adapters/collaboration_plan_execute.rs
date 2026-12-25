@@ -405,7 +405,7 @@ async fn write_plan_receipt(
     let raw = serde_json::to_string(result).map_err(|_| unavailable())?;
     let authority = serde_json::json!({"companyId": receipt.company}).to_string();
     let written = sqlx::query(
-        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6::text,$7,$8::text) ON CONFLICT(command_id) DO NOTHING",
     )
     .bind(&receipt.key)
     .bind(&receipt.operation)
@@ -837,6 +837,15 @@ mod tests {
         assert!(!is_dedicated_notification_kind("bogus"));
         assert!(!is_dedicated_notification_kind(""));
         assert!(!is_dedicated_notification_kind("customer_portal_action_extra"));
+    }
+
+    #[test]
+    fn plan_receipt_write_binds_json_text_columns_as_text() {
+        let source = include_str!("collaboration_plan_execute.rs");
+        let cast = ["VALUES($1,$2,$3,$4,$5,$6", "::text,$7,$8::text)"].concat();
+        let plain = ["VALUES($1,$2,$3,$4,$5,$6", ",$7,$8)"].concat();
+        assert!(source.contains(&cast));
+        assert!(!source.contains(&plain));
     }
 
     #[test]
