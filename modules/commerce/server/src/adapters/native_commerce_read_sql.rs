@@ -1883,13 +1883,13 @@ const READ_FULFILLMENT_TOTALS: NativeCommerceReadStatement = NativeCommerceReadS
 };
 
 /// Native successor of the shared fulfillment order-id read. The caller binds
-/// `[fulfillment_id]`.
+/// `[fulfillment_id, company_id]`.
 pub const RD_FULFILLMENT_ORDER_ID: &str = "commerce_rd_fulfillment_order_id";
-const SQL_FULFILLMENT_ORDER_ID: &str = "SELECT order_id FROM commerce_fulfillments WHERE id=?";
+const SQL_FULFILLMENT_ORDER_ID: &str = "SELECT f.order_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=?";
 const READ_FULFILLMENT_ORDER_ID: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_FULFILLMENT_ORDER_ID,
     sql: SQL_FULFILLMENT_ORDER_ID,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the r16 production active-product options read. The
@@ -1953,32 +1953,32 @@ const READ_FLOW_SERVICE_ORDER: NativeCommerceReadStatement = NativeCommerceReadS
 };
 
 /// Native successor of the r16 flow-routing pending-fulfillment witness. The
-/// caller binds `[order_id]`.
+/// caller binds `[order_id, company_id]`.
 pub const RD_FLOW_FULFILLMENT_PENDING: &str = "commerce_rd_flow_fulfillment_pending";
 const SQL_FLOW_FULFILLMENT_PENDING: &str =
-    "SELECT 1 FROM commerce_fulfillments WHERE order_id=? AND invoice_id IS NULL LIMIT 1";
+    "SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.order_id=? AND o.company_id=? AND f.invoice_id IS NULL LIMIT 1";
 const READ_FLOW_FULFILLMENT_PENDING: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_FLOW_FULFILLMENT_PENDING,
     sql: SQL_FLOW_FULFILLMENT_PENDING,
-    bind_count: 1,
+    bind_count: 2,
 };
 
-/// Native successor of the flow-routing ready-fulfillment witness. The caller binds `[order_id]`.
+/// Native successor of the flow-routing ready-fulfillment witness. The caller binds `[order_id, company_id]`.
 pub const RD_FLOW_DEFINITIONS_READY: &str = "commerce_rd_flow_definitions_ready";
-const SQL_FLOW_DEFINITIONS_READY: &str = "SELECT 1 FROM commerce_fulfillments f WHERE f.order_id=? AND f.invoice_id IS NULL AND (NOT EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br WHERE br.fulfillment_id=f.id AND br.active=TRUE) OR EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"order_id\",\"fulfillment_id\",\"supplier_id\",\"currency\",\"chart_id\",\"clearing_account_id\",\"payable_account_id\",\"tax_account_id\",\"reference\",\"invoice_date\",\"due_date\",\"evidence\",\"expected_subtotal_minor\",\"subtotal_minor\",\"tax_minor\",\"quantity_matches\",\"variance_account_id\",\"reviewed_by\",\"review_reason\",\"invoice_id\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\" FROM procurement_bill_matches) m ON m.id=br.match_id WHERE br.fulfillment_id=f.id AND br.active=TRUE AND m.status='approved')) LIMIT 1";
+const SQL_FLOW_DEFINITIONS_READY: &str = "SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.order_id=? AND o.company_id=? AND f.invoice_id IS NULL AND (NOT EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br WHERE br.fulfillment_id=f.id AND br.active=TRUE) OR EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"order_id\",\"fulfillment_id\",\"supplier_id\",\"currency\",\"chart_id\",\"clearing_account_id\",\"payable_account_id\",\"tax_account_id\",\"reference\",\"invoice_date\",\"due_date\",\"evidence\",\"expected_subtotal_minor\",\"subtotal_minor\",\"tax_minor\",\"quantity_matches\",\"variance_account_id\",\"reviewed_by\",\"review_reason\",\"invoice_id\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\" FROM procurement_bill_matches) m ON m.id=br.match_id WHERE br.fulfillment_id=f.id AND br.active=TRUE AND m.status='approved')) LIMIT 1";
 const READ_FLOW_DEFINITIONS_READY: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_FLOW_DEFINITIONS_READY,
     sql: SQL_FLOW_DEFINITIONS_READY,
-    bind_count: 1,
+    bind_count: 2,
 };
 
-/// Native successor of the flow-routing draft/review stock-JL witness. The caller binds `[order_id]`.
+/// Native successor of the flow-routing draft/review stock-JL witness. The caller binds `[order_id, company_id]`.
 pub const RD_FLOW_DEFINITIONS_STOCK_GL: &str = "commerce_rd_flow_definitions_stock_gl";
-const SQL_FLOW_DEFINITIONS_STOCK_GL: &str = "SELECT 1 FROM commerce_fulfillments f JOIN (SELECT \"id\",\"company_id\",\"chart_id\",\"period_id\",\"journal_number\",\"entry_date\",\"currency\",\"fx_rate_micros\",\"source_type\",\"source_id\",\"memo\",\"status\",\"is_opening\",\"version\",\"created_by\",\"posted_by\",\"posted_at\",\"reversed_by\",\"reversed_at\",\"created_at\",\"updated_at\" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=? AND j.status IN ('draft','in_review') LIMIT 1";
+const SQL_FLOW_DEFINITIONS_STOCK_GL: &str = "SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id JOIN (SELECT \"id\",\"company_id\",\"chart_id\",\"period_id\",\"journal_number\",\"entry_date\",\"currency\",\"fx_rate_micros\",\"source_type\",\"source_id\",\"memo\",\"status\",\"is_opening\",\"version\",\"created_by\",\"posted_by\",\"posted_at\",\"reversed_by\",\"reversed_at\",\"created_at\",\"updated_at\" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=? AND o.company_id=? AND j.status IN ('draft','in_review') LIMIT 1";
 const READ_FLOW_DEFINITIONS_STOCK_GL: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_FLOW_DEFINITIONS_STOCK_GL,
     sql: SQL_FLOW_DEFINITIONS_STOCK_GL,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Native successor of the flow parent lookup shared by prepare and assign. The caller binds `[journal_id, company_id]`.
@@ -5500,7 +5500,7 @@ mod tests {
             ),
             (RD_FULFILLMENT, SQL_FULFILLMENT, 2usize),
             (RD_FULFILLMENT_TOTALS, SQL_FULFILLMENT_TOTALS, 1usize),
-            (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 1usize),
+            (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 2usize),
             (RD_PRODUCTION_PRODUCTS, SQL_PRODUCTION_PRODUCTS, 1usize),
             (
                 RD_PRODUCTION_DEMAND_SOURCES,
@@ -5526,7 +5526,7 @@ mod tests {
             (
                 RD_FLOW_FULFILLMENT_PENDING,
                 SQL_FLOW_FULFILLMENT_PENDING,
-                1usize,
+                2usize,
             ),
             (
                 RD_ORDER_ATTACHMENT_PURCHASE,
@@ -7339,7 +7339,7 @@ mod tests {
             ),
             (RD_FULFILLMENT, SQL_FULFILLMENT, 2usize),
             (RD_FULFILLMENT_TOTALS, SQL_FULFILLMENT_TOTALS, 1usize),
-            (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 1usize),
+            (RD_FULFILLMENT_ORDER_ID, SQL_FULFILLMENT_ORDER_ID, 2usize),
             (RD_PRODUCTION_PRODUCTS, SQL_PRODUCTION_PRODUCTS, 1usize),
             (
                 RD_PRODUCTION_DEMAND_SOURCES,
@@ -7365,17 +7365,17 @@ mod tests {
             (
                 RD_FLOW_FULFILLMENT_PENDING,
                 SQL_FLOW_FULFILLMENT_PENDING,
-                1usize,
+                2usize,
             ),
             (
                 RD_FLOW_DEFINITIONS_READY,
                 SQL_FLOW_DEFINITIONS_READY,
-                1usize,
+                2usize,
             ),
             (
                 RD_FLOW_DEFINITIONS_STOCK_GL,
                 SQL_FLOW_DEFINITIONS_STOCK_GL,
-                1usize,
+                2usize,
             ),
             (RD_FLOW_PARENT, SQL_FLOW_PARENT, 2usize),
         ] {
@@ -7393,7 +7393,7 @@ mod tests {
         );
         assert_eq!(
             SQL_FULFILLMENT_ORDER_ID,
-            "SELECT order_id FROM commerce_fulfillments WHERE id=?"
+            "SELECT f.order_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=?"
         );
         assert!(
             SQL_PRODUCTION_DEMAND_SOURCES
@@ -7533,12 +7533,12 @@ mod tests {
             (
                 RD_FLOW_DEFINITIONS_READY,
                 SQL_FLOW_DEFINITIONS_READY,
-                1usize,
+                2usize,
             ),
             (
                 RD_FLOW_DEFINITIONS_STOCK_GL,
                 SQL_FLOW_DEFINITIONS_STOCK_GL,
-                1usize,
+                2usize,
             ),
             (RD_FLOW_PARENT, SQL_FLOW_PARENT, 2usize),
         ] {

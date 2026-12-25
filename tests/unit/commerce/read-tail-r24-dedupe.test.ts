@@ -10,7 +10,7 @@ const read = (file: string) => readFileSync(resolve(adapters, file), 'utf8');
 const norm = (s: string) => s.replace(/\s+/g, ' ');
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 
-const PENDING = 'order_id=? AND invoice_id IS NULL LIMIT 1';
+const PENDING = 'f.order_id=? AND o.company_id=? AND f.invoice_id IS NULL LIMIT 1';
 const ECOM = 'id=? AND order_id=? AND version=?';
 const R30 = 'id=? AND version=? AND invoice_id IS NULL';
 
@@ -31,10 +31,10 @@ const FAMILY3: Site[] = [
   {
     id: 'pending',
     file: 'workflow-flow-routing-facts.ts',
-    before: `SELECT 1 FROM commerce_fulfillments WHERE ${PENDING}`,
-    after: `SELECT 1 FROM commerce_fulfillments WHERE ${PENDING}`,
+    before: `SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE ${PENDING}`,
+    after: `SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE ${PENDING}`,
     call: `nativeCommerceReadFirst<Record<string, unknown>>('commerce_rd_flow_fulfillment_pending',[id],database)`,
-    digest: '2becfb6c8c999360586d01d787a87b1a20c25eed865f38d3251940ea962d5b7d',
+    digest: '6290205d3ce8d7019bad9d0640c64315d30be7359c78509cbac002c77b6e532b',
   },
   {
     id: 'ecommerce',
@@ -101,7 +101,7 @@ describe('Commerce read-tail r24 fulfillment guard-head retirement', () => {
       expect(sha(site.after), site.id).toBe(site.digest);
       expect((site.after.match(/SELECT /g) ?? []).length, site.id).toBe(1);
     }
-    expect(sha(FAMILY3.map((site) => site.after).join('\n'))).toBe('7b0d328f4af598af6c65d7e3a0215036874717dc5b71822583a61254b54b45f4');
+    expect(sha(FAMILY3.map((site) => site.after).join('\n'))).toBe('2828ad32b2886dbc1409376d45b604a81916db9457ca414ea19909e29738b9dc');
     // Each literal is owned byte-for-byte by its mounted native kind.
     const plans = read('native_commerce_read_sql.rs');
     const bridge = read('native-commerce-read.ts');

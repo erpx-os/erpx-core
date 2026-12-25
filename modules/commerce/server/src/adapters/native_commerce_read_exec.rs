@@ -1,6 +1,7 @@
 
 use crate::adapters::native_commerce_read_sql::{
-    RD_EXPENSE_RECEIPT_SOURCE_IMAGE, RD_FULFILLMENT, RD_ORDER_BY_SOURCE_ID,
+    RD_EXPENSE_RECEIPT_SOURCE_IMAGE, RD_FLOW_DEFINITIONS_READY, RD_FLOW_DEFINITIONS_STOCK_GL,
+    RD_FLOW_FULFILLMENT_PENDING, RD_FULFILLMENT, RD_FULFILLMENT_ORDER_ID, RD_ORDER_BY_SOURCE_ID,
     RD_POS_WAREHOUSE_BY_ID_ACTIVE, RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT,
     RD_POSTING_SETUP_PRODUCT_ENTRY_ENG, RD_SERVICE_PARTS_POSTING_ENTRY_BUILT,
     RD_SERVICE_PARTS_POSTING_ENTRY_ENG, plan_commerce_built, plan_commerce_dynamic,
@@ -157,6 +158,10 @@ pub fn scoped_by_id(kind: &str) -> bool {
             | RD_EXPENSE_RECEIPT_SOURCE_IMAGE
             | RD_POS_WAREHOUSE_BY_ID_ACTIVE
             | RD_ORDER_BY_SOURCE_ID
+            | RD_FLOW_FULFILLMENT_PENDING
+            | RD_FLOW_DEFINITIONS_READY
+            | RD_FLOW_DEFINITIONS_STOCK_GL
+            | RD_FULFILLMENT_ORDER_ID
     )
 }
 
@@ -933,6 +938,10 @@ mod tests {
             RD_FULFILLMENT,
             RD_POS_WAREHOUSE_BY_ID_ACTIVE,
             RD_ORDER_BY_SOURCE_ID,
+            RD_FLOW_FULFILLMENT_PENDING,
+            RD_FLOW_DEFINITIONS_READY,
+            RD_FLOW_DEFINITIONS_STOCK_GL,
+            RD_FULFILLMENT_ORDER_ID,
         ] {
             let wire = vec![Value::String("subject-1".into())];
             let (sql, binds) =
