@@ -271,6 +271,7 @@ if(mode==='prepare'||diagnostic){
  ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedRows,{...seedLead,holdingSlug:'test'}]}),
  ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG:JSON.stringify(seedSingular),
  ERPX_NATIVE_COMMERCE_WAVE2_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_COMMERCE_LANE14_CONFIG:JSON.stringify(seedSingular),
  ERPX_NATIVE_COMMERCIAL_OWNER_WRITE_CONFIG:JSON.stringify(seedSingular),
  ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG:JSON.stringify(seedSingular),
  ERPX_NATIVE_MANUFACTURING_OWNER_WRITE_CONFIG:JSON.stringify(seedSingular),
