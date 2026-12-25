@@ -230,6 +230,15 @@ async fn company_write(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
+        let authenticated = unique_header(
+            &headers,
+            header::HeaderName::from_static("x-erpx-context-company"),
+        )?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(invalid)?;
+        if authenticated != company_id.as_str() {
+            Err::<(), BusinessError>(invalid())?;
+        }
         let backend = state
             .company_targets
             .get(&company_id)
@@ -454,9 +463,22 @@ mod tests {
     }
 
     async fn post_wave3(router: Router, path: &str, host: &str, origin: &str) -> (u16, String) {
+        post_wave3_as(router, path, host, origin, None).await
+    }
+
+    async fn post_wave3_as(
+        router: Router,
+        path: &str,
+        host: &str,
+        origin: &str,
+        company: Option<&str>,
+    ) -> (u16, String) {
         use erpx_platform_runtime_server::public::http_support::serve;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let body = "{\"kind\":\"portal_evidence_event\",\"values\":[1,2,3,4,5,6],\"now\":7}";
+        let company_header = company
+            .map(|value| format!("x-erpx-context-company: {value}\r\n"))
+            .unwrap_or_default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -466,7 +488,7 @@ mod tests {
         socket
             .write_all(
                 format!(
-                    "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nIdempotency-Key: key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n{company_header}Idempotency-Key: key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .as_bytes(),
@@ -550,11 +572,12 @@ mod tests {
         });
         let router =
             customer_authority_wave3_company_router(vec![("company-1".into(), backend)]).unwrap();
-        let (status, text) = post_wave3(
+        let (status, text) = post_wave3_as(
             router,
             "/api/v1/companies/company-1/customer-authority/wave3-command",
             "127.0.0.1",
             "https://acme.example.test",
+            Some("company-1"),
         )
         .await;
         assert_eq!(status, 200, "{text}");
@@ -566,6 +589,68 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             ["||portal_evidence_event|[1,2,3,4,5,6]|7|key-1"]
         );
+    }
+
+    #[tokio::test]
+    async fn company_write_rejects_uri_header_company_mismatch() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let statements = Arc::new(std::sync::Mutex::new(0));
+        let backend: Arc<dyn CustomerAuthorityWave3Backend> = Arc::new(ExecutingBackend {
+            seen: seen.clone(),
+            statements: statements.clone(),
+        });
+        let router =
+            customer_authority_wave3_company_router(vec![("company-1".into(), backend)]).unwrap();
+        let (status, text) = post_wave3_as(
+            router.clone(),
+            "/api/v1/companies/company-1/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            Some("company-2"),
+        )
+        .await;
+        assert_eq!(status, 422, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            value["error"]["code"],
+            serde_json::json!("CUSTOMER_AUTHORITY_WAVE3_REQUEST_INVALID")
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(*statements.lock().unwrap(), 0);
+        let (status, text) = post_wave3_as(
+            router.clone(),
+            "/api/v1/companies/wrong-id/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            Some("company-1"),
+        )
+        .await;
+        assert_eq!(status, 422, "{text}");
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(*statements.lock().unwrap(), 0);
+        let (status, _) = post_wave3_as(
+            router.clone(),
+            "/api/v1/companies/company-1/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            None,
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(*statements.lock().unwrap(), 0);
+        let (status, text) = post_wave3_as(
+            router,
+            "/api/v1/companies/company-1/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            Some("company-1"),
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(*statements.lock().unwrap(), 0);
     }
 
     #[tokio::test]
