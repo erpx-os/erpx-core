@@ -347,10 +347,6 @@ pub fn can_view_housekeeping(page: &HousekeepingPage) -> bool {
     can_housekeeping(&page.permissions) || can_inspect(&page.permissions)
 }
 
-pub fn can_view_housekeeping_task_detail(page: &HousekeepingPage) -> bool {
-    can_view_housekeeping(page) || has_perm(&page.permissions, "pms.read")
-}
-
 pub fn night_row(night: &Night) -> Row {
     Row {
         id: night.id.clone(),
@@ -6739,17 +6735,8 @@ fn TaskRecordBody(
     } else {
         match view(fresh_list) {
             View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
-            View::Fail(error) if *error == PmsError::Forbidden => match view(fresh) {
-                View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
-                View::Fail(record_error) => fail_block(record_error, retry),
-                View::Ready(Some(task)) => rsx! {
-                    {task_detail(task, &[], &[])}
-                    {TaskActions(port.clone(), task.clone(), Vec::new(), String::new(), Vec::new(), refresh)}
-                },
-                View::Ready(None) => not_found("Task not found"),
-            },
             View::Fail(error) => fail_block(error, retry),
-            View::Ready(page) if !can_view_housekeeping_task_detail(page) => {
+            View::Ready(page) if !can_view_housekeeping(page) => {
                 fail_block(&PmsError::Forbidden, retry)
             }
             View::Ready(page) => {
@@ -18386,24 +18373,6 @@ mod pms_record_section_tests {
     }
 
     #[test]
-    fn housekeeping_task_detail_allows_pms_read_without_board() {
-        assert!(can_view_housekeeping_task_detail(&housekeeping_page(&[
-            "pms.read"
-        ])));
-        assert!(can_view_housekeeping_task_detail(&housekeeping_page(&[
-            "pms.housekeeping"
-        ])));
-        assert!(can_view_housekeeping_task_detail(&housekeeping_page(&[
-            "pms.inspect"
-        ])));
-        assert!(!can_view_housekeeping_task_detail(&housekeeping_page(&[])));
-        assert!(!can_view_housekeeping_task_detail(&housekeeping_page(&[
-            "pms.frontdesk"
-        ])));
-        assert!(!can_view_housekeeping(&housekeeping_page(&["pms.read"])));
-    }
-
-    #[test]
     fn pinned_task_rejects_foreign_reply() {
         let kept = pinned_task("t1", task("t1")).expect("pinned");
         assert_eq!(kept.id, "t1");
@@ -18901,41 +18870,33 @@ mod housekeeping_render_tests {
     }
 
     #[test]
-    fn rendered_housekeeping_task_record_readonly_shows_detail_without_actions() {
+    fn rendered_housekeeping_task_record_read_denied_hides_detail_without_retry() {
         let text = record_text(&["pms.read"], "t1", "pms_record", "overview");
-        assert!(text.contains("Bathroom"), "{text}");
-        assert!(text.contains("After check-out"), "{text}");
-        assert!(text.contains("Housekeeping actions"), "{text}");
-        assert!(
-            text.contains("No housekeeping action is available for this task state and role."),
-            "{text}"
-        );
-        assert!(!text.contains("Access denied"), "{text}");
-        assert!(!text.contains("Task not found"), "{text}");
+        assert!(text.contains("Access denied"), "{text}");
+        assert!(!text.contains("Bathroom"), "{text}");
+        assert!(!text.contains("After check-out"), "{text}");
+        assert!(!text.contains("Housekeeping actions"), "{text}");
         assert!(!text.contains("Start task"), "{text}");
         assert!(!text.contains("Mark task complete"), "{text}");
         assert!(!text.contains("Inspect task"), "{text}");
         assert!(!text.contains("Assign task"), "{text}");
         assert!(!text.contains("Find housekeeping work"), "{text}");
+        assert!(!text.contains("Try again"), "{text}");
     }
 
     #[test]
-    fn rendered_housekeeping_task_record_readonly_shows_detail_when_board_list_forbidden() {
+    fn rendered_housekeeping_task_record_board_list_forbidden_denied_hides_detail() {
         let text = record_text_board_forbidden(&["pms.read"], "t1");
-        assert!(text.contains("Bathroom"), "{text}");
-        assert!(text.contains("After check-out"), "{text}");
-        assert!(text.contains("Housekeeping actions"), "{text}");
-        assert!(
-            text.contains("No housekeeping action is available for this task state and role."),
-            "{text}"
-        );
-        assert!(!text.contains("Access denied"), "{text}");
-        assert!(!text.contains("Task not found"), "{text}");
+        assert!(text.contains("Access denied"), "{text}");
+        assert!(!text.contains("Bathroom"), "{text}");
+        assert!(!text.contains("After check-out"), "{text}");
+        assert!(!text.contains("Housekeeping actions"), "{text}");
         assert!(!text.contains("Start task"), "{text}");
         assert!(!text.contains("Mark task complete"), "{text}");
         assert!(!text.contains("Inspect task"), "{text}");
         assert!(!text.contains("Assign task"), "{text}");
         assert!(!text.contains("Find housekeeping work"), "{text}");
+        assert!(!text.contains("Try again"), "{text}");
     }
 
     #[test]
