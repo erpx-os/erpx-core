@@ -804,8 +804,8 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     payload_hash: lost.payload_hash.clone(),
                     outcome: ReceiptOutcome::Confirmed,
                     reason: Some("different_reason".to_owned()),
-                    recorded_at: 2000,
-                    checked_at: 2000,
+                    recorded_at: checked + 1000,
+                    checked_at: checked + 1000,
                 }),
                 held: None,
             };
@@ -897,7 +897,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     pair_id: pair_id(),
                     package_id: "pos".to_owned(),
                     kind: "bridge_note".to_owned(),
-                    payload_hash: "c".repeat(64),
+                    payload_hash: lost2.payload_hash.clone(),
                     outcome: ReceiptOutcome::Confirmed,
                     reason: Some("stale_receipt".to_owned()),
                     recorded_at: 2100,
@@ -1029,16 +1029,54 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                     2600,
                 )
                 .await
-                .unwrap();
-            assert_eq!(held.status, CommandStatus::Conflicted, "{held:?}");
-            assert_eq!(held.held, None, "{held:?}");
-            let held_case = held.case.as_ref().unwrap();
-            assert_eq!(held_case.status, "open");
-            assert_eq!(held_case.receipt_outcome.as_deref(), Some("conflicted"));
-            assert_eq!(held_case.receipt_reason.as_deref(), Some("bridge_receipt"));
-            assert!(held_case.receipt_at.is_some());
-            assert!(held_case.latest_query_at >= 2500);
-            assert_eq!(held_case.sent_at, 2400);
+                .unwrap_err();
+            assert_eq!(held.kind, FailureKind::InvalidInput);
+            assert_eq!(held.code, "PAIR_INBOX_OUTCOME_INVALID");
+            assert_eq!(
+                text(
+                    &pos,
+                    "SELECT status FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                "open"
+            );
+            assert_eq!(
+                opt_text(
+                    &pos,
+                    "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                opt_num(
+                    &pos,
+                    "SELECT receipt_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                None
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                2500
+            );
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT sent_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                2400
+            );
             assert_eq!(count(&pos, cases, "bridge-cmd-a0001off").await, 1);
             assert_eq!(count(&pos, total, "company-1").await, 3);
             assert_eq!(count(&pos, receipts, "bridge-cmd-a0001off").await, 1);
@@ -1506,6 +1544,202 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(count(&pos, receipts, "bridge-cmd-0005").await, 1);
             assert_eq!(count(&pms, receipts, "bridge-cmd-0005").await, 1);
             assert_eq!(seen_log(&seen).len(), 10);
+
+            let drain_pms = pms.clone();
+            let drain_seen = seen.clone();
+            let drain_post = post.clone();
+            let drain_port = port;
+            let drain_receipts = receipts;
+            let drain_cases = cases;
+            let drain_total = total;
+            fixture::with_database(6, move |drain_db| async move {
+                let pms = drain_pms;
+                let seen = drain_seen;
+                let post = drain_post;
+                let port = drain_port;
+                let receipts = drain_receipts;
+                let cases = drain_cases;
+                let total = drain_total;
+                migrate(&drain_db).await;
+                seed_pair(&drain_db, &peer_fingerprint()).await;
+                seed_iam(&drain_db).await;
+
+                let mut dropping_drain = DropReply {
+                    inner: http_transport(port, source_identity()),
+                    armed: true,
+                };
+                let lost_drain = run_prepare(
+                    &drain_db,
+                    &mut dropping_drain,
+                    cmd_input("bridge-cmd-0006", 6100),
+                    3600,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    lost_drain.status,
+                    CommandStatus::AwaitingOutcome,
+                    "{lost_drain:?}"
+                );
+                assert!(lost_drain.receipt.is_none());
+                assert_eq!(count(&drain_db, receipts, "bridge-cmd-0006").await, 0);
+                assert_eq!(count(&pms, receipts, "bridge-cmd-0006").await, 1);
+                assert_eq!(seen_log(&seen).len(), 11);
+                assert_eq!(seen_log(&seen).last(), Some(&post));
+                seed_binding(&drain_db, "bridge-cmd-0006", 3600).await;
+                let case_table: Option<String> = sqlx::query_scalar(
+                    "SELECT to_regclass('pair_outcome_inbox_cases')::text",
+                )
+                .fetch_one(drain_db.raw())
+                .await
+                .unwrap();
+                let before_cases = if case_table.is_some() {
+                    count(&drain_db, cases, "bridge-cmd-0006").await
+                } else {
+                    0
+                };
+                assert_eq!(before_cases, 0);
+                let before_total = if case_table.is_some() {
+                    count(&drain_db, total, "company-1").await
+                } else {
+                    0
+                };
+                assert_eq!(before_total, 0);
+
+                let dead_port = {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    listener.local_addr().unwrap().port()
+                };
+                let drainer = PairInboxBridge::new(std::sync::Arc::new(sender_backend(
+                    &drain_db,
+                    dead_port,
+                    true,
+                )));
+                let (drain_report, drain_syncs) = drainer
+                    .replay_and_sync(
+                        drain_db.clone(),
+                        "pair-1",
+                        QueuedReplayTrigger::NetworkRecovered,
+                        3700,
+                        &who("user-actor", "company-1", "a-actor", 3700),
+                        &scope(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    drain_report.trigger,
+                    QueuedReplayTrigger::NetworkRecovered,
+                    "{drain_report:?}"
+                );
+                assert_eq!(drain_report.outcomes.len(), 1, "{drain_report:?}");
+                let drained = &drain_report.outcomes[0];
+                assert_eq!(drained.command_id, "bridge-cmd-0006");
+                assert_eq!(
+                    drained.status,
+                    CommandStatus::AwaitingOutcome,
+                    "{drained:?}"
+                );
+                assert!(drained.receipt.is_none(), "{drained:?}");
+                assert!(!drained.resent, "{drained:?}");
+                assert!(
+                    drained
+                        .held
+                        .as_deref()
+                        .is_some_and(|held| held.contains("PAIR_TRANSPORT_UNAVAILABLE")),
+                    "{drained:?}"
+                );
+                assert_eq!(drain_syncs.len(), 1, "{drain_syncs:?}");
+                assert_eq!(drain_syncs[0].command_id, "bridge-cmd-0006");
+                assert_eq!(
+                    drain_syncs[0].status,
+                    CommandStatus::AwaitingOutcome,
+                    "{drain_syncs:?}"
+                );
+                assert!(drain_syncs[0].case.is_none(), "{drain_syncs:?}");
+                assert_eq!(count(&drain_db, cases, "bridge-cmd-0006").await, 1);
+                assert_eq!(
+                    count(
+                        &drain_db,
+                        "SELECT sent_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0006",
+                    )
+                    .await,
+                    3600
+                );
+                let drained_query_at = count(
+                    &drain_db,
+                    "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0006",
+                )
+                .await;
+                assert!(drained_query_at >= 3700, "{drained_query_at}");
+                assert_eq!(
+                    text(
+                        &drain_db,
+                        "SELECT status FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0006",
+                    )
+                    .await,
+                    "open"
+                );
+                assert_eq!(
+                    opt_text(
+                        &drain_db,
+                        "SELECT receipt_outcome FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0006",
+                    )
+                    .await,
+                    None
+                );
+                let drained_payload = text(
+                    &drain_db,
+                    "SELECT payload FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                    "bridge-cmd-0006",
+                )
+                .await;
+                assert!(drained_payload.contains("6100"), "{drained_payload}");
+                assert_eq!(count(&drain_db, total, "company-1").await, 1);
+                assert_eq!(count(&drain_db, receipts, "bridge-cmd-0006").await, 0);
+
+                let drainer2 = PairInboxBridge::new(std::sync::Arc::new(sender_backend(
+                    &drain_db,
+                    dead_port,
+                    true,
+                )));
+                let (drain_report2, drain_syncs2) = drainer2
+                    .replay_and_sync(
+                        drain_db.clone(),
+                        "pair-1",
+                        QueuedReplayTrigger::NetworkRecovered,
+                        3800,
+                        &who("user-actor", "company-1", "a-actor", 3800),
+                        &scope(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(drain_report2.outcomes.len(), 1, "{drain_report2:?}");
+                assert_eq!(drain_report2.outcomes[0].command_id, "bridge-cmd-0006");
+                assert_eq!(
+                    drain_report2.outcomes[0].status,
+                    CommandStatus::AwaitingOutcome,
+                    "{drain_report2:?}"
+                );
+                assert_eq!(drain_syncs2.len(), 1, "{drain_syncs2:?}");
+                assert!(drain_syncs2[0].case.is_none(), "{drain_syncs2:?}");
+                assert_eq!(count(&drain_db, cases, "bridge-cmd-0006").await, 1);
+                assert_eq!(count(&drain_db, total, "company-1").await, 1);
+                assert_eq!(count(&drain_db, receipts, "bridge-cmd-0006").await, 0);
+                assert_eq!(
+                    count(
+                        &drain_db,
+                        "SELECT latest_query_at FROM pair_outcome_inbox_cases WHERE command_id=$1",
+                        "bridge-cmd-0006",
+                    )
+                    .await,
+                    drained_query_at
+                );
+            })
+            .await;
         })
         .await
     })

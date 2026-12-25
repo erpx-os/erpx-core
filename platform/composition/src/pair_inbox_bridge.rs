@@ -318,7 +318,6 @@ fn offline_facts(
     }
     let grant_ok = grant.is_some_and(|grant| {
         grant.state == PairAppGrantState::Active
-            && grant.grant_revision == intent.grant_revision
             && (grant.directions.contains(&PairDirection::Transact)
                 || grant.directions.contains(&PairDirection::Send))
     });
