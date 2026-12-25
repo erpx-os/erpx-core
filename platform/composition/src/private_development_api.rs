@@ -26852,6 +26852,33 @@ if !finance_payment_export_stub_targets.is_empty() {
                         .or_insert_with(|| holding.registration.holding_id.clone());
                 }
             }
+            if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
+                let registered = pos_company_holdings.keys().cloned().collect::<Vec<_>>();
+                let missing = preregistered_missing(
+                    std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
+                    &raw,
+                    &registered,
+                );
+                if !missing.is_empty() {
+                    if let Some(holding) = config.holdings.first() {
+                        let pool = selected_product_pool(
+                            config,
+                            holding_product_pools,
+                            &holding.registration.holding_id,
+                            "pos",
+                            pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
+                        )?;
+                        for company in missing {
+                            pos_company_holdings
+                                .entry(company.clone())
+                                .or_insert_with(|| holding.registration.holding_id.clone());
+                            pos_owner_write_company_pools
+                                .entry(company)
+                                .or_insert_with(|| pool.clone());
+                        }
+                    }
+                }
+            }
             let pos_actor: Arc<
                 dyn erpx_pos_server::public::actor_context::PosActorContextPort,
             > = if crate::native_lane_mounts::pos_development_actor_enabled(
