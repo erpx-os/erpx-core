@@ -350,6 +350,12 @@ async fn plan_command(
         {
             return Ok(serde_json::json!({"statements": statements}));
         }
+        if crate::domain::files_wave1b::is_read(&kind)
+            && statements.len() == 1
+            && crate::adapters::files_plan_execute::holds_transaction_lock(&statements[0].sql)
+        {
+            return Ok(serde_json::json!({"statements": statements}));
+        }
         if let Some(executor) = &state.plan_executor
             && statements.len() == 1
             && crate::adapters::files_plan_execute::executable_read(&kind, &statements[0].sql)
@@ -365,6 +371,9 @@ async fn plan_command(
                 })
                 .await?;
             return Ok(serde_json::json!({"rows": rows}));
+        }
+        if !crate::domain::files_wave1b::is_read(&kind) && statements.len() > 1 {
+            return Ok(serde_json::json!({"statements": statements}));
         }
         Err(plan_unavailable())
     }
@@ -428,9 +437,18 @@ mod tests {
                     "RD_FILES_SET_LOCK" => Ok(statement(
                         "SELECT state FROM attachment_sets WHERE id=? AND company_id=? FOR UPDATE",
                     )),
+                    "RD_FILES_ADVISORY" => Ok(statement(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                    )),
                     "SR_001" => Ok(statement(
                         "INSERT INTO attachments(id,company_id) VALUES(?,?)",
                     )),
+                    "SR_002" => Ok((0..5)
+                        .map(|index| crate::adapters::files_wave1b_postgres::PlannedStatement {
+                            sql: format!("INSERT INTO t{index}(id) VALUES(?)"),
+                            values: request.input.values.clone(),
+                        })
+                        .collect()),
                     "files_guard_social_no_pending_uploads" => Ok(statement(
                         "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (NOT EXISTS(SELECT 1 FROM upload_intents WHERE owner_type='social_draft' AND owner_id=? AND status IN ('pending','uploaded') AND expires_at>?)) THEN 1 ELSE 0 END)",
                     )),
@@ -549,14 +567,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_refuses_lock_and_write_kinds_without_sql() {
+    async fn command_plan_returns_lock_statements_and_refuses_writes_without_sql() {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
             seen: seen.clone(),
             deny: false,
         });
         let state = plan_state(Some(executor));
-        for kind in ["RD_FILES_SET_LOCK", "SR_001"] {
+        for kind in ["RD_FILES_SET_LOCK", "RD_FILES_ADVISORY"] {
             let (status, body) = plan_response(
                 plan_command(
                     State(state.clone()),
@@ -566,14 +584,53 @@ mod tests {
                 .await,
             )
             .await;
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{kind}");
-            assert_eq!(
-                body["error"]["code"],
-                serde_json::json!("FILES_COMMAND_PLAN_UNAVAILABLE"),
-                "{kind}"
-            );
-            assert!(!body.to_string().contains("SELECT"), "{kind}");
+            assert_eq!(status, StatusCode::OK, "{kind}");
+            let statements = body["data"]["statements"].as_array().unwrap();
+            assert_eq!(statements.len(), 1, "{kind}");
+            assert!(body["data"].get("rows").is_none(), "{kind}");
         }
+        let (status, body) = plan_response(
+            plan_command(State(plan_state(None)), Path("acme".into()), plan_post("RD_FILES_SET_LOCK", serde_json::json!(["set-1", "company-1"]))).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "lock without executor");
+        assert_eq!(
+            body["data"]["statements"].as_array().unwrap().len(),
+            1,
+            "lock without executor"
+        );
+        let (status, body) = plan_response(
+            plan_command(
+                State(state.clone()),
+                Path("acme".into()),
+                plan_post("SR_002", serde_json::json!(["set-1", "company-1"])),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "SR_002");
+        assert_eq!(
+            body["data"]["statements"].as_array().unwrap().len(),
+            5,
+            "SR_002"
+        );
+        assert!(body["data"].get("rows").is_none(), "SR_002");
+        let (status, body) = plan_response(
+            plan_command(
+                State(state.clone()),
+                Path("acme".into()),
+                plan_post("SR_001", serde_json::json!(["set-1", "company-1"])),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "SR_001");
+        assert_eq!(
+            body["error"]["code"],
+            serde_json::json!("FILES_COMMAND_PLAN_UNAVAILABLE"),
+            "SR_001"
+        );
+        assert!(!body.to_string().contains("SELECT"), "SR_001");
         assert!(seen.lock().unwrap().is_empty());
     }
 
