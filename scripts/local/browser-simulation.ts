@@ -286,6 +286,8 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  ERPX_NATIVE_COLLABORATION_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
  ERPX_NATIVE_FILES_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
  ERPX_NATIVE_OPERATIONS_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[{...seedLead,companyId:'acme-co'}]}),
+ ERPX_NATIVE_OPERATIONS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_PROJECTS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
  ERPX_NATIVE_MAINTENANCE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
  ERPX_NATIVE_ACCOUNT_PROFILE_CONFIG:JSON.stringify(seedSingular),
  ERPX_NATIVE_PROVIDER_CONTEXT_CONFIG:JSON.stringify(seedSingular),
