@@ -80,6 +80,7 @@ pub fn browser_company(headers: &HeaderMap) -> Result<String, BusinessError> {
 /// are written by the caller, never here.
 pub struct OwnerWriteInput<'a> {
     pub company_id: &'a str,
+    pub holding_slug: &'a str,
     pub kind: &'a str,
     pub values: &'a [Value],
     pub now: i64,
@@ -94,6 +95,7 @@ pub async fn execute_on_unit(
 ) -> Result<NotificationStatement, BusinessError> {
     let OwnerWriteInput {
         company_id,
+        holding_slug: _,
         kind,
         values,
         now,
@@ -184,6 +186,7 @@ impl OwnerWriteBackend for Wf1a7Backend {
             self.executor
                 .execute(OwnerWriteInput {
                     company_id: &company,
+                    holding_slug: request.holding_slug,
                     kind: &request.command.kind,
                     values: &request.command.values,
                     now: request.command.now,
@@ -280,6 +283,7 @@ impl OwnerWriteBackend for Wf1a7HoldingSystemBackend {
                 .unwrap_or("owner-system")
                 .to_owned();
             let pool = self.pools.get(&holding).cloned().ok_or_else(unavailable)?;
+            let holding_slug = holding.clone();
             let kind = request.command.kind.clone();
             let values = request.command.values.clone();
             let now = request.command.now;
@@ -292,6 +296,7 @@ impl OwnerWriteBackend for Wf1a7HoldingSystemBackend {
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let company = company.clone();
+                    let holding_slug = holding_slug.clone();
                     let kind = kind.clone();
                     let values = values.clone();
                     let key = key.clone();
@@ -302,6 +307,7 @@ impl OwnerWriteBackend for Wf1a7HoldingSystemBackend {
                             connection,
                             OwnerWriteInput {
                                 company_id: &company,
+                                holding_slug: &holding_slug,
                                 kind: &kind,
                                 values: &values,
                                 now,

@@ -7252,8 +7252,26 @@ struct Wf1a7Executor {
         String,
         erpx_platform_runtime_server::public::postgres::DatabasePool,
     >,
+    holding_pools: std::collections::BTreeMap<
+        String,
+        erpx_platform_runtime_server::public::postgres::DatabasePool,
+    >,
     /// Test-profile fallback pool for unregistered fixture companies.
     default_pool: Option<erpx_platform_runtime_server::public::postgres::DatabasePool>,
+}
+
+impl Wf1a7Executor {
+    fn pool_for(
+        &self,
+        company_id: &str,
+        holding_slug: &str,
+    ) -> Option<erpx_platform_runtime_server::public::postgres::DatabasePool> {
+        self.pools
+            .get(company_id)
+            .cloned()
+            .or_else(|| self.holding_pools.get(holding_slug).cloned())
+            .or_else(|| self.default_pool.clone())
+    }
 }
 
 impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
@@ -7263,6 +7281,7 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
     ) -> erpx_collaboration_server::public::wf1a7_http::OwnerWriteFuture<'a> {
         let crate::collaboration_wf1a7::OwnerWriteInput {
             company_id,
+            holding_slug,
             kind,
             values,
             now,
@@ -7273,12 +7292,9 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
         use erpx_platform_runtime_server::public::postgres::{
             PgTransactionError, PgUnitOfWork, TransactionOptions,
         };
-        let pool = self
-            .pools
-            .get(company_id)
-            .cloned()
-            .or_else(|| self.default_pool.clone());
+        let pool = self.pool_for(company_id, holding_slug);
         let company_id = company_id.to_owned();
+        let holding_slug = holding_slug.to_owned();
         let kind = kind.to_owned();
         let values = values.to_vec();
         let key = key.to_owned();
@@ -7295,6 +7311,7 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let company_id = company_id.clone();
+                    let holding_slug = holding_slug.clone();
                     let kind = kind.clone();
                     let values = values.clone();
                     let key = key.clone();
@@ -7305,6 +7322,7 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
                             connection,
                             crate::collaboration_wf1a7::OwnerWriteInput {
                                 company_id: &company_id,
+                                holding_slug: &holding_slug,
                                 kind: &kind,
                                 values: &values,
                                 now,
@@ -7327,6 +7345,71 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
                     ),
                 })
         })
+    }
+}
+
+#[cfg(test)]
+mod wf1a7_executor_tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+
+    fn lazy(database: &str) -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url(&format!(
+                "postgres://erpx_test_admin@127.0.0.1:5432/{database}"
+            ))
+            .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn database(pool: &DatabasePool) -> Option<String> {
+        pool.raw()
+            .connect_options()
+            .get_database()
+            .map(str::to_owned)
+    }
+
+    #[tokio::test]
+    async fn pool_for_prefers_company_then_holding_then_default() {
+        let executor = Wf1a7Executor {
+            pools: std::collections::BTreeMap::from([("acme-co".to_owned(), lazy("company_db"))]),
+            holding_pools: std::collections::BTreeMap::from([(
+                "simulation".to_owned(),
+                lazy("holding_one"),
+            )]),
+            default_pool: Some(lazy("holding_two")),
+        };
+        assert_eq!(
+            database(&executor.pool_for("acme-co", "simulation").unwrap()),
+            Some("company_db".to_owned())
+        );
+        assert_eq!(
+            database(
+                &executor
+                    .pool_for("expense-seeded-company", "simulation")
+                    .unwrap()
+            ),
+            Some("holding_one".to_owned())
+        );
+        assert_eq!(
+            database(&executor.pool_for("expense-other", "unknown").unwrap()),
+            Some("holding_two".to_owned())
+        );
+        let strict = Wf1a7Executor {
+            pools: executor.pools.clone(),
+            holding_pools: executor.holding_pools.clone(),
+            default_pool: None,
+        };
+        assert!(
+            strict
+                .pool_for("expense-seeded-company", "unknown")
+                .is_none()
+        );
+        assert!(strict.pool_for("", "").is_none());
     }
 }
 
@@ -27063,9 +27146,24 @@ if !finance_payment_export_stub_targets.is_empty() {
         }
         if !wf1a7_targets.is_empty() || !wf1a7_company_pools.is_empty() {
             let wf1a7_companies: Vec<String> = wf1a7_company_pools.keys().cloned().collect();
+            let wf1a7_holding_pools: std::collections::BTreeMap<
+                String,
+                erpx_platform_runtime_server::public::postgres::DatabasePool,
+            > = config
+                .holdings
+                .iter()
+                .enumerate()
+                .map(|(i, holding)| {
+                    (
+                        holding.registration.slug.clone(),
+                        pools[i + 1].clone(),
+                    )
+                })
+                .collect();
             if !wf1a7_targets.is_empty() {
                 let mut executor = Wf1a7Executor {
                     pools: wf1a7_company_pools.clone(),
+                    holding_pools: wf1a7_holding_pools.clone(),
                     default_pool: None,
                 };
                 if matches!(config.profile, Profile::Test) {
@@ -27082,6 +27180,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             if !wf1a7_companies.is_empty() {
                 let mut executor_inner = Wf1a7Executor {
                     pools: wf1a7_company_pools,
+                    holding_pools: wf1a7_holding_pools,
                     default_pool: None,
                 };
                 if matches!(config.profile, Profile::Test) {
