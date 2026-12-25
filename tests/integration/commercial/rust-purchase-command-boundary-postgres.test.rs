@@ -2,6 +2,7 @@
 #[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::canonical_purchase_write::inspect_canonical_purchase_write_boundary;
+use erpx_commercial_server::public::owner_write::{PgOwnerWrite, execute_owner_write};
 use erpx_commercial_server::public::purchase_after::{
     inspect_purchase_after, write_purchase_shadow_checked_observation,
 };
@@ -14,7 +15,9 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
+};
 use sqlx::PgConnection;
 
 type Error = PgTransactionError<BusinessError>;
@@ -656,6 +659,132 @@ async fn shared_boundary_predicate_agrees_with_the_catalogue_decision_matrix() {
                 "the boundary predicate and catalogue must not disagree: {mismatches:#?}"
             );
         }
+    })
+    .await;
+}
+
+const REPLAY_KEY: &str = "owner-write-replay-key-1";
+const REPLAY_RECEIPT: &str = "owner-write:owner-write-replay-key-1";
+const REPLAY_ASSERTION: &str = "commercial-command-replay-scope";
+
+fn replay_body() -> serde_json::Value {
+    serde_json::json!({
+        "kind": "purchase.assertion",
+        "recordId": "company",
+        "companyId": "company",
+        "values": [REPLAY_ASSERTION, "owner-write-replay", 1],
+    })
+}
+
+async fn replay_once(
+    pool: &DatabasePool,
+    actor: &str,
+    scope: &str,
+) -> Result<(serde_json::Value, i64), BusinessError> {
+    let actor = actor.to_owned();
+    let scope = scope.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<(serde_json::Value, i64), BusinessError, _>(
+            TransactionOptions::default(),
+            move |c| {
+                let actor = actor.clone();
+                let scope = scope.clone();
+                Box::pin(async move {
+                    let key = CommandKey::new(REPLAY_KEY).unwrap();
+                    let mut repository = PgOwnerWrite::new(&mut *c, &scope);
+                    let result = execute_owner_write(
+                        &actor,
+                        &replay_body(),
+                        Some(&key),
+                        &mut repository,
+                        TimestampMillis::new(2000),
+                    )
+                    .await?;
+                    drop(repository);
+                    let in_tx: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM command_assertions WHERE command_id=$1",
+                    )
+                    .bind(REPLAY_ASSERTION)
+                    .fetch_one(&mut *c)
+                    .await
+                    .unwrap();
+                    Ok((result, in_tx))
+                })
+            },
+        )
+        .await
+        .map_err(business)
+}
+
+async fn replay_effects(pool: &DatabasePool) -> (i64, i64, i64, String, String) {
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(REPLAY_RECEIPT)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let receipt: (String, String) = sqlx::query_as(
+        "SELECT actor_id,request_hash FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(REPLAY_RECEIPT)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE command_id=$1",
+    )
+    .bind(REPLAY_KEY)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let outbox: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+    )
+    .bind(REPLAY_KEY)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    (receipts, audit, outbox, receipt.0, receipt.1)
+}
+
+#[tokio::test]
+async fn receipt_replay_is_scoped_to_actor_and_company() {
+    fixture::with_database(4, |pool| async move {
+        setup(&pool).await;
+        let expected = serde_json::json!({"id": "company", "kind": "purchase_assertion"});
+        assert_eq!(
+            replay_once(&pool, "user-1", "company").await.unwrap(),
+            (expected.clone(), 1)
+        );
+        let stored = replay_effects(&pool).await;
+        assert_eq!(stored.0, 1);
+        assert_eq!(stored.1, 1);
+        assert_eq!(stored.2, 1);
+        assert_eq!(stored.3, "user-1");
+        assert_eq!(stored.4.len(), 64);
+
+        assert_eq!(
+            replay_once(&pool, "user-1", "company").await.unwrap(),
+            (expected.clone(), 0)
+        );
+        assert_eq!(replay_effects(&pool).await, stored);
+
+        let other_user = replay_once(&pool, "user-2", "company").await.unwrap_err();
+        assert_eq!(other_user.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(other_user.kind, FailureKind::Conflict);
+        assert_eq!(replay_effects(&pool).await, stored);
+
+        let other_company = replay_once(&pool, "user-1", "second").await.unwrap_err();
+        assert_eq!(other_company.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(other_company.kind, FailureKind::Conflict);
+        assert_eq!(replay_effects(&pool).await, stored);
+
+        assert_eq!(
+            replay_once(&pool, "user-1", "company").await.unwrap(),
+            (expected, 0)
+        );
+        assert_eq!(replay_effects(&pool).await, stored);
     })
     .await;
 }

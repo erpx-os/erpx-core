@@ -7,7 +7,7 @@
 use crate::application::owner_write::{
     LedgerEntry, OwnerWriteFuture, OwnerWriteRepository, StoredReceipt,
 };
-use crate::domain::owner_write::OwnerWrite;
+use crate::domain::owner_write::{OWNER_WRITE_OPERATION, OwnerWrite};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -31,6 +31,20 @@ fn conflict() -> BusinessError {
         FailureKind::Conflict,
         "IDEMPOTENCY_CONFLICT",
         "This command was already used.",
+    )
+}
+fn receipt_in_scope(operation: &str, authority: Option<&str>, company: &str) -> bool {
+    if operation != OWNER_WRITE_OPERATION {
+        return false;
+    }
+    let Some(authority) = authority else {
+        return false;
+    };
+    matches!(
+        serde_json::from_str::<Value>(authority)
+            .ok()
+            .and_then(|value| value.get("companyId").and_then(Value::as_str).map(|c| c == company)),
+        Some(true)
     )
 }
 fn invalid() -> BusinessError {
@@ -245,6 +259,18 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
+            let scope_row = sqlx::query(
+                "SELECT operation,authority_json FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(format!("owner-write:{key}"))
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(scope_row) = scope_row else { return Ok(None) };
+            let operation: String = scope_row.try_get("operation")?;
+            let authority: Option<String> = scope_row.try_get("authority_json")?;
+            if !receipt_in_scope(&operation, authority.as_deref(), &self.company) {
+                return Err(conflict().into());
+            }
             let row = sqlx::query(
                 "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
             )
@@ -252,8 +278,6 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            // command_receipts.result_json is TEXT: decode it as JSON explicitly.
-            // A row that cannot be decoded is a corrupt receipt, not a replay.
             let request_hash: String = row.try_get("request_hash")?;
             let raw_result: Option<String> = row.try_get("result_json")?;
             let raw_result = raw_result.ok_or_else(invalid)?;
@@ -336,5 +360,20 @@ mod tests {
             assert_eq!(placeholders(sql), expected, "{wire}");
         }
         assert_eq!(kind_sql("bogus"), "");
+    }
+
+    #[test]
+    fn receipt_scope_binds_operation_and_company_before_replay() {
+        let authority = r#"{"companyId":"company-1"}"#;
+        assert!(receipt_in_scope(OWNER_WRITE_OPERATION, Some(authority), "company-1"));
+        assert!(!receipt_in_scope("commercial.wave2.grant.save", Some(authority), "company-1"));
+        assert!(!receipt_in_scope(OWNER_WRITE_OPERATION, Some(authority), "company-2"));
+        assert!(!receipt_in_scope(OWNER_WRITE_OPERATION, None, "company-1"));
+        assert!(!receipt_in_scope(OWNER_WRITE_OPERATION, Some("not-json"), "company-1"));
+        assert!(!receipt_in_scope(
+            OWNER_WRITE_OPERATION,
+            Some(r#"{"holdingId":"company-1"}"#),
+            "company-1"
+        ));
     }
 }
