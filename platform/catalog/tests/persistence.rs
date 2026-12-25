@@ -352,3 +352,55 @@ fn missing_snapshot_loads_as_none_and_bootstraps_fresh_registry() {
         .unwrap();
     assert_eq!(after, before);
 }
+
+#[test]
+fn kill_after_install_before_enable_keeps_previous_active_openable_after_reload() {
+    let tmp = TempDir::new();
+    let store = FileStore::new(tmp.path().join("registry.json"));
+    let trust = FakeTrust::new();
+    let mut registry = configured();
+    install_enabled(&mut registry, &trust, "install-v1", sample());
+    let mut upgrade = sample();
+    upgrade.version = Version::new(1, 5, 0);
+    upgrade.digest = OTHER_DIGEST.to_string();
+    upgrade.entrypoint = "/kitchen/orders".to_string();
+    registry.install(&trust, "install-v2", upgrade).unwrap();
+    assert_eq!(
+        registry.active_version(&product()),
+        Some(Version::new(1, 4, 0))
+    );
+    assert_eq!(
+        registry.staged_version(&product()),
+        Some(Version::new(1, 5, 0))
+    );
+    store.save(&registry).unwrap();
+    drop(registry);
+
+    let mut loaded = store.load().unwrap().unwrap();
+    assert_eq!(
+        loaded.active_version(&product()),
+        Some(Version::new(1, 4, 0))
+    );
+    assert_eq!(
+        loaded.staged_version(&product()),
+        Some(Version::new(1, 5, 0))
+    );
+    let opened = loaded
+        .open(&product(), Surface::Shell, &granted(), Some("acme"))
+        .unwrap();
+    assert_eq!(opened.version, Version::new(1, 4, 0));
+    assert_ne!(opened.version, Version::new(1, 5, 0));
+    assert_eq!(opened.route, "/kitchen");
+    assert!(loaded.visible(&product(), &granted(), Some("acme")));
+
+    loaded.enable(&trust, &product()).unwrap();
+    assert_eq!(
+        loaded.active_version(&product()),
+        Some(Version::new(1, 5, 0))
+    );
+    let upgraded = loaded
+        .open(&product(), Surface::Shell, &granted(), Some("acme"))
+        .unwrap();
+    assert_eq!(upgraded.version, Version::new(1, 5, 0));
+    assert_eq!(upgraded.route, "/kitchen/orders");
+}
