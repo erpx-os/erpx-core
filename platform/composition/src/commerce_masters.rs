@@ -24,7 +24,9 @@ use erpx_commerce_server::public::commerce_masters_http::{
     CommerceMastersHttpBackend, CommerceMastersHttpFuture, CommerceMastersHttpRequest,
     CommerceMastersHttpTarget, commerce_masters_http_router,
 };
-use erpx_finance_server::public::money_snapshot::{MoneySnapshotInput, prepare_money_snapshot};
+use erpx_finance_server::public::money_snapshot::{
+    MoneySnapshotInput, lock_money_snapshot_sources, prepare_money_snapshot,
+};
 use erpx_finance_server::public::native_r3_posting_prereq::PostingPrereqSessionPort;
 use erpx_identity_access_server::public::AccountPolicy;
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
@@ -148,6 +150,7 @@ async fn money_snapshot(
     }
     let company = CompanyId::new(request.company_id.to_owned())
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    lock_money_snapshot_sources(connection).await?;
     let prepared = prepare_money_snapshot(
         connection,
         &company,
