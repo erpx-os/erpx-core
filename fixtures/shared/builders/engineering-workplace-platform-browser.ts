@@ -1,5 +1,5 @@
 /** Normal identities and native owner records for one exact disposable cohort. */
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {chmod,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hashPassword} from 'better-auth/crypto';
@@ -131,12 +131,30 @@ export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  const origin=process.env.ERPX_PUBLIC_ORIGIN??'http://127.0.0.1:3104';
  if(!['http://127.0.0.1:3102','http://127.0.0.1:3104'].includes(origin))throw new Error('OWNED_BROWSER_ORIGIN_REQUIRED');
  const auth=await createAuth(origin),login=await auth.api.signInEmail({body:{email:author.email,password},headers:new Headers({Origin:origin})});
- const nativeSession=await input.control.prepare('SELECT id,"expiresAt" FROM session WHERE token=? AND "userId"=?').bind(login.token,author.userId).first<{id:string;expiresAt:string}>();
+ const nativeSession=await input.control.prepare('SELECT id,"expiresAt","createdAt" FROM session WHERE token=? AND "userId"=?').bind(login.token,author.userId).first<{id:string;expiresAt:string;createdAt:string}>();
  if(!nativeSession)throw new Error('NORMAL_IAM_SEED_SESSION_REQUIRED');
  const nativeGrant=await input.h001.prepare('SELECT version FROM assignments WHERE id=? AND user_id=? AND company_id=?').bind(author.assignmentId,author.userId,workplace.company).first<{version:number}>();
  if(!nativeGrant)throw new Error('NORMAL_IAM_SEED_ASSIGNMENT_REQUIRED');
- const selection=await selectWorkRole(input.h001,{sessionId:nativeSession.id,userId:author.userId,companyId:workplace.company,assignmentId:author.assignmentId,assignmentVersion:nativeGrant.version,revision:0,expiresAt:Date.parse(nativeSession.expiresAt)});
- const iamActor:IamActor={...author,sessionId:nativeSession.id,authority:{sessionId:nativeSession.id,revision:selection.revision,assignmentVersion:nativeGrant.version},iam:await loadIamAuthority(input.h001,workplace.company,author.userId,author.role,nativeSession.id),scopeKind:'holding',scopeNodeId:null,platform:false};
+ const workspaceRaw=process.env.ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG;
+ if(!workspaceRaw)throw new Error('NATIVE_WORK_ROLE_SEED_CONFIG_REQUIRED');
+ const seedHolding=(()=>{try{return (JSON.parse(workspaceRaw) as {holdings?:{holdingId?:unknown;origin?:unknown}[]}).holdings?.find(entry=>entry.holdingId==='h001');}catch{return undefined;}})();
+ if(typeof seedHolding?.origin!=='string'||!seedHolding.origin)throw new Error('NATIVE_WORK_ROLE_SEED_HOLDING_REQUIRED');
+ const holdingOrigin=seedHolding.origin,holdingHost=new URL(holdingOrigin).host,parentCreated=Date.parse(nativeSession.createdAt),parentExpires=Date.parse(nativeSession.expiresAt),parentAbsolute=Math.min(parentExpires,parentCreated+12*60*60_000),deviceId=key();
+ await input.control.batch([
+  input.control.prepare("INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES(?,'account','development',NULL,?,?) ON CONFLICT DO NOTHING").bind(nativeSession.id,parentCreated,parentAbsolute),
+  input.control.prepare('INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES(?,?,1,?)').bind(deviceId,nativeSession.id,now),
+  input.control.prepare('INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES(?,?,?)').bind(nativeSession.id,deviceId,key()),
+ ]);
+ const parentBinding=await input.control.prepare('SELECT authenticated_at,absolute_expires_at FROM sso_session_bindings WHERE session_id=?').bind(nativeSession.id).first<{authenticated_at:number|string;absolute_expires_at:number|string}>();
+ if(!parentBinding)throw new Error('NORMAL_IAM_SEED_PARENT_BINDING_REQUIRED');
+ const authenticatedAt=Number(parentBinding.authenticated_at),absoluteExpires=Number(parentBinding.absolute_expires_at),childId=key(),childToken=randomBytes(32).toString('base64url'),childExpires=Math.min(parentExpires,absoluteExpires);
+ await input.control.batch([
+  input.control.prepare('INSERT INTO session(id,token,"userId","createdAt","updatedAt","expiresAt") VALUES(?,?,?,?,?,?)').bind(childId,createHash('sha256').update(childToken).digest('base64url'),author.userId,new Date(authenticatedAt).toISOString(),new Date(now).toISOString(),new Date(childExpires).toISOString()),
+  input.control.prepare("INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES(?,?,'development',?,?,?)").bind(childId,`holding:development:h001:${holdingHost}`,nativeSession.id,authenticatedAt,absoluteExpires),
+ ]);
+ const workHeaders=new Headers({host:holdingHost,origin:holdingHost.endsWith('.erpxbrowser.test')?`http://${holdingHost}`:holdingOrigin,cookie:`__Host-erpx-product=${childToken}`});
+ const selection=await selectWorkRole(input.h001,{sessionId:childId,userId:author.userId,companyId:workplace.company,assignmentId:author.assignmentId,assignmentVersion:nativeGrant.version,revision:0,expiresAt:childExpires},workHeaders);
+ const iamActor:IamActor={...author,sessionId:childId,authority:{sessionId:childId,revision:selection.revision,assignmentVersion:nativeGrant.version},iam:await loadIamAuthority(input.h001,workplace.company,author.userId,author.role,childId),scopeKind:'holding',scopeNodeId:null,platform:false};
  const mfa=iamMfaEnrollment(input.control),enrollment=await mfa.begin(iamActor),counter=Math.floor(Date.now()/30000);await mfa.verify(iamActor,totp(enrollment.secret,counter));
  for(const project of ['desktop','mobile'])await privateJson(join(input.directory,`workplace-platform-mfa-${project}.json`),{[author.userId]:{secret:enrollment.secret,counter}});
  const directoryInput=connectionInput.parse({expectedVersion:0,name:'Declared fictional directory · provider unavailable',provider:'active_directory',config:{mode:'ldaps',secretProfile:'engineering_no_provider_account',authority:'Declared engineering fixture; no live provider account',ldapUrl:'ldaps://directory.engineering.invalid:636',baseDn:'DC=engineering,DC=invalid'}});
