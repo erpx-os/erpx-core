@@ -3,8 +3,9 @@ import { Agent, request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
-import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+import { isTransactionalSqlDatabase, type SqlDatabase, type SqlResult, type SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { executeNativeBatch, executeNativePlan, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { isOwnedTransactionDatabase } from '@erpx/platform-runtime-server/public/runtime/postgres';
 
 /**
  * Strict owner transport for the ONE native Files axum command router.
@@ -137,6 +138,7 @@ async function fetchPlan(
   values: unknown[],
   operation?: string,
   actor?: Readonly<{ userId?: string; assignmentId?: string }>,
+  callerUnit?: boolean,
 ): Promise<{ statements: { sql: string; values: unknown[] }[] } | { rows: unknown[] }> {
   let response: { status: number; value: unknown };
   try {
@@ -149,6 +151,7 @@ async function fetchPlan(
         'x-erpx-context-company': companyId,
         ...(actor?.userId ? { 'x-erpx-context-user': actor.userId } : {}),
         ...(actor?.assignmentId ? { 'x-erpx-context-assignment': actor.assignmentId } : {}),
+        ...(callerUnit ? { 'x-erpx-files-plan-mode': 'statements' } : {}),
       },
       JSON.stringify({ kind, values, now, companyId, ...(operation ? { operation } : {}) }),
       config.timeoutMs,
@@ -169,6 +172,10 @@ async function fetchPlan(
   };
 }
 
+function callerUnit(db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase): boolean {
+  return isOwnedTransactionDatabase(db) || !isTransactionalSqlDatabase(db);
+}
+
 /** Plan owner SQL in Rust and execute it on the caller's open unit. */
 async function dispatchPlan(
   config: { privateBaseUrl: string; timeoutMs: number },
@@ -181,8 +188,9 @@ async function dispatchPlan(
   db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   operation?: string,
   actor?: Readonly<{ userId?: string; assignmentId?: string }>,
+  callerUnit?: boolean,
 ): Promise<NativeResult> {
-  const planned = await fetchPlan(config, holding, companyId, key, now, kind, values, operation, actor);
+  const planned = await fetchPlan(config, holding, companyId, key, now, kind, values, operation, actor, callerUnit);
   if ('rows' in planned) return { rows: planned.rows.length, row: planned.rows[0], all: planned.rows };
   const results = await executeNativeBatch(db, planned.statements);
   return {
@@ -209,7 +217,7 @@ export async function nativeFilesRead<T>(
 ): Promise<T | null> {
   const { config, holding, companyId: resolved } = effective(kind, values, { companyId, db });
   const key = `files-read-${createHash('sha256').update(JSON.stringify([kind, values, resolved])).digest('hex').slice(0, 32)}`;
-  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, actor);
+  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, actor, callerUnit(db));
   return (outcome.row as T) ?? null;
 }
 
@@ -229,7 +237,7 @@ export async function nativeFilesReadAll<T>(
 ): Promise<SqlResult<T>> {
   const { config, holding, companyId: resolved } = effective(kind, values, { companyId, db });
   const key = `files-read-${createHash('sha256').update(JSON.stringify([kind, values, resolved])).digest('hex').slice(0, 32)}`;
-  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, actor);
+  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, actor, callerUnit(db));
   return { results: (outcome.all ?? []) as T[], success: true, meta: { changes: 0, duration: 0 } };
 }
 
@@ -238,7 +246,7 @@ async function dispatch(kind: string, values: unknown[], context?: NativeContext
   const { config, holding, companyId, now } = base;
   const key = explicitKey ?? base.key;
   if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
-  if (context?.db) return dispatchPlan(config, holding, companyId, key, now, kind, values, context.db, operation, context);
+  if (context?.db) return dispatchPlan(config, holding, companyId, key, now, kind, values, context.db, operation, context, callerUnit(context.db));
   if (operation) throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files guard requires the caller unit.');
   const headers: Record<string, string> = {
     'host': new URL(holding.origin).host,
@@ -522,7 +530,7 @@ export function nativeWrite(kind: string, values: unknown[]): NativeWrite {
       const base = effective(kind, descriptor.values, descriptor.context);
       const key = descriptor.key ?? base.key;
       if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
-      const planned = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation, descriptor.context);
+      const planned = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation, descriptor.context, callerUnit(db));
       if (!('statements' in planned) || planned.statements.length !== 1) throw new ApiError(503, 'NATIVE_FILES_PLAN_INVALID', 'The native Files plan cannot run as one batched statement.');
       return nativeStatement(db, planned.statements[0]!);
     },

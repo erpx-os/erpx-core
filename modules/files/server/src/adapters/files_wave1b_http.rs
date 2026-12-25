@@ -19,6 +19,7 @@ const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const PLAN_MODE: HeaderName = HeaderName::from_static("x-erpx-files-plan-mode");
 
 pub type FilesCommandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<CommandResult, BusinessError>> + Send + 'a>>;
@@ -329,6 +330,11 @@ async fn plan_command(
             .map_err(|_| malformed())?;
         let input: FilesCommandInput = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
         check_body_company(&actor, &input)?;
+        let caller_unit_statements = match unique_header(&headers, PLAN_MODE)? {
+            None => false,
+            Some("statements") => true,
+            Some(_) => return Err(malformed()),
+        };
         let kind = input.kind.clone();
         let statements = target
             .backend
@@ -353,6 +359,12 @@ async fn plan_command(
         if crate::domain::files_wave1b::is_read(&kind)
             && statements.len() == 1
             && crate::adapters::files_plan_execute::holds_transaction_lock(&statements[0].sql)
+        {
+            return Ok(serde_json::json!({"statements": statements}));
+        }
+        if caller_unit_statements
+            && statements.len() == 1
+            && crate::adapters::files_plan_execute::executable_read(&kind, &statements[0].sql)
         {
             return Ok(serde_json::json!({"statements": statements}));
         }
@@ -564,6 +576,77 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert!(seen[0].contains("acme.example.test|acme|RD_FILES_SET_BY_ID"));
         assert!(seen[0].contains("set-1"));
+    }
+
+    #[tokio::test]
+    async fn command_plan_returns_caller_unit_statements_for_executable_read() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn FilesPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor));
+        let mut request = plan_post(
+            "RD_FILES_SET_BY_ID",
+            serde_json::json!(["set-1", "company-1"]),
+        );
+        request
+            .headers_mut()
+            .insert(PLAN_MODE, HeaderValue::from_static("statements"));
+        let (status, body) = plan_response(
+            plan_command(State(state), Path("acme".into()), request).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let statements = body["data"]["statements"].as_array().unwrap();
+        assert_eq!(statements.len(), 1);
+        assert!(
+            statements[0]["sql"]
+                .as_str()
+                .unwrap()
+                .starts_with("SELECT")
+        );
+        assert_eq!(
+            statements[0]["values"],
+            serde_json::json!(["set-1", "company-1"])
+        );
+        assert!(body["data"].get("rows").is_none());
+        assert!(seen.lock().unwrap().is_empty());
+
+        let state = plan_state(None);
+        let mut request = plan_post("SR_001", serde_json::json!(["set-1", "company-1"]));
+        request
+            .headers_mut()
+            .insert(PLAN_MODE, HeaderValue::from_static("statements"));
+        let (status, body) = plan_response(
+            plan_command(State(state), Path("acme".into()), request).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["error"]["code"],
+            serde_json::json!("FILES_COMMAND_PLAN_UNAVAILABLE")
+        );
+        assert!(!body.to_string().contains("INSERT"));
+
+        let state = plan_state(None);
+        let mut request = plan_post(
+            "RD_FILES_SET_BY_ID",
+            serde_json::json!(["set-1", "company-1"]),
+        );
+        request
+            .headers_mut()
+            .insert(PLAN_MODE, HeaderValue::from_static("rows"));
+        let (status, body) = plan_response(
+            plan_command(State(state), Path("acme".into()), request).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body["error"]["code"],
+            serde_json::json!("FILES_COMMAND_INVALID")
+        );
+        assert!(!body.to_string().contains("SELECT"));
     }
 
     #[tokio::test]

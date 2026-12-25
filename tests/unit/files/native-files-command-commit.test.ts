@@ -373,6 +373,40 @@ describe('native Files guard actor forwarding', () => {
     expect(batchCalls).toBe(1);
   });
 
+  it('requests caller-unit statements for a read on an already-open unit', async () => {
+    planBody = { data: { statements: [{ sql: 'SELECT id FROM attachment_sets', values: ['set-1', 'company-1'] }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    const row = await nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    expect(row).toEqual({ id: 'db-row' });
+    expect(batchCalls).toBe(1);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBe('statements');
+  });
+
+  it('keeps rows mode for a read on a pool database that can open its own unit', async () => {
+    planBody = { data: { rows: [{ id: 'row-1' }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    const poolDb = { ...fakeDb(), transaction: async () => null } as never;
+    const row = await nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], poolDb, 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    expect(row).toEqual({ id: 'row-1' });
+    expect(batchCalls).toBe(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBeUndefined();
+  });
+
+  it('requests caller-unit statements for a write descriptor on an already-open unit', async () => {
+    planBody = { data: { statements: [{ sql: 'SELECT erpx_files_assert_legacy_writer(?,?)', values: ['set', 'set-1'] }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    await nativeWrite('RD_FILES_ASSERT_LEGACY_WRITER', ['set', 'set-1'])
+      .withContext({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', db: fakeDb(), key: 'guard-effect-key-1', now: 1700000000000 })
+      .run();
+    expect(batchCalls).toBe(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBe('statements');
+  });
+
   it('derives a distinct idempotency key per statement kind under one shared batch key', async () => {
     planBody = { data: { statements: [{ sql: 'SELECT 1', values: [] }] } };
     captured.length = 0;
