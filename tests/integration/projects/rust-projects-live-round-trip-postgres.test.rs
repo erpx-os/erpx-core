@@ -1713,6 +1713,430 @@ async fn projects_live_exact_actuals_round_trip_and_permission_denials() {
 }
 
 #[tokio::test]
+async fn projects_live_oracle_125_approved_7501_actuals_no_partial_write() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "records.read",
+                "records.write",
+                "module.projects.read",
+                "finance.read",
+                "finance.write",
+                "finance.approve",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        seed_cost_package(&p).await;
+        let pool = p.system.holdings[0].raw();
+        sqlx::raw_sql(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,created_at,updated_at) VALUES('oracle-expense-account','company','chart','510','Project oracle expense','expense','THB',0,0);\
+             INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,posted_by,posted_at,created_at,updated_at) VALUES('oracle-expense-journal','company','chart','period','J-PROJECT-ORACLE','2026-01-01','THB','posted','fixture-a','fixture-b',0,0,0);\
+             INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,ordinal) VALUES('oracle-expense-line','oracle-expense-journal','oracle-expense-account',7501,0,0),('oracle-cash-line','oracle-expense-journal','cash',0,7501,1)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let addr = serve(router(&p)).await;
+        let work_date = today_utc(p.system.scenario.clock.now());
+
+        let create_body = r#"{"title":"Oracle delivery","description":"Catalogue oracle actuals round trip","memberUserIds":["fixture-b"],"expectedVersion":1}"#;
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/projects",
+            json_headers(hdrs(&p, "4", Some("projects-live-oracle-create-1"))),
+            Some(create_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("project id").to_owned();
+        assert_eq!(id, "project-projects-live-oracle-create-1", "{created}");
+
+        let log_body = format!(r#"{{"workDate":"{work_date}","minutes":125}}"#);
+        let (status, submitted) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs"),
+            json_headers(hdrs_member_key(&p, "projects-live-oracle-worklog-1")),
+            Some(log_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{submitted}");
+        let log_id = submitted["data"]["id"].as_str().expect("work log id").to_owned();
+        assert_eq!(log_id, "project-time-projects-live-oracle-worklog-1", "{submitted}");
+        assert_eq!(submitted["data"]["version"], 1, "{submitted}");
+        assert_eq!(submitted["data"]["state"], "submitted", "{submitted}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs"),
+            json_headers(hdrs_member_key(&p, "projects-live-oracle-worklog-1")),
+            Some(log_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"], submitted["data"], "{replayed}");
+
+        let approve_body = r#"{"action":"approve","expectedVersion":1,"reason":"Verified catalogue oracle minutes."}"#;
+        let (status, approved) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs/{log_id}/decision"),
+            json_headers(hdrs(&p, "4", Some("projects-live-oracle-worklog-approve-1"))),
+            Some(approve_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{approved}");
+        assert_eq!(approved["data"]["id"], log_id, "{approved}");
+        assert_eq!(approved["data"]["version"], 2, "{approved}");
+        assert_eq!(approved["data"]["state"], "approved", "{approved}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs/{log_id}/decision"),
+            json_headers(hdrs(&p, "4", Some("projects-live-oracle-worklog-approve-1"))),
+            Some(approve_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"], approved["data"], "{replayed}");
+
+        let (status, owner_logs) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{owner_logs}");
+        let owner_rows = owner_logs["data"].as_array().expect("owner work log rows");
+        assert_eq!(owner_rows.len(), 1, "{owner_logs}");
+        assert_eq!(owner_rows[0]["id"], log_id.as_str(), "{owner_logs}");
+        assert_eq!(owner_rows[0]["user_id"], "fixture-b", "{owner_logs}");
+        assert_eq!(owner_rows[0]["minutes"], 125, "{owner_logs}");
+        assert_eq!(owner_rows[0]["state"], "approved", "{owner_logs}");
+        assert_eq!(owner_rows[0]["version"], 2, "{owner_logs}");
+        assert_eq!(owner_rows[0]["reviewed_by"], "fixture-a", "{owner_logs}");
+
+        let (status, member_logs) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{member_logs}");
+        let member_rows = member_logs["data"].as_array().expect("member work log rows");
+        assert_eq!(member_rows.len(), 1, "{member_logs}");
+        assert_eq!(member_rows[0]["minutes"], 125, "{member_logs}");
+        assert_eq!(member_rows[0]["state"], "approved", "{member_logs}");
+
+        let (status, sources) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-sources"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{sources}");
+        let source_rows = sources["data"].as_array().expect("cost source rows");
+        let source = source_rows
+            .iter()
+            .find(|row| row["source_line_id"] == "oracle-expense-line")
+            .expect("oracle expense cost source row");
+        assert_eq!(source["debit_minor"], "7501", "{sources}");
+        assert_eq!(source["remaining_minor"], "7501", "{sources}");
+        assert_eq!(source["debit"], "75.01", "{sources}");
+        assert_eq!(source["remaining"], "75.01", "{sources}");
+        assert_eq!(source["currency"], "THB", "{sources}");
+        assert_eq!(source["account_code"], "510", "{sources}");
+
+        let before_cap: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM staff_project_work_logs WHERE project_id=$1),\
+             (SELECT count(*)::bigint FROM staff_project_cost_allocations WHERE project_id=$1),\
+             (SELECT version::bigint FROM staff_projects WHERE id=$1)",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let cap_body = format!(
+            r#"{{"projectId":"{id}","sourceLineId":"oracle-expense-line","amount":"75.02"}}"#
+        );
+        let (status, capped) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations"),
+            json_headers(hdrs(&p, "4", Some("projects-live-oracle-cost-cap"))),
+            Some(cap_body),
+        )
+        .await;
+        assert_eq!(status, 422, "{capped}");
+        assert_eq!(capped["error"]["code"], "PROJECT_COST_CAP_EXCEEDED", "{capped}");
+        let after_cap: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM staff_project_work_logs WHERE project_id=$1),\
+             (SELECT count(*)::bigint FROM staff_project_cost_allocations WHERE project_id=$1),\
+             (SELECT version::bigint FROM staff_projects WHERE id=$1)",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(before_cap, after_cap);
+        let cap_side: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id='projects-live-oracle-cost-cap'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='projects-live-oracle-cost-cap'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='projects-live-oracle-cost-cap')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cap_side, (0, 0, 0), "{cap_side:?}");
+
+        let cost_body = format!(
+            r#"{{"projectId":"{id}","sourceLineId":"oracle-expense-line","amount":"75.01"}}"#
+        );
+        let (status, cost_created) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations"),
+            json_headers(hdrs(&p, "4", Some("projects-live-oracle-cost-1"))),
+            Some(cost_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{cost_created}");
+        let allocation_id = cost_created["data"]["id"].as_str().expect("allocation id").to_owned();
+        assert_eq!(allocation_id, "project-cost-projects-live-oracle-cost-1", "{cost_created}");
+        assert_eq!(cost_created["data"]["version"], 1, "{cost_created}");
+        assert_eq!(cost_created["data"]["state"], "draft", "{cost_created}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations"),
+            json_headers(hdrs(&p, "4", Some("projects-live-oracle-cost-1"))),
+            Some(cost_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"], cost_created["data"], "{replayed}");
+
+        let (status, draft_costs) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{draft_costs}");
+        let draft_rows = draft_costs["data"].as_array().expect("draft cost rows");
+        assert_eq!(draft_rows.len(), 1, "{draft_costs}");
+        assert_eq!(draft_rows[0]["id"], allocation_id.as_str(), "{draft_costs}");
+        assert_eq!(draft_rows[0]["journal_line_id"], "oracle-expense-line", "{draft_costs}");
+        assert_eq!(draft_rows[0]["amount_minor"], "7501", "{draft_costs}");
+        assert_eq!(draft_rows[0]["amount"], "75.01", "{draft_costs}");
+        assert_eq!(draft_rows[0]["state"], "draft", "{draft_costs}");
+        assert_eq!(draft_rows[0]["created_by"], "fixture-a", "{draft_costs}");
+        assert_eq!(draft_rows[0]["journal_status"], "posted", "{draft_costs}");
+        assert_eq!(draft_rows[0]["currency"], "THB", "{draft_costs}");
+        assert_eq!(draft_rows[0]["account_code"], "510", "{draft_costs}");
+
+        let cost_approve_body = r#"{"action":"approve","expectedVersion":1,"reason":"Verified catalogue oracle expense allocation."}"#;
+        let (status, cost_approved) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations/{allocation_id}/decision"),
+            json_headers(hdrs_member_key(&p, "projects-live-oracle-cost-approve-1")),
+            Some(cost_approve_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{cost_approved}");
+        assert_eq!(cost_approved["data"]["id"], allocation_id, "{cost_approved}");
+        assert_eq!(cost_approved["data"]["version"], 2, "{cost_approved}");
+        assert_eq!(cost_approved["data"]["state"], "approved", "{cost_approved}");
+
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations/{allocation_id}/decision"),
+            json_headers(hdrs_member_key(&p, "projects-live-oracle-cost-approve-1")),
+            Some(cost_approve_body.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"], cost_approved["data"], "{replayed}");
+
+        let (status, member_costs) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations"),
+            hdrs_member(&p),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{member_costs}");
+        let member_cost_rows = member_costs["data"].as_array().expect("member cost rows");
+        assert_eq!(member_cost_rows.len(), 1, "{member_costs}");
+        assert_eq!(member_cost_rows[0]["amount_minor"], "7501", "{member_costs}");
+        assert_eq!(member_cost_rows[0]["amount"], "75.01", "{member_costs}");
+        assert_eq!(member_cost_rows[0]["state"], "approved", "{member_costs}");
+        assert_eq!(member_cost_rows[0]["approved_by"], "fixture-b", "{member_costs}");
+
+        let stored_log: (String, i64, String, i64) = sqlx::query_as(
+            "SELECT user_id,minutes,state,version::bigint FROM staff_project_work_logs WHERE id=$1",
+        )
+        .bind(&log_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored_log,
+            ("fixture-b".to_owned(), 125, "approved".to_owned(), 2)
+        );
+        let stored_cost: (i64, String, i64, String, Option<String>) = sqlx::query_as(
+            "SELECT amount_minor,state,version::bigint,created_by,approved_by FROM staff_project_cost_allocations WHERE id=$1",
+        )
+        .bind(&allocation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored_cost,
+            (7501, "approved".to_owned(), 2, "fixture-a".to_owned(), Some("fixture-b".to_owned()))
+        );
+        let oracle_debit: i64 = sqlx::query_scalar(
+            "SELECT debit_minor FROM finance_journal_lines WHERE id='oracle-expense-line'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(oracle_debit, 7501);
+        let stored_receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('projects-live-oracle-create-1','projects-live-oracle-worklog-1','projects-live-oracle-worklog-approve-1','projects-live-oracle-cost-1','projects-live-oracle-cost-approve-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stored_receipts, 5);
+        let log_events: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_project_work_log_events WHERE work_log_id=$1",
+        )
+        .bind(&log_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(log_events, 2);
+        let cost_events: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_project_cost_allocation_events WHERE allocation_id=$1",
+        )
+        .bind(&allocation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cost_events, 2);
+
+        let before_denied: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM staff_project_work_logs WHERE project_id=$1),\
+             (SELECT count(*)::bigint FROM staff_project_cost_allocations WHERE project_id=$1),\
+             (SELECT version::bigint FROM staff_projects WHERE id=$1)",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        grant(
+            &p,
+            3,
+            &["records.read", "module.projects.read", "finance.read", "module.finance.read"],
+            5,
+        )
+        .await;
+        let denied_log_body = format!(r#"{{"workDate":"{work_date}","minutes":60}}"#);
+        let (status, denied_log) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs"),
+            json_headers(hdrs(&p, "5", Some("projects-live-oracle-denied-worklog"))),
+            Some(denied_log_body),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_log}");
+        let denied_cost_body = format!(
+            r#"{{"projectId":"{id}","sourceLineId":"oracle-expense-line","amount":"1.00"}}"#
+        );
+        let (status, denied_cost) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations"),
+            json_headers(hdrs(&p, "5", Some("projects-live-oracle-denied-cost"))),
+            Some(denied_cost_body),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_cost}");
+        let after_denied: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM staff_project_work_logs WHERE project_id=$1),\
+             (SELECT count(*)::bigint FROM staff_project_cost_allocations WHERE project_id=$1),\
+             (SELECT version::bigint FROM staff_projects WHERE id=$1)",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(before_denied, after_denied);
+        let denied_side: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('projects-live-oracle-denied-worklog','projects-live-oracle-denied-cost')),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('projects-live-oracle-denied-worklog','projects-live-oracle-denied-cost')),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('projects-live-oracle-denied-worklog','projects-live-oracle-denied-cost'))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(denied_side, (0, 0, 0), "{denied_side:?}");
+
+        let (status, final_logs) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/work-logs"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{final_logs}");
+        let final_log_rows = final_logs["data"].as_array().expect("final work log rows");
+        assert_eq!(final_log_rows.len(), 1, "{final_logs}");
+        assert_eq!(final_log_rows[0]["minutes"], 125, "{final_logs}");
+        assert_eq!(final_log_rows[0]["state"], "approved", "{final_logs}");
+
+        let (status, final_costs) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}/cost-allocations"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{final_costs}");
+        let final_cost_rows = final_costs["data"].as_array().expect("final cost rows");
+        assert_eq!(final_cost_rows.len(), 1, "{final_costs}");
+        assert_eq!(final_cost_rows[0]["amount_minor"], "7501", "{final_costs}");
+        assert_eq!(final_cost_rows[0]["state"], "approved", "{final_costs}");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn projects_live_milestone_create_persists_under_project_and_re_reads() {
     review::account::with_system(|system| async move {
         let p = review::setup_with_finance(system, false).await;
@@ -2355,6 +2779,138 @@ async fn projects_live_close_parent_open_child_and_parent_cycle_no_partial_write
         .await
         .unwrap();
         assert_eq!(untouched, (0, 0, 0, 1, 0, 2), "{untouched:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn projects_live_dependency_cycle_no_partial_write() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &["records.read", "records.write", "module.projects.read"],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/projects",
+            json_headers(hdrs(&p, "4", Some("projects-live-depcycle-project-1"))),
+            Some(
+                r#"{"title":"Dependency delivery","description":"Dependency cycle leg","memberUserIds":["fixture-b"],"expectedVersion":1}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let project_id = created["data"]["id"].as_str().expect("project id").to_owned();
+
+        let (status, first) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{project_id}/milestones"),
+            json_headers(hdrs(&p, "4", Some("projects-live-depcycle-a-1"))),
+            Some(
+                r#"{"title":"Dependency first","description":"First milestone","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b"}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{first}");
+        let first_id = first["data"]["id"].as_str().expect("milestone id").to_owned();
+
+        let second_body = format!(
+            r#"{{"title":"Dependency second","description":"Second milestone","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b","dependsOnMilestoneIds":["{first_id}"]}}"#
+        );
+        let (status, second) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{project_id}/milestones"),
+            json_headers(hdrs(&p, "4", Some("projects-live-depcycle-b-1"))),
+            Some(second_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{second}");
+        let second_id = second["data"]["id"].as_str().expect("milestone id").to_owned();
+
+        let before: (String, i64, String) = sqlx::query_as(
+            "SELECT state,version::bigint,title FROM staff_project_milestones WHERE id=$1",
+        )
+        .bind(&first_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let project_version: i64 =
+            sqlx::query_scalar("SELECT version::bigint FROM staff_projects WHERE id=$1")
+                .bind(&project_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+
+        let cross_body = format!(
+            r#"{{"title":"Dependency first","description":"First milestone","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b","dependsOnMilestoneIds":["{second_id}"],"expectedVersion":1}}"#
+        );
+        let (status, cross) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{project_id}/milestones/{first_id}"),
+            json_headers(hdrs(&p, "4", Some("projects-live-depcycle-cross-denied"))),
+            Some(cross_body),
+        )
+        .await;
+        assert_eq!(status, 422, "{cross}");
+        assert_eq!(cross["error"]["code"], "PROJECT_DEPENDENCY_CYCLE", "{cross}");
+
+        let self_body = format!(
+            r#"{{"title":"Dependency first","description":"First milestone","dueAt":"2030-01-01T00:00:00.000Z","ownerUserId":"fixture-b","dependsOnMilestoneIds":["{first_id}"],"expectedVersion":1}}"#
+        );
+        let (status, selfish) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/projects/{project_id}/milestones/{first_id}"),
+            json_headers(hdrs(&p, "4", Some("projects-live-depcycle-self-denied"))),
+            Some(self_body),
+        )
+        .await;
+        assert_eq!(status, 422, "{selfish}");
+        assert_eq!(selfish["error"]["code"], "PROJECT_DEPENDENCY_CYCLE", "{selfish}");
+
+        let after: (String, i64, String) = sqlx::query_as(
+            "SELECT state,version::bigint,title FROM staff_project_milestones WHERE id=$1",
+        )
+        .bind(&first_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(before, after);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT version::bigint FROM staff_projects WHERE id=$1")
+                .bind(&project_id)
+                .fetch_one(pool)
+                .await
+                .unwrap(),
+            project_version
+        );
+        let untouched: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM staff_project_milestone_dependencies WHERE project_id=$1 AND predecessor_milestone_id=$2 AND successor_milestone_id=$3),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('projects-live-depcycle-cross-denied','projects-live-depcycle-self-denied')),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('projects-live-depcycle-cross-denied','projects-live-depcycle-self-denied')),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('projects-live-depcycle-cross-denied','projects-live-depcycle-self-denied'))",
+        )
+        .bind(&project_id)
+        .bind(&first_id)
+        .bind(&second_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(untouched, (1, 0, 0, 0), "{untouched:?}");
     })
     .await;
 }
