@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   derivedFinanceJournalLists,
+  derivedWebBundleDir,
   financeJournalHoldingIds,
 } from "../../../scripts/local/dev-native-api-config";
 
@@ -74,5 +75,30 @@ describe("derivedFinanceJournalLists", () => {
   it("derives nothing without journal reads", () => {
     expect(derivedFinanceJournalLists({})).toEqual({});
     expect(derivedFinanceJournalLists({ financeJournalReads: [] })).toEqual({});
+  });
+});
+
+describe("derivedWebBundleDir", () => {
+  it("keeps an explicitly configured bundle dir", () => {
+    expect(
+      derivedWebBundleDir({ webBundleDir: "/configured/bundle" }, ["/candidate/a"]),
+    ).toEqual("/configured/bundle");
+  });
+
+  it("picks the first existing candidate when unset", () => {
+    expect(derivedWebBundleDir({}, ["/candidate/a", "/candidate/b"])).toEqual(
+      "/candidate/a",
+    );
+    expect(derivedWebBundleDir({ webBundleDir: "" }, ["/candidate/b"])).toEqual(
+      "/candidate/b",
+    );
+    expect(derivedWebBundleDir({ webBundleDir: 42 }, ["/candidate/b"])).toEqual(
+      "/candidate/b",
+    );
+  });
+
+  it("returns undefined without a configured dir or candidates", () => {
+    expect(derivedWebBundleDir({}, [])).toEqual(undefined);
+    expect(derivedWebBundleDir({ webBundleDir: "" }, [])).toEqual(undefined);
   });
 });

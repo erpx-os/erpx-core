@@ -17,6 +17,15 @@ export function financeJournalHoldingIds(reads: unknown): string[] {
   return ids;
 }
 
+export function derivedWebBundleDir(
+  fields: Record<string, unknown>,
+  candidates: readonly string[],
+): string | undefined {
+  const configured = fields.webBundleDir;
+  if (typeof configured === "string" && configured) return configured;
+  return candidates.find((candidate) => candidate);
+}
+
 export function derivedFinanceJournalLists(
   fields: Record<string, unknown>,
 ): Record<string, string[]> {

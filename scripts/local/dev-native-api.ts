@@ -2,13 +2,45 @@
  * relaunch: run with Bun from the repo root so Bun loads .env.local, then
  * private-api inherits the five AI deployment names explicitly. Log and
  * pidfile carry names only, never values. */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
-import { derivedFinanceJournalLists } from "./dev-native-api-config";
+import { isAbsolute, join, resolve } from "node:path";
+import { derivedFinanceJournalLists, derivedWebBundleDir } from "./dev-native-api-config";
 
 if (Bun.version !== "1.4.3") throw new Error("Development requires Bun 1.4.3.");
 const root = resolve(import.meta.dirname, "../..");
+const canonicalWebBundleDir = resolve(root, ".scratch/dev/people-drive2/web-bundle");
+
+function ensureCanonicalWebBundle(): void {
+  if (existsSync(join(canonicalWebBundleDir, "dom", "index.html"))) return;
+  const targetRoot = process.env.CARGO_TARGET_DIR
+    ? resolve(process.env.CARGO_TARGET_DIR)
+    : join(root, "target");
+  const publicDir = join(targetRoot, "dx/erpx-launcher/release/web/public");
+  const indexPath = join(publicDir, "index.html");
+  if (!existsSync(indexPath)) return;
+  if (!readFileSync(indexPath, "utf8").includes("/dom/assets/")) return;
+  mkdirSync(join(canonicalWebBundleDir, "dom", "assets"), { recursive: true, mode: 0o700 });
+  cpSync(indexPath, join(canonicalWebBundleDir, "dom", "index.html"));
+  cpSync(join(publicDir, "assets"), join(canonicalWebBundleDir, "dom", "assets"), { recursive: true });
+}
+
+function webBundleCandidates(): string[] {
+  ensureCanonicalWebBundle();
+  const candidates = [canonicalWebBundleDir];
+  const releaseRoot = resolve(root, ".scratch/dev/dioxus-release");
+  if (existsSync(releaseRoot)) {
+    candidates.push(
+      ...readdirSync(releaseRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name.startsWith("dom-"))
+        .map((entry) => join(releaseRoot, entry.name))
+        .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs),
+    );
+  }
+  return candidates.filter((candidate) =>
+    existsSync(join(candidate, "dom", "index.html")),
+  );
+}
 const AI_ENV_NAMES = [
   "AI_BASE_URL",
   "AI_MODEL",
@@ -118,16 +150,20 @@ let activeFields: Record<string, unknown> = {};
     config = derived;
     accountSso = true;
   }
-  const webBundleDir = process.env.ERPX_DEV_WEB_BUNDLE_DIR;
-  if (webBundleDir) {
-    if (!isAbsolute(webBundleDir) || !existsSync(webBundleDir))
-      throw new Error(`DEV_WEB_BUNDLE_DIR_INVALID:${webBundleDir}`);
-    if (activeFields.webBundleDir !== webBundleDir) {
-      const derived = resolve(directory, "pda-config.sso.json");
-      activeFields = { ...activeFields, webBundleDir };
-      writeFileSync(derived, JSON.stringify(activeFields), { mode: 0o600 });
-      config = derived;
-    }
+  const explicitWebBundleDir = process.env.ERPX_DEV_WEB_BUNDLE_DIR || undefined;
+  if (
+    explicitWebBundleDir &&
+    (!isAbsolute(explicitWebBundleDir) || !existsSync(explicitWebBundleDir))
+  )
+    throw new Error(`DEV_WEB_BUNDLE_DIR_INVALID:${explicitWebBundleDir}`);
+  const webBundleDir =
+    explicitWebBundleDir ??
+    derivedWebBundleDir(activeFields, webBundleCandidates());
+  if (webBundleDir && activeFields.webBundleDir !== webBundleDir) {
+    const derived = resolve(directory, "pda-config.sso.json");
+    activeFields = { ...activeFields, webBundleDir };
+    writeFileSync(derived, JSON.stringify(activeFields), { mode: 0o600 });
+    config = derived;
   }
   if (!env.ERPX_NATIVE_LEGAL_PORTAL_CONFIG && env.BETTER_AUTH_SECRET && Array.isArray(fields.holdings) && typeof fields.listen === "string" && /^127\.0\.0\.1:\d+$/.test(fields.listen)) {
     const holdings = (fields.holdings as Record<string, unknown>[]).flatMap((holding) =>
