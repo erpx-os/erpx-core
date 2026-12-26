@@ -314,3 +314,33 @@ via the serialized queue, re-run the probe on the clean integrated tree
 then accept; file the Rust-side 18-set equality and rollback-scope
 fixes as follow-ups. Dispatch a `--nocapture` variant only if direct
 per-product line evidence is required.
+
+### Integrated-tree rerun evidence (669f33a9c2)
+
+Supplied granted-run receipt, recorded here as an appended subsection;
+all previous evidence above is preserved unchanged. No Cargo,
+database, service, GitHub, or board command was invoked to record
+this subsection; only the granted file was written. No secrets,
+private hosts, customer data, or raw logs are included.
+
+- Integrated commit: `669f33a9c2` (`669f33a9c2a580b35bc985860f5d6277ef5d4f2b`),
+  `[skip ci] support guarded product rollback and verify install recovery on PostgreSQL`.
+  Its three paths —
+  `platform/composition/src/main.rs`,
+  `platform/composition/src/product_service.rs`, and
+  `tests/integration/shared.runtime/rust-product-install-postgres.test.rs` —
+  are unchanged between that commit and HEAD at recording time,
+  re-checked by an empty three-path diff.
+- HEAD range at recording: `4d28882db4..3afb472432`
+  (`3afb472432c5fc3605f2bacfed5e3ebe40b2d949`).
+- Rerun: `product_install_via_probe` passed 1/1 in 151.20s, gating
+  the 18-product lifecycle via the Python harness on a private
+  disposable PG18 cluster.
+- Cleanup: private PG18 cleanup was clean for that rerun (no
+  disposable cluster, socket, or fixture remnant reported).
+- Limitations: this is disposable-fixture evidence only. It does
+  not prove actual restore fidelity for pre-existing real product
+  data on a clean target, and it is not a release, acceptance,
+  deployment, or board-closure claim. Follow the sanitized
+  attestation limits in the lead's control note for the 669f33a9c2
+  rollback work.
