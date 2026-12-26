@@ -549,6 +549,26 @@ pub(crate) fn require_scoped_product_database<'a>(
     Ok(selection)
 }
 
+pub(crate) fn resolve_scoped_product_database<'a>(
+    selection: Option<&'a ScopedProductDatabaseBinding>,
+    isolated: bool,
+    tenant: &str,
+    product: &str,
+    database: &str,
+    role: &str,
+) -> Result<Option<&'a ScopedProductDatabaseBinding>, PersistenceError> {
+    if isolated {
+        return require_scoped_product_database(selection, tenant, product, database, role)
+            .map(Some);
+    }
+    match selection {
+        None => Ok(None),
+        Some(_) => {
+            require_scoped_product_database(selection, tenant, product, database, role).map(Some)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1587,6 +1607,147 @@ mod tests {
         );
         let other = durable("erpx_dev_h002_pos", "erpx_dev_h002_pos_app");
         assert!(finance.require_distinct_from(&other).is_ok());
+    }
+
+    #[test]
+    fn resolve_scoped_product_database_fails_closed_in_isolated_mode() {
+        let finance = scoped(
+            "h001",
+            "finance",
+            "erpx_dev_h001_finance",
+            "erpx_dev_h001_finance_app",
+        );
+        let exact = resolve_scoped_product_database(
+            Some(&finance),
+            true,
+            "h001",
+            "finance",
+            "erpx_dev_h001_finance",
+            "erpx_dev_h001_finance_app",
+        )
+        .unwrap();
+        assert_eq!(exact.unwrap().scope().product(), "finance");
+        assert_eq!(
+            resolve_scoped_product_database(
+                None,
+                true,
+                "h001",
+                "finance",
+                "erpx_dev_h001_finance",
+                "erpx_dev_h001_finance_app",
+            )
+            .unwrap_err()
+            .code,
+            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        );
+        assert_eq!(
+            resolve_scoped_product_database(
+                Some(&finance),
+                true,
+                "h001",
+                "pos",
+                "erpx_dev_h001_pos",
+                "erpx_dev_h001_pos_app",
+            )
+            .unwrap_err()
+            .code,
+            "SCOPED_PRODUCT_DATABASE_MISMATCH"
+        );
+        assert_eq!(
+            resolve_scoped_product_database(
+                Some(&finance),
+                true,
+                "h001",
+                "finance",
+                "erpx_dev_h001_finance",
+                "erpx_dev_h001_pos_app",
+            )
+            .unwrap_err()
+            .code,
+            "SCOPED_PRODUCT_DATABASE_MISMATCH"
+        );
+        let forged = ScopedProductDatabaseBinding {
+            database: durable("erpx_dev_h002_finance", "erpx_dev_h002_finance_app"),
+            scope: scope(
+                "h001",
+                "finance",
+                "erpx_dev_h001_finance",
+                "erpx_dev_h001_finance_app",
+            ),
+        };
+        assert_eq!(
+            resolve_scoped_product_database(
+                Some(&forged),
+                true,
+                "h001",
+                "finance",
+                "erpx_dev_h001_finance",
+                "erpx_dev_h001_finance_app",
+            )
+            .unwrap_err()
+            .code,
+            "SCOPED_PRODUCT_DATABASE_MISMATCH"
+        );
+        assert!(
+            resolve_scoped_product_database(
+                None,
+                false,
+                "h001",
+                "finance",
+                "erpx_dev_h001_finance",
+                "erpx_dev_h001_finance_app",
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            resolve_scoped_product_database(
+                None,
+                false,
+                "h001",
+                "finance",
+                "erpx_dev_h001_write",
+                "erpx_dev_h001_write_app",
+            )
+            .unwrap()
+            .is_none()
+        );
+        let shared_exact = resolve_scoped_product_database(
+            Some(&finance),
+            false,
+            "h001",
+            "finance",
+            "erpx_dev_h001_finance",
+            "erpx_dev_h001_finance_app",
+        )
+        .unwrap();
+        assert_eq!(shared_exact.unwrap().scope().database(), "erpx_dev_h001_finance");
+        assert_eq!(
+            resolve_scoped_product_database(
+                Some(&finance),
+                false,
+                "h001",
+                "pos",
+                "erpx_dev_h001_pos",
+                "erpx_dev_h001_pos_app",
+            )
+            .unwrap_err()
+            .code,
+            "SCOPED_PRODUCT_DATABASE_MISMATCH"
+        );
+        assert_eq!(
+            resolve_scoped_product_database(
+                Some(&forged),
+                false,
+                "h001",
+                "finance",
+                "erpx_dev_h001_finance",
+                "erpx_dev_h001_finance_app",
+            )
+            .unwrap_err()
+            .code,
+            "SCOPED_PRODUCT_DATABASE_MISMATCH"
+        );
     }
 
     #[test]

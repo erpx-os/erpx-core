@@ -2,7 +2,7 @@
 //! public listener, installed service, business readiness or legacy backend proxy.
 use crate::runtime_database::{
     IsolatedDatabaseBinding, ProductDatabaseScope, RuntimeDatabase, ScopedProductDatabaseBinding,
-    require_scoped_product_database,
+    resolve_scoped_product_database,
 };
 #[cfg(feature = "files-scan-worker")]
 use crate::support_files::{SupportFilesBackend, SupportFilesService};
@@ -255,6 +255,8 @@ struct HoldingDocument {
     projection_database: Option<DatabaseDocument>,
     #[serde(default)]
     product_databases: Vec<ProductDatabaseDocument>,
+    #[serde(default)]
+    product_databases_isolated: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1448,6 +1450,18 @@ pub(crate) struct HoldingConfiguration {
     projection_database: Option<RuntimeDatabase>,
     product_databases: Vec<ScopedProductDatabaseBinding>,
     test_product_databases: Vec<(String, RuntimeDatabase)>,
+    product_databases_isolated: Option<bool>,
+}
+impl HoldingConfiguration {
+    fn is_isolated(&self) -> bool {
+        self.product_databases_isolated
+            .unwrap_or_else(|| !self.product_databases.is_empty())
+    }
+}
+#[derive(Debug)]
+pub(crate) enum ResolvedScopedProductDatabase<'a> {
+    Scoped(&'a ScopedProductDatabaseBinding),
+    Test(&'a str),
 }
 /// Only a bounded explicit parser can construct this configuration. Debug never
 /// exposes database credentials, key material, cookies or private file contents.
@@ -1581,25 +1595,52 @@ impl DevelopmentApiConfiguration {
         self.holdings_registry.clone()
     }
 
-    pub(crate) fn scoped_product_database(
-        &self,
+    fn holding_configuration<'a>(
+        &'a self,
+        holding: &HoldingId,
+    ) -> Option<&'a HoldingConfiguration> {
+        self.holdings
+            .iter()
+            .find(|configured| &configured.registration.holding_id == holding)
+    }
+
+    pub(crate) fn resolved_scoped_product_database<'a>(
+        &'a self,
         holding: &HoldingId,
         product: &str,
-    ) -> Result<&ScopedProductDatabaseBinding, PersistenceError> {
+    ) -> Result<Option<ResolvedScopedProductDatabase<'a>>, PersistenceError> {
+        let Some(configured) = self.holding_configuration(holding) else {
+            return Err(PersistenceError::new(
+                "SCOPED_PRODUCT_DATABASE_REQUIRED",
+            ));
+        };
         let tenant = holding.as_str();
         let database = format!("erpx_dev_{tenant}_{product}");
         let role = format!("{database}_app");
-        let selection = self
-            .holdings
+        let selection = configured
+            .product_databases
             .iter()
-            .find(|configured| &configured.registration.holding_id == holding)
-            .and_then(|configured| {
-                configured
-                    .product_databases
-                    .iter()
-                    .find(|binding| binding.scope().product() == product)
-            });
-        require_scoped_product_database(selection, tenant, product, &database, &role)
+            .find(|binding| binding.scope().product() == product);
+        if selection.is_none() {
+            if let Some((test_product, _)) = configured
+                .test_product_databases
+                .iter()
+                .find(|(test_product, _)| test_product.as_str() == product)
+            {
+                return Ok(Some(ResolvedScopedProductDatabase::Test(
+                    test_product.as_str(),
+                )));
+            }
+        }
+        let binding = resolve_scoped_product_database(
+            selection,
+            configured.is_isolated(),
+            tenant,
+            product,
+            &database,
+            &role,
+        )?;
+        Ok(binding.map(ResolvedScopedProductDatabase::Scoped))
     }
 
     fn company_maps(&self) -> [&BTreeMap<HoldingId, BTreeSet<CompanyId>>; 8] {
@@ -2594,6 +2635,14 @@ impl DevelopmentApiConfiguration {
         }
         let doc: ConfigurationDocument =
             serde_json::from_str(json).map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID")?;
+        if doc.holdings.iter().any(|holding| {
+            (matches!(holding.product_databases_isolated, Some(true))
+                && holding.product_databases.is_empty())
+                || (matches!(holding.product_databases_isolated, Some(false))
+                    && !holding.product_databases.is_empty())
+        }) {
+            return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+        }
         if profile != Profile::Development
             && profile != Profile::Test
             && doc
@@ -3110,6 +3159,7 @@ impl DevelopmentApiConfiguration {
                 projection_database,
                 product_databases,
                 test_product_databases,
+                product_databases_isolated: h.product_databases_isolated,
             });
         }
         let two_ids = BTreeSet::from(["h001".to_owned(), "h002".to_owned()]);
@@ -5881,6 +5931,7 @@ impl LocalApiConfiguration {
                 projection_database: None,
                 product_databases: Vec::new(),
                 test_product_databases: Vec::new(),
+                product_databases_isolated: None,
             }],
             products: Vec::new(),
             finance_journal_reads: BTreeMap::from([(
@@ -13646,14 +13697,21 @@ mod holding_read_schema_pools_tests {
 }
 
 fn resolve_product_pool<T: Clone>(
-    selection: Result<&ScopedProductDatabaseBinding, PersistenceError>,
+    selection: Result<Option<ResolvedScopedProductDatabase<'_>>, PersistenceError>,
     product_pool: impl FnOnce(&str) -> Option<T>,
     legacy: T,
 ) -> Result<T, &'static str> {
     match selection {
-        Ok(binding) => product_pool(binding.scope().product())
-            .ok_or("SCOPED_PRODUCT_DATABASE_REQUIRED"),
-        Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => Ok(legacy),
+        Ok(Some(ResolvedScopedProductDatabase::Scoped(binding))) => {
+            product_pool(binding.scope().product()).ok_or("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        }
+        Ok(Some(ResolvedScopedProductDatabase::Test(product))) => {
+            product_pool(product).ok_or("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        }
+        Ok(None) => Ok(legacy),
+        Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        }
         Err(_) => Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
     }
 }
@@ -13666,7 +13724,7 @@ fn selected_product_pool(
     legacy: DatabasePool,
 ) -> Result<DatabasePool, &'static str> {
     resolve_product_pool(
-        config.scoped_product_database(holding, product),
+        config.resolved_scoped_product_database(holding, product),
         |scoped| {
             holding_product_pools
                 .get(&(holding.clone(), scoped.to_owned()))
@@ -13692,14 +13750,22 @@ fn document_derivative_route_allowed(
 }
 
 fn resolve_scoped_product_pool<T: Clone>(
-    selection: Result<&ScopedProductDatabaseBinding, PersistenceError>,
+    selection: Result<Option<ResolvedScopedProductDatabase<'_>>, PersistenceError>,
     product_pool: impl FnOnce(&str) -> Option<T>,
 ) -> Result<Option<T>, &'static str> {
     match selection {
-        Ok(binding) => product_pool(binding.scope().product())
+        Ok(Some(ResolvedScopedProductDatabase::Scoped(binding))) => {
+            product_pool(binding.scope().product())
+                .map(Some)
+                .ok_or("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        }
+        Ok(Some(ResolvedScopedProductDatabase::Test(product))) => product_pool(product)
             .map(Some)
             .ok_or("SCOPED_PRODUCT_DATABASE_REQUIRED"),
-        Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => Ok(None),
+        Ok(None) => Ok(None),
+        Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        }
         Err(_) => Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
     }
 }
@@ -13711,7 +13777,7 @@ fn selected_scoped_product_pool(
     product: &str,
 ) -> Result<Option<DatabasePool>, &'static str> {
     resolve_scoped_product_pool(
-        config.scoped_product_database(holding, product),
+        config.resolved_scoped_product_database(holding, product),
         |scoped| {
             holding_product_pools
                 .get(&(holding.clone(), scoped.to_owned()))
@@ -18127,30 +18193,13 @@ async fn assemble_checked(
                     pms_service = pms_service.with_booking_mail_config(booking_mail);
                 }
                 pms_service = pms_service.with_pool(pms_pool.clone());
-                match holding_product_pools
-                    .get(&(holding.registration.holding_id.clone(), "pos".to_owned()))
-                {
-                    Some(pos_pool) => {
-                        pms_service = pms_service.with_pos_pool(pos_pool.clone());
-                    }
-                    None => {
-                        match config
-                            .scoped_product_database(&holding.registration.holding_id, "pos")
-                        {
-                            Ok(_) => {
-                                let pos_pool = selected_product_pool(
-                                    config,
-                                    holding_product_pools,
-                                    &holding.registration.holding_id,
-                                    "pos",
-                                    pms_pool.clone(),
-                                )?;
-                                pms_service = pms_service.with_pos_pool(pos_pool);
-                            }
-                            Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
-                            Err(_) => return Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
-                        }
-                    }
+                if let Some(pos_pool) = selected_scoped_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "pos",
+                )? {
+                    pms_service = pms_service.with_pos_pool(pos_pool);
                 }
                 let pms_service = Arc::new(pms_service);
                 for night_company in authorized.iter() {
@@ -40516,14 +40565,20 @@ mod development_binding_tests {
             serde_json::json!([binding("crm", "erpx_dev_h002_crm")]);
         let parsed = parse(&valid).unwrap();
         let holding = parsed.holdings[0].registration.holding_id.clone();
-        let finance = parsed.scoped_product_database(&holding, "finance").unwrap();
+        let finance = match parsed
+            .resolved_scoped_product_database(&holding, "finance")
+            .unwrap()
+        {
+            Some(ResolvedScopedProductDatabase::Scoped(finance)) => finance,
+            _ => panic!("finance must resolve to its scoped binding"),
+        };
         assert_eq!(finance.scope().tenant(), "h001");
         assert_eq!(finance.scope().product(), "finance");
         assert_eq!(finance.scope().database(), "erpx_dev_h001_finance");
         assert_eq!(finance.scope().role(), "erpx_dev_h001_finance_app");
         assert_eq!(
             parsed
-                .scoped_product_database(&holding, "crm")
+                .resolved_scoped_product_database(&holding, "crm")
                 .unwrap_err()
                 .code,
             "SCOPED_PRODUCT_DATABASE_REQUIRED"
@@ -40593,24 +40648,34 @@ mod development_binding_tests {
         ]);
         let parsed = parse(&valid).unwrap();
         let holding = parsed.holdings[0].registration.holding_id.clone();
-        let pos = parsed.scoped_product_database(&holding, "pos").unwrap();
+        let pos = match parsed.resolved_scoped_product_database(&holding, "pos").unwrap() {
+            Some(ResolvedScopedProductDatabase::Scoped(pos)) => pos,
+            _ => panic!("pos must resolve to its scoped binding"),
+        };
         assert_eq!(pos.scope().tenant(), "h001");
         assert_eq!(pos.scope().product(), "pos");
         assert_eq!(pos.scope().database(), "erpx_dev_h001_pos");
         assert_eq!(pos.scope().role(), "erpx_dev_h001_pos_app");
-        let pms = parsed.scoped_product_database(&holding, "pms").unwrap();
+        let pms = match parsed.resolved_scoped_product_database(&holding, "pms").unwrap() {
+            Some(ResolvedScopedProductDatabase::Scoped(pms)) => pms,
+            _ => panic!("pms must resolve to its scoped binding"),
+        };
         assert_eq!(pms.scope().tenant(), "h001");
         assert_eq!(pms.scope().product(), "pms");
         assert_eq!(pms.scope().database(), "erpx_dev_h001_pms");
         assert_eq!(pms.scope().role(), "erpx_dev_h001_pms_app");
         let other = parsed.holdings[1].registration.holding_id.clone();
-        assert_eq!(
-            parsed.scoped_product_database(&other, "pos").unwrap_err().code,
-            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        assert!(
+            parsed
+                .resolved_scoped_product_database(&other, "pos")
+                .unwrap()
+                .is_none()
         );
-        assert_eq!(
-            parsed.scoped_product_database(&other, "pms").unwrap_err().code,
-            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        assert!(
+            parsed
+                .resolved_scoped_product_database(&other, "pms")
+                .unwrap()
+                .is_none()
         );
         assert_eq!(
             DevelopmentApiConfiguration::parse_profile_with_browser_run(
@@ -40748,7 +40813,7 @@ mod development_binding_tests {
         };
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "pos"),
+                parsed.resolved_scoped_product_database(&holding, "pos"),
                 |product| lookup(&pools, &holding, product),
                 "legacy".to_owned(),
             ),
@@ -40757,7 +40822,7 @@ mod development_binding_tests {
         let empty: BTreeMap<(HoldingId, String), String> = BTreeMap::new();
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "pos"),
+                parsed.resolved_scoped_product_database(&holding, "pos"),
                 |product| lookup(&empty, &holding, product),
                 "legacy".to_owned(),
             ),
@@ -40765,15 +40830,15 @@ mod development_binding_tests {
         );
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "pms"),
+                parsed.resolved_scoped_product_database(&holding, "pms"),
                 |product| lookup(&pools, &holding, product),
                 "legacy".to_owned(),
             ),
-            Ok("legacy".to_owned())
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
         );
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&other, "pos"),
+                parsed.resolved_scoped_product_database(&other, "pos"),
                 |product| lookup(&pools, &other, product),
                 "legacy".to_owned(),
             ),
@@ -40805,7 +40870,7 @@ mod development_binding_tests {
         };
         assert_eq!(
             resolve_scoped_product_pool(
-                parsed.scoped_product_database(&holding, "finance"),
+                parsed.resolved_scoped_product_database(&holding, "finance"),
                 |product| lookup(&pools, &holding, product),
             ),
             Ok(Some("finance-pool".to_owned()))
@@ -40813,24 +40878,423 @@ mod development_binding_tests {
         let empty: BTreeMap<(HoldingId, String), String> = BTreeMap::new();
         assert_eq!(
             resolve_scoped_product_pool(
-                parsed.scoped_product_database(&holding, "finance"),
+                parsed.resolved_scoped_product_database(&holding, "finance"),
                 |product| lookup(&empty, &holding, product),
             ),
             Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
         );
         assert_eq!(
             resolve_scoped_product_pool(
-                parsed.scoped_product_database(&holding, "crm"),
+                parsed.resolved_scoped_product_database(&holding, "crm"),
                 |product| lookup(&pools, &holding, product),
             ),
-            Ok(None)
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
         );
         assert_eq!(
             resolve_scoped_product_pool(
-                parsed.scoped_product_database(&other, "finance"),
+                parsed.resolved_scoped_product_database(&other, "finance"),
                 |product| lookup(&pools, &other, product),
             ),
             Ok(None)
+        );
+    }
+
+    #[tokio::test]
+    async fn selected_pools_fail_closed_when_holding_isolated() {
+        use erpx_platform_runtime_server::public::postgres::connect_pool_lazy;
+
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pos", "erpx_dev_h001_pos")]);
+        let parsed = parse(&valid).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let other = parsed.holdings[1].registration.holding_id.clone();
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let pos_pool = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        let legacy = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        let pools: BTreeMap<(HoldingId, String), DatabasePool> =
+            BTreeMap::from([((holding.clone(), "pos".to_owned()), pos_pool.clone())]);
+        let selected =
+            selected_product_pool(&parsed, &pools, &holding, "pos", legacy.clone()).unwrap();
+        assert!(same_pool(&selected, &pos_pool));
+        assert_eq!(
+            selected_product_pool(&parsed, &pools, &holding, "pms", legacy.clone()).err(),
+            Some("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        let shared =
+            selected_product_pool(&parsed, &pools, &other, "pos", legacy.clone()).unwrap();
+        assert!(same_pool(&shared, &legacy));
+        assert_eq!(
+            selected_product_pool(&parsed, &BTreeMap::new(), &holding, "pos", legacy.clone())
+                .err(),
+            Some("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        let scoped = selected_scoped_product_pool(&parsed, &pools, &holding, "pos").unwrap();
+        assert!(scoped.is_some_and(|pool| same_pool(&pool, &pos_pool)));
+        assert_eq!(
+            selected_scoped_product_pool(&parsed, &pools, &holding, "pms").err(),
+            Some("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert!(
+            selected_scoped_product_pool(&parsed, &pools, &other, "pos")
+                .unwrap()
+                .is_none()
+        );
+        let leased = parse(&document()).unwrap();
+        let leased_holding = leased.holdings[0].registration.holding_id.clone();
+        let leased_selected =
+            selected_product_pool(&leased, &pools, &leased_holding, "pos", legacy.clone())
+                .unwrap();
+        assert!(same_pool(&leased_selected, &legacy));
+        assert!(
+            selected_scoped_product_pool(&leased, &pools, &leased_holding, "pos")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn finance_derivative_pool_aborts_when_isolated_without_finance() {
+        use erpx_platform_runtime_server::public::postgres::connect_pool_lazy;
+
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut partial = direct_document();
+        partial["holdings"][0]["productDatabasesIsolated"] = serde_json::json!(true);
+        partial["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pos", "erpx_dev_h001_pos")]);
+        let parsed = parse(&partial).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let pos_pool = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        let finance_pool = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        let pools: BTreeMap<(HoldingId, String), DatabasePool> =
+            BTreeMap::from([((holding.clone(), "pos".to_owned()), pos_pool.clone())]);
+        assert_eq!(
+            selected_scoped_product_pool(&parsed, &pools, &holding, "finance").err(),
+            Some("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        let scoped_pos = selected_scoped_product_pool(&parsed, &pools, &holding, "pos").unwrap();
+        assert!(scoped_pos.is_some_and(|pool| same_pool(&pool, &pos_pool)));
+        let legacy = parse(&direct_document()).unwrap();
+        let legacy_holding = legacy.holdings[0].registration.holding_id.clone();
+        assert!(
+            selected_scoped_product_pool(&legacy, &pools, &legacy_holding, "finance")
+                .unwrap()
+                .is_none()
+        );
+        let mut with_finance = partial.clone();
+        with_finance["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("pos", "erpx_dev_h001_pos"),
+            binding("finance", "erpx_dev_h001_finance"),
+        ]);
+        let parsed = parse(&with_finance).unwrap();
+        let pools: BTreeMap<(HoldingId, String), DatabasePool> = BTreeMap::from([
+            ((holding.clone(), "pos".to_owned()), pos_pool.clone()),
+            (
+                (holding.clone(), "finance".to_owned()),
+                finance_pool.clone(),
+            ),
+        ]);
+        let scoped_finance =
+            selected_scoped_product_pool(&parsed, &pools, &holding, "finance").unwrap();
+        assert!(scoped_finance.is_some_and(|pool| same_pool(&pool, &finance_pool)));
+    }
+
+    #[test]
+    fn explicit_product_databases_isolated_requires_matching_bindings() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut empty_explicit = direct_document();
+        empty_explicit["holdings"][0]["productDatabasesIsolated"] =
+            serde_json::json!(true);
+        assert_eq!(
+            parse(&empty_explicit).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut empty_array = direct_document();
+        empty_array["holdings"][0]["productDatabasesIsolated"] = serde_json::json!(true);
+        empty_array["holdings"][0]["productDatabases"] = serde_json::json!([]);
+        assert_eq!(
+            parse(&empty_array).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut downgrade = direct_document();
+        downgrade["holdings"][0]["productDatabasesIsolated"] = serde_json::json!(false);
+        downgrade["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pos", "erpx_dev_h001_pos")]);
+        assert_eq!(
+            parse(&downgrade).err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut explicit = direct_document();
+        explicit["holdings"][0]["productDatabasesIsolated"] = serde_json::json!(true);
+        explicit["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pos", "erpx_dev_h001_pos")]);
+        let parsed = parse(&explicit).unwrap();
+        assert_eq!(parsed.holdings[0].product_databases_isolated, Some(true));
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_profile_with_browser_run(
+                &empty_explicit.to_string(),
+                Profile::Production,
+                None,
+            )
+            .err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let mut legacy_explicit = direct_document();
+        legacy_explicit["holdings"][0]["productDatabasesIsolated"] =
+            serde_json::json!(false);
+        let parsed = parse(&legacy_explicit).unwrap();
+        assert_eq!(parsed.holdings[0].product_databases_isolated, Some(false));
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        assert!(
+            parsed
+                .resolved_scoped_product_database(&holding, "pos")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unknown_holding_fails_closed_through_selected_pools() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut valid = direct_document();
+        valid["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pos", "erpx_dev_h001_pos")]);
+        let parsed = parse(&valid).unwrap();
+        let unknown = HoldingId::new("h003").unwrap();
+        assert_eq!(
+            parsed
+                .resolved_scoped_product_database(&unknown, "pos")
+                .unwrap_err()
+                .code,
+            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        );
+        assert_eq!(
+            resolve_product_pool(
+                parsed.resolved_scoped_product_database(&unknown, "pos"),
+                |_| Some("pool".to_owned()),
+                "legacy".to_owned(),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.resolved_scoped_product_database(&unknown, "pos"),
+                |_| Some("pool".to_owned()),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        let leased = parse(&document()).unwrap();
+        assert_eq!(
+            leased
+                .resolved_scoped_product_database(&unknown, "pos")
+                .unwrap_err()
+                .code,
+            "SCOPED_PRODUCT_DATABASE_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn test_profile_explicit_isolated_uses_test_bindings_and_fails_closed() {
+        let document = |with_pos: bool, isolated: Option<bool>| {
+            let mut value = serde_json::json!({
+                "version": 1,
+                "mode": "test",
+                "environment": "development",
+                "transport": "direct-loopback",
+                "listen": "127.0.0.1:44991",
+                "accountHost": "account.e2e.test",
+                "requireEmailVerification": false,
+                "passwordWorkers": 1,
+                "maximumRequests": 16,
+                "requestTimeoutMs": 10000,
+                "control": {"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_control_db"},
+                "holdings": [{
+                    "holdingId": "h001",
+                    "slug": "acme",
+                    "host": "acme.e2e.test",
+                    "writeBinding": "HOLDING_H001_DB",
+                    "readBinding": "HOLDING_H001_READ_DB",
+                    "filesBinding": "HOLDING_H001_FILES",
+                    "database": {"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_h001_db"}
+                }],
+                "operationsCompanies": [{"holdingId": "h001", "companyId": "acme-co"}],
+                "posCompanies": [{"holdingId": "h001", "companyId": "acme-co"}],
+                "crmCompanies": [{"holdingId": "h001", "companyId": "acme-co"}],
+                "commerceCompanies": [{"holdingId": "h001", "companyId": "acme-co"}]
+            });
+            if with_pos {
+                value["holdings"][0]["productDatabases"] = serde_json::json!([{
+                    "product": "pos",
+                    "database": {"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_h001_pos_db"}
+                }]);
+            }
+            if let Some(isolated) = isolated {
+                value["holdings"][0]["productDatabasesIsolated"] =
+                    serde_json::json!(isolated);
+            }
+            value
+        };
+        let parsed =
+            DevelopmentApiConfiguration::parse_test(&document(true, Some(true)).to_string())
+                .unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        assert_eq!(parsed.holdings[0].product_databases_isolated, Some(true));
+        assert!(matches!(
+            parsed
+                .resolved_scoped_product_database(&holding, "pos")
+                .unwrap(),
+            Some(ResolvedScopedProductDatabase::Test("pos"))
+        ));
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([(
+            (holding.clone(), "pos".to_owned()),
+            "test-pos-pool".to_owned(),
+        )]);
+        let lookup = |pools: &BTreeMap<(HoldingId, String), String>,
+                      holding: &HoldingId,
+                      product: &str| {
+            pools
+                .get(&(holding.clone(), product.to_owned()))
+                .cloned()
+        };
+        assert_eq!(
+            resolve_product_pool(
+                parsed.resolved_scoped_product_database(&holding, "pos"),
+                |product| lookup(&pools, &holding, product),
+                "legacy".to_owned(),
+            ),
+            Ok("test-pos-pool".to_owned())
+        );
+        assert_eq!(
+            resolve_product_pool(
+                parsed.resolved_scoped_product_database(&holding, "finance"),
+                |product| lookup(&pools, &holding, product),
+                "legacy".to_owned(),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.resolved_scoped_product_database(&holding, "finance"),
+                |product| lookup(&pools, &holding, product),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_test(
+                &document(false, Some(true)).to_string()
+            )
+            .err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_test(
+                &document(true, Some(false)).to_string()
+            )
+            .err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        let absent =
+            DevelopmentApiConfiguration::parse_test(&document(true, None).to_string())
+                .unwrap();
+        let absent_holding = absent.holdings[0].registration.holding_id.clone();
+        assert!(matches!(
+            absent
+                .resolved_scoped_product_database(&absent_holding, "pos")
+                .unwrap(),
+            Some(ResolvedScopedProductDatabase::Test("pos"))
+        ));
+        assert_eq!(
+            resolve_product_pool(
+                absent.resolved_scoped_product_database(&absent_holding, "finance"),
+                |product| lookup(&pools, &absent_holding, product),
+                "legacy".to_owned(),
+            ),
+            Ok("legacy".to_owned())
+        );
+    }
+
+    #[test]
+    fn pms_pos_fails_closed_when_holding_isolated() {
+        let binding = |product: &str, database: &str| {
+            serde_json::json!({"product": product, "database": direct(database, "app")})
+        };
+        let mut pms_only = direct_document();
+        pms_only["holdings"][0]["productDatabases"] =
+            serde_json::json!([binding("pms", "erpx_dev_h001_pms")]);
+        let parsed = parse(&pms_only).unwrap();
+        let holding = parsed.holdings[0].registration.holding_id.clone();
+        let other = parsed.holdings[1].registration.holding_id.clone();
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([(
+            (holding.clone(), "pms".to_owned()),
+            "pms-pool".to_owned(),
+        )]);
+        let lookup = |pools: &BTreeMap<(HoldingId, String), String>,
+                      holding: &HoldingId,
+                      product: &str| {
+            pools
+                .get(&(holding.clone(), product.to_owned()))
+                .cloned()
+        };
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.resolved_scoped_product_database(&holding, "pos"),
+                |product| lookup(&pools, &holding, product),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.resolved_scoped_product_database(&other, "pos"),
+                |product| lookup(&pools, &other, product),
+            ),
+            Ok(None)
+        );
+        let mut explicit = pms_only.clone();
+        explicit["holdings"][0]["productDatabasesIsolated"] = serde_json::json!(true);
+        let parsed = parse(&explicit).unwrap();
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.resolved_scoped_product_database(&holding, "pos"),
+                |product| lookup(&pools, &holding, product),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
+        );
+        let mut with_pos = pms_only.clone();
+        with_pos["holdings"][0]["productDatabases"] = serde_json::json!([
+            binding("pms", "erpx_dev_h001_pms"),
+            binding("pos", "erpx_dev_h001_pos"),
+        ]);
+        let parsed = parse(&with_pos).unwrap();
+        let pools: BTreeMap<(HoldingId, String), String> = BTreeMap::from([
+            ((holding.clone(), "pms".to_owned()), "pms-pool".to_owned()),
+            ((holding.clone(), "pos".to_owned()), "pos-pool".to_owned()),
+        ]);
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.resolved_scoped_product_database(&holding, "pos"),
+                |product| lookup(&pools, &holding, product),
+            ),
+            Ok(Some("pos-pool".to_owned()))
+        );
+        let empty: BTreeMap<(HoldingId, String), String> = BTreeMap::new();
+        assert_eq!(
+            resolve_scoped_product_pool(
+                parsed.resolved_scoped_product_database(&holding, "pos"),
+                |product| lookup(&empty, &holding, product),
+            ),
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
         );
     }
 
@@ -40881,7 +41345,7 @@ mod development_binding_tests {
         };
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "people"),
+                parsed.resolved_scoped_product_database(&holding, "people"),
                 |product| lookup(&holding, product),
                 "legacy".to_owned(),
             ),
@@ -40893,11 +41357,11 @@ mod development_binding_tests {
         let parsed = parse(&finance_only).unwrap();
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "people"),
+                parsed.resolved_scoped_product_database(&holding, "people"),
                 |product| lookup(&holding, product),
                 "legacy".to_owned(),
             ),
-            Ok("legacy".to_owned())
+            Err("SCOPED_PRODUCT_DATABASE_REQUIRED")
         );
     }
 
@@ -40933,7 +41397,7 @@ mod development_binding_tests {
         ] {
             assert_eq!(
                 resolve_product_pool(
-                    parsed.scoped_product_database(&holding, product),
+                    parsed.resolved_scoped_product_database(&holding, product),
                     |scoped| lookup(&holding, scoped),
                     "legacy".to_owned(),
                 ),
@@ -40943,7 +41407,7 @@ mod development_binding_tests {
         let empty: BTreeMap<(HoldingId, String), String> = BTreeMap::new();
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "crm"),
+                parsed.resolved_scoped_product_database(&holding, "crm"),
                 |scoped| empty.get(&(holding.clone(), scoped.to_owned())).cloned(),
                 "legacy".to_owned(),
             ),
@@ -40951,7 +41415,7 @@ mod development_binding_tests {
         );
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&other, "pos"),
+                parsed.resolved_scoped_product_database(&other, "pos"),
                 |scoped| lookup(&other, scoped),
                 "legacy".to_owned(),
             ),
@@ -41004,7 +41468,7 @@ mod development_binding_tests {
         };
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "finance"),
+                parsed.resolved_scoped_product_database(&holding, "finance"),
                 |scoped| lookup(&holding, scoped),
                 "legacy-pool".to_owned(),
             ),
@@ -41016,7 +41480,7 @@ mod development_binding_tests {
         ]);
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&holding, "finance"),
+                parsed.resolved_scoped_product_database(&holding, "finance"),
                 |scoped| without_finance
                     .get(&(holding.clone(), scoped.to_owned()))
                     .cloned(),
@@ -41026,7 +41490,7 @@ mod development_binding_tests {
         );
         assert_eq!(
             resolve_product_pool(
-                parsed.scoped_product_database(&other, "finance"),
+                parsed.resolved_scoped_product_database(&other, "finance"),
                 |scoped| lookup(&other, scoped),
                 "legacy-pool".to_owned(),
             ),

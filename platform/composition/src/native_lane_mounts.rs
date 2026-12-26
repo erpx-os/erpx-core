@@ -4360,14 +4360,14 @@ pub fn mount(
         let mut targets: Vec<(String, String, String, Arc<dyn crate::pms_owner_write::PmsOwnerWriteExecutor>)> =
             Vec::new();
         for (i, holding) in config.holdings.iter().enumerate() {
-            let pool = match config.scoped_product_database(&holding.registration.holding_id, "pms") {
-                Ok(_) => holding_product_pools
+            let pool = match config
+                .resolved_scoped_product_database(&holding.registration.holding_id, "pms")
+            {
+                Ok(Some(_)) => holding_product_pools
                     .get(&(holding.registration.holding_id.clone(), "pms".to_owned()))
                     .cloned()
                     .ok_or("PRIVATE_API_PMS_OWNER_WRITE_INVALID")?,
-                Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {
-                    pools[i + 1].clone()
-                }
+                Ok(None) => pools[i + 1].clone(),
                 Err(_) => return Err("PRIVATE_API_PMS_OWNER_WRITE_INVALID"),
             };
             let mut local: BTreeMap<String, DatabasePool> = BTreeMap::new();
@@ -5710,8 +5710,8 @@ pub fn mount(
             service = service.with_booking_mail_config(booking_mail);
         }
         let mut service = service.with_pool(pools[i + 1].clone());
-        match config.scoped_product_database(&holding.registration.holding_id, "pos") {
-            Ok(_) => {
+        match config.resolved_scoped_product_database(&holding.registration.holding_id, "pos") {
+            Ok(Some(_)) => {
                 let pos_pool = holding_product_pools
                     .get(&(
                         holding.registration.holding_id.clone(),
@@ -5721,7 +5721,7 @@ pub fn mount(
                     .ok_or("PRIVATE_API_PMS_NIGHT_AUDIT_INVALID")?;
                 service = service.with_pos_pool(pos_pool);
             }
-            Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
+            Ok(None) => {}
             Err(_) => return Err("PRIVATE_API_PMS_NIGHT_AUDIT_INVALID"),
         }
         night_audit_targets.push(
