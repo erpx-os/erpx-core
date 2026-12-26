@@ -1384,10 +1384,12 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       'SELECT company_id,NULL::text branch_id,NULL::text department_id,version FROM commerce_products WHERE id=? AND company_id=?',
     ]) expect(source).not.toContain(sql);
     expect(source).toContain("nativeCommerceReadFirst<{ company_id: string; branch_id: string | null; department_id: string | null; version: number; }>('commerce_rd_policy_purchase_receipt'");
-    expect(source).toContain("('commerce_rd_policy_fulfillment',[facts.targetId,facts.companyId],db)");
-    expect(source).toContain("('commerce_rd_policy_product',[facts.targetId,facts.companyId],db)");
-    expect(source).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db)");
-    expect(source).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db)");
+    expect(source).toContain('policyCommerceFacts(db:SqlDatabase,actor:WorkContext)');
+    expect(source).toContain('const readActor={userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}');
+    expect(source).toContain("('commerce_rd_policy_fulfillment',[facts.targetId,facts.companyId],db,readActor)");
+    expect(source).toContain("('commerce_rd_policy_product',[facts.targetId,facts.companyId],db,readActor)");
+    expect(source).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db,readActor)");
+    expect(source).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db,readActor)");
     expect(source).not.toContain('commerceOrdersReadSql');
   });
 
@@ -1771,8 +1773,8 @@ describe('Commerce r32 source witnesses are native command-plan kinds', () => {
     expect(af).not.toContain('commerceOrdersReadSql');
 
     const ap = source('attachments-policy-facts.ts');
-    expect(ap).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db)");
-    expect(ap).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db)");
+    expect(ap).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db,readActor)");
+    expect(ap).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db,readActor)");
     expect(ap).not.toContain('commerceOrdersReadSql');
 
     expect(source('attachments-service-facts.ts')).toContain(

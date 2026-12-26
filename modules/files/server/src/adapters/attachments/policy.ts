@@ -56,7 +56,7 @@ import { policyOrganizationFacts } from "@erpx/organization-server/public/attach
 function unit(db: SqlDatabase, cookie: string | null, actor: WorkContext): AttachmentPolicyUnit {
     return { readDescriptor: async (facts) => { switch (facts.targetType) {
             case "procurement_rfq": return policyProcurementFacts(db).readDescriptor(facts);
-            case "purchase_order": return policyCommerceFacts(db).readDescriptor(facts);
+            case "purchase_order": return policyCommerceFacts(db,actor).readDescriptor(facts);
             case "supplier_bill": return policyFinanceFacts(db).readDescriptor(facts);
             case "landed_cost": return policyInventoryFacts(db).readDescriptor(facts);
             case "stock_count": return policyInventoryFacts(db).readDescriptor(facts);
@@ -64,11 +64,11 @@ function unit(db: SqlDatabase, cookie: string | null, actor: WorkContext): Attac
             case "stock_transfer": return policyInventoryFacts(db).readDescriptor(facts);
             case "inventory_transfer": return policyInventoryFacts(db).readDescriptor(facts);
             case "inventory_transit": return policyInventoryFacts(db).readDescriptor(facts);
-            case "product": return policyCommerceFacts(db).readDescriptor(facts);
+            case "product": return policyCommerceFacts(db,actor).readDescriptor(facts);
             case "inventory_lot": return policyInventoryFacts(db).readDescriptor(facts);
-            case "commerce_order": return policyCommerceFacts(db).readDescriptor(facts);
-            case "commerce_order_delivery": return policyCommerceFacts(db).readDescriptor(facts);
-            case "commerce_return": return policyCommerceFacts(db).readDescriptor(facts);
+            case "commerce_order": return policyCommerceFacts(db,actor).readDescriptor(facts);
+            case "commerce_order_delivery": return policyCommerceFacts(db,actor).readDescriptor(facts);
+            case "commerce_return": return policyCommerceFacts(db,actor).readDescriptor(facts);
             case "asset": return policyAssetsFacts(db).readDescriptor(facts);
             case "maintenance_work": return policyMaintenanceFacts(db).readDescriptor(facts);
             case "production_run": return policyManufacturingFacts(db).readDescriptor(facts);
@@ -81,12 +81,12 @@ function unit(db: SqlDatabase, cookie: string | null, actor: WorkContext): Attac
         readMarketingCampaign: facts => policyMarketingFacts(db).readMarketingCampaign(facts),
         readPosProduct: facts => policyPosFacts(db).readPosProduct(facts),
         readCurrentAssignment: facts => policyIdentityAccessFacts(db).readCurrentAssignment(facts),
-        readSalesDelivery: facts => policyCommerceFacts(db).readSalesDelivery(facts),
-        readPurchaseReceipt: facts => policyCommerceFacts(db).readPurchaseReceipt(facts),
-        readFulfillment: facts => policyCommerceFacts(db).readFulfillment(facts),
-        readPurchaseOrder: facts => policyCommerceFacts(db).readPurchaseOrder(facts),
+        readSalesDelivery: facts => policyCommerceFacts(db,actor).readSalesDelivery(facts),
+        readPurchaseReceipt: facts => policyCommerceFacts(db,actor).readPurchaseReceipt(facts),
+        readFulfillment: facts => policyCommerceFacts(db,actor).readFulfillment(facts),
+        readPurchaseOrder: facts => policyCommerceFacts(db,actor).readPurchaseOrder(facts),
         readTransit: facts => policyInventoryFacts(db).readTransit(facts),
-        readProduct: facts => policyCommerceFacts(db).readProduct(facts),
+        readProduct: facts => policyCommerceFacts(db,actor).readProduct(facts),
         readProject: facts => policyProjectsFacts(db).readProject(facts),
         readBranchBrand: facts => policyOrganizationFacts(db).readBranchBrand(facts),
         authorizePortalCollaborationAttachmentTarget: (...args) => authorizePortalCollaborationAttachmentTarget(db, ...args),
