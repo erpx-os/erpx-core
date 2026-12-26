@@ -82,7 +82,7 @@ try{
     const bindings=(await env.CONTROL_DB.prepare(holdingBindingsSql('holding_id id,slug'," WHERE status='active' ORDER BY holding_id")).all<{id:string;slug:string}>()).results.filter(binding=>selectedSlots.some(slot=>slot.id===binding.id));
     for(const binding of bindings){
       const registered=holdingHostForSlug(binding.slug); if(!registered) continue;
-      let batch=0; do{batch=(await nativeDrainBillingEvidenceScans(new Headers(),registered.holdingSlug,registered.hostname,{limit:250,offlineMigration:true})).processed;billingScanned+=batch;}while(batch>0);
+      let batch=0; do{batch=(await nativeDrainBillingEvidenceScans(new Headers(),registered.holdingSlug,registered.hostname,{limit:100,offlineMigration:true})).processed;billingScanned+=batch;}while(batch>0);
     }
   }
   const runtime=await attachmentRuntimeReadiness(),scanner=runtime.scanner,preview=runtime.preview,freezeConfirmed=!final||attachmentUploadsFrozen();
