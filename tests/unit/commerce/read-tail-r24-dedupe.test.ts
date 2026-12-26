@@ -172,7 +172,8 @@ describe('Commerce read-tail r24 fulfillment guard-head retirement', () => {
     expect(text.split("fulfillmentParentGuardSql('invoice_id','invoice_id')").length - 1).toBe(0);
     expect(text).not.toContain(LINE_GUARD);
     expect(text).not.toContain(INVOICE_GUARD);
-    expect(norm(text)).toContain(norm('nativeCommerceReadFirst<Native>(kind,[id,companyId],database)'));
+    expect(norm(text)).toContain(norm('nativeCommerceReadFirst<Native>(kind,[id,companyId],database,readActor)'));
+    expect(norm(text)).toContain(norm('readActor={userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}'));
     // Lane479 P1 cutover round5: bridge consts retired; wire literals live here.
     for (const kind of ['commerce_rd_attachment_source_image_purchase', 'commerce_rd_attachment_source_image_order', 'commerce_rd_attachment_source_image_delivery', 'commerce_rd_attachment_source_image_fulfillment', 'commerce_rd_attachment_source_image_return']) {
       expect(text).toContain(kind);

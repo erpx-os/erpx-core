@@ -228,6 +228,25 @@ describe('native Commerce read transport', () => {
     expect(text).toContain('await witness(database,target,actor)');
   });
 
+  it('threads the WorkContext actor through every Commerce attachment source image', () => {
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const commerceRead = read('../../../modules/commerce/server/src/adapters/attachment-read.ts');
+    expect(commerceRead).toContain('commerceAttachmentReadSourceImage(database,actor,target,source.targetId)');
+    expect(commerceRead).toContain('nativeCommerceReadFirst<Record<string,unknown>>(scopeKind,[actor.companyId,actor.branchId,actor.departmentId,...current.args],database,{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId})');
+    const procurementSources = read('../../../modules/commerce/server/src/adapters/procurement-attachment-sources.ts');
+    expect(procurementSources).toContain('{actor:input.actor,warehouseIds:');
+    expect(procurementSources).toContain("commerceAttachmentReadSourceImage(database,input.actor,'purchase_order',input.orderId)");
+    expect(procurementSources).toContain("commerceAttachmentReadSourceImage(database,input.actor,'commerce_fulfillment',id)");
+    const procurementReadSources = read('../../../modules/procurement/server/src/adapters/attachment-read-sources.ts');
+    expect(procurementReadSources).toContain('procurementAttachmentCommerceSourceImage(database,{actor,warehouseId:source.warehouse_id');
+    const inventoryReadSources = read('../../../modules/inventory/server/src/adapters/attachment-read-sources.ts');
+    expect(inventoryReadSources).toContain('inventoryAttachmentCommerceSourceImage(database,{actor,warehouseIds:native.warehouse_ids');
+    for (const [path, name] of [
+      ['../../../modules/procurement/server/src/adapters/attachment-read.ts', 'procurementAttachmentReadSourceImage(database,actor,target,source.targetId)'],
+      ['../../../modules/inventory/server/src/adapters/attachment-read.ts', 'inventoryAttachmentReadSourceImage(database,actor,target,source.targetId)'],
+    ] as const) expect(read(path), name).toContain(name);
+  });
+
   it('scopes the attachment witness reads to the actor company on the owning table', () => {
     const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
     const exec = readFileSync(adapters('native_commerce_read_exec.rs'), 'utf8');
@@ -764,7 +783,13 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
     expect(attachment.split('FULFILLMENT_LINE_PARENT_GUARD').length - 1).toBe(0);
     expect(attachment.split('RETURN_LINE_PARENT_GUARD').length - 1).toBe(0);
     expect(attachment).toContain("'commerce_rd_attachment_source_image_purchase'");
-    expect(attachment).toContain('nativeCommerceReadFirst<Native>(kind,[id,companyId],database)');
+    expect(attachment).toContain('nativeCommerceReadFirst<Native>(kind,[id,companyId],database,readActor)');
+    expect(attachment).toContain('{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}');
+    expect(attachment.split('nativeCommerceReadFirst').length - 2).toBe(attachment.split(',database,readActor)').length - 1);
+    const inventoryAttachment = await readFile(adapters('inventory-attachment-sources.ts'), 'utf8');
+    expect(inventoryAttachment).toContain('{userId:input.actor.userId,companyId:input.actor.companyId,assignmentId:input.actor.assignmentId}');
+    expect(inventoryAttachment.split('nativeCommerceReadFirst').length - 2).toBe(4);
+    expect(inventoryAttachment.split(',database,readActor)').length - 1).toBe(4);
   });
 });
 
@@ -1233,7 +1258,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     );
     const source = await readFile(adapters('attachment-read-sources.ts'), 'utf8');
     expect(source).not.toContain(sql);
-    expect(source).toContain("nativeCommerceReadFirst<string>('commerce_rd_attachment_product_image',[id,companyId],database)");
+    expect(source).toContain("nativeCommerceReadFirst<string>('commerce_rd_attachment_product_image',[id,companyId],database,readActor)");
     expect(source).toContain('commerceAttachmentPosSourceImage(database,companyId,id)');
   });
 
@@ -1403,10 +1428,10 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     expect(plans).toContain('fn inventory_attachment_images_keep_their_exact_literals()');
     const source = await readFile(adapters('inventory-attachment-sources.ts'), 'utf8');
     expect(source).not.toContain('SELECT ');
-    expect(source).toContain("('commerce_rd_inventory_attachment_warehouses',[input.companyId,JSON.stringify(input.warehouseIds)],database)");
-    expect(source).toContain("('commerce_rd_inventory_attachment_products',[input.companyId,JSON.stringify(input.productIds)],database)");
-    expect(source).toContain("('commerce_rd_inventory_attachment_stock',[input.companyId,JSON.stringify(input.warehouseIds),JSON.stringify(input.productIds)],database)");
-    expect(source).toContain("('commerce_rd_inventory_attachment_receipt',[input.companyId,input.receiptId],database)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_warehouses',[companyId,JSON.stringify(input.warehouseIds)],database,readActor)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_products',[companyId,JSON.stringify(input.productIds)],database,readActor)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_stock',[companyId,JSON.stringify(input.warehouseIds),JSON.stringify(input.productIds)],database,readActor)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_receipt',[companyId,input.receiptId],database,readActor)");
     expect(source).toContain('COMMERCE_LOCK_INVENTORY_ATTACHMENT_SOURCES');
     expect(source).toContain('nativeCommerceLock(COMMERCE_LOCK_INVENTORY_ATTACHMENT_SOURCES,database)');
   });
