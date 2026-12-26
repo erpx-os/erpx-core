@@ -509,3 +509,38 @@ it('keeps R3 templates split pinned direct transport with the pin subset exact',
  expect(expanded[0]).toBe('acme.jesadakorn.com|GET|/api/v1/holdings/acme/people/payroll/summary');
  expect(expanded[10]).toBe('acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read');
 });
+it('admits only the exact native GET supplier-promise history and landed-cost reads on their Holding host',()=>{
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[];holdingPrefixes:string[]};
+ const paths=['procurement/purchase-orders/{id}/supplier-promises','landed-costs/options/{id}','landed-costs/for-order/{id}'];
+ for(const path of paths){
+  expect(pin.holdingPaths.filter(r=>r.path===path)).toEqual([{method:'GET',path}]);
+  expect(pin.holdingPrefixes.some(p=>path===p||path.startsWith(p+'/'))).toBe(false);
+ }
+ const env={ERPX_DEV_NATIVE_PATHS:paths.map(path=>`acme.jesadakorn.com|GET|/api/v1/holdings/acme/${path}`).join(',')};
+ const valid=['/api/v1/holdings/acme/procurement/purchase-orders/order-1/supplier-promises','/api/v1/holdings/acme/landed-costs/options/receipt-1','/api/v1/holdings/acme/landed-costs/for-order/order-1'];
+ for(const url of valid){
+  expect(nativeApiPath(env,url,'acme.jesadakorn.com','GET'),url).toBe(true);
+  expect(nativeApiPath(env,url+'?view=all','acme.jesadakorn.com','GET'),url).toBe(true);
+  for(const method of ['POST','PUT','PATCH','DELETE'])expect(nativeApiPath(env,url,'acme.jesadakorn.com',method),`${method} ${url}`).toBe(false);
+  expect(nativeApiPath(env,url,'northstar.jesadakorn.com','GET'),url).toBe(false);
+  expect(nativeApiPath(env,url,undefined,'GET'),url).toBe(false);
+ }
+ for(const url of [
+  '/api/v1/holdings/acme/procurement/purchase-orders/order-1',
+  '/api/v1/holdings/acme/procurement/purchase-orders/order-1/supplier-promises/extra',
+  '/api/v1/holdings/acme/procurement/purchase-orders//supplier-promises',
+  '/api/v1/holdings/acme/procurement/purchase-orders/order-1/promises',
+  '/api/v1/holdings/acme/procurement/purchase-orders/%2e%2e/supplier-promises',
+  '/api/v1/holdings/acme/procurement/purchase-orders/%zz/supplier-promises',
+  '/api/v1/holdings/acme/landed-costs/options',
+  '/api/v1/holdings/acme/landed-costs/options/receipt-1/extra',
+  '/api/v1/holdings/acme/landed-costs/options/receipt%2F1',
+  '/api/v1/holdings/acme/landed-costs/options/%2e%2e',
+  '/api/v1/holdings/acme/landed-costs/option/receipt-1',
+  '/api/v1/holdings/acme/landed-costs/for-order',
+  '/api/v1/holdings/acme/landed-costs/for-order/order-1/extra',
+  '/api/v1/holdings/acme/landed-costs/for-order/order%2F1',
+  '/api/v1/holdings/acme/landed-costs/for-orders/order-1',
+  '/api/v1/holdings/northstar/landed-costs/options/receipt-1',
+ ])expect(nativeApiPath(env,url,'acme.jesadakorn.com','GET'),url).toBe(false);
+});

@@ -561,6 +561,10 @@
     },
     {
       "method": "GET",
+      "path": "procurement/purchase-orders/{id}/supplier-promises"
+    },
+    {
+      "method": "GET",
       "path": "pms/stripe-payments"
     },
     {
@@ -1190,6 +1194,14 @@
     {
       "method": "GET",
       "path": "landed-costs/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "landed-costs/options/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "landed-costs/for-order/{id}"
     },
     {
       "method": "GET",
