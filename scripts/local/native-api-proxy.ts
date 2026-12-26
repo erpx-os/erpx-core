@@ -376,6 +376,42 @@ async function liveBillingUsageRead(base: URL, req: IncomingMessage, slug: strin
     && workctxFacts.scopeNodeId === option.scopeNodeId && workctxFacts.branchId === option.branchId;
 }
 
+async function rfqStampHeaders(base: URL, req: IncomingMessage, slug: string, bridge: Record<string, string>): Promise<Record<string, string> | undefined> {
+  const user = bridge["x-erpx-context-user"];
+  const company = bridge["x-erpx-context-company"];
+  const assignment = bridge["x-erpx-context-assignment"];
+  const revision = bridge["x-erpx-context-revision"];
+  const assignmentVersion = bridge["x-erpx-context-assignment-version"];
+  if (!user || !company || !assignment || !revision || !assignmentVersion || !req.headers.cookie) return undefined;
+  const parsed = await liveNativeJson(base, req, `/api/v1/holdings/${encodeURIComponent(slug)}/field-service/work-roles/context`);
+  const data = (parsed as { data?: Record<string, unknown> } | undefined)?.data;
+  if (!data || typeof data !== "object" || data.valid !== true) return undefined;
+  if (data.userId !== user || data.companyId !== company) return undefined;
+  const selection = data.selection as { assignmentId?: unknown; assignmentVersion?: unknown; revision?: unknown } | undefined;
+  if (!selection || selection.assignmentId !== assignment || selection.assignmentVersion !== Number(assignmentVersion) || selection.revision !== Number(revision)) return undefined;
+  const permissions = (data.context as { iam?: { permissions?: unknown } } | undefined)?.iam?.permissions;
+  if (!Array.isArray(permissions) || !permissions.length || permissions.some(item => typeof item !== "string" || !item || item.includes(","))) return undefined;
+  const joined = permissions.join(",");
+  if (!joined || joined.length > 8192) return undefined;
+  const expires = (data.context as { expiresAt?: unknown } | undefined)?.expiresAt ?? data.expiresAt;
+  if (typeof expires !== "number" || !Number.isInteger(expires)) return undefined;
+  const scopeId = (value: unknown): string | undefined => value === null || value === undefined ? "-" : typeof value === "string" && value !== "" && value.length <= 200 ? value : undefined;
+  const branchId = scopeId(data.branchId);
+  const departmentId = scopeId(data.departmentId);
+  if (branchId === undefined || departmentId === undefined) return undefined;
+  return {
+    "x-erpx-context-user": user,
+    "x-erpx-context-company": company,
+    "x-erpx-context-assignment": assignment,
+    "x-erpx-context-revision": revision,
+    "x-erpx-context-assignment-version": assignmentVersion,
+    "x-erpx-context-permissions": joined,
+    "x-erpx-context-expires-at": String(expires),
+    "x-erpx-context-branch-id": branchId,
+    "x-erpx-context-department-id": departmentId,
+  };
+}
+
 export async function nativeSessionContext(base: URL, req: IncomingMessage, url = req.url ?? "", workspace?: HoldingNativeWorkspace): Promise<Record<string, string>> {
   const slug = /^\/api\/v1\/holdings\/([^/]+)\//.exec(url)?.[1];
   if (!slug || !req.headers.cookie) return {};
@@ -646,9 +682,17 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     return nativeApiError(res, 401, "UNAUTHENTICATED", "Sign in to continue.");
   let context: Record<string, string> = {};
   try {
-    if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.shellPreference && !options.portalTicketAcknowledgement && !options.directHoldingResource && !transferDetailDirect)))
+    if (!betaWebhook && (signedDirectRoute || options.directHoldingResource === "procurement-rfqs" || (!brandingBrowser && !options.shellPreference && !options.portalTicketAcknowledgement && !options.directHoldingResource && !transferDetailDirect)))
       context = await nativeSessionContext(base, req, url, workspace);
   } catch (error) {
+    if (options.directHoldingResource === "procurement-rfqs") {
+      if (error instanceof NativeSessionError) {
+        res.writeHead(error.status, { "Content-Type": "application/json", "Cache-Control": "private, no-store" });
+        res.end(error.body);
+        return;
+      }
+      return nativeApiError(res, 503, "PROCUREMENT_RFQ_UNAVAILABLE", "The Procurement quotation service is unavailable.");
+    }
     if (signedDirectRoute || requiresSession || routineCommand || workspace) {
       if (error instanceof NativeSessionError) {
         res.writeHead(error.status, { "Content-Type": "application/json", "Cache-Control": "private, no-store" });
@@ -698,6 +742,13 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   const clientContextAssertions = crmCommand
     ? Object.fromEntries(commandContextAssertions.filter(name => typeof req.headers[name] === "string").map(name => [name, req.headers[name] as string]))
     : {};
+  let rfqStamps: Record<string, string> | undefined;
+  if (options.directHoldingResource === "procurement-rfqs") {
+    const slug = /^\/api\/v1\/holdings\/([^/]+)\//.exec(apiPath)?.[1];
+    rfqStamps = slug ? await rfqStampHeaders(base, req, slug, context) : undefined;
+    if (!rfqStamps)
+      return nativeApiError(res, 401, "PROCUREMENT_RFQ_UNAUTHENTICATED", "Sign in with a current work context.");
+  }
   await new Promise<void>(done => {
     const upstream = httpRequest({
       host: upstreamBase.hostname,
@@ -714,7 +765,8 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
         ...(platformForecast && req.headers["x-erpx-platform-assignment"] !== undefined
           ? {"x-erpx-platform-assignment": req.headers["x-erpx-platform-assignment"]} : {}),
         ...(options.shellPreference === "workspace" ? workspacePreferencePreconditions(req.headers) : {}),
-        ...((options.directHoldingResource && !signedDirectRoute) || transferDetailDirect ? directReadPreconditions(req.headers, workspace, options.directHoldingResource === "procurement-rfqs" || options.directHoldingResource === "supplier-bills") : {}),
+        ...(((options.directHoldingResource && !signedDirectRoute && options.directHoldingResource !== "procurement-rfqs") || transferDetailDirect) ? directReadPreconditions(req.headers, workspace, options.directHoldingResource === "supplier-bills") : {}),
+        ...(rfqStamps ? { ...rfqStamps, ...(workspace?.branch ? { "x-erpx-workspace-branch": workspace.branch } : {}), ...(workspace?.department ? { "x-erpx-workspace-department": workspace.department } : {}) } : {}),
         ...(withdrawal || assetCommand || maintenanceCommand || customerAccessCommand || (staffWork && req.method === "POST") ? { "content-type": "application/json" } : {}),
         ...(maintenanceCommand ? { origin: req.headers.origin ?? `https://${req.headers.host}` } : {}),
         ...(withdrawal && renderedSelectionHeaders.every(name => req.headers[name] === context[name])
