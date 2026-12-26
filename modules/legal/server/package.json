@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./adapters/portal-original-read": "./src/adapters/portal-original-read.ts",
     "./adapters/canonical-attachment-read": "./src/adapters/canonical-attachment-read.ts",
     "./adapters/portal-snapshot-read": "./src/adapters/portal-snapshot-read.ts",
     "./adapters/executive-metric-projections": "./src/adapters/executive-metric-projections.ts",
