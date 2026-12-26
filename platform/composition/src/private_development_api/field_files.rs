@@ -3,15 +3,21 @@ use super::*;
 use crate::{
     field_attachment_intake_http::{
         FieldIntakeProviderReadiness, FieldIntakeProviderStatus, FieldIntakeTarget,
-        field_intake_router,
+        IsolatedFieldIntakeTarget, field_intake_router, field_intake_router_isolated,
     },
     field_files_runtime_configuration::parse_field_files_runtime_configuration,
-    field_upload_http::{FieldUploadTarget, field_upload_router},
-    files_scan_native::{NativeFilesScanWorker, assemble_native_project_files_scan},
+    field_upload_http::{
+        FieldUploadTarget, IsolatedFieldUploadTarget, field_upload_router,
+        field_upload_router_isolated,
+    },
+    files_scan_native::{
+        NativeFilesScanWorker, assemble_native_isolated_files_scan_with_pool,
+        assemble_native_project_files_scan,
+    },
     files_scan_worker::{
         FieldFilesScanTarget, assemble_field_files_scan_workers, run_field_files_workers,
     },
-    files_system_scan::DevelopmentFilesScanConfiguration,
+    files_system_scan::{DevelopmentFilesScanConfiguration, IsolatedFilesProof},
     service_company_ownership::ServiceCompanyOwnership,
 };
 use erpx_files_server::public::{
@@ -73,25 +79,61 @@ fn files_preflight(
     let Some(binding) = isolated else {
         return Ok(None);
     };
-    if binding.expected_identity().0 != FILES_DATABASE
-        || binding.expected_identity().1 != FILES_DATABASE_ROLE
-    {
-        return Err("ISOLATED_FILES_IDENTITY_MISMATCH");
-    }
-    for owner in owners {
-        binding
-            .require_distinct_from(owner)
-            .map_err(|_| "ISOLATED_FILES_NOT_DISTINCT")?;
-    }
-    Ok(Some(binding.clone()))
+    crate::runtime_database::require_trusted_files_database(Some(binding), owners)
+        .map(|binding| Some(binding.clone()))
+        .map_err(|error| {
+            if error.code == "ISOLATED_DATABASE_NOT_DISTINCT" {
+                "ISOLATED_FILES_NOT_DISTINCT"
+            } else {
+                "ISOLATED_FILES_IDENTITY_MISMATCH"
+            }
+        })
 }
-fn files_cutover(
-    isolated: Option<&IsolatedDatabaseBinding>,
+async fn verify_isolated_files_gate(
+    binding: &IsolatedDatabaseBinding,
     owners: &[&RuntimeDatabase],
 ) -> Result<(), &'static str> {
-    match files_preflight(isolated, owners)? {
-        None => Ok(()),
-        Some(_) => Err("ISOLATED_FILES_CUTOVER_UNAVAILABLE"),
+    match files_preflight(Some(binding), owners)? {
+        Some(_) => {}
+        None => return Err("ISOLATED_FILES_IDENTITY_MISMATCH"),
+    }
+    crate::files_system_scan::verify_isolated_files_schema(binding, owners)
+        .await
+        .map_err(|_| "ISOLATED_FILES_SCHEMA_UNVERIFIED")?;
+    Ok(())
+}
+fn proof_key(scope: &AttachmentScanScope) -> (HoldingId, CompanyId) {
+    (scope.holding_id.clone(), scope.company_id.clone())
+}
+async fn company_authority_present(pool: &DatabasePool, company: &CompanyId) -> bool {
+    let Ok(mut connection) = pool.raw().acquire().await else {
+        return false;
+    };
+    let assigned = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE company_id=$1)",
+    )
+    .bind(company.as_str())
+    .fetch_one(&mut *connection)
+    .await;
+    let roles = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM iam_roles WHERE company_id=$1 AND status='active')",
+    )
+    .bind(company.as_str())
+    .fetch_one(&mut *connection)
+    .await;
+    matches!(assigned, Ok(true)) && matches!(roles, Ok(true))
+}
+async fn require_isolated_local_authority(
+    holding: &DatabasePool,
+    files: &DatabasePool,
+    company: &CompanyId,
+) -> Result<(), &'static str> {
+    if company_authority_present(holding, company).await
+        && company_authority_present(files, company).await
+    {
+        Ok(())
+    } else {
+        Err("ISOLATED_FILES_AUTHORITY_UNAVAILABLE")
     }
 }
 
@@ -125,9 +167,20 @@ pub(super) async fn assemble(
         ));
     };
     let isolated = super::isolated_files_database()?;
-    files_cutover(isolated.as_ref(), &owner_databases(config))?;
+    let owners = owner_databases(config);
+    if let Some(binding) = isolated.as_ref() {
+        verify_isolated_files_gate(binding, &owners).await?;
+    }
     if pools.len() != config.holdings.len() + 1 {
         return Err("FIELD_FILES_DATABASES_INVALID");
+    }
+    crate::files_system_scan::require_pool_identity(&pools[0], &config.control)
+        .await
+        .map_err(|_| "FIELD_FILES_DATABASE_IDENTITY_MISMATCH")?;
+    for (i, holding) in config.holdings.iter().enumerate() {
+        crate::files_system_scan::require_pool_identity(&pools[i + 1], &holding.database)
+            .await
+            .map_err(|_| "FIELD_FILES_DATABASE_IDENTITY_MISMATCH")?;
     }
     eprintln!("FFA_72_BEFORE");
     let bytes = serde_json::to_vec(raw).map_err(|e| {
@@ -200,22 +253,131 @@ pub(super) async fn assemble(
         });
     }
     let clock = Arc::new(SharedClock(clock));
-    let mut workers = assemble_field_files_scan_workers(scan_targets, clock.clone())
-        .await
-        .map_err(|e| {
-            eprintln!("FFA_WORKER_ASSEMBLE {e:?}");
-            "FIELD_FILES_WORKER_UNAVAILABLE"
-        })?;
-    for target in project_scan_targets {
-        match assemble_native_project_files_scan(target.databases, target.providers, clock.clone())
+    let mut isolated_pool: Option<DatabasePool> = None;
+    let mut isolated_proofs: BTreeMap<(HoldingId, CompanyId), Arc<IsolatedFilesProof>> =
+        BTreeMap::new();
+    let mut workers: Vec<NativeFilesScanWorker<SharedClock>> = Vec::new();
+    if let Some(binding) = isolated.as_ref() {
+        let pool = binding
+            .connect(PoolLimits {
+                max_connections: 3,
+                acquire_timeout: Duration::from_secs(5),
+            })
             .await
-        {
-            Ok(worker) => workers.push(worker),
-            Err(_) => {
+            .map_err(|_| "ISOLATED_FILES_PILOT_UNVERIFIED")?;
+        crate::files_system_scan::require_pool_identity(&pool, binding.database())
+            .await
+            .map_err(|_| "ISOLATED_FILES_PILOT_UNVERIFIED")?;
+        for target in &scan_targets {
+            let scope = target.databases.scope().clone();
+            let proof = crate::files_system_scan::verify_isolated_files(
+                binding,
+                &owners,
+                &config.holdings_registry,
+                &scope,
+            )
+            .await
+            .map_err(|_| "ISOLATED_FILES_PILOT_UNVERIFIED")?;
+            if isolated_proofs.contains_key(&proof_key(&scope)) {
                 for worker in workers {
                     worker.close().await;
                 }
-                return Err("PROJECT_FILES_WORKER_UNAVAILABLE");
+                pool.close().await;
+                return Err("ISOLATED_FILES_PILOT_UNVERIFIED");
+            }
+            match assemble_native_isolated_files_scan_with_pool(
+                binding,
+                proof.clone(),
+                pool.clone(),
+                scope.clone(),
+                target.providers.clone(),
+                clock.clone(),
+                true,
+            )
+            .await
+            {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    for worker in workers {
+                        worker.close().await;
+                    }
+                    pool.close().await;
+                    return Err("ISOLATED_FILES_PILOT_UNVERIFIED");
+                }
+            }
+            isolated_proofs.insert(proof_key(&scope), Arc::new(proof));
+        }
+        for target in &scan_targets {
+            let scope = target.databases.scope().clone();
+            let proof = isolated_proofs
+                .get(&proof_key(&scope))
+                .map(|proof| (**proof).clone())
+                .ok_or("ISOLATED_FILES_PILOT_UNVERIFIED")?;
+            match assemble_native_isolated_files_scan_with_pool(
+                binding,
+                proof,
+                pool.clone(),
+                scope,
+                target.providers.clone(),
+                clock.clone(),
+                false,
+            )
+            .await
+            {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    for worker in workers {
+                        worker.close().await;
+                    }
+                    pool.close().await;
+                    return Err("ISOLATED_FILES_PILOT_UNVERIFIED");
+                }
+            }
+        }
+        for target in &scan_targets {
+            let scope = target.databases.scope();
+            let authority = match config
+                .holdings
+                .iter()
+                .position(|h| h.registration.holding_id.as_str() == scope.holding_id.as_str())
+            {
+                Some(index) => {
+                    require_isolated_local_authority(&pools[index + 1], &pool, &scope.company_id)
+                        .await
+                }
+                None => Err("ISOLATED_FILES_AUTHORITY_UNAVAILABLE"),
+            };
+            if let Err(error) = authority {
+                for worker in workers {
+                    worker.close().await;
+                }
+                pool.close().await;
+                return Err(error);
+            }
+        }
+        isolated_pool = Some(pool);
+    } else {
+        workers = assemble_field_files_scan_workers(scan_targets, clock.clone())
+            .await
+            .map_err(|e| {
+                eprintln!("FFA_WORKER_ASSEMBLE {e:?}");
+                "FIELD_FILES_WORKER_UNAVAILABLE"
+            })?;
+        for target in project_scan_targets {
+            match assemble_native_project_files_scan(
+                target.databases,
+                target.providers,
+                clock.clone(),
+            )
+            .await
+            {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    for worker in workers {
+                        worker.close().await;
+                    }
+                    return Err("PROJECT_FILES_WORKER_UNAVAILABLE");
+                }
             }
         }
     }
@@ -246,10 +408,13 @@ pub(super) async fn assemble(
                     eprintln!("FFA_160_HOLDING2");
                     "FIELD_FILES_CONFIGURATION_INVALID"
                 })?;
+            let holding_pool = isolated_pool
+                .clone()
+                .unwrap_or_else(|| pools[i + 1].clone());
             let authorizer = Arc::new(
                 HoldingWorkAuthorizer::new(
                     pools[0].clone(),
-                    pools[i + 1].clone(),
+                    holding_pool.clone(),
                     holding_id.clone(),
                     (*config.policy).clone(),
                     clock.0.clone(),
@@ -293,6 +458,9 @@ pub(super) async fn assemble(
                     &mut journal_configurations,
                 ),
             ] {
+                if enabled && isolated_pool.is_some() {
+                    return Err("ISOLATED_FILES_FINANCE_UNAVAILABLE");
+                }
                 if !enabled {
                     continue;
                 }
@@ -336,26 +504,105 @@ pub(super) async fn assemble(
             }
             uploads.push(FieldUploadTarget {
                 intake: Arc::new(target.clone()),
-                pool: pools[i + 1].raw().clone(),
+                pool: holding_pool.raw().clone(),
                 writer,
                 store,
             });
             intake.push(target);
         }
         let scopes = Arc::new(FieldServiceReadScopeHeaders);
-        let a = field_intake_router(
-            config.policy.clone(),
-            config.holdings_registry.clone(),
-            scopes.clone(),
-            intake,
-        )
+        let a = if let Some(binding) = isolated.as_ref() {
+            let mut targets = Vec::with_capacity(intake.len());
+            for target in intake {
+                let companies = target
+                    .companies
+                    .as_ref()
+                    .ok_or("FIELD_FILES_ROUTER_INVALID")?;
+                if companies.is_empty() {
+                    return Err("FIELD_FILES_ROUTER_INVALID");
+                }
+                let mut proofs = BTreeMap::new();
+                for company in companies {
+                    let proof = isolated_proofs
+                        .get(&(target.holding.clone(), company.clone()))
+                        .cloned()
+                        .ok_or("FIELD_FILES_ROUTER_INVALID")?;
+                    proofs.insert(company.clone(), proof);
+                }
+                let holding_index = config
+                    .holdings
+                    .iter()
+                    .position(|h| h.registration.holding_id == target.holding)
+                    .ok_or("FIELD_FILES_ROUTER_INVALID")?;
+                targets.push(IsolatedFieldIntakeTarget {
+                    target,
+                    holding_pool: pools[holding_index + 1].raw().clone(),
+                    binding: binding.clone(),
+                    proofs,
+                });
+            }
+            field_intake_router_isolated(
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                scopes.clone(),
+                targets,
+                owners.as_slice(),
+            )
+        } else {
+            field_intake_router(
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                scopes.clone(),
+                intake,
+            )
+        }
         .map_err(|_| "FIELD_FILES_ROUTER_INVALID")?;
-        let b = field_upload_router(
-            config.policy.clone(),
-            config.holdings_registry.clone(),
-            scopes.clone(),
-            uploads,
-        )
+        let b = if let Some(binding) = isolated.as_ref() {
+            let mut targets = Vec::with_capacity(uploads.len());
+            for upload in uploads {
+                let companies = upload
+                    .intake
+                    .companies
+                    .as_ref()
+                    .ok_or("FIELD_FILES_ROUTER_INVALID")?;
+                if companies.is_empty() {
+                    return Err("FIELD_FILES_ROUTER_INVALID");
+                }
+                let mut proofs = BTreeMap::new();
+                for company in companies {
+                    let proof = isolated_proofs
+                        .get(&(upload.intake.holding.clone(), company.clone()))
+                        .cloned()
+                        .ok_or("FIELD_FILES_ROUTER_INVALID")?;
+                    proofs.insert(company.clone(), proof);
+                }
+                let holding_index = config
+                    .holdings
+                    .iter()
+                    .position(|h| h.registration.holding_id == upload.intake.holding)
+                    .ok_or("FIELD_FILES_ROUTER_INVALID")?;
+                targets.push(IsolatedFieldUploadTarget {
+                    upload,
+                    holding_pool: pools[holding_index + 1].raw().clone(),
+                    binding: binding.clone(),
+                    proofs,
+                });
+            }
+            field_upload_router_isolated(
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                scopes.clone(),
+                targets,
+                owners.as_slice(),
+            )
+        } else {
+            field_upload_router(
+                config.policy.clone(),
+                config.holdings_registry.clone(),
+                scopes.clone(),
+                uploads,
+            )
+        }
         .map_err(|_| "FIELD_FILES_ROUTER_INVALID")?;
         let router = a.merge(b);
         #[cfg(feature = "finance-field-write")]
@@ -458,7 +705,9 @@ pub(super) async fn run_workers(
         return Err("FIELD_FILES_WORKER_TARGET_REQUIRED");
     }
     let isolated = super::isolated_files_database()?;
-    files_cutover(isolated.as_ref(), &owner_databases(&config))?;
+    if let Some(binding) = isolated.as_ref() {
+        verify_isolated_files_gate(binding, &owner_databases(&config)).await?;
+    }
     let limits = PoolLimits {
         max_connections: 3,
         acquire_timeout: Duration::from_secs(5),
@@ -480,6 +729,74 @@ pub(super) async fn run_workers(
     let result = assemble(&config, &pools, Arc::new(SystemAccountClock)).await;
     match result {
         Ok((_router, workers, _mounted, _writers, _withdrawal)) => {
+            if isolated.is_some() {
+                let cleanup_result = (|| {
+                    let raw = config
+                        .field_files_providers
+                        .as_ref()
+                        .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?;
+                    let targets = parse_field_files_runtime_configuration(
+                        &serde_json::to_vec(raw)
+                            .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")?,
+                        &config.holdings_registry,
+                    )
+                    .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")?;
+                    let scopes = targets
+                        .iter()
+                        .map(|target| (target.holding_id.clone(), target.company_id.clone()))
+                        .collect::<Vec<_>>();
+                    let described = workers
+                        .iter()
+                        .map(|worker| {
+                            let scope = worker.cleanup_scope();
+                            (
+                                scope.holding_id.clone(),
+                                scope.company_id.clone(),
+                                worker.is_field_only(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let idx = cleanup_worker_idx(&scopes, &described)?;
+                    let mut cleanup = Vec::with_capacity(idx.len());
+                    for (i, &wi) in idx.iter().enumerate() {
+                        cleanup.push(
+                            workers
+                                .get(wi)
+                                .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?
+                                .independent_cleanup_worker(
+                                    targets
+                                        .get(i)
+                                        .ok_or("FIELD_FILES_CONFIGURATION_INVALID")?,
+                                )
+                                .map_err(|_| "FIELD_FILES_CONFIGURATION_INVALID")?,
+                        );
+                    }
+                    Ok(cleanup)
+                })();
+                match cleanup_result {
+                    Ok(cleanup) => {
+                        crate::files_scan_native::run_independent_field_files_workers(
+                            workers,
+                            cleanup,
+                            shutdown,
+                        )
+                        .await;
+                        for p in pools {
+                            p.close().await;
+                        }
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        for worker in workers {
+                            worker.close().await;
+                        }
+                        for p in pools {
+                            p.close().await;
+                        }
+                        return Err(error);
+                    }
+                }
+            }
             let cleanup_result = (|| {
                 let raw = config
                     .field_files_providers
@@ -552,7 +869,7 @@ pub(super) async fn run_workers(
 
 #[cfg(test)]
 mod tests {
-    use super::{cleanup_worker_idx, files_cutover, files_preflight};
+    use super::{cleanup_worker_idx, files_preflight, proof_key};
     use crate::runtime_database::{IsolatedDatabaseBinding, RuntimeDatabase};
     use erpx_platform_shared_server::public::{CompanyId, HoldingId};
 
@@ -576,12 +893,11 @@ mod tests {
 
     #[test]
     fn legacy_boot_without_isolated_opt_in_is_unchanged() {
-        assert_eq!(files_cutover(None, &[]), Ok(()));
         assert!(matches!(files_preflight(None, &[]), Ok(None)));
     }
 
     #[test]
-    fn exact_distinct_binding_passes_preflight_but_cutover_stays_refused() {
+    fn exact_distinct_binding_passes_preflight() {
         let binding = exact_binding();
         let owner = durable("erpx_dev_h001_write", "erpx_dev_h001_write_app");
         let verified = files_preflight(Some(&binding), &[&owner])
@@ -591,17 +907,13 @@ mod tests {
             verified.expected_identity(),
             &("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned())
         );
-        assert_eq!(
-            files_cutover(Some(&binding), &[&owner]),
-            Err("ISOLATED_FILES_CUTOVER_UNAVAILABLE")
-        );
     }
 
     #[test]
-    fn binding_colliding_with_owner_database_is_refused_before_cutover() {
+    fn binding_colliding_with_owner_database_is_refused_before_schema_check() {
         let binding = exact_binding();
         assert_eq!(
-            files_cutover(Some(&binding), &[binding.database()]),
+            files_preflight(Some(&binding), &[binding.database()]),
             Err("ISOLATED_FILES_NOT_DISTINCT")
         );
     }
@@ -681,5 +993,25 @@ mod tests {
             ),
             err
         );
+    }
+
+    #[test]
+    fn proof_key_distinguishes_holding_and_company() {
+        type Scope = erpx_files_server::public::attachment_scan::AttachmentScanScope;
+        let a = Scope {
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("c001").unwrap(),
+        };
+        let b = Scope {
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("c002").unwrap(),
+        };
+        let c = Scope {
+            holding_id: HoldingId::new("h002").unwrap(),
+            company_id: CompanyId::new("c001").unwrap(),
+        };
+        assert_ne!(proof_key(&a), proof_key(&b));
+        assert_ne!(proof_key(&a), proof_key(&c));
+        assert_eq!(proof_key(&a), proof_key(&a));
     }
 }

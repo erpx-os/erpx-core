@@ -1,7 +1,10 @@
 //! Unmounted Files/system assembly. Trusted reviewed binding-key configuration
 //! selects physical leased development databases; request labels/pools do not.
 //! No Person, saved parent or created_by permission is invented for scanning.
-use crate::runtime_database::RuntimeDatabase;
+use crate::runtime_database::{
+    ISOLATED_FILES_DATABASE, ISOLATED_FILES_ROLE, IsolatedDatabaseBinding, RuntimeDatabase,
+    require_trusted_files_database,
+};
 use erpx_files_server::public::attachment_scan::{
     AttachmentScanEvidence, AttachmentScanFailure, AttachmentScanScope, AttachmentScanSettlement,
     AttachmentScanTransactions, PreparedAttachmentScan, claim_field_attachment_scan,
@@ -506,6 +509,167 @@ pub async fn assemble_development_files_scan<C: Clock + Send + Sync + 'static>(
     }
 }
 
+#[derive(Clone)]
+pub struct IsolatedFilesProof {
+    database: String,
+    role: String,
+    holding_id: HoldingId,
+    company_id: erpx_platform_shared_server::public::CompanyId,
+    files_binding: String,
+    schema_sha256: String,
+}
+impl IsolatedFilesProof {
+    pub fn database(&self) -> &str {
+        &self.database
+    }
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+    pub fn holding_id(&self) -> &HoldingId {
+        &self.holding_id
+    }
+    pub fn company_id(&self) -> &erpx_platform_shared_server::public::CompanyId {
+        &self.company_id
+    }
+    pub fn files_binding(&self) -> &str {
+        &self.files_binding
+    }
+    pub fn schema_sha256(&self) -> &str {
+        &self.schema_sha256
+    }
+    pub(crate) fn require_matches(
+        &self,
+        binding: &IsolatedDatabaseBinding,
+        scope: &AttachmentScanScope,
+        files_binding: &str,
+    ) -> Result<(), BusinessError> {
+        let expected = binding.expected_identity();
+        if self.database != expected.0
+            || self.role != expected.1
+            || self.database != ISOLATED_FILES_DATABASE
+            || self.role != ISOLATED_FILES_ROLE
+            || self.holding_id != scope.holding_id
+            || self.company_id != scope.company_id
+            || self.files_binding != files_binding
+            || self.files_binding.is_empty()
+            || self.schema_sha256.len() != 64
+            || !self
+                .schema_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(pilot_unavailable());
+        }
+        Ok(())
+    }
+}
+fn pilot_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ISOLATED_FILES_PILOT_UNAVAILABLE",
+        "The isolated Files pilot binding is unavailable.",
+    )
+}
+fn isolated_files_identity_ok(
+    binding: &IsolatedDatabaseBinding,
+    owners: &[&RuntimeDatabase],
+) -> Result<(), BusinessError> {
+    require_trusted_files_database(Some(binding), owners)
+        .map_err(|_| pilot_unavailable())?;
+    Ok(())
+}
+pub(crate) fn validate_isolated_files(
+    binding: &IsolatedDatabaseBinding,
+    owners: &[&RuntimeDatabase],
+    registry: &ConfiguredHoldingRegistry,
+    scope: &AttachmentScanScope,
+) -> Result<String, BusinessError> {
+    isolated_files_identity_ok(binding, owners)?;
+    if scope.holding_id.as_str().is_empty() || scope.company_id.as_str().is_empty() {
+        return Err(pilot_unavailable());
+    }
+    let audience = registry.audience_for_holding(&scope.holding_id)?;
+    let registration = registry.expected_for_audience(&audience)?;
+    if registration.holding_id != scope.holding_id || registration.files_binding.is_empty() {
+        return Err(pilot_unavailable());
+    }
+    Ok(registration.files_binding.clone())
+}
+pub(crate) async fn verify_isolated_files_schema(
+    binding: &IsolatedDatabaseBinding,
+    owners: &[&RuntimeDatabase],
+) -> Result<String, BusinessError> {
+    isolated_files_identity_ok(binding, owners)?;
+    let pool = binding
+        .connect(PoolLimits {
+            max_connections: 2,
+            acquire_timeout: Duration::from_secs(5),
+        })
+        .await
+        .map_err(|_| pilot_unavailable())?;
+    let result = async {
+        let expected = ExpectedIdentity::Durable(binding.expected_identity().clone());
+        let mut connection = pool.raw().acquire().await.map_err(|_| pilot_unavailable())?;
+        let identity = DatabaseIdentity::read(&mut connection, &expected)
+            .await
+            .map_err(|_| pilot_unavailable())?;
+        let distinct = !owners.iter().any(|owner| {
+            owner
+                .database_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&identity.name))
+        });
+        drop(connection);
+        if distinct {
+            let root = Path::new("/nonexistent/erpx-migration-root-absent");
+            let files = load_migrations(&root, MigrationTrack::HoldingWrite)
+                .await
+                .map_err(|_| pilot_unavailable())?;
+            let inventory =
+                verify_current_migration_inventory(&pool, MigrationTrack::HoldingWrite, &files)
+                    .await
+                    .map_err(|_| pilot_unavailable())?;
+            Ok::<String, BusinessError>(inventory.sha256().to_owned())
+        } else {
+            Err(pilot_unavailable())
+        }
+    }
+    .await;
+    pool.close().await;
+    result
+}
+#[allow(dead_code)]
+pub(crate) async fn verify_isolated_files(
+    binding: &IsolatedDatabaseBinding,
+    owners: &[&RuntimeDatabase],
+    registry: &ConfiguredHoldingRegistry,
+    scope: &AttachmentScanScope,
+) -> Result<IsolatedFilesProof, BusinessError> {
+    let files_binding = validate_isolated_files(binding, owners, registry, scope)?;
+    let schema_sha256 = verify_isolated_files_schema(binding, owners).await?;
+    let expected = binding.expected_identity();
+    Ok(IsolatedFilesProof {
+        database: expected.0.clone(),
+        role: expected.1.clone(),
+        holding_id: scope.holding_id.clone(),
+        company_id: scope.company_id.clone(),
+        files_binding,
+        schema_sha256,
+    })
+}
+pub(crate) async fn require_pool_identity(
+    pool: &DatabasePool,
+    database: &RuntimeDatabase,
+) -> Result<(), Error> {
+    let expected = expected_identity(database);
+    let mut connection = pool.raw().acquire().await?;
+    let identity = DatabaseIdentity::read(&mut connection, &expected).await?;
+    drop(connection);
+    if Some(identity.name.as_str()) != database.database_name() {
+        return Err(unavailable().into());
+    }
+    Ok(())
+}
+
 impl<C: Clock + Send + Sync + 'static>
     erpx_files_server::public::field_visit_upload::FieldCleanupTransactions
     for DevelopmentFilesScanTransactions<C>
@@ -938,6 +1102,119 @@ mod tests {
         assert!(!valid_code("CLAMD SCAN"));
         assert!(!valid_code("CLAMD-SCAN"));
         assert!(!valid_code(&"A".repeat(161)));
+    }
+    fn pilot_owner(database: &str, role: &str) -> RuntimeDatabase {
+        RuntimeDatabase::Durable {
+            configuration: erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                &format!("postgres://{role}:pw@127.0.0.1:5432/{database}"),
+            )
+            .unwrap(),
+            identity: (database.to_owned(), role.to_owned()),
+        }
+    }
+    fn pilot_binding() -> IsolatedDatabaseBinding {
+        IsolatedDatabaseBinding::new(
+            pilot_owner(ISOLATED_FILES_DATABASE, ISOLATED_FILES_ROLE),
+            ISOLATED_FILES_DATABASE,
+            ISOLATED_FILES_ROLE,
+        )
+        .unwrap()
+    }
+    fn pilot_scope(holding: &str, company: &str) -> AttachmentScanScope {
+        AttachmentScanScope {
+            holding_id: HoldingId::new(holding).unwrap(),
+            company_id: CompanyId::new(company).unwrap(),
+        }
+    }
+    #[test]
+    fn isolated_pilot_exact_distinct_tenant_passes() {
+        let binding = pilot_binding();
+        let control = pilot_owner("erpx_dev_control", "erpx_dev_control_app");
+        let holding = pilot_owner("erpx_dev_h001_write", "erpx_dev_h001_write_app");
+        let registry = acct::account::fixture::account::holding_registry();
+        assert_eq!(
+            validate_isolated_files(
+                &binding,
+                &[&control, &holding],
+                &registry,
+                &pilot_scope("h001", "company-owned"),
+            ),
+            Ok("HOLDING_H001_FILES".to_owned())
+        );
+        assert_eq!(
+            validate_isolated_files(
+                &binding,
+                &[&control, &holding],
+                &registry,
+                &pilot_scope("h002", "company-owned"),
+            ),
+            Ok("HOLDING_H002_FILES".to_owned())
+        );
+    }
+    #[test]
+    fn isolated_pilot_rejects_owner_collision_and_unknown_tenant() {
+        let binding = pilot_binding();
+        let same_database = pilot_owner(ISOLATED_FILES_DATABASE, ISOLATED_FILES_ROLE);
+        let same_role = pilot_owner("erpx_dev_other", ISOLATED_FILES_ROLE);
+        let registry = acct::account::fixture::account::holding_registry();
+        let scope = pilot_scope("h001", "company-owned");
+        assert!(validate_isolated_files(&binding, &[&same_database], &registry, &scope).is_err());
+        assert!(validate_isolated_files(&binding, &[&same_role], &registry, &scope).is_err());
+        assert!(validate_isolated_files(
+            &binding,
+            &[],
+            &registry,
+            &pilot_scope("h999", "company-owned"),
+        )
+        .is_err());
+    }
+    #[test]
+    fn isolated_pilot_proof_requires_exact_match() {
+        let binding = pilot_binding();
+        let scope = pilot_scope("h001", "company-owned");
+        let proof = IsolatedFilesProof {
+            database: ISOLATED_FILES_DATABASE.to_owned(),
+            role: ISOLATED_FILES_ROLE.to_owned(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company-owned").unwrap(),
+            files_binding: "HOLDING_H001_FILES".to_owned(),
+            schema_sha256: "a".repeat(64),
+        };
+        assert!(proof
+            .require_matches(&binding, &scope, "HOLDING_H001_FILES")
+            .is_ok());
+        assert!(proof
+            .require_matches(&binding, &scope, "HOLDING_H002_FILES")
+            .is_err());
+        assert!(proof
+            .require_matches(
+                &binding,
+                &pilot_scope("h001", "company-other"),
+                "HOLDING_H001_FILES",
+            )
+            .is_err());
+        assert!(proof
+            .require_matches(
+                &binding,
+                &pilot_scope("h002", "company-owned"),
+                "HOLDING_H001_FILES",
+            )
+            .is_err());
+        let tampered = IsolatedFilesProof {
+            database: "erpx_dev_other".to_owned(),
+            schema_sha256: String::new(),
+            ..IsolatedFilesProof {
+                database: ISOLATED_FILES_DATABASE.to_owned(),
+                role: ISOLATED_FILES_ROLE.to_owned(),
+                holding_id: HoldingId::new("h001").unwrap(),
+                company_id: CompanyId::new("company-owned").unwrap(),
+                files_binding: "HOLDING_H001_FILES".to_owned(),
+                schema_sha256: "a".repeat(64),
+            }
+        };
+        assert!(tampered
+            .require_matches(&binding, &scope, "HOLDING_H001_FILES")
+            .is_err());
     }
     #[test]
     fn files_tenant_witness_rejects_any_mismatch() {

@@ -340,19 +340,10 @@ struct FieldFilesPolicyDocument {
     mode: String,
     uploads_frozen: bool,
 }
-const FILES_DATABASE: &str = "erpx_dev_files";
-const FILES_DATABASE_ROLE: &str = "erpx_dev_files_app";
 const FILES_DATABASE_URL_ENV: &str = "ERPX_FILES_DATABASE_URL";
 fn isolated_files_binding(url: &str) -> Result<IsolatedDatabaseBinding, &'static str> {
-    const INVALID: &str = "EXACT_FILES_DATABASE_REQUIRED";
-    let endpoint = url::Url::parse(url).map_err(|_| INVALID)?;
-    if endpoint.username() != FILES_DATABASE_ROLE
-        || endpoint.path().trim_matches('/') != FILES_DATABASE
-    {
-        return Err(INVALID);
-    }
-    IsolatedDatabaseBinding::from_exact_url(url, FILES_DATABASE, FILES_DATABASE_ROLE)
-        .map_err(|_| INVALID)
+    IsolatedDatabaseBinding::trusted_files_from_exact_url(url)
+        .map_err(|_| "EXACT_FILES_DATABASE_REQUIRED")
 }
 fn isolated_files_database() -> Result<Option<IsolatedDatabaseBinding>, &'static str> {
     match std::env::var(FILES_DATABASE_URL_ENV) {
@@ -360,6 +351,14 @@ fn isolated_files_database() -> Result<Option<IsolatedDatabaseBinding>, &'static
         Err(_) => Err("EXACT_FILES_DATABASE_REQUIRED"),
         Ok(url) => Ok(Some(isolated_files_binding(&url)?)),
     }
+}
+fn withdrawal_isolated_backed(
+    isolated: bool,
+    holding_mounted: bool,
+    verified: &BTreeSet<CompanyId>,
+    served: &BTreeSet<CompanyId>,
+) -> bool {
+    !isolated || (holding_mounted && !served.is_empty() && served.is_subset(verified))
 }
 fn front_logo_files<'a>(
     holdings: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -32040,6 +32039,9 @@ if !finance_payment_export_stub_targets.is_empty() {
         || !config.field_service_reads.is_empty()
         || !config.field_attachment_links.is_empty()
         || !config.field_attachment_binds.is_empty());
+    let isolated_files = isolated_files_database()
+        .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?
+        .is_some();
     let mut withdrawal_targets = Vec::new();
     let mut withdrawal_targets_keys = BTreeSet::new();
     for (index, holding) in config.holdings.iter().enumerate() {
@@ -32063,6 +32065,23 @@ if !finance_payment_export_stub_targets.is_empty() {
         else {
             continue;
         };
+        let mut served = generic_companies.clone();
+        served.extend(field.keys().cloned());
+        served.extend(payment.keys().cloned());
+        served.extend(journal.keys().cloned());
+        #[cfg(feature = "files-scan-worker")]
+        let holding_mounted = field_files_targets
+            .contains(&(holding.host.clone(), holding.registration.slug.clone()));
+        #[cfg(not(feature = "files-scan-worker"))]
+        let holding_mounted = false;
+        let verified = config
+            .field_files_companies
+            .get(holding_id)
+            .cloned()
+            .unwrap_or_default();
+        if !withdrawal_isolated_backed(isolated_files, holding_mounted, &verified, &served) {
+            return Err("PRIVATE_API_FILES_CONFIGURATION_INVALID");
+        }
         let authorizer = Arc::new(
             HoldingWorkAuthorizer::new(
                 pools[0].clone(),
@@ -47862,6 +47881,51 @@ mod files_database_tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn withdrawal_unisolated_legacy_mount_unchanged() {
+        let served = BTreeSet::from([CompanyId::new("c001").unwrap()]);
+        assert!(withdrawal_isolated_backed(
+            false,
+            false,
+            &BTreeSet::new(),
+            &served
+        ));
+        assert!(withdrawal_isolated_backed(
+            false,
+            true,
+            &BTreeSet::new(),
+            &BTreeSet::new()
+        ));
+    }
+
+    #[test]
+    fn withdrawal_isolated_requires_mounted_verified_scope() {
+        let c001 = CompanyId::new("c001").unwrap();
+        let c002 = CompanyId::new("c002").unwrap();
+        let verified = BTreeSet::from([c001.clone()]);
+        let served = BTreeSet::from([c001]);
+        assert!(withdrawal_isolated_backed(true, true, &verified, &served));
+        assert!(!withdrawal_isolated_backed(true, false, &verified, &served));
+        assert!(!withdrawal_isolated_backed(
+            true,
+            true,
+            &verified,
+            &BTreeSet::new()
+        ));
+        assert!(!withdrawal_isolated_backed(
+            true,
+            true,
+            &verified,
+            &BTreeSet::from([c002])
+        ));
+        assert!(!withdrawal_isolated_backed(
+            true,
+            true,
+            &BTreeSet::new(),
+            &served
+        ));
     }
 }
 #[cfg(all(test, feature = "existing-business"))]
