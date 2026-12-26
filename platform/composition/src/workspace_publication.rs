@@ -22,6 +22,14 @@ use crate::agent_supplementary_menu::{
     sanitize,
 };
 
+#[cfg(test)]
+#[path = "../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
+#[path = "../../../tests/integration/agent/workspace-publication-service.rs"]
+mod service;
+
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
 const ACTOR_PERMISSION: &str = "SELECT EXISTS(SELECT 1 FROM assignments \
@@ -1036,7 +1044,7 @@ mod tests {
         DocumentNode, NodePropValue, PageDocument, WorkspaceChangeKind, WorkspaceDocument,
     };
 
-    fn publisher() -> VerifiedWorkspacePublisher {
+    pub(super) fn publisher() -> VerifiedWorkspacePublisher {
         VerifiedWorkspacePublisher {
             actor_id: "approver-1".to_owned(),
             company_id: "company".to_owned(),
@@ -1277,7 +1285,7 @@ mod tests {
         value
     }
 
-    fn document(version: i64) -> WorkspaceDocument {
+    pub(super) fn document(version: i64) -> WorkspaceDocument {
         let mut section = node("node-main", "section");
         section.children = vec![field_node("node-note", "note"), node("node-intro", "text")];
         WorkspaceDocument {
@@ -2011,7 +2019,7 @@ mod tests {
         ApprovedFields::new(["shift.note".to_owned(), "shift.hours".to_owned()])
     }
 
-    fn published_document() -> WorkspaceDocument {
+    pub(super) fn published_document() -> WorkspaceDocument {
         let mut value = document(1);
         value.state = MenuDefinitionState::Published;
         value
