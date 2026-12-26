@@ -247,6 +247,7 @@ async function dispatchPlan(
   callerUnit?: boolean,
 ): Promise<NativeResult> {
   const planned = await fetchPlan(config, holding, companyId, key, now, kind, values, operation, actor, callerUnit);
+  if (callerUnit && 'rows' in planned) throw new ApiError(503, 'NATIVE_FILES_PLAN_MODE_REQUIRED', 'The native Files caller-unit plan returned rows instead of statements.');
   if ('rows' in planned) return { rows: planned.rows.length, row: planned.rows[0], all: planned.rows };
   const results = await executeNativeBatch(db, planned.statements);
   return {

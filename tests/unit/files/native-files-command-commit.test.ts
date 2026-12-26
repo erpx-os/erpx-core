@@ -391,11 +391,13 @@ describe('native Files guard actor forwarding', () => {
     planBody = { data: { rows: [{ id: 'row-1' }, { id: 'row-2' }] } };
     captured.length = 0;
     batchCalls = 0;
-    const outcome = await nativeFilesReadAll<{ id: string }>('RD_FILES_SOCIAL_IMAGES', ['["post-1"]', '["post-1"]'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    const poolDb = { ...fakeDb(), transaction: async () => null } as never;
+    const outcome = await nativeFilesReadAll<{ id: string }>('RD_FILES_SOCIAL_IMAGES', ['["post-1"]', '["post-1"]'], poolDb, 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
     expect(outcome.results).toEqual([{ id: 'row-1' }, { id: 'row-2' }]);
     expect(batchCalls).toBe(0);
     expect(captured).toHaveLength(1);
     expect(captured[0]!.url).toContain('/files/command-plan');
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBeUndefined();
     expect(captured[0]!.headers['x-erpx-context-user']).toBe('user-1');
     expect(captured[0]!.headers['x-erpx-context-assignment']).toBe('assignment-1');
   });
@@ -404,9 +406,11 @@ describe('native Files guard actor forwarding', () => {
     planBody = { data: { rows: [{ id: 'row-1' }] } };
     captured.length = 0;
     batchCalls = 0;
-    const row = await nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    const poolDb = { ...fakeDb(), transaction: async () => null } as never;
+    const row = await nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], poolDb, 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
     expect(row).toEqual({ id: 'row-1' });
     expect(batchCalls).toBe(0);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBeUndefined();
     expect(captured[0]!.headers['x-erpx-context-user']).toBe('user-1');
     expect(captured[0]!.headers['x-erpx-context-assignment']).toBe('assignment-1');
   });
@@ -438,6 +442,53 @@ describe('native Files guard actor forwarding', () => {
     const poolDb = { ...fakeDb(), transaction: async () => null } as never;
     const row = await nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], poolDb, 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
     expect(row).toEqual({ id: 'row-1' });
+    expect(batchCalls).toBe(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBeUndefined();
+  });
+
+  it('rejects server rows for a caller-unit read-all without executing locally', async () => {
+    planBody = { data: { rows: [{ id: 'row-1' }, { id: 'row-2' }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    await expect(nativeFilesReadAll<{ id: string }>('RD_FILES_SOCIAL_IMAGES', ['["post-1"]', '["post-1"]'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' })).rejects.toMatchObject({ status: 503, code: 'NATIVE_FILES_PLAN_MODE_REQUIRED' });
+    expect(batchCalls).toBe(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBe('statements');
+  });
+
+  it('rejects server rows for a caller-unit read without executing locally', async () => {
+    planBody = { data: { rows: [{ id: 'row-1' }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    await expect(nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' })).rejects.toMatchObject({ status: 503, code: 'NATIVE_FILES_PLAN_MODE_REQUIRED' });
+    expect(batchCalls).toBe(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBe('statements');
+  });
+
+  it('rejects server rows for a caller-unit write without executing locally', async () => {
+    planBody = { data: { rows: [{ id: 'row-1' }] } };
+    captured.length = 0;
+    batchCalls = 0;
+    await expect(nativeWrite('RD_FILES_ASSERT_LEGACY_WRITER', ['set', 'set-1']).withContext({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', db: fakeDb(), key: 'row-guard-write-1', now: 1700000000000 }).run()).rejects.toMatchObject({ status: 503, code: 'NATIVE_FILES_PLAN_MODE_REQUIRED' });
+    expect(batchCalls).toBe(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBe('statements');
+  });
+
+  it('rejects empty server rows for a caller-unit read and keeps them for a pool read', async () => {
+    planBody = { data: { rows: [] } };
+    captured.length = 0;
+    batchCalls = 0;
+    await expect(nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], fakeDb(), 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' })).rejects.toMatchObject({ status: 503, code: 'NATIVE_FILES_PLAN_MODE_REQUIRED' });
+    expect(batchCalls).toBe(0);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBe('statements');
+    captured.length = 0;
+    const poolDb = { ...fakeDb(), transaction: async () => null } as never;
+    const row = await nativeFilesRead<{ id: string }>('RD_FILES_SET_BY_ID', ['set-1', 'company-1'], poolDb, 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' });
+    expect(row).toBeNull();
     expect(batchCalls).toBe(0);
     expect(captured).toHaveLength(1);
     expect(captured[0]!.headers['x-erpx-files-plan-mode']).toBeUndefined();
