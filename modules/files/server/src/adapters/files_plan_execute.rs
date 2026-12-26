@@ -10,6 +10,8 @@ use sqlx::query::Query;
 use sqlx::{AssertSqlSafe, Column, PgConnection, Row, TypeInfo};
 
 pub const MAX_ROWS: usize = 5000;
+pub const METADATA_MAX_ROWS: usize = 10_000;
+pub const METADATA_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn invalid() -> BusinessError {
     BusinessError::new(
@@ -245,6 +247,43 @@ pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> 
     Ok(Value::Object(object))
 }
 
+fn is_metadata_plan(sql: &str) -> bool {
+    match crate::domain::files_wave1b::sql(crate::domain::files_wave1b::RD_FILES_ORPHAN_COLUMNS) {
+        Some(registered) => question_form(registered) == sql || registered == sql,
+        None => false,
+    }
+}
+
+fn row_limit(sql: &str) -> usize {
+    if is_metadata_plan(sql) {
+        METADATA_MAX_ROWS
+    } else {
+        MAX_ROWS
+    }
+}
+
+fn validate_metadata_rows(rows: &[Value]) -> Result<(), BusinessError> {
+    if rows.len() > METADATA_MAX_ROWS {
+        return Err(unavailable());
+    }
+    for row in rows {
+        let object = match row.as_object() {
+            Some(object) if object.len() == 2 => object,
+            _ => return Err(unavailable()),
+        };
+        for key in ["table_name", "column_name"] {
+            match object.get(key) {
+                Some(Value::String(text)) if !text.is_empty() => {}
+                _ => return Err(unavailable()),
+            }
+        }
+    }
+    if serde_json::to_vec(rows).map_err(|_| unavailable())?.len() > METADATA_MAX_BYTES {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 pub async fn execute_plan_statement(
     connection: &mut PgConnection,
     sql: &str,
@@ -253,19 +292,24 @@ pub async fn execute_plan_statement(
     if !returns_rows(sql) || holds_transaction_lock(sql) || writes_rows(sql) {
         return Err(invalid());
     }
+    let metadata = is_metadata_plan(sql);
+    let limit = row_limit(sql);
     let sql = pg_sql(sql, values.len())?;
     let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values.to_vec())?;
     let rows = query
         .fetch_all(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
-    if rows.len() > MAX_ROWS {
+    if rows.len() > limit {
         return Err(unavailable());
     }
     let rows = rows
         .iter()
         .map(row_to_json)
         .collect::<Result<Vec<_>, _>>()?;
+    if metadata {
+        validate_metadata_rows(&rows)?;
+    }
     Ok(serde_json::json!({"rows": rows}))
 }
 
@@ -541,6 +585,100 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.code, "FILES_PLAN_EXECUTE_INVALID", "{host} {holding_slug}");
+        }
+    }
+
+    #[test]
+    fn metadata_limit_applies_only_to_the_exact_orphan_columns_plan() {
+        let registered =
+            crate::domain::files_wave1b::sql(crate::domain::files_wave1b::RD_FILES_ORPHAN_COLUMNS)
+                .unwrap();
+        let exact = question_form(registered);
+        assert_eq!(MAX_ROWS, 5000);
+        assert_eq!(METADATA_MAX_ROWS, 10_000);
+        assert!(METADATA_MAX_ROWS > 6804 && 6804 > MAX_ROWS);
+        assert!(is_metadata_plan(registered));
+        assert!(is_metadata_plan(&exact));
+        assert_eq!(row_limit(registered), METADATA_MAX_ROWS);
+        assert_eq!(row_limit(&exact), METADATA_MAX_ROWS);
+        for variant in [
+            format!("{} ", exact),
+            format!("{};", exact),
+            format!("{} LIMIT 10000", exact),
+            format!("{} OFFSET 5000", exact),
+            exact.to_ascii_lowercase(),
+            "SELECT table_name,column_name FROM information_schema.columns".to_owned(),
+            String::new(),
+        ] {
+            assert!(!is_metadata_plan(&variant), "{variant}");
+            assert_eq!(row_limit(&variant), MAX_ROWS, "{variant}");
+        }
+        let generic = question_form(crate::domain::files_wave1b::sql(RD_FILES_SET_BY_ID).unwrap());
+        assert!(!is_metadata_plan(&generic));
+        assert_eq!(row_limit(&generic), MAX_ROWS);
+        assert_eq!(
+            row_limit("SELECT * FROM attachment_sets WHERE id=?"),
+            MAX_ROWS
+        );
+    }
+
+    #[test]
+    fn metadata_rows_accept_leased_scale_and_fail_closed_on_overflow() {
+        let leased: Vec<Value> = (0..6804)
+            .map(|index| {
+                serde_json::json!({
+                    "table_name": format!("table-{index}"),
+                    "column_name": format!("column-{index}"),
+                })
+            })
+            .collect();
+        assert!(validate_metadata_rows(&leased).is_ok());
+        assert!(validate_metadata_rows(&[]).is_ok());
+
+        let over_rows: Vec<Value> = (0..=METADATA_MAX_ROWS)
+            .map(|index| {
+                serde_json::json!({
+                    "table_name": format!("table-{index}"),
+                    "column_name": format!("column-{index}"),
+                })
+            })
+            .collect();
+        assert_eq!(
+            validate_metadata_rows(&over_rows).unwrap_err().code,
+            "FILES_PLAN_EXECUTE_UNAVAILABLE"
+        );
+
+        let over_bytes = vec![serde_json::json!({
+            "table_name": "table",
+            "column_name": "x".repeat(METADATA_MAX_BYTES),
+        })];
+        assert_eq!(
+            validate_metadata_rows(&over_bytes).unwrap_err().code,
+            "FILES_PLAN_EXECUTE_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn metadata_rows_reject_untyped_shapes_without_truncation() {
+        for rows in [
+            vec![serde_json::json!({"table_name": "table"})],
+            vec![serde_json::json!({"column_name": "column"})],
+            vec![serde_json::json!({
+                "table_name": "table",
+                "column_name": "column",
+                "extra": "value",
+            })],
+            vec![serde_json::json!({"table_name": "table", "column_name": 7})],
+            vec![serde_json::json!({"table_name": "table", "column_name": null})],
+            vec![serde_json::json!({"table_name": "", "column_name": "column"})],
+            vec![serde_json::json!(["table", "column"])],
+            vec![Value::Null],
+        ] {
+            assert_eq!(
+                validate_metadata_rows(&rows).unwrap_err().code,
+                "FILES_PLAN_EXECUTE_UNAVAILABLE",
+                "{rows:?}"
+            );
         }
     }
 }
