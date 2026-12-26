@@ -709,9 +709,13 @@ impl WorkspacePublicationService {
         let expected_pointer_version = command.expected_pointer_version;
         let rollback = command.rollback;
         PgUnitOfWork::new(pool)
-            .run_once::<WorkspacePublicationReceipt, BusinessError, _>(
+            .run::<WorkspacePublicationReceipt, BusinessError, _>(
                 TransactionOptions::default(),
                 move |connection| {
+                    let company_id = company_id.clone();
+                    let workspace_id = workspace_id.clone();
+                    let actor_id = actor_id.clone();
+                    let approved = approved.clone();
                     Box::pin(async move {
                         let permitted = sqlx::query_scalar::<_, bool>(ACTOR_PERMISSION)
                             .bind(company_id.as_str())

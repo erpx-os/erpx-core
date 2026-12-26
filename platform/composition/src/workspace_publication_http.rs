@@ -629,6 +629,10 @@ fn respond(result: Result<WorkspacePublicationReceiptDto, Error>) -> Response {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/integration/agent/workspace-publication-http.rs"]
+mod http_postgres;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::{HeaderName, HeaderValue};

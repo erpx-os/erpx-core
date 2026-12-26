@@ -1,4 +1,6 @@
 //! Cross-owner assembly only. Business rules remain in each owner's public ports.
+#[cfg(test)]
+extern crate self as erpx_platform_composition;
 #[cfg(feature = "legal-document-worker")]
 pub mod legal_document_bridge;
 #[cfg(feature = "legal-document-worker")]

@@ -45,11 +45,41 @@ async fn migrate(pool: &DatabasePool) {
         .unwrap();
 }
 
+async fn assert_migrated(pool: &DatabasePool) {
+    for (id, module, label) in [
+        ("agent.menu.publish", "agent", "Publish supplementary menus"),
+        (
+            "agent.menu.organization_approve",
+            "agent",
+            "Approve agent menu organization changes",
+        ),
+        (
+            "organization.manage",
+            "organization",
+            "Manage organization and approval templates",
+        ),
+    ] {
+        let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT definition->>'id',definition->>'availability',definition->>'namespace',definition->>'module',definition->>'label' FROM public.iam_permissions WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_optional(pool.raw())
+        .await
+        .unwrap();
+        let (found, availability, namespace, found_module, found_label) =
+            row.unwrap_or_else(|| panic!("migrated permission missing: {id}"));
+        assert_eq!(found, id);
+        assert_eq!(availability, "live");
+        assert_eq!(namespace, "customer");
+        assert_eq!(found_module, module);
+        assert_eq!(found_label, label);
+    }
+}
+
 async fn seed_principals(pool: &DatabasePool) {
+    assert_migrated(pool).await;
     sqlx::raw_sql(
-        "INSERT INTO public.iam_permissions VALUES('agent.menu.publish','{\"id\":\"agent.menu.publish\",\"label\":\"Publish agent menus\",\"module\":\"agent\",\"roles\":[],\"conditions\":[],\"risk\":\"privileged\",\"availability\":\"live\",\"namespace\":\"customer\"}'), \
-               ('agent.menu.organization_approve','{\"id\":\"agent.menu.organization_approve\",\"label\":\"Approve agent menu organization changes\",\"module\":\"agent\",\"roles\":[],\"conditions\":[],\"risk\":\"privileged\",\"availability\":\"live\",\"namespace\":\"customer\"}');\
-         INSERT INTO public.iam_roles(company_id,id,name,built_in,published_revision,status) \
+        "INSERT INTO public.iam_roles(company_id,id,name,built_in,published_revision,status) \
          VALUES('*','workspace_editor','Synthetic workspace editor',false,1,'active'), \
                ('*','workspace_approver','Synthetic workspace approver',false,1,'active');\
          INSERT INTO public.iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
