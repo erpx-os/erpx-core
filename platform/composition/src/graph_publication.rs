@@ -1132,7 +1132,7 @@ impl GraphPublicationGateway {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/integration/workflow/rust-graph-publication-postgres.test.rs"]
+#[path = "../../../tests/integration/workflow/rust-graph-publication-postgres.rs"]
 mod publication_postgres;
 
 #[cfg(test)]
