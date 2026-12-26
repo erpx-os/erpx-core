@@ -1,6 +1,6 @@
 use erpx_catalog::{
-    Error as CatalogError, FileStore, Manifest, ProductId, Receipt as RegistryReceipt, Registry,
-    RegistryStore, StoreError, TrustPort,
+    ChangeRejection, Error as CatalogError, FileStore, Manifest, ProductId,
+    Receipt as RegistryReceipt, Registry, RegistryStore, StoreError, TrustPort,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseBinding, DatabaseConfig, DatabaseManifest, PgTransactionError, PoolLimits,
@@ -787,6 +787,19 @@ fn load_registry_snapshot(store: &FileStore, host_major: u32) -> Result<Registry
     }
 }
 
+fn install_applied(
+    registry: &Registry,
+    receipt: &RegistryReceipt,
+    command_id: &str,
+    manifest: &Manifest,
+) -> bool {
+    receipt.command_id == command_id
+        && receipt.product_id == manifest.product_id
+        && receipt.version == manifest.version
+        && receipt.digest == manifest.digest
+        && registry.active_version(&manifest.product_id) == Some(manifest.version)
+}
+
 fn registry_preflight(
     registry: &Registry,
     trust: &dyn TrustPort,
@@ -800,12 +813,17 @@ fn registry_preflight(
     }
     check_scope(scope, args, manifest)?;
     let mut probe = registry.clone();
-    probe
+    let receipt = probe
         .install(trust, command_id, manifest.clone())
         .map_err(|error| registry_code(&error).to_owned())?;
     probe
         .enable(trust, &manifest.product_id)
         .map_err(|error| registry_code(&error).to_owned())?;
+    if !install_applied(&probe, &receipt, command_id, manifest) {
+        return Err(
+            registry_code(&CatalogError::CommandConflict(command_id.to_owned())).to_owned(),
+        );
+    }
     Ok(())
 }
 
@@ -829,6 +847,11 @@ fn register_enabled(
         registry
             .enable(trust, &manifest.product_id)
             .map_err(|error| registry_code(&error).to_owned())?;
+        if !install_applied(&registry, &receipt, command_id, manifest) {
+            return Err(
+                registry_code(&CatalogError::CommandConflict(command_id.to_owned())).to_owned(),
+            );
+        }
         match store.save(&registry) {
             Ok(()) => return Ok(receipt),
             Err(StoreError::StaleWrite) => continue,
@@ -836,6 +859,29 @@ fn register_enabled(
         }
     }
     Err(REGISTRY_PENDING.to_owned())
+}
+
+fn claim_install_pending(
+    args: &InstallArgs,
+    store: &FileStore,
+    trust: &dyn TrustPort,
+    manifest: &Manifest,
+) -> Result<(), String> {
+    let _lock =
+        registry_lock(&args.registry).map_err(|_| PENDING_UNAVAILABLE.to_owned())?;
+    let fresh = load_registry_snapshot(store, args.host_major)?;
+    let scope = read_scope(&scope_path(&args.registry))?;
+    registry_preflight(&fresh, trust, &args.command_id, manifest, &scope, args)?;
+    check_no_other_install_pending(
+        &args.registry,
+        &args.command_id,
+        manifest.product_id.as_str(),
+    )?;
+    let path = pending_path(&args.registry, &args.command_id);
+    match read_pending(&path)? {
+        Some(pending) => check_pending(&pending, args, manifest),
+        None => write_pending(&path, &pending_record(args, manifest)?),
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1395,14 +1441,7 @@ pub async fn run_install(arguments: &[String]) -> Result<(), String> {
     .await
     .map_err(|_| "PRODUCT_INSTALL_DATABASE_UNAVAILABLE".to_owned())?;
     let pending_path = pending_path(&args.registry, &args.command_id);
-    {
-        let _lock =
-            registry_lock(&args.registry).map_err(|_| PENDING_UNAVAILABLE.to_owned())?;
-        match read_pending(&pending_path)? {
-            Some(pending) => check_pending(&pending, &args, &manifest)?,
-            None => write_pending(&pending_path, &pending_record(&args, &manifest)?)?,
-        }
-    }
+    claim_install_pending(&args, &store, &trust, &manifest)?;
     let outcome =
         execute_install(&pool, &expected_database, &expected_role, &trust, &manifest, &args).await;
     pool.close().await;
@@ -1444,6 +1483,880 @@ pub async fn run_install(arguments: &[String]) -> Result<(), String> {
                 })
             );
             Err(REGISTRY_PENDING.to_owned())
+        }
+    }
+}
+
+const ROLLBACK_REGISTRY_UNAVAILABLE: &str = "PRODUCT_ROLLBACK_REGISTRY_UNAVAILABLE";
+const ROLLBACK_NOTHING: &str = "PRODUCT_ROLLBACK_NOTHING_TO_ROLL_BACK";
+const ROLLBACK_PENDING_UNAVAILABLE: &str = "PRODUCT_ROLLBACK_PENDING_UNAVAILABLE";
+const ROLLBACK_PENDING_INVALID: &str = "PRODUCT_ROLLBACK_PENDING_INVALID";
+const ROLLBACK_PENDING_CONFLICT: &str = "PRODUCT_ROLLBACK_PENDING_CONFLICT";
+const ROLLBACK_REGISTRY_PENDING: &str = "PRODUCT_ROLLBACK_REGISTRY_PENDING";
+const ROLLBACK_SCOPE_INVALID: &str = "PRODUCT_ROLLBACK_REGISTRY_SCOPE_INVALID";
+const ROLLBACK_SCOPE_CONFLICT: &str = "PRODUCT_ROLLBACK_REGISTRY_SCOPE_CONFLICT";
+const ROLLBACK_SCOPE_UNAVAILABLE: &str = "PRODUCT_ROLLBACK_REGISTRY_SCOPE_UNAVAILABLE";
+const ROLLBACK_PRODUCT_MISMATCH: &str = "PRODUCT_ROLLBACK_PRODUCT_MISMATCH";
+const ROLLBACK_HOST_MISMATCH: &str = "PRODUCT_ROLLBACK_HOST_MISMATCH";
+const ROLLBACK_OPERATION: &str = "rollback";
+
+fn rollback_code(error: &CatalogError) -> &'static str {
+    match error {
+        CatalogError::Trust(_) => "PRODUCT_ROLLBACK_UNVERIFIED",
+        CatalogError::CommandConflict(_) => "PRODUCT_ROLLBACK_COMMAND_CONFLICT",
+        CatalogError::NotFound(_) => "PRODUCT_ROLLBACK_NOT_FOUND",
+        CatalogError::NothingToRollBack(_) => ROLLBACK_NOTHING,
+        CatalogError::InvalidManifest(_) => "PRODUCT_ROLLBACK_MANIFEST_INVALID",
+        CatalogError::ChangeDenied(ChangeRejection::IrreversibleDowngrade { .. }) => {
+            "PRODUCT_ROLLBACK_IRREVERSIBLE"
+        }
+        CatalogError::ChangeDenied(ChangeRejection::DowngradeAcrossApiMajor { .. }) => {
+            "PRODUCT_ROLLBACK_CROSS_MAJOR_DENIED"
+        }
+        _ => "PRODUCT_ROLLBACK_REGISTRY_DENIED",
+    }
+}
+
+fn rollback_scope_code(code: &str) -> &'static str {
+    match code {
+        SCOPE_CONFLICT => ROLLBACK_SCOPE_CONFLICT,
+        SCOPE_UNAVAILABLE => ROLLBACK_SCOPE_UNAVAILABLE,
+        _ => ROLLBACK_SCOPE_INVALID,
+    }
+}
+
+fn load_pinned_policy(
+    trust: &Path,
+    mismatch: &str,
+) -> Result<
+    (
+        erpx_platform_composition::catalog_verify::TrustedPolicy,
+        Vec<String>,
+    ),
+    String,
+> {
+    for _ in 0..3 {
+        let before = std::fs::read_to_string(trust).ok();
+        let policy = erpx_platform_composition::catalog_verify::load_trusted_policy(trust)
+            .map_err(|error| match error {
+                erpx_platform_composition::catalog_verify::Fail::Unavailable => {
+                    "TRUST_CONFIG_UNAVAILABLE"
+                }
+                erpx_platform_composition::catalog_verify::Fail::Invalid => {
+                    "TRUST_CONFIG_INVALID"
+                }
+                erpx_platform_composition::catalog_verify::Fail::Stale => {
+                    "TRUST_SNAPSHOT_STALE"
+                }
+            })?;
+        let after = std::fs::read_to_string(trust).ok();
+        match (&before, &after) {
+            (Some(before), Some(after)) if before == after => {
+                let pinned =
+                    pinned_from_str(before).ok_or_else(|| mismatch.to_owned())?;
+                return Ok((policy, pinned));
+            }
+            _ => continue,
+        }
+    }
+    Err(mismatch.to_owned())
+}
+
+fn load_rollback_snapshot(store: &FileStore, product_id: &ProductId) -> Result<Registry, String> {
+    match store.load() {
+        Ok(Some(registry)) => Ok(registry),
+        Ok(None) => Err(
+            rollback_code(&CatalogError::NothingToRollBack(product_id.clone())).to_owned(),
+        ),
+        Err(_) => Err(ROLLBACK_REGISTRY_UNAVAILABLE.to_owned()),
+    }
+}
+
+#[derive(Debug)]
+pub struct RollbackArgs {
+    pub product: String,
+    pub trust: PathBuf,
+    pub database_manifest: PathBuf,
+    pub holding: String,
+    pub company: CompanyId,
+    pub registry: PathBuf,
+    pub command_id: String,
+}
+
+pub fn parse_rollback(arguments: &[String]) -> Result<RollbackArgs, String> {
+    let (product, trust, database_manifest, holding, company, registry, command_id) = match arguments
+    {
+        [
+            command,
+            product_flag,
+            product,
+            trust_flag,
+            trust,
+            database_flag,
+            database_manifest,
+            holding_flag,
+            holding,
+            company_flag,
+            company,
+            registry_flag,
+            registry,
+            command_flag,
+            command_id,
+        ] if command == "product-rollback"
+            && product_flag == "--product"
+            && trust_flag == "--trust"
+            && database_flag == "--database-manifest"
+            && holding_flag == "--holding"
+            && company_flag == "--company"
+            && registry_flag == "--registry"
+            && command_flag == "--command-id"
+            && value(product)
+            && value(trust)
+            && value(database_manifest)
+            && value(holding)
+            && value(company)
+            && value(registry)
+            && value(command_id) =>
+        {
+            (
+                product.clone(),
+                PathBuf::from(trust),
+                PathBuf::from(database_manifest),
+                holding.clone(),
+                company.clone(),
+                PathBuf::from(registry),
+                command_id.clone(),
+            )
+        }
+        _ => return Err(crate::cli_usage()),
+    };
+    if !trust.is_absolute() || !database_manifest.is_absolute() || !registry.is_absolute() {
+        return Err("PRODUCT_ROLLBACK_PATH_NOT_ABSOLUTE".to_owned());
+    }
+    if !valid_command_id(&command_id) {
+        return Err("PRODUCT_ROLLBACK_COMMAND_ID_INVALID".to_owned());
+    }
+    if HoldingId::new(holding.clone()).is_err() {
+        return Err("PRODUCT_ROLLBACK_HOLDING_INVALID".to_owned());
+    }
+    let company =
+        CompanyId::new(company).map_err(|_| "PRODUCT_ROLLBACK_COMPANY_INVALID".to_owned())?;
+    Ok(RollbackArgs {
+        product,
+        trust,
+        database_manifest,
+        holding,
+        company,
+        registry,
+        command_id,
+    })
+}
+
+fn check_scope_rollback(
+    scope: &Scope,
+    args: &RollbackArgs,
+    expected: &Manifest,
+) -> Result<(), String> {
+    if let Some(entry) = scope
+        .entries
+        .iter()
+        .find(|entry| entry.product == expected.product_id.as_str())
+    {
+        let same_tenant = entry.holding == args.holding && entry.company == args.company.as_str();
+        let matches = entry.version == expected.version.to_string()
+            && entry.digest == expected.digest;
+        if !same_tenant || (entry.command_id == args.command_id && !matches) {
+            return Err(ROLLBACK_SCOPE_CONFLICT.to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn write_rollback_scope(
+    registry: &Path,
+    args: &RollbackArgs,
+    expected: &Manifest,
+) -> Result<(), String> {
+    let _lock =
+        registry_lock(registry).map_err(|_| ROLLBACK_SCOPE_UNAVAILABLE.to_owned())?;
+    write_rollback_scope_locked(registry, args, expected)
+}
+
+fn write_rollback_scope_locked(
+    registry: &Path,
+    args: &RollbackArgs,
+    expected: &Manifest,
+) -> Result<(), String> {
+    let path = scope_path(registry);
+    let mut scope = read_scope(&path).map_err(|code| rollback_scope_code(&code).to_owned())?;
+    check_scope_rollback(&scope, args, expected)?;
+    let entry = ScopeEntry {
+        holding: args.holding.clone(),
+        company: args.company.as_str().to_owned(),
+        product: expected.product_id.as_str().to_owned(),
+        version: expected.version.to_string(),
+        digest: expected.digest.clone(),
+        command_id: args.command_id.clone(),
+    };
+    if let Some(existing) = scope.entries.iter_mut().find(|existing| {
+        existing.holding == entry.holding
+            && existing.company == entry.company
+            && existing.product == entry.product
+    }) {
+        *existing = entry;
+    } else {
+        scope.entries.push(entry);
+    }
+    let bytes = serde_json::to_vec(&scope).map_err(|_| ROLLBACK_SCOPE_UNAVAILABLE.to_owned())?;
+    write_pending_atomic(&path, &bytes).map_err(|_| ROLLBACK_SCOPE_UNAVAILABLE.to_owned())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackPending {
+    format: u32,
+    operation: String,
+    command_id: String,
+    product: String,
+    version: String,
+    digest: String,
+    holding: String,
+    company: String,
+    manifest: String,
+}
+
+fn rollback_pending_path(registry: &Path, command_id: &str) -> PathBuf {
+    let mut path = registry.as_os_str().to_owned();
+    path.push(format!(".{command_id}.rollback.pending.json"));
+    PathBuf::from(path)
+}
+
+fn rollback_pending_record(
+    args: &RollbackArgs,
+    expected: &Manifest,
+) -> Result<RollbackPending, String> {
+    Ok(RollbackPending {
+        format: 1,
+        operation: ROLLBACK_OPERATION.to_owned(),
+        command_id: args.command_id.clone(),
+        product: expected.product_id.as_str().to_owned(),
+        version: expected.version.to_string(),
+        digest: expected.digest.clone(),
+        holding: args.holding.clone(),
+        company: args.company.as_str().to_owned(),
+        manifest: expected
+            .to_json()
+            .map_err(|_| ROLLBACK_PENDING_UNAVAILABLE.to_owned())?,
+    })
+}
+
+fn read_rollback_pending(path: &Path) -> Result<Option<RollbackPending>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(ROLLBACK_PENDING_INVALID.to_owned()),
+    };
+    if bytes.len() > 1_048_576 {
+        return Err(ROLLBACK_PENDING_INVALID.to_owned());
+    }
+    let pending: RollbackPending =
+        serde_json::from_slice(&bytes).map_err(|_| ROLLBACK_PENDING_INVALID.to_owned())?;
+    if pending.format != 1 || pending.operation != ROLLBACK_OPERATION {
+        return Err(ROLLBACK_PENDING_INVALID.to_owned());
+    }
+    Ok(Some(pending))
+}
+
+fn write_rollback_pending(path: &Path, pending: &RollbackPending) -> Result<(), String> {
+    let bytes =
+        serde_json::to_vec(pending).map_err(|_| ROLLBACK_PENDING_UNAVAILABLE.to_owned())?;
+    write_pending_atomic(path, &bytes).map_err(|_| ROLLBACK_PENDING_UNAVAILABLE.to_owned())
+}
+
+fn expected_from_rollback_pending(
+    pending: &RollbackPending,
+    args: &RollbackArgs,
+) -> Result<Manifest, String> {
+    let expected = Manifest::from_json(&pending.manifest)
+        .map_err(|_| ROLLBACK_PENDING_INVALID.to_owned())?;
+    let matches = pending.operation == ROLLBACK_OPERATION
+        && pending.command_id == args.command_id
+        && pending.product == args.product
+        && pending.version == expected.version.to_string()
+        && pending.digest == expected.digest
+        && pending.holding == args.holding
+        && pending.company == args.company.as_str()
+        && expected.product_id.as_str() == pending.product;
+    if matches {
+        Ok(expected)
+    } else {
+        Err(ROLLBACK_PENDING_CONFLICT.to_owned())
+    }
+}
+
+fn check_rollback_pending(
+    pending: &RollbackPending,
+    args: &RollbackArgs,
+    expected: &Manifest,
+) -> Result<(), String> {
+    let stored = expected_from_rollback_pending(pending, args)?;
+    if stored == *expected {
+        Ok(())
+    } else {
+        Err(ROLLBACK_PENDING_CONFLICT.to_owned())
+    }
+}
+
+fn check_rollback_still_current(
+    fresh: &Registry,
+    product_id: &ProductId,
+    command_id: &str,
+    expected: &Manifest,
+) -> Result<(), String> {
+    if let Some((recorded, receipt)) = fresh.recorded_rollback(command_id) {
+        let valid = receipt.command_id == command_id
+            && receipt.product_id == *product_id
+            && recorded.product_id == *product_id
+            && receipt.version == recorded.version
+            && receipt.digest == recorded.digest
+            && recorded == *expected;
+        if valid {
+            return Ok(());
+        }
+        return Err(
+            rollback_code(&CatalogError::CommandConflict(command_id.to_owned())).to_owned(),
+        );
+    }
+    match fresh.rollback_target(product_id) {
+        Some(current) if current == *expected => Ok(()),
+        Some(_) => Err(
+            rollback_code(&CatalogError::CommandConflict(command_id.to_owned())).to_owned(),
+        ),
+        None => Err(
+            rollback_code(&CatalogError::NothingToRollBack(product_id.clone())).to_owned(),
+        ),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingKind {
+    Install,
+    Rollback,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PendingBlock {
+    Unavailable,
+    Invalid,
+    Conflict,
+}
+
+fn pending_name_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    fn bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+        use std::os::unix::ffi::OsStrExt;
+        name.as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    fn bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+        name.to_string_lossy().into_owned().into_bytes()
+    }
+    bytes(name)
+}
+
+fn strip_prefix_bytes<'a>(value: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    value
+        .starts_with(prefix)
+        .then(|| &value[prefix.len()..])
+}
+
+fn strip_suffix_bytes<'a>(value: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    value
+        .ends_with(suffix)
+        .then(|| &value[..value.len() - suffix.len()])
+}
+
+fn classify_pending_name(
+    name: &[u8],
+    prefix: &[u8],
+) -> Result<Option<(String, PendingKind)>, PendingBlock> {
+    let Some(rest) = strip_prefix_bytes(name, prefix) else {
+        return Ok(None);
+    };
+    let (segment, kind) =
+        if let Some(segment) = strip_suffix_bytes(rest, b".rollback.pending.json") {
+            (segment, PendingKind::Rollback)
+        } else if let Some(segment) = strip_suffix_bytes(rest, b".pending.json") {
+            (segment, PendingKind::Install)
+        } else {
+            return Ok(None);
+        };
+    let Ok(segment) = std::str::from_utf8(segment) else {
+        return Err(PendingBlock::Invalid);
+    };
+    if !valid_command_id(segment) {
+        return Err(PendingBlock::Invalid);
+    }
+    Ok(Some((segment.to_owned(), kind)))
+}
+
+fn scan_other_pendings(
+    registry: &Path,
+    command_id: &str,
+    product: &str,
+    own: PendingKind,
+) -> Result<(), PendingBlock> {
+    let file_name = registry
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(PendingBlock::Unavailable)?;
+    let prefix = format!("{file_name}.");
+    let parent = registry
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let entries = std::fs::read_dir(parent).map_err(|_| PendingBlock::Unavailable)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| PendingBlock::Unavailable)?;
+        let name = pending_name_bytes(&entry.file_name());
+        let Some((segment, kind)) = classify_pending_name(&name, prefix.as_bytes())? else {
+            continue;
+        };
+        if segment.as_str() == command_id {
+            if kind != own {
+                return Err(PendingBlock::Conflict);
+            }
+            continue;
+        }
+        let (other_command, other_product) = match kind {
+            PendingKind::Install => match read_pending(&entry.path()) {
+                Ok(Some(pending)) => (pending.command_id, pending.product),
+                Ok(None) => continue,
+                Err(_) => return Err(PendingBlock::Invalid),
+            },
+            PendingKind::Rollback => match read_rollback_pending(&entry.path()) {
+                Ok(Some(pending)) => (pending.command_id, pending.product),
+                Ok(None) => continue,
+                Err(_) => return Err(PendingBlock::Invalid),
+            },
+        };
+        if other_command.as_str() != segment.as_str() {
+            return Err(PendingBlock::Invalid);
+        }
+        if other_product == product {
+            return Err(PendingBlock::Conflict);
+        }
+    }
+    Ok(())
+}
+
+fn check_no_other_install_pending(
+    registry: &Path,
+    command_id: &str,
+    product: &str,
+) -> Result<(), String> {
+    scan_other_pendings(registry, command_id, product, PendingKind::Install).map_err(|block| {
+        match block {
+            PendingBlock::Unavailable => PENDING_UNAVAILABLE.to_owned(),
+            PendingBlock::Invalid => PENDING_INVALID.to_owned(),
+            PendingBlock::Conflict => PENDING_CONFLICT.to_owned(),
+        }
+    })
+}
+
+fn check_no_other_rollback_pending(
+    registry: &Path,
+    args: &RollbackArgs,
+) -> Result<(), String> {
+    scan_other_pendings(registry, &args.command_id, &args.product, PendingKind::Rollback)
+        .map_err(|block| match block {
+            PendingBlock::Unavailable => ROLLBACK_PENDING_UNAVAILABLE.to_owned(),
+            PendingBlock::Invalid => ROLLBACK_PENDING_INVALID.to_owned(),
+            PendingBlock::Conflict => ROLLBACK_PENDING_CONFLICT.to_owned(),
+        })
+}
+
+fn rollback_expected(
+    snapshot: &Registry,
+    pending_expected: Option<Manifest>,
+    product_id: &ProductId,
+    command_id: &str,
+) -> Result<Manifest, String> {
+    if let Some(expected) = pending_expected {
+        return Ok(expected);
+    }
+    if let Some((manifest, receipt)) = snapshot.recorded_rollback(command_id) {
+        let valid = receipt.command_id == command_id
+            && receipt.product_id == *product_id
+            && manifest.product_id == *product_id
+            && receipt.version == manifest.version
+            && receipt.digest == manifest.digest;
+        if !valid {
+            return Err(
+                rollback_code(&CatalogError::CommandConflict(command_id.to_owned()))
+                    .to_owned(),
+            );
+        }
+        return Ok(manifest);
+    }
+    snapshot.rollback_target(product_id).ok_or_else(|| {
+        rollback_code(&CatalogError::NothingToRollBack(product_id.clone())).to_owned()
+    })
+}
+
+fn rollback_applied(
+    registry: &Registry,
+    receipt: &RegistryReceipt,
+    command_id: &str,
+    product_id: &ProductId,
+    expected: &Manifest,
+) -> bool {
+    receipt.command_id == command_id
+        && receipt.product_id == *product_id
+        && receipt.version == expected.version
+        && receipt.digest == expected.digest
+        && registry.staged_version(product_id) == Some(expected.version)
+}
+
+fn rollback_preflight(
+    registry: &Registry,
+    trust: &dyn TrustPort,
+    command_id: &str,
+    product_id: &ProductId,
+    expected: &Manifest,
+    scope: &Scope,
+    args: &RollbackArgs,
+) -> Result<RegistryReceipt, String> {
+    if expected.product_id != *product_id || args.product != product_id.as_str() {
+        return Err(ROLLBACK_PRODUCT_MISMATCH.to_owned());
+    }
+    if expected.default_workflow.is_none() {
+        return Err(DEFAULT_WORKFLOW_MISSING.to_owned());
+    }
+    erpx_platform_composition::workflow_install::require_signed_company(expected, &args.company)
+        .map_err(|error| error.code.to_owned())?;
+    check_scope_rollback(scope, args, expected)?;
+    let mut probe = registry.clone();
+    let receipt = probe
+        .rollback_to(trust, command_id, product_id, expected)
+        .map_err(|error| rollback_code(&error).to_owned())?;
+    if rollback_applied(&probe, &receipt, command_id, product_id, expected) {
+        Ok(receipt)
+    } else {
+        Err(rollback_code(&CatalogError::CommandConflict(
+            command_id.to_owned(),
+        ))
+        .to_owned())
+    }
+}
+
+fn register_rolled_back(
+    store: &FileStore,
+    trust: &dyn TrustPort,
+    command_id: &str,
+    product_id: &ProductId,
+    expected: &Manifest,
+    trusted_host: u32,
+) -> Result<RegistryReceipt, String> {
+    for _ in 0..3 {
+        let mut registry = match store.load() {
+            Ok(Some(registry)) => registry,
+            Ok(None) => {
+                return Err(
+                    rollback_code(&CatalogError::NothingToRollBack(product_id.clone()))
+                        .to_owned(),
+                )
+            }
+            Err(StoreError::StaleWrite) => continue,
+            Err(_) => return Err(ROLLBACK_REGISTRY_PENDING.to_owned()),
+        };
+        if registry.host_api_major() != trusted_host {
+            return Err(ROLLBACK_HOST_MISMATCH.to_owned());
+        }
+        let receipt = registry
+            .rollback_to(trust, command_id, product_id, expected)
+            .map_err(|error| rollback_code(&error).to_owned())?;
+        if !rollback_applied(&registry, &receipt, command_id, product_id, expected) {
+            return Err(
+                rollback_code(&CatalogError::CommandConflict(command_id.to_owned()))
+                    .to_owned(),
+            );
+        }
+        match store.save(&registry) {
+            Ok(()) => return Ok(receipt),
+            Err(StoreError::StaleWrite) => continue,
+            Err(_) => return Err(ROLLBACK_REGISTRY_PENDING.to_owned()),
+        }
+    }
+    Err(ROLLBACK_REGISTRY_PENDING.to_owned())
+}
+
+fn rollback_db(
+    manifest: &DatabaseManifest,
+    document: &serde_json::Value,
+    args: &RollbackArgs,
+    product: &str,
+    pinned: &[String],
+) -> Result<DatabaseConfig, String> {
+    resolve_product_db(
+        manifest,
+        document,
+        &args.holding,
+        args.company.as_str(),
+        product,
+        pinned,
+        "PRODUCT_ROLLBACK_PRODUCT_DATABASE_MISMATCH",
+        "PRODUCT_ROLLBACK_PRODUCT_DATABASE_REQUIRED",
+        "PRODUCT_ROLLBACK_HOLDING_DATABASE_UNAVAILABLE",
+    )
+}
+
+async fn execute_rollback(
+    pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+    expected_database: &str,
+    expected_role: &str,
+    trust: &erpx_platform_composition::workflow_install::SignedManifestTrust,
+    expected: &Manifest,
+    args: &RollbackArgs,
+) -> Result<serde_json::Value, String> {
+    const UNAVAILABLE: &str = "PRODUCT_ROLLBACK_DATABASE_UNAVAILABLE";
+    const PERSISTENCE: &str = "WORKFLOW_INSTALL_PERSISTENCE_FAILED";
+    let mut connection = pool
+        .raw()
+        .acquire()
+        .await
+        .map_err(|_| UNAVAILABLE.to_owned())?;
+    use sqlx::Row as _;
+    let identity = sqlx::query(SESSION_IDENTITY_QUERY)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| UNAVAILABLE.to_owned())?;
+    let database: String = identity
+        .try_get("database")
+        .map_err(|_| UNAVAILABLE.to_owned())?;
+    let role: String = identity
+        .try_get("role")
+        .map_err(|_| UNAVAILABLE.to_owned())?;
+    let privileged: bool = identity
+        .try_get("privileged")
+        .map_err(|_| UNAVAILABLE.to_owned())?;
+    if !session_isolated(
+        expected_database,
+        expected_role,
+        &database,
+        &role,
+        privileged,
+    ) {
+        return Err("PRODUCT_ROLLBACK_DATABASE_IDENTITY_MISMATCH".to_owned());
+    }
+    let schema_ready: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.default_workflow_selections') IS NOT NULL")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| "PRODUCT_ROLLBACK_SCHEMA_UNAVAILABLE".to_owned())?;
+    if !schema_ready {
+        return Err("PRODUCT_ROLLBACK_SCHEMA_UNAVAILABLE".to_owned());
+    }
+    let mut transaction = connection
+        .begin()
+        .await
+        .map_err(|_| PERSISTENCE.to_owned())?;
+    let installed =
+        erpx_platform_composition::workflow_install::install_signed_product_default_workflow(
+            &mut transaction,
+            trust,
+            expected,
+            &args.company,
+        )
+        .await;
+    match installed {
+        Ok(outcome) => {
+            transaction
+                .commit()
+                .await
+                .map_err(|_| PERSISTENCE.to_owned())?;
+            let (state, selection) = outcome_parts(&outcome);
+            Ok(serde_json::json!({
+                "product": expected.product_id.to_string(),
+                "version": expected.version.to_string(),
+                "holding": args.holding,
+                "company": args.company.as_str(),
+                "operation": ROLLBACK_OPERATION,
+                "outcome": state,
+                "workflow": selection.workflow,
+                "workflow_version": selection.version,
+            }))
+        }
+        Err(error) => {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| PERSISTENCE.to_owned())?;
+            Err(match error {
+                PgTransactionError::Business(error) => error.code.to_owned(),
+                PgTransactionError::Persistence(_) => PERSISTENCE.to_owned(),
+            })
+        }
+    }
+}
+
+pub async fn run_rollback(arguments: &[String]) -> Result<(), String> {
+    let args = parse_rollback(arguments)?;
+    let product_id = ProductId::new(args.product.clone())
+        .map_err(|error| rollback_code(&error).to_owned())?;
+    let (policy, pinned) = load_pinned_policy(&args.trust, "PRODUCT_ROLLBACK_PINNED_TRUST_MISMATCH")?;
+    let store = FileStore::new(args.registry.clone());
+    let snapshot = load_rollback_snapshot(&store, &product_id)?;
+    let trusted_host = snapshot.host_api_major();
+    let pending_path = rollback_pending_path(&args.registry, &args.command_id);
+    let pending_expected = {
+        let _lock =
+            registry_lock(&args.registry).map_err(|_| ROLLBACK_PENDING_UNAVAILABLE.to_owned())?;
+        match read_rollback_pending(&pending_path)? {
+            Some(pending) => Some(expected_from_rollback_pending(&pending, &args)?),
+            None => None,
+        }
+    };
+    let expected =
+        rollback_expected(&snapshot, pending_expected, &product_id, &args.command_id)?;
+    if expected.product_id != product_id {
+        return Err(ROLLBACK_PRODUCT_MISMATCH.to_owned());
+    }
+    if expected.default_workflow.is_none() {
+        return Err(DEFAULT_WORKFLOW_MISSING.to_owned());
+    }
+    erpx_platform_composition::workflow_install::require_signed_company(&expected, &args.company)
+        .map_err(|error| error.code.to_owned())?;
+    let binding = verified_binding(&expected, &policy);
+    resolve_verified(&expected, binding.as_ref())?;
+    let trust =
+        erpx_platform_composition::workflow_install::SignedManifestTrust::new(policy.into_trust());
+    let scope = read_scope(&scope_path(&args.registry))
+        .map_err(|code| rollback_scope_code(&code).to_owned())?;
+    rollback_preflight(
+        &snapshot,
+        &trust,
+        &args.command_id,
+        &product_id,
+        &expected,
+        &scope,
+        &args,
+    )?;
+    let raw = tokio::fs::read_to_string(&args.database_manifest)
+        .await
+        .map_err(|_| "PRODUCT_ROLLBACK_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let database_manifest = DatabaseManifest::parse(&raw)
+        .map_err(|_| "PRODUCT_ROLLBACK_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let document: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| "PRODUCT_ROLLBACK_DATABASE_MANIFEST_INVALID".to_owned())?;
+    let configuration = rollback_db(
+        &database_manifest,
+        &document,
+        &args,
+        expected.product_id.as_str(),
+        &pinned,
+    )?;
+    let expected_database = configuration
+        .database_name()
+        .ok_or_else(|| "PRODUCT_ROLLBACK_HOLDING_DATABASE_UNAVAILABLE".to_owned())?
+        .to_owned();
+    let expected_role = product_role(
+        &document,
+        &args.holding,
+        args.company.as_str(),
+        expected.product_id.as_str(),
+    )
+    .ok_or_else(|| ROLLBACK_PRODUCT_MISMATCH.to_owned())?;
+    let pool = connect_pool(
+        &configuration,
+        PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .map_err(|_| "PRODUCT_ROLLBACK_DATABASE_UNAVAILABLE".to_owned())?;
+    let pending_result = {
+        match registry_lock(&args.registry) {
+            Err(_) => Err(ROLLBACK_PENDING_UNAVAILABLE.to_owned()),
+            Ok(_lock) => {
+                let revalidate = || -> Result<(), String> {
+                    let fresh = load_rollback_snapshot(&store, &product_id)?;
+                    if fresh.host_api_major() != trusted_host {
+                        return Err(ROLLBACK_HOST_MISMATCH.to_owned());
+                    }
+                    check_rollback_still_current(
+                        &fresh,
+                        &product_id,
+                        &args.command_id,
+                        &expected,
+                    )?;
+                    check_no_other_rollback_pending(&args.registry, &args)?;
+                    match read_rollback_pending(&pending_path)? {
+                        Some(pending) => check_rollback_pending(&pending, &args, &expected),
+                        None => write_rollback_pending(
+                            &pending_path,
+                            &rollback_pending_record(&args, &expected)?,
+                        ),
+                    }
+                };
+                revalidate()
+            }
+        }
+    };
+    if let Err(error) = pending_result {
+        pool.close().await;
+        return Err(error);
+    }
+    let outcome =
+        execute_rollback(&pool, &expected_database, &expected_role, &trust, &expected, &args).await;
+    pool.close().await;
+    let mut receipt = match outcome {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            if !pending_retained(&error) {
+                remove_pending(&pending_path);
+            }
+            return Err(error);
+        }
+    };
+    let registered = write_rollback_scope(&args.registry, &args, &expected).and_then(|()| {
+        register_rolled_back(
+            &store,
+            &trust,
+            &args.command_id,
+            &product_id,
+            &expected,
+            trusted_host,
+        )
+    });
+    match registered {
+        Ok(registered) => {
+            remove_pending(&pending_path);
+            if let Some(fields) = receipt.as_object_mut() {
+                fields.insert("command_id".to_owned(), serde_json::json!(args.command_id));
+                fields.insert(
+                    "registry_digest".to_owned(),
+                    serde_json::json!(registered.digest),
+                );
+            }
+            println!("{receipt}");
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "outcome": "pending_registry",
+                    "error": error,
+                    "command_id": args.command_id,
+                    "product": expected.product_id.to_string(),
+                    "version": expected.version.to_string(),
+                    "holding": args.holding,
+                    "company": args.company.as_str(),
+                })
+            );
+            Err(ROLLBACK_REGISTRY_PENDING.to_owned())
         }
     }
 }
@@ -3131,5 +4044,1387 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(trust_path.parent().unwrap());
+    }
+
+    struct RevokingTrust;
+
+    impl TrustPort for RevokingTrust {
+        fn verify(&self, _manifest: &Manifest) -> Result<String, TrustError> {
+            Err(TrustError::Revoked)
+        }
+    }
+
+    fn rollback_manifest(version: Version, digest: char, reversible: bool) -> Manifest {
+        let mut manifest = signed_manifest(version);
+        manifest.digest = digest.to_string().repeat(64);
+        manifest.migration.reversible = reversible;
+        manifest
+    }
+
+    fn seed_rollback_registry(manifests: &[Manifest]) -> Registry {
+        let mut registry = Registry::new(3);
+        for (index, manifest) in manifests.iter().enumerate() {
+            registry
+                .install(
+                    &PublisherTrust,
+                    &format!("install-{}", index + 1),
+                    manifest.clone(),
+                )
+                .unwrap();
+            registry.enable(&PublisherTrust, &manifest.product_id).unwrap();
+        }
+        registry
+    }
+
+    fn rollback_test_args(registry: PathBuf, company: &str) -> RollbackArgs {
+        RollbackArgs {
+            product: "finance".to_owned(),
+            trust: PathBuf::from("/absolute/trust.json"),
+            database_manifest: PathBuf::from("/absolute/databases.json"),
+            holding: "h001".to_owned(),
+            company: CompanyId::new(company).unwrap(),
+            registry,
+            command_id: "rollback-1".to_owned(),
+        }
+    }
+
+    fn empty_scope() -> Scope {
+        Scope {
+            format: 1,
+            entries: Vec::new(),
+        }
+    }
+
+    fn valid_rollback() -> Vec<String> {
+        args(&[
+            "product-rollback",
+            "--product",
+            "finance",
+            "--trust",
+            "/absolute/trust.json",
+            "--database-manifest",
+            "/absolute/databases.json",
+            "--holding",
+            "h001",
+            "--company",
+            "company-1",
+            "--registry",
+            "/absolute/registry.json",
+            "--command-id",
+            "rollback-1",
+        ])
+    }
+
+    #[test]
+    fn parses_product_rollback_without_caller_host_override() {
+        let parsed = parse_rollback(&valid_rollback()).expect("product-rollback invocation");
+        assert_eq!(parsed.product, "finance");
+        assert_eq!(parsed.trust, PathBuf::from("/absolute/trust.json"));
+        assert_eq!(
+            parsed.database_manifest,
+            PathBuf::from("/absolute/databases.json")
+        );
+        assert_eq!(parsed.holding, "h001");
+        assert_eq!(parsed.company.as_str(), "company-1");
+        assert_eq!(parsed.registry, PathBuf::from("/absolute/registry.json"));
+        assert_eq!(parsed.command_id, "rollback-1");
+        let mut override_attempt = valid_rollback();
+        override_attempt.extend(args(&["--host-major", "3"]));
+        assert_eq!(
+            parse_rollback(&override_attempt).expect_err("host override"),
+            crate::cli_usage()
+        );
+        let mut invocation = valid_rollback();
+        invocation[12] = "relative/registry.json".to_owned();
+        assert_eq!(
+            parse_rollback(&invocation).expect_err("relative registry"),
+            "PRODUCT_ROLLBACK_PATH_NOT_ABSOLUTE"
+        );
+        let mut invocation = valid_rollback();
+        invocation[14] = "bad..id".to_owned();
+        assert_eq!(
+            parse_rollback(&invocation).expect_err("invalid command id"),
+            "PRODUCT_ROLLBACK_COMMAND_ID_INVALID"
+        );
+        let mut invocation = valid_rollback();
+        invocation[8] = "h\u{1}001".to_owned();
+        assert_eq!(
+            parse_rollback(&invocation).expect_err("invalid holding"),
+            "PRODUCT_ROLLBACK_HOLDING_INVALID"
+        );
+        let mut invocation = valid_rollback();
+        invocation[10] = "bad\u{1}company".to_owned();
+        assert_eq!(
+            parse_rollback(&invocation).expect_err("invalid company"),
+            "PRODUCT_ROLLBACK_COMPANY_INVALID"
+        );
+    }
+
+    #[test]
+    fn rollback_missing_registry_fails_closed_without_creating_file() {
+        let dir = temp_dir("rollback-missing");
+        let registry = dir.join("registry.json");
+        let store = FileStore::new(&registry);
+        let product = ProductId::new("finance").unwrap();
+        match load_rollback_snapshot(&store, &product) {
+            Ok(_) => panic!("missing registry"),
+            Err(e) => assert_eq!(e, ROLLBACK_NOTHING),
+        }
+        assert!(!registry.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_preflight_rejects_unpinned_company_and_missing_workflow() {
+        let older = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        let newer = rollback_manifest(Version::new(1, 5, 0), 'b', true);
+        let registry = seed_rollback_registry(&[older.clone(), newer]);
+        let product = ProductId::new("finance").unwrap();
+        let unpinned = rollback_test_args(PathBuf::from("/absolute/registry.json"), "company-2");
+        assert_eq!(
+            rollback_preflight(
+                &registry,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &older,
+                &empty_scope(),
+                &unpinned,
+            )
+            .expect_err("unpinned company"),
+            "WORKFLOW_INSTALL_COMPANY_NOT_PINNED"
+        );
+        let mut without_workflow = older.clone();
+        without_workflow.default_workflow = None;
+        let pinned = rollback_test_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        assert_eq!(
+            rollback_preflight(
+                &registry,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &without_workflow,
+                &empty_scope(),
+                &pinned,
+            )
+            .expect_err("missing default workflow"),
+            DEFAULT_WORKFLOW_MISSING
+        );
+    }
+
+    #[test]
+    fn rollback_preflight_rejects_revoked_signer_and_keeps_command_reusable() {
+        let older = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        let newer = rollback_manifest(Version::new(1, 5, 0), 'b', true);
+        let registry = seed_rollback_registry(&[older.clone(), newer]);
+        let product = ProductId::new("finance").unwrap();
+        let args = rollback_test_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        assert_eq!(
+            rollback_preflight(
+                &registry,
+                &RevokingTrust,
+                "rollback-1",
+                &product,
+                &older,
+                &empty_scope(),
+                &args,
+            )
+            .expect_err("revoked signer"),
+            "PRODUCT_ROLLBACK_UNVERIFIED"
+        );
+        assert_eq!(
+            registry.active_version(&product),
+            Some(Version::new(1, 5, 0))
+        );
+        let receipt = rollback_preflight(
+            &registry,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &older,
+            &empty_scope(),
+            &args,
+        )
+        .unwrap();
+        assert_eq!(receipt.version, Version::new(1, 4, 0));
+        assert_eq!(
+            registry.active_version(&product),
+            Some(Version::new(1, 5, 0))
+        );
+    }
+
+    #[test]
+    fn rollback_preflight_rejects_cross_tenant_scope_and_accepts_same_tenant() {
+        let mut older = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        let mut newer = rollback_manifest(Version::new(1, 5, 0), 'b', true);
+        older.companies = vec!["company-1".to_owned(), "company-2".to_owned()];
+        newer.companies = vec!["company-1".to_owned(), "company-2".to_owned()];
+        let registry = seed_rollback_registry(&[older.clone(), newer.clone()]);
+        let product = ProductId::new("finance").unwrap();
+        let scope = Scope {
+            format: 1,
+            entries: vec![ScopeEntry {
+                holding: "h001".to_owned(),
+                company: "company-1".to_owned(),
+                product: "finance".to_owned(),
+                version: "1.5.0".to_owned(),
+                digest: newer.digest.clone(),
+                command_id: "install-2".to_owned(),
+            }],
+        };
+        let other_company =
+            rollback_test_args(PathBuf::from("/absolute/registry.json"), "company-2");
+        assert_eq!(
+            rollback_preflight(
+                &registry,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &older,
+                &scope,
+                &other_company,
+            )
+            .expect_err("cross tenant scope"),
+            ROLLBACK_SCOPE_CONFLICT
+        );
+        let same_company =
+            rollback_test_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        let receipt = rollback_preflight(
+            &registry,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &older,
+            &scope,
+            &same_company,
+        )
+        .unwrap();
+        assert_eq!(receipt.version, Version::new(1, 4, 0));
+    }
+
+    #[test]
+    fn rollback_preflight_denies_irreversible_and_cross_major_without_recording() {
+        let older = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        let irreversible = rollback_manifest(Version::new(1, 5, 0), 'b', false);
+        let registry = seed_rollback_registry(&[older.clone(), irreversible]);
+        let product = ProductId::new("finance").unwrap();
+        let args = rollback_test_args(PathBuf::from("/absolute/registry.json"), "company-1");
+        for _ in 0..2 {
+            assert_eq!(
+                rollback_preflight(
+                    &registry,
+                    &PublisherTrust,
+                    "rollback-1",
+                    &product,
+                    &older,
+                    &empty_scope(),
+                    &args,
+                )
+                .expect_err("irreversible downgrade"),
+                "PRODUCT_ROLLBACK_IRREVERSIBLE"
+            );
+        }
+        assert_eq!(
+            registry.active_version(&product),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(registry.rollback_target(&product), Some(older.clone()));
+        let mut older_major = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        older_major.provides_api_major = 2;
+        let newer_major = rollback_manifest(Version::new(1, 5, 0), 'b', true);
+        let registry = seed_rollback_registry(&[older_major.clone(), newer_major]);
+        assert_eq!(
+            rollback_preflight(
+                &registry,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &older_major,
+                &empty_scope(),
+                &args,
+            )
+            .expect_err("cross major downgrade"),
+            "PRODUCT_ROLLBACK_CROSS_MAJOR_DENIED"
+        );
+        assert_eq!(
+            registry.active_version(&product),
+            Some(Version::new(1, 5, 0))
+        );
+    }
+
+    #[test]
+    fn rollback_pending_round_trip_binds_operation_product_and_tenant() {
+        let dir = temp_dir("rollback-pending");
+        let registry = dir.join("registry.json");
+        let pending_file = rollback_pending_path(&registry, "rollback-1");
+        assert_eq!(
+            pending_file,
+            dir.join("registry.json.rollback-1.rollback.pending.json")
+        );
+        assert!(read_rollback_pending(&pending_file).unwrap().is_none());
+        let manifest = rollback_manifest(Version::new(1, 4, 0), 'b', true);
+        let args = rollback_test_args(registry.clone(), "company-1");
+        write_rollback_pending(
+            &pending_file,
+            &rollback_pending_record(&args, &manifest).unwrap(),
+        )
+        .unwrap();
+        let stored = read_rollback_pending(&pending_file).unwrap().unwrap();
+        check_rollback_pending(&stored, &args, &manifest).unwrap();
+        assert_eq!(expected_from_rollback_pending(&stored, &args).unwrap(), manifest);
+        let other_company = rollback_test_args(registry.clone(), "company-2");
+        assert_eq!(
+            expected_from_rollback_pending(&stored, &other_company)
+                .expect_err("company mismatch"),
+            ROLLBACK_PENDING_CONFLICT
+        );
+        let raw = std::fs::read_to_string(&pending_file).unwrap();
+        std::fs::write(
+            &pending_file,
+            raw.replace("\"operation\":\"rollback\"", "\"operation\":\"install\""),
+        )
+        .unwrap();
+        assert_eq!(
+            read_rollback_pending(&pending_file).err().expect("wrong operation"),
+            ROLLBACK_PENDING_INVALID
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_register_retry_after_save_reverifies_pending_target_before_peek() {
+        let dir = temp_dir("rollback-register-retry");
+        let registry_path = dir.join("registry.json");
+        let store = FileStore::new(&registry_path);
+        let oldest = rollback_manifest(Version::new(1, 3, 0), 'a', true);
+        let target = rollback_manifest(Version::new(1, 4, 0), 'b', true);
+        let newest = rollback_manifest(Version::new(1, 5, 0), 'c', true);
+        store
+            .save(&seed_rollback_registry(&[
+                oldest.clone(),
+                target.clone(),
+                newest,
+            ]))
+            .unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        let pending_file = rollback_pending_path(&registry_path, "rollback-1");
+        write_rollback_pending(
+            &pending_file,
+            &rollback_pending_record(&args, &target).unwrap(),
+        )
+        .unwrap();
+        let receipt = register_rolled_back(
+            &store,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &target,
+            3,
+        )
+        .unwrap();
+        assert_eq!(receipt.version, Version::new(1, 4, 0));
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            loaded.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(loaded.rollback_target(&product), Some(oldest.clone()));
+        let stored = read_rollback_pending(&pending_file).unwrap().unwrap();
+        let retry_expected = expected_from_rollback_pending(&stored, &args).unwrap();
+        assert_eq!(retry_expected, target);
+        assert_ne!(loaded.rollback_target(&product), Some(retry_expected.clone()));
+        let replayed = register_rolled_back(
+            &store,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &retry_expected,
+            3,
+        )
+        .unwrap();
+        assert_eq!(replayed, receipt);
+        let reloaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            reloaded.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            reloaded.staged_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(reloaded.rollback_target(&product), Some(oldest));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_register_rejects_stale_expected_and_untrusted_host() {
+        let dir = temp_dir("rollback-register-stale");
+        let registry_path = dir.join("registry.json");
+        let store = FileStore::new(&registry_path);
+        let target = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        let newest = rollback_manifest(Version::new(1, 5, 0), 'b', true);
+        store
+            .save(&seed_rollback_registry(&[target.clone(), newest]))
+            .unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let stale = rollback_manifest(Version::new(1, 3, 0), 'c', true);
+        assert_eq!(
+            register_rolled_back(&store, &PublisherTrust, "rollback-1", &product, &stale, 3)
+                .expect_err("stale expected"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        assert_eq!(
+            register_rolled_back(&store, &PublisherTrust, "rollback-1", &product, &target, 99)
+                .expect_err("untrusted host"),
+            ROLLBACK_HOST_MISMATCH
+        );
+        let receipt = register_rolled_back(
+            &store,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &target,
+            3,
+        )
+        .unwrap();
+        assert_eq!(receipt.version, Version::new(1, 4, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_preflight_never_reapplies_recorded_target_to_newer_scope() {
+        let dir = temp_dir("rollback-never-reapply");
+        let registry_path = dir.join("registry.json");
+        let store = FileStore::new(&registry_path);
+        let oldest = rollback_manifest(Version::new(1, 3, 0), 'a', true);
+        let target = rollback_manifest(Version::new(1, 4, 0), 'b', true);
+        let newest = rollback_manifest(Version::new(1, 5, 0), 'c', true);
+        store
+            .save(&seed_rollback_registry(&[oldest, target.clone(), newest]))
+            .unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        register_rolled_back(
+            &store,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &target,
+            3,
+        )
+        .unwrap();
+        let mut loaded = store.load().unwrap().unwrap();
+        let newer = rollback_manifest(Version::new(1, 6, 0), 'd', true);
+        loaded.install(&PublisherTrust, "install-9", newer.clone()).unwrap();
+        loaded.enable(&PublisherTrust, &product).unwrap();
+        store.save(&loaded).unwrap();
+        let snapshot = store.load().unwrap().unwrap();
+        assert_eq!(
+            snapshot.active_version(&product),
+            Some(Version::new(1, 6, 0))
+        );
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &target,
+                &empty_scope(),
+                &args,
+            )
+            .expect_err("recorded target on newer scope"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        assert_eq!(
+            snapshot.active_version(&product),
+            Some(Version::new(1, 6, 0))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn completed_rollback(tag: &str) -> (PathBuf, PathBuf, RegistryReceipt, Manifest, Manifest) {
+        let dir = temp_dir(tag);
+        let registry_path = dir.join("registry.json");
+        let store = FileStore::new(&registry_path);
+        let oldest = rollback_manifest(Version::new(1, 3, 0), 'a', true);
+        let target = rollback_manifest(Version::new(1, 4, 0), 'b', true);
+        let newest = rollback_manifest(Version::new(1, 5, 0), 'c', true);
+        store
+            .save(&seed_rollback_registry(&[
+                oldest.clone(),
+                target.clone(),
+                newest,
+            ]))
+            .unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let receipt = register_rolled_back(
+            &store,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &target,
+            3,
+        )
+        .unwrap();
+        (dir, registry_path, receipt, target, oldest)
+    }
+
+    fn completed_scope(target: &Manifest) -> Scope {
+        Scope {
+            format: 1,
+            entries: vec![ScopeEntry {
+                holding: "h001".to_owned(),
+                company: "company-1".to_owned(),
+                product: "finance".to_owned(),
+                version: target.version.to_string(),
+                digest: target.digest.clone(),
+                command_id: "rollback-1".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn recorded_expected_uses_recorded_target_over_deeper_peek() {
+        let (dir, registry_path, receipt, target, oldest) =
+            completed_rollback("rollback-recorded-expected");
+        let store = FileStore::new(&registry_path);
+        let snapshot = store.load().unwrap().unwrap();
+        let product = ProductId::new("finance").unwrap();
+        assert_eq!(snapshot.rollback_target(&product), Some(oldest.clone()));
+        assert_eq!(
+            snapshot.recorded_rollback("rollback-1"),
+            Some((target.clone(), receipt))
+        );
+        assert_eq!(
+            rollback_expected(&snapshot, None, &product, "rollback-1").unwrap(),
+            target
+        );
+        assert_eq!(
+            rollback_expected(&snapshot, None, &product, "rollback-2").unwrap(),
+            oldest
+        );
+        assert_eq!(
+            rollback_expected(
+                &snapshot,
+                Some(target.clone()),
+                &product,
+                "rollback-1"
+            )
+            .unwrap(),
+            target
+        );
+        let other = ProductId::new("pos").unwrap();
+        assert_eq!(
+            rollback_expected(&snapshot, None, &other, "rollback-1")
+                .expect_err("recorded product mismatch"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recorded_retry_replays_receipt_without_double_pop() {
+        let (dir, registry_path, receipt, target, oldest) =
+            completed_rollback("rollback-recorded-replay");
+        let store = FileStore::new(&registry_path);
+        let snapshot = store.load().unwrap().unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        let expected = rollback_expected(&snapshot, None, &product, "rollback-1").unwrap();
+        assert_eq!(expected, target);
+        let scope = completed_scope(&target);
+        let probed = rollback_preflight(
+            &snapshot,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &expected,
+            &scope,
+            &args,
+        )
+        .unwrap();
+        assert_eq!(probed, receipt);
+        assert_eq!(
+            snapshot.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            snapshot.staged_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(snapshot.rollback_target(&product), Some(oldest.clone()));
+        let replayed = register_rolled_back(
+            &store,
+            &PublisherTrust,
+            "rollback-1",
+            &product,
+            &expected,
+            3,
+        )
+        .unwrap();
+        assert_eq!(replayed, receipt);
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            loaded.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            loaded.staged_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(loaded.rollback_target(&product), Some(oldest));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recorded_retry_rejects_revoked_unpinned_and_wrong_holding() {
+        let (dir, registry_path, _receipt, target, _oldest) =
+            completed_rollback("rollback-recorded-rejects");
+        let store = FileStore::new(&registry_path);
+        let snapshot = store.load().unwrap().unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let expected = rollback_expected(&snapshot, None, &product, "rollback-1").unwrap();
+        assert_eq!(expected, target);
+        let scope = completed_scope(&target);
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &RevokingTrust,
+                "rollback-1",
+                &product,
+                &expected,
+                &scope,
+                &args,
+            )
+            .expect_err("revoked recorded target"),
+            "PRODUCT_ROLLBACK_UNVERIFIED"
+        );
+        let unpinned = rollback_test_args(registry_path.clone(), "company-2");
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &expected,
+                &scope,
+                &unpinned,
+            )
+            .expect_err("unpinned recorded company"),
+            "WORKFLOW_INSTALL_COMPANY_NOT_PINNED"
+        );
+        let mut wrong_holding = rollback_test_args(registry_path.clone(), "company-1");
+        wrong_holding.holding = "h002".to_owned();
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &expected,
+                &scope,
+                &wrong_holding,
+            )
+            .expect_err("wrong holding scope"),
+            ROLLBACK_SCOPE_CONFLICT
+        );
+        assert_eq!(
+            snapshot.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recorded_retry_never_reapplies_to_newer_active_or_staged() {
+        let (dir, registry_path, _receipt, target, _oldest) =
+            completed_rollback("rollback-recorded-newer-active");
+        let store = FileStore::new(&registry_path);
+        let product = ProductId::new("finance").unwrap();
+        let mut loaded = store.load().unwrap().unwrap();
+        let newer = rollback_manifest(Version::new(1, 6, 0), 'd', true);
+        loaded
+            .install(&PublisherTrust, "install-9", newer.clone())
+            .unwrap();
+        loaded.enable(&PublisherTrust, &product).unwrap();
+        store.save(&loaded).unwrap();
+        let snapshot = store.load().unwrap().unwrap();
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        let expected = rollback_expected(&snapshot, None, &product, "rollback-1").unwrap();
+        assert_eq!(expected, target);
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &expected,
+                &empty_scope(),
+                &args,
+            )
+            .expect_err("recorded target on newer active"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        assert_eq!(
+            register_rolled_back(
+                &store,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &expected,
+                3,
+            )
+            .expect_err("register recorded target on newer active"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        let reloaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            reloaded.active_version(&product),
+            Some(Version::new(1, 6, 0))
+        );
+        assert_eq!(
+            reloaded.staged_version(&product),
+            Some(Version::new(1, 6, 0))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, registry_path, receipt, target, _oldest) =
+            completed_rollback("rollback-recorded-newer-staged");
+        let store = FileStore::new(&registry_path);
+        let mut loaded = store.load().unwrap().unwrap();
+        let newer = rollback_manifest(Version::new(1, 6, 0), 'd', true);
+        loaded.install(&PublisherTrust, "install-9", newer).unwrap();
+        store.save(&loaded).unwrap();
+        let snapshot = store.load().unwrap().unwrap();
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        let expected = rollback_expected(&snapshot, None, &product, "rollback-1").unwrap();
+        assert_eq!(expected, target);
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &expected,
+                &empty_scope(),
+                &args,
+            )
+            .expect_err("recorded target on newer staged"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        assert_eq!(
+            register_rolled_back(
+                &store,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &expected,
+                3,
+            )
+            .expect_err("register recorded target on newer staged"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        let reloaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            reloaded.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            reloaded.staged_version(&product),
+            Some(Version::new(1, 6, 0))
+        );
+        assert_eq!(
+            reloaded.recorded_rollback("rollback-1"),
+            Some((target, receipt))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recorded_retry_pending_and_scope_mismatches_fail_closed() {
+        let (dir, registry_path, _receipt, target, oldest) =
+            completed_rollback("rollback-recorded-pending-mismatch");
+        let store = FileStore::new(&registry_path);
+        let snapshot = store.load().unwrap().unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        let pending_file = rollback_pending_path(&registry_path, "rollback-1");
+        write_rollback_pending(
+            &pending_file,
+            &rollback_pending_record(&args, &target).unwrap(),
+        )
+        .unwrap();
+        let stored = read_rollback_pending(&pending_file).unwrap().unwrap();
+        let mut wrong_holding = rollback_test_args(registry_path.clone(), "company-1");
+        wrong_holding.holding = "h002".to_owned();
+        assert_eq!(
+            expected_from_rollback_pending(&stored, &wrong_holding)
+                .expect_err("pending holding mismatch"),
+            ROLLBACK_PENDING_CONFLICT
+        );
+        assert_eq!(
+            expected_from_rollback_pending(&stored, &args).unwrap(),
+            target
+        );
+        assert_eq!(
+            rollback_expected(&snapshot, Some(oldest.clone()), &product, "rollback-1")
+                .unwrap(),
+            oldest
+        );
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &oldest,
+                &empty_scope(),
+                &args,
+            )
+            .expect_err("pending target differs from recorded"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        assert_eq!(
+            rollback_preflight(
+                &snapshot,
+                &PublisherTrust,
+                "rollback-1",
+                &product,
+                &oldest,
+                &completed_scope(&target),
+                &args,
+            )
+            .expect_err("scope command reuse on recorded target"),
+            ROLLBACK_SCOPE_CONFLICT
+        );
+        assert_eq!(
+            snapshot.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_revalidation_rejects_peek_superseded_by_other_command() {
+        let dir = temp_dir("rollback-revalidate-superseded");
+        let registry_path = dir.join("registry.json");
+        let store = FileStore::new(&registry_path);
+        let oldest = rollback_manifest(Version::new(1, 3, 0), 'a', true);
+        let target = rollback_manifest(Version::new(1, 4, 0), 'b', true);
+        let newest = rollback_manifest(Version::new(1, 5, 0), 'c', true);
+        store
+            .save(&seed_rollback_registry(&[
+                oldest.clone(),
+                target.clone(),
+                newest,
+            ]))
+            .unwrap();
+        let product = ProductId::new("finance").unwrap();
+        let stale_snapshot = store.load().unwrap().unwrap();
+        let expected = rollback_expected(
+            &stale_snapshot,
+            Some(target.clone()),
+            &product,
+            "rollback-1",
+        )
+        .unwrap();
+        assert_eq!(expected, target);
+        register_rolled_back(
+            &store,
+            &PublisherTrust,
+            "rollback-2",
+            &product,
+            &target,
+            3,
+        )
+        .unwrap();
+        let fresh = store.load().unwrap().unwrap();
+        assert_eq!(fresh.rollback_target(&product), Some(oldest));
+        assert_eq!(
+            check_rollback_still_current(&fresh, &product, "rollback-1", &expected)
+                .expect_err("superseded peek"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        check_rollback_still_current(&fresh, &product, "rollback-2", &target).unwrap();
+        assert_eq!(
+            fresh.active_version(&product),
+            Some(Version::new(1, 4, 0))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_revalidation_accepts_peek_and_rejects_stale_or_missing() {
+        let older = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        let newer = rollback_manifest(Version::new(1, 5, 0), 'b', true);
+        let registry = seed_rollback_registry(&[older.clone(), newer]);
+        let product = ProductId::new("finance").unwrap();
+        check_rollback_still_current(&registry, &product, "rollback-1", &older).unwrap();
+        let stale = rollback_manifest(Version::new(1, 3, 0), 'c', true);
+        assert_eq!(
+            check_rollback_still_current(&registry, &product, "rollback-1", &stale)
+                .expect_err("stale target"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        let single =
+            seed_rollback_registry(&[rollback_manifest(Version::new(1, 5, 0), 'b', true)]);
+        assert_eq!(single.rollback_target(&product), None);
+        assert_eq!(
+            check_rollback_still_current(&single, &product, "rollback-1", &older)
+                .expect_err("missing history"),
+            ROLLBACK_NOTHING
+        );
+        let (dir, registry_path, _receipt, target, oldest) =
+            completed_rollback("rollback-revalidate-recorded");
+        let store = FileStore::new(&registry_path);
+        let snapshot = store.load().unwrap().unwrap();
+        check_rollback_still_current(&snapshot, &product, "rollback-1", &target).unwrap();
+        assert_eq!(
+            check_rollback_still_current(&snapshot, &product, "rollback-1", &oldest)
+                .expect_err("recorded mismatch"),
+            "PRODUCT_ROLLBACK_COMMAND_CONFLICT"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_exclusion_blocks_other_command_pending_for_same_product() {
+        let dir = temp_dir("rollback-exclusion");
+        let registry_path = dir.join("registry.json");
+        let manifest = rollback_manifest(Version::new(1, 4, 0), 'b', true);
+        let mut other_args = rollback_test_args(registry_path.clone(), "company-1");
+        other_args.command_id = "rollback-2".to_owned();
+        let other_pending = rollback_pending_path(&registry_path, "rollback-2");
+        write_rollback_pending(
+            &other_pending,
+            &rollback_pending_record(&other_args, &manifest).unwrap(),
+        )
+        .unwrap();
+        let args = rollback_test_args(registry_path.clone(), "company-1");
+        assert_eq!(
+            check_no_other_rollback_pending(&registry_path, &args)
+                .expect_err("other in-flight"),
+            ROLLBACK_PENDING_CONFLICT
+        );
+        assert!(read_rollback_pending(&other_pending).unwrap().is_some());
+        check_no_other_rollback_pending(&registry_path, &other_args).unwrap();
+        let mut other_product_args = rollback_test_args(registry_path.clone(), "company-1");
+        other_product_args.command_id = "rollback-3".to_owned();
+        let mut other_product = rollback_pending_record(&other_product_args, &manifest).unwrap();
+        other_product.product = "pos".to_owned();
+        write_rollback_pending(
+            &rollback_pending_path(&registry_path, "rollback-3"),
+            &other_product,
+        )
+        .unwrap();
+        std::fs::remove_file(&other_pending).unwrap();
+        check_no_other_rollback_pending(&registry_path, &args).unwrap();
+        std::fs::write(
+            rollback_pending_path(&registry_path, "rollback-9"),
+            "not json",
+        )
+        .unwrap();
+        assert_eq!(
+            check_no_other_rollback_pending(&registry_path, &args)
+                .expect_err("broken other pending"),
+            ROLLBACK_PENDING_INVALID
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_scan_rejects_cross_operation_reuse_and_other_product() {
+        let dir = temp_dir("pending-scan-symmetric");
+        let registry = dir.join("registry.json");
+        let manifest = signed_manifest(Version::new(1, 0, 0));
+        let mut install_args = pending_args(registry.clone(), "company-1");
+        install_args.command_id = "shared-1".to_owned();
+        write_pending(
+            &pending_path(&registry, "shared-1"),
+            &pending_record(&install_args, &manifest).unwrap(),
+        )
+        .unwrap();
+        let mut shared_rollback = rollback_test_args(registry.clone(), "company-1");
+        shared_rollback.command_id = "shared-1".to_owned();
+        assert_eq!(
+            check_no_other_rollback_pending(&registry, &shared_rollback)
+                .expect_err("cross operation command reuse"),
+            ROLLBACK_PENDING_CONFLICT
+        );
+        let mut other_rollback = rollback_test_args(registry.clone(), "company-1");
+        other_rollback.command_id = "rollback-1".to_owned();
+        assert_eq!(
+            check_no_other_rollback_pending(&registry, &other_rollback)
+                .expect_err("install pending same product"),
+            ROLLBACK_PENDING_CONFLICT
+        );
+        check_no_other_install_pending(&registry, "install-9", "pos").unwrap();
+        check_no_other_install_pending(&registry, "shared-1", "finance").unwrap();
+        write_rollback_pending(
+            &rollback_pending_path(&registry, "shared-1"),
+            &rollback_pending_record(&shared_rollback, &manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            check_no_other_install_pending(&registry, "shared-1", "finance")
+                .expect_err("rollback pending reuses install command"),
+            PENDING_CONFLICT
+        );
+        remove_pending(&pending_path(&registry, "shared-1"));
+        remove_pending(&rollback_pending_path(&registry, "shared-1"));
+        std::fs::write(pending_path(&registry, "install-7"), "not json").unwrap();
+        assert_eq!(
+            check_no_other_rollback_pending(&registry, &other_rollback)
+                .expect_err("corrupt install pending"),
+            ROLLBACK_PENDING_INVALID
+        );
+        assert_eq!(
+            check_no_other_install_pending(&registry, "install-9", "finance")
+                .expect_err("corrupt other install pending"),
+            PENDING_INVALID
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_scan_rejects_filename_command_mismatch_as_invalid() {
+        let dir = temp_dir("pending-scan-mismatch");
+        let registry = dir.join("registry.json");
+        let manifest = rollback_manifest(Version::new(1, 4, 0), 'b', true);
+        let rollback_args = rollback_test_args(registry.clone(), "company-1");
+        let mut embedded = rollback_test_args(registry.clone(), "company-1");
+        embedded.command_id = "rollback-2".to_owned();
+        write_rollback_pending(
+            &rollback_pending_path(&registry, "rollback-3"),
+            &rollback_pending_record(&embedded, &manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            check_no_other_rollback_pending(&registry, &rollback_args)
+                .expect_err("rollback filename command mismatch"),
+            ROLLBACK_PENDING_INVALID
+        );
+        assert_eq!(
+            check_no_other_install_pending(&registry, "install-9", "finance")
+                .expect_err("rollback filename command mismatch"),
+            PENDING_INVALID
+        );
+        std::fs::remove_file(rollback_pending_path(&registry, "rollback-3")).unwrap();
+        let mut embedded_install = pending_args(registry.clone(), "company-1");
+        embedded_install.command_id = "install-2".to_owned();
+        write_pending(
+            &pending_path(&registry, "install-3"),
+            &pending_record(&embedded_install, &manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            check_no_other_install_pending(&registry, "install-9", "finance")
+                .expect_err("install filename command mismatch"),
+            PENDING_INVALID
+        );
+        assert_eq!(
+            check_no_other_rollback_pending(&registry, &rollback_args)
+                .expect_err("install filename command mismatch"),
+            ROLLBACK_PENDING_INVALID
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_scan_fails_closed_on_malformed_pending_names() {
+        let dir = temp_dir("pending-scan-malformed");
+        let registry = dir.join("registry.json");
+        let rollback_args = rollback_test_args(registry.clone(), "company-1");
+        for name in [
+            "registry.json..pending.json",
+            "registry.json..hidden.pending.json",
+            "registry.json.bad..segment.pending.json",
+            "registry.json.bad-segment!.pending.json",
+            "registry.json.bad..segment.rollback.pending.json",
+            "registry.json..rollback.pending.json",
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, "not json").unwrap();
+            assert_eq!(
+                check_no_other_install_pending(&registry, "install-9", "finance")
+                    .expect_err("malformed pending name"),
+                PENDING_INVALID
+            );
+            assert_eq!(
+                check_no_other_rollback_pending(&registry, &rollback_args)
+                    .expect_err("malformed pending name"),
+                ROLLBACK_PENDING_INVALID
+            );
+            std::fs::remove_file(&path).unwrap();
+        }
+        for name in [
+            "registry.json.scope.json",
+            "registry.json.bad..segment.pending.json.tmp-1-2",
+            "registry.json.bad..segment.rollback.pending.json.tmp-1-2",
+            "other.json.bad..segment.pending.json",
+            "registry.json2.bad..segment.pending.json",
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, "not json").unwrap();
+            check_no_other_install_pending(&registry, "install-9", "finance").unwrap();
+            check_no_other_rollback_pending(&registry, &rollback_args).unwrap();
+            std::fs::remove_file(&path).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert_eq!(
+                classify_pending_name(
+                    b"registry.json.install-1.pending.json",
+                    b"registry.json.",
+                ),
+                Ok(Some(("install-1".to_owned(), PendingKind::Install)))
+            );
+            assert_eq!(
+                classify_pending_name(
+                    b"registry.json.rollback-1.rollback.pending.json",
+                    b"registry.json.",
+                ),
+                Ok(Some(("rollback-1".to_owned(), PendingKind::Rollback)))
+            );
+            for (suffix, malformed) in [
+                (b".pending.json".to_vec(), true),
+                (b".rollback.pending.json".to_vec(), true),
+                (b".pending.json.tmp-9".to_vec(), false),
+            ] {
+                let mut bytes = b"registry.json.".to_vec();
+                bytes.push(0xff);
+                bytes.extend_from_slice(&suffix);
+                let name = std::ffi::OsString::from_vec(bytes);
+                let classified =
+                    classify_pending_name(&pending_name_bytes(&name), b"registry.json.");
+                if malformed {
+                    assert_eq!(classified, Err(PendingBlock::Invalid));
+                } else {
+                    assert_eq!(classified, Ok(None));
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let path = dir.join(name);
+                    std::fs::write(&path, "not json").unwrap();
+                    if malformed {
+                        assert_eq!(
+                            check_no_other_install_pending(&registry, "install-9", "finance")
+                                .expect_err("non-utf8 pending name"),
+                            PENDING_INVALID
+                        );
+                        assert_eq!(
+                            check_no_other_rollback_pending(&registry, &rollback_args)
+                                .expect_err("non-utf8 pending name"),
+                            ROLLBACK_PENDING_INVALID
+                        );
+                    } else {
+                        check_no_other_install_pending(&registry, "install-9", "finance").unwrap();
+                        check_no_other_rollback_pending(&registry, &rollback_args).unwrap();
+                    }
+                    std::fs::remove_file(&path).unwrap();
+                }
+            }
+            for bytes in [
+                {
+                    let mut bytes = b"unrelated-".to_vec();
+                    bytes.push(0xff);
+                    bytes.extend_from_slice(b".pending.json");
+                    bytes
+                },
+                {
+                    let mut bytes = b"registry.json.".to_vec();
+                    bytes.push(0xff);
+                    bytes.extend_from_slice(b".txt");
+                    bytes
+                },
+            ] {
+                let name = std::ffi::OsString::from_vec(bytes);
+                assert_eq!(
+                    classify_pending_name(&pending_name_bytes(&name), b"registry.json."),
+                    Ok(None)
+                );
+                #[cfg(target_os = "linux")]
+                {
+                    let path = dir.join(name);
+                    std::fs::write(&path, "not json").unwrap();
+                    check_no_other_install_pending(&registry, "install-9", "finance").unwrap();
+                    check_no_other_rollback_pending(&registry, &rollback_args).unwrap();
+                    std::fs::remove_file(&path).unwrap();
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_replay_with_divergent_active_fails_closed() {
+        let dir = temp_dir("install-replay-divergent");
+        let store = FileStore::new(dir.join("registry.json"));
+        let trust = PublisherTrust;
+        let first = rollback_manifest(Version::new(1, 0, 0), 'a', true);
+        let second = rollback_manifest(Version::new(1, 1, 0), 'b', true);
+        register_enabled(&store, &trust, "install-1", &first, 3).unwrap();
+        let mut registry = store.load().unwrap().unwrap();
+        registry.install(&trust, "install-2", second.clone()).unwrap();
+        registry.enable(&trust, &second.product_id).unwrap();
+        store.save(&registry).unwrap();
+        let args = pending_args(dir.join("registry.json"), "company-1");
+        assert_eq!(
+            registry_preflight(&registry, &trust, "install-1", &first, &empty_scope(), &args)
+                .expect_err("divergent replay preflight"),
+            "PRODUCT_INSTALL_COMMAND_CONFLICT"
+        );
+        assert_eq!(
+            register_enabled(&store, &trust, "install-1", &first, 3)
+                .expect_err("divergent replay register"),
+            "PRODUCT_INSTALL_COMMAND_CONFLICT"
+        );
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            loaded.active_version(&first.product_id),
+            Some(Version::new(1, 1, 0))
+        );
+        assert_eq!(
+            loaded.staged_version(&first.product_id),
+            Some(Version::new(1, 1, 0))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_claim_rechecks_fresh_registry_before_writing_pending() {
+        let dir = temp_dir("install-claim-recheck");
+        let registry = dir.join("registry.json");
+        let store = FileStore::new(&registry);
+        let trust = PublisherTrust;
+        let active = rollback_manifest(Version::new(1, 5, 0), 'b', true);
+        store.save(&seed_rollback_registry(&[active])).unwrap();
+        let mut stale = pending_args(registry.clone(), "company-1");
+        stale.command_id = "install-9".to_owned();
+        let stale_manifest = rollback_manifest(Version::new(1, 4, 0), 'a', true);
+        assert_eq!(
+            claim_install_pending(&stale, &store, &trust, &stale_manifest)
+                .expect_err("stale downgrade"),
+            "PRODUCT_INSTALL_REGISTRY_DENIED"
+        );
+        assert!(!pending_path(&registry, "install-9").exists());
+        let mut upgrade = pending_args(registry.clone(), "company-1");
+        upgrade.command_id = "install-10".to_owned();
+        let upgrade_manifest = rollback_manifest(Version::new(1, 6, 0), 'c', true);
+        claim_install_pending(&upgrade, &store, &trust, &upgrade_manifest).unwrap();
+        assert!(pending_path(&registry, "install-10").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_claims_race_same_product_only_one_wins() {
+        let dir = temp_dir("install-claim-race");
+        let registry = dir.join("registry.json");
+        let store = FileStore::new(registry.clone());
+        let manifest = signed_manifest(Version::new(1, 0, 0));
+        let trust = PublisherTrust;
+        let store_ref = &store;
+        let manifest_ref = &manifest;
+        let trust_ref = &trust;
+        let results = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let results = results.clone();
+                let registry = registry.clone();
+                scope.spawn(move || {
+                    let mut args = pending_args(registry, "company-1");
+                    args.command_id = format!("install-{index}");
+                    let outcome =
+                        claim_install_pending(&args, store_ref, trust_ref, manifest_ref);
+                    results.lock().unwrap().push((args.command_id, outcome));
+                });
+            }
+        });
+        let results = results.lock().unwrap();
+        assert_eq!(results.len(), 4);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|(_, outcome)| outcome.is_ok())
+                .count(),
+            1
+        );
+        assert!(results
+            .iter()
+            .filter(|(_, outcome)| outcome.is_err())
+            .all(|(_, outcome)| outcome
+                .as_ref()
+                .expect_err("claim conflict")
+                .as_str()
+                == PENDING_CONFLICT));
+        let (winner, _) = results
+            .iter()
+            .find(|(_, outcome)| outcome.is_ok())
+            .expect("one winner");
+        assert!(pending_path(&registry, winner).exists());
+        drop(results);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_and_rollback_claims_race_same_product_only_one_wins() {
+        let dir = temp_dir("mixed-claim-race");
+        let registry = dir.join("registry.json");
+        let store = FileStore::new(registry.clone());
+        let manifest = signed_manifest(Version::new(1, 0, 0));
+        let trust = PublisherTrust;
+        let mut install_args = pending_args(registry.clone(), "company-1");
+        install_args.command_id = "mixed-install".to_owned();
+        let mut rollback_args = rollback_test_args(registry.clone(), "company-1");
+        rollback_args.command_id = "mixed-rollback".to_owned();
+        let store_ref = &store;
+        let manifest_ref = &manifest;
+        let trust_ref = &trust;
+        let install_ref = &install_args;
+        let rollback_ref = &rollback_args;
+        let registry_ref = &registry;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        std::thread::scope(|scope| {
+            let b1 = barrier.clone();
+            let install_handle = scope.spawn(move || {
+                b1.wait();
+                claim_install_pending(install_ref, store_ref, trust_ref, manifest_ref)
+            });
+            let b2 = barrier.clone();
+            let rollback_handle = scope.spawn(move || {
+                b2.wait();
+                (|| -> Result<(), String> {
+                    let _lock = registry_lock(registry_ref)
+                        .map_err(|_| ROLLBACK_PENDING_UNAVAILABLE.to_owned())?;
+                    check_no_other_rollback_pending(registry_ref, rollback_ref)?;
+                    write_rollback_pending(
+                        &rollback_pending_path(registry_ref, &rollback_ref.command_id),
+                        &rollback_pending_record(rollback_ref, manifest_ref)?,
+                    )
+                })()
+            });
+            let install_outcome = install_handle.join().unwrap();
+            let rollback_outcome = rollback_handle.join().unwrap();
+            assert_ne!(install_outcome.is_ok(), rollback_outcome.is_ok());
+            if install_outcome.is_ok() {
+                assert_eq!(
+                    rollback_outcome.expect_err("rollback loses"),
+                    ROLLBACK_PENDING_CONFLICT
+                );
+                assert!(pending_path(&registry, "mixed-install").exists());
+                assert!(!rollback_pending_path(&registry, "mixed-rollback").exists());
+            } else {
+                assert_eq!(
+                    install_outcome.expect_err("install loses"),
+                    PENDING_CONFLICT
+                );
+                assert!(rollback_pending_path(&registry, "mixed-rollback").exists());
+                assert!(!pending_path(&registry, "mixed-install").exists());
+            }
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

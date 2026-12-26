@@ -520,6 +520,42 @@ fn install_args(fixture: &Fixture, product: &str, databases: &Path) -> Vec<Strin
     ]
 }
 
+fn rollback_args(
+    product: &str,
+    trust: &Path,
+    databases: &Path,
+    registry: &Path,
+    command_id: &str,
+) -> Vec<String> {
+    let text = |path: &Path| path.to_str().expect("probe fixture path must be utf8").to_owned();
+    vec![
+        "product-rollback".to_owned(),
+        "--product".to_owned(),
+        product.to_owned(),
+        "--trust".to_owned(),
+        text(trust),
+        "--database-manifest".to_owned(),
+        text(databases),
+        "--holding".to_owned(),
+        HOLDING.to_owned(),
+        "--company".to_owned(),
+        COMPANY.to_owned(),
+        "--registry".to_owned(),
+        text(registry),
+        "--command-id".to_owned(),
+        command_id.to_owned(),
+    ]
+}
+
+fn with_holding(mut args: Vec<String>, holding: &str) -> Vec<String> {
+    let index = args
+        .iter()
+        .position(|arg| arg == "--holding")
+        .expect("probe rollback args must carry a holding");
+    args[index + 1] = holding.to_owned();
+    args
+}
+
 async fn run_install(bin: PathBuf, args: Vec<String>) -> std::process::Output {
     tokio::task::spawn_blocking(move || {
         Command::new(bin)
@@ -530,6 +566,18 @@ async fn run_install(bin: PathBuf, args: Vec<String>) -> std::process::Output {
     })
     .await
     .expect("product-install task failed")
+}
+
+async fn run_rollback(bin: PathBuf, args: Vec<String>) -> std::process::Output {
+    tokio::task::spawn_blocking(move || {
+        Command::new(bin)
+            .args(&args)
+            .env_clear()
+            .output()
+            .expect("product-rollback spawn failed")
+    })
+    .await
+    .expect("product-rollback task failed")
 }
 
 fn receipt(output: &std::process::Output) -> Value {
@@ -550,6 +598,12 @@ fn receipt(output: &std::process::Output) -> Value {
 fn scope_path(registry: &Path) -> PathBuf {
     let mut path = registry.as_os_str().to_owned();
     path.push(".scope.json");
+    PathBuf::from(path)
+}
+
+fn rollback_pending_path(registry: &Path, command_id: &str) -> PathBuf {
+    let mut path = registry.as_os_str().to_owned();
+    path.push(format!(".{command_id}.rollback.pending.json"));
     PathBuf::from(path)
 }
 
@@ -596,6 +650,36 @@ fn assert_receipt(output: &std::process::Output, fixture: &Fixture, product: &st
     assert_eq!(
         value["registry_digest"], fixture.digest,
         "receipt registry digest"
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_rollback_receipt(
+    output: &std::process::Output,
+    target: &Fixture,
+    product: &str,
+    outcome: &str,
+    workflow: &str,
+    workflow_version: i64,
+    command_id: &str,
+) {
+    let value = receipt(output);
+    let version = target.version.to_string();
+    assert_eq!(value["product"], product, "rollback receipt product");
+    assert_eq!(value["version"], version.as_str(), "rollback receipt version");
+    assert_eq!(value["holding"], HOLDING, "rollback receipt holding");
+    assert_eq!(value["company"], COMPANY, "rollback receipt company");
+    assert_eq!(value["operation"], "rollback", "rollback receipt operation");
+    assert_eq!(value["outcome"], outcome, "rollback receipt outcome");
+    assert_eq!(value["workflow"], workflow, "rollback receipt workflow");
+    assert_eq!(
+        value["workflow_version"], workflow_version,
+        "rollback receipt workflow version"
+    );
+    assert_eq!(value["command_id"], command_id, "rollback receipt command id");
+    assert_eq!(
+        value["registry_digest"], target.digest,
+        "rollback receipt registry digest"
     );
 }
 
@@ -647,6 +731,31 @@ async fn assert_selection(pool: &DatabasePool, product: &str) {
     );
 }
 
+async fn set_selection(
+    pool: &DatabasePool,
+    product: &str,
+    workflow: &str,
+    version: i64,
+    origin: &str,
+) {
+    let updated = sqlx::query(
+        "UPDATE default_workflow_selections SET workflow=$3,version=$4,origin=$5 WHERE company_id=$1 AND product=$2",
+    )
+    .bind(COMPANY)
+    .bind(product)
+    .bind(workflow)
+    .bind(version)
+    .bind(origin)
+    .execute(pool.raw())
+    .await
+    .expect("probe selection must be updated");
+    assert_eq!(
+        updated.rows_affected(),
+        1,
+        "probe selection update must touch one row"
+    );
+}
+
 fn assert_scope(fixture: &Fixture, product: &str) {
     let raw = std::fs::read_to_string(scope_path(&fixture.registry))
         .expect("registry scope must be written");
@@ -663,6 +772,27 @@ fn assert_scope(fixture: &Fixture, product: &str) {
     assert_eq!(entry["command_id"], fixture.command_id, "scope command id");
 }
 
+fn assert_scope_entry(
+    registry: &Path,
+    product: &str,
+    version: &str,
+    digest: &str,
+    command_id: &str,
+) {
+    let raw = std::fs::read_to_string(scope_path(registry))
+        .expect("registry scope must be written");
+    let scope: Value = serde_json::from_str(&raw).expect("registry scope must be json");
+    let entries = scope["entries"].as_array().expect("registry scope entries");
+    assert_eq!(entries.len(), 1, "registry scope holds one entry");
+    let entry = &entries[0];
+    assert_eq!(entry["holding"], HOLDING, "scope holding");
+    assert_eq!(entry["company"], COMPANY, "scope company");
+    assert_eq!(entry["product"], product, "scope product");
+    assert_eq!(entry["version"], version, "scope version");
+    assert_eq!(entry["digest"], digest, "scope digest");
+    assert_eq!(entry["command_id"], command_id, "scope command id");
+}
+
 fn load_registry_at(path: &Path) -> Registry {
     FileStore::new(path)
         .load()
@@ -677,6 +807,18 @@ fn assert_active_at(path: &Path, product: &str, version: Version) {
         registry.active_version(&product_id),
         Some(version),
         "probe registry active version"
+    );
+}
+
+fn assert_target_at(path: &Path, product: &str, version: Option<Version>) {
+    let product_id = ProductId::new(product.to_owned()).expect("probe product id must be valid");
+    let registry = load_registry_at(path);
+    assert_eq!(
+        registry
+            .rollback_target(&product_id)
+            .map(|manifest| manifest.version),
+        version,
+        "probe registry rollback target"
     );
 }
 
@@ -1226,8 +1368,420 @@ async fn probe_product(
     );
     assert_selection(&app_pool, product).await;
     assert_eq!(scope_version, "2.0.0", "probe scope must stay at v2 after rollback");
+    let reinstall = write_fixture(
+        &dir.join("reinstall-v2"),
+        product,
+        roots,
+        socket,
+        port,
+        name,
+        Version::new(2, 0, 0),
+        3,
+        format!("probe-{product}-{token}-v2-again"),
+        Some(fixture.signing_key.clone()),
+        &fixture.registry,
+    );
+    let reinstall_output = run_install(
+        bin.to_path_buf(),
+        install_args(&reinstall, product, &reinstall.databases),
+    )
+    .await;
+    assert_receipt(&reinstall_output, &reinstall, product, "already_default");
+    assert_scope(&reinstall, product);
+    assert_no_pending(&reinstall);
+    assert_active_at(&fixture.registry, product, Version::new(2, 0, 0));
+    assert_target_at(&fixture.registry, product, Some(Version::new(1, 0, 0)));
+    assert_selection(&app_pool, product).await;
+    let v3 = write_fixture(
+        &dir.join("v3"),
+        product,
+        roots,
+        socket,
+        port,
+        name,
+        Version::new(3, 0, 0),
+        3,
+        format!("probe-{product}-{token}-v3"),
+        Some(fixture.signing_key.clone()),
+        &fixture.registry,
+    );
+    let v3_output = run_install(
+        bin.to_path_buf(),
+        install_args(&v3, product, &v3.databases),
+    )
+    .await;
+    assert_receipt(&v3_output, &v3, product, "already_default");
+    assert_scope(&v3, product);
+    assert_no_pending(&v3);
+    assert_active_at(&fixture.registry, product, Version::new(3, 0, 0));
+    assert_target_at(&fixture.registry, product, Some(Version::new(2, 0, 0)));
+    assert_selection(&app_pool, product).await;
+    let v4 = write_fixture(
+        &dir.join("v4"),
+        product,
+        roots,
+        socket,
+        port,
+        name,
+        Version::new(4, 0, 0),
+        3,
+        format!("probe-{product}-{token}-v4"),
+        Some(fixture.signing_key.clone()),
+        &fixture.registry,
+    );
+    let v4_output = run_install(
+        bin.to_path_buf(),
+        install_args(&v4, product, &v4.databases),
+    )
+    .await;
+    assert_receipt(&v4_output, &v4, product, "already_default");
+    assert_scope(&v4, product);
+    assert_no_pending(&v4);
+    assert_active_at(&fixture.registry, product, Version::new(4, 0, 0));
+    assert_target_at(&fixture.registry, product, Some(Version::new(3, 0, 0)));
+    assert_selection(&app_pool, product).await;
+    let denied_command = format!("probe-{product}-{token}-rollback-denied");
+    let before_denied = registry_snapshot(&fixture);
+    let selection_before_denied = selection_rows(&app_pool, product).await;
+    let denied_rollback = run_rollback(
+        bin.to_path_buf(),
+        rollback_args(
+            product,
+            &revoked_trust_path,
+            &v4.databases,
+            &fixture.registry,
+            &denied_command,
+        ),
+    )
+    .await;
+    assert!(
+        !denied_rollback.status.success(),
+        "revoked trust must deny product-rollback"
+    );
+    let stderr = String::from_utf8_lossy(&denied_rollback.stderr);
+    assert!(
+        stderr.contains("PRODUCT_ROLLBACK_UNVERIFIED"),
+        "revoked rollback must report unverified: {stderr}"
+    );
+    assert_eq!(
+        registry_snapshot(&fixture),
+        before_denied,
+        "denied rollback must not mutate registry or scope"
+    );
+    assert_eq!(
+        selection_rows(&app_pool, product).await,
+        selection_before_denied,
+        "denied rollback must not mutate the selection"
+    );
+    assert_active_at(&fixture.registry, product, Version::new(4, 0, 0));
+    assert_target_at(&fixture.registry, product, Some(Version::new(3, 0, 0)));
+    assert_no_pending(&fixture);
+    set_selection(&app_pool, product, "custom", 2, "published").await;
+    let preserved_command = format!("probe-{product}-{token}-rollback-v3");
+    let preserved_args = rollback_args(
+        product,
+        &v3.trust,
+        &v3.databases,
+        &fixture.registry,
+        &preserved_command,
+    );
+    let preserved_output = run_rollback(bin.to_path_buf(), preserved_args.clone()).await;
+    assert_rollback_receipt(
+        &preserved_output,
+        &v3,
+        product,
+        "preserved",
+        "custom",
+        2,
+        &preserved_command,
+    );
+    assert_eq!(
+        selection_rows(&app_pool, product).await,
+        vec![(
+            COMPANY.to_owned(),
+            product.to_owned(),
+            "custom".to_owned(),
+            2,
+            "published".to_owned()
+        )],
+        "published selection must survive rollback unchanged"
+    );
+    assert_active_at(&fixture.registry, product, Version::new(3, 0, 0));
+    assert_target_at(&fixture.registry, product, Some(Version::new(2, 0, 0)));
+    assert_scope_entry(
+        &fixture.registry,
+        product,
+        "3.0.0",
+        &v3.digest,
+        &preserved_command,
+    );
+    assert_no_pending(&fixture);
+    let selection_before_replay = selection_rows(&app_pool, product).await;
+    let replay_output = run_rollback(bin.to_path_buf(), preserved_args).await;
+    assert_rollback_receipt(
+        &replay_output,
+        &v3,
+        product,
+        "preserved",
+        "custom",
+        2,
+        &preserved_command,
+    );
+    assert_eq!(
+        selection_rows(&app_pool, product).await,
+        selection_before_replay,
+        "replayed rollback must not mutate the selection"
+    );
+    assert_active_at(&fixture.registry, product, Version::new(3, 0, 0));
+    assert_target_at(&fixture.registry, product, Some(Version::new(2, 0, 0)));
+    assert_scope_entry(
+        &fixture.registry,
+        product,
+        "3.0.0",
+        &v3.digest,
+        &preserved_command,
+    );
+    assert_no_pending(&fixture);
+    set_selection(&app_pool, product, "approve", 2, "default").await;
+    let cas_command = format!("probe-{product}-{token}-rollback-v2");
+    let cas_output = run_rollback(
+        bin.to_path_buf(),
+        rollback_args(
+            product,
+            &reinstall.trust,
+            &reinstall.databases,
+            &fixture.registry,
+            &cas_command,
+        ),
+    )
+    .await;
+    assert_rollback_receipt(
+        &cas_output,
+        &reinstall,
+        product,
+        "installed",
+        "approve",
+        3,
+        &cas_command,
+    );
+    assert_selection(&app_pool, product).await;
+    assert_active_at(&fixture.registry, product, Version::new(2, 0, 0));
+    assert_target_at(&fixture.registry, product, Some(Version::new(1, 0, 0)));
+    assert_scope_entry(
+        &fixture.registry,
+        product,
+        "2.0.0",
+        &reinstall.digest,
+        &cas_command,
+    );
+    assert_no_pending(&fixture);
+    let default_command = format!("probe-{product}-{token}-rollback-v1");
+    let default_args = rollback_args(
+        product,
+        &fixture.trust,
+        &fixture.databases,
+        &fixture.registry,
+        &default_command,
+    );
+    let default_output = run_rollback(bin.to_path_buf(), default_args.clone()).await;
+    assert_rollback_receipt(
+        &default_output,
+        &fixture,
+        product,
+        "already_default",
+        "approve",
+        3,
+        &default_command,
+    );
+    assert_selection(&app_pool, product).await;
+    assert_active_at(&fixture.registry, product, Version::new(1, 0, 0));
+    assert_target_at(&fixture.registry, product, None);
+    assert_scope_entry(
+        &fixture.registry,
+        product,
+        "1.0.0",
+        &fixture.digest,
+        &default_command,
+    );
+    assert_no_pending(&fixture);
+    for (stale, stale_command) in [(&v3, &preserved_command), (&reinstall, &cas_command)] {
+        let before_stale = registry_snapshot(&fixture);
+        let selection_before_stale = selection_rows(&app_pool, product).await;
+        let stale_output = run_rollback(
+            bin.to_path_buf(),
+            rollback_args(
+                product,
+                &stale.trust,
+                &stale.databases,
+                &fixture.registry,
+                stale_command,
+            ),
+        )
+        .await;
+        assert!(
+            !stale_output.status.success(),
+            "stale recorded rollback must not reapply: {stale_command}"
+        );
+        let stderr = String::from_utf8_lossy(&stale_output.stderr);
+        assert!(
+            stderr.contains("PRODUCT_ROLLBACK_COMMAND_CONFLICT"),
+            "stale recorded rollback must report command conflict: {stderr}"
+        );
+        assert_eq!(
+            registry_snapshot(&fixture),
+            before_stale,
+            "stale recorded rollback must not mutate registry or scope"
+        );
+        assert_eq!(
+            selection_rows(&app_pool, product).await,
+            selection_before_stale,
+            "stale recorded rollback must not mutate the selection"
+        );
+        assert_active_at(&fixture.registry, product, Version::new(1, 0, 0));
+        assert_target_at(&fixture.registry, product, None);
+    }
+    assert_scope_entry(
+        &fixture.registry,
+        product,
+        "1.0.0",
+        &fixture.digest,
+        &default_command,
+    );
+    assert_no_pending(&fixture);
+    let before_wrong_holding = registry_snapshot(&fixture);
+    let selection_before_wrong_holding = selection_rows(&app_pool, product).await;
+    let wrong_holding_output = run_rollback(
+        bin.to_path_buf(),
+        with_holding(default_args.clone(), "h002"),
+    )
+    .await;
+    assert!(
+        !wrong_holding_output.status.success(),
+        "wrong-holding replay must fail closed"
+    );
+    let stderr = String::from_utf8_lossy(&wrong_holding_output.stderr);
+    assert!(
+        stderr.contains("PRODUCT_ROLLBACK_REGISTRY_SCOPE_CONFLICT"),
+        "wrong-holding replay must report scope conflict: {stderr}"
+    );
+    assert_eq!(
+        registry_snapshot(&fixture),
+        before_wrong_holding,
+        "wrong-holding replay must not mutate registry or scope"
+    );
+    assert_eq!(
+        selection_rows(&app_pool, product).await,
+        selection_before_wrong_holding,
+        "wrong-holding replay must not mutate the selection"
+    );
+    assert_no_pending(&fixture);
+    let pending_path = rollback_pending_path(&fixture.registry, &default_command);
+    let manifest_text = std::fs::read_to_string(&fixture.manifest)
+        .expect("probe manifest must be readable");
+    std::fs::write(
+        &pending_path,
+        json!({
+            "format": 1,
+            "operation": "rollback",
+            "command_id": &default_command,
+            "product": product,
+            "version": "1.0.0",
+            "digest": &fixture.digest,
+            "holding": "h002",
+            "company": COMPANY,
+            "manifest": &manifest_text,
+        })
+        .to_string(),
+    )
+    .expect("probe rollback pending must be written");
+    let before_pending = registry_snapshot(&fixture);
+    let selection_before_pending = selection_rows(&app_pool, product).await;
+    let pending_output = run_rollback(bin.to_path_buf(), default_args.clone()).await;
+    assert!(
+        !pending_output.status.success(),
+        "pending-holding mismatch must fail closed"
+    );
+    let stderr = String::from_utf8_lossy(&pending_output.stderr);
+    assert!(
+        stderr.contains("PRODUCT_ROLLBACK_PENDING_CONFLICT"),
+        "pending-holding mismatch must report pending conflict: {stderr}"
+    );
+    assert_eq!(
+        registry_snapshot(&fixture),
+        before_pending,
+        "pending-holding mismatch must not mutate registry or scope"
+    );
+    assert_eq!(
+        selection_rows(&app_pool, product).await,
+        selection_before_pending,
+        "pending-holding mismatch must not mutate the selection"
+    );
+    std::fs::remove_file(&pending_path).expect("probe rollback pending must be removed");
+    assert_no_pending(&fixture);
+    let scope_before_reuse = file_bytes(&scope_path(&fixture.registry))
+        .expect("probe scope must exist before command-reuse craft");
+    let mut scope_json: Value = serde_json::from_str(
+        std::str::from_utf8(&scope_before_reuse).expect("probe scope must be utf8"),
+    )
+    .expect("probe scope must be json");
+    scope_json["entries"][0]["version"] = json!("9.9.9");
+    std::fs::write(scope_path(&fixture.registry), scope_json.to_string())
+        .expect("probe scope command-reuse craft must be written");
+    let before_reuse = registry_snapshot(&fixture);
+    let selection_before_reuse = selection_rows(&app_pool, product).await;
+    let reuse_output = run_rollback(bin.to_path_buf(), default_args.clone()).await;
+    assert!(
+        !reuse_output.status.success(),
+        "scope command reuse must fail closed"
+    );
+    let stderr = String::from_utf8_lossy(&reuse_output.stderr);
+    assert!(
+        stderr.contains("PRODUCT_ROLLBACK_REGISTRY_SCOPE_CONFLICT"),
+        "scope command reuse must report scope conflict: {stderr}"
+    );
+    assert_eq!(
+        registry_snapshot(&fixture),
+        before_reuse,
+        "scope command reuse must not mutate registry or scope"
+    );
+    assert_eq!(
+        selection_rows(&app_pool, product).await,
+        selection_before_reuse,
+        "scope command reuse must not mutate the selection"
+    );
+    std::fs::write(scope_path(&fixture.registry), &scope_before_reuse)
+        .expect("probe scope must be restored");
+    assert_scope_entry(
+        &fixture.registry,
+        product,
+        "1.0.0",
+        &fixture.digest,
+        &default_command,
+    );
+    assert_no_pending(&fixture);
+    let replay_output = run_rollback(bin.to_path_buf(), default_args).await;
+    assert_rollback_receipt(
+        &replay_output,
+        &fixture,
+        product,
+        "already_default",
+        "approve",
+        3,
+        &default_command,
+    );
+    assert_selection(&app_pool, product).await;
+    assert_active_at(&fixture.registry, product, Version::new(1, 0, 0));
+    assert_target_at(&fixture.registry, product, None);
+    assert_scope_entry(
+        &fixture.registry,
+        product,
+        "1.0.0",
+        &fixture.digest,
+        &default_command,
+    );
+    assert_no_pending(&fixture);
     println!("PRODUCT_PROBE_LIFECYCLE product={product} upgraded=2.0.0 rollback=1.0.0 scope_after_rollback={scope_version}");
-    println!("PRODUCT_PROBE product={product} db={name} outcome=installed replay=already_default negative=denied");
+    println!("PRODUCT_PROBE product={product} db={name} outcome=installed replay=already_default negative=denied real_rollback=1.0.0");
 }
 
 async fn drop_db(admin: &mut PgConnection, name: &str, lease: &str) {

@@ -60,6 +60,13 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
     {
         return product_service::run_install(&arguments).await;
     }
+    #[cfg(feature = "existing-business")]
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "product-rollback")
+    {
+        return product_service::run_rollback(&arguments).await;
+    }
     match arguments.as_slice() {
         #[cfg(feature = "legal-document-worker")]
         [command, once, option, path]
@@ -624,7 +631,7 @@ fn cli_usage() -> String {
     }
     if cfg!(feature = "existing-business") {
         usage.push_str(
-            " | erpx-server product-api --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --listen 127.0.0.1:<disposable-port> [--database-manifest /absolute/databases.json --holding <slot> --company <company>] | erpx-server product-install --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --database-manifest /absolute/databases.json --holding <slot> --company <company> --registry /absolute/registry.json --command-id <command-id> [--host-major <n>]",
+            " | erpx-server product-api --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --listen 127.0.0.1:<disposable-port> [--database-manifest /absolute/databases.json --holding <slot> --company <company>] | erpx-server product-install --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --database-manifest /absolute/databases.json --holding <slot> --company <company> --registry /absolute/registry.json --command-id <command-id> [--host-major <n>] | erpx-server product-rollback --product <product-id> --trust /absolute/trust.json --database-manifest /absolute/databases.json --holding <slot> --company <company> --registry /absolute/registry.json --command-id <command-id>",
         );
     }
     usage
@@ -1170,6 +1177,13 @@ mod tests {
     fn usage_lists_optional_product_api_database_trio() {
         assert!(cli_usage().contains(
             "product-api --product <product-id> --manifest /absolute/manifest.json --package /absolute/package.bin --trust /absolute/trust.json --listen 127.0.0.1:<disposable-port> [--database-manifest /absolute/databases.json --holding <slot> --company <company>]"
+        ));
+    }
+
+    #[test]
+    fn usage_lists_product_rollback() {
+        assert!(cli_usage().contains(
+            "product-rollback --product <product-id> --trust /absolute/trust.json --database-manifest /absolute/databases.json --holding <slot> --company <company> --registry /absolute/registry.json --command-id <command-id>"
         ));
     }
 
@@ -1731,5 +1745,50 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&signed_dir);
+    }
+
+    #[tokio::test]
+    async fn cli_routes_product_rollback() {
+        let base = args(&[
+            "product-rollback",
+            "--product",
+            "finance",
+            "--trust",
+            "/absolute/trust.json",
+            "--database-manifest",
+            "/absolute/databases.json",
+            "--holding",
+            "h001",
+            "--company",
+            "company-1",
+            "--registry",
+            "/absolute/registry.json",
+            "--command-id",
+            "rollback-1",
+        ]);
+        assert_eq!(
+            run_cli(args(&["product-rollback"]))
+                .await
+                .expect_err("bare cli"),
+            cli_usage()
+        );
+        let mut invocation = base.clone();
+        invocation[12] = "relative/registry.json".to_string();
+        assert_eq!(
+            run_cli(invocation).await.expect_err("relative cli"),
+            "PRODUCT_ROLLBACK_PATH_NOT_ABSOLUTE"
+        );
+        let dir = pdir("cli-rollback");
+        let mut invocation = base;
+        invocation[4] = dir
+            .join("missing-trust.json")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            run_cli(invocation).await.expect_err("missing trust cli"),
+            "TRUST_CONFIG_UNAVAILABLE"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
