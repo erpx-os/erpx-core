@@ -484,6 +484,15 @@ fn num(row: &Value, column: &str) -> Result<i64, Error> {
     }
 }
 
+fn fx_rate_unity(row: &Value) -> bool {
+    match row.get("fx_rate_micros") {
+        None => true,
+        Some(Value::Number(number)) => !number.is_f64() && number.as_i64() == Some(1_000_000),
+        Some(Value::String(text)) => text == "1000000",
+        Some(_) => false,
+    }
+}
+
 fn value_json(row: &Value, column: &str) -> String {
     row.get(column)
         .map_or_else(|| "null".to_owned(), |value| value.to_string())
@@ -1512,10 +1521,7 @@ async fn capture_withholding(
             Some(_) => safe_amount(&invoice, "credit_total_minor")?,
             None => 0,
         };
-        let fx_ok = invoice
-            .get("fx_rate_micros")
-            .map(|value| value == "1000000")
-            .unwrap_or(true);
+        let fx_ok = fx_rate_unity(&invoice);
         let invoice_ok = opt_text(&invoice, "kind").as_deref() == Some("payable")
             && opt_text(&invoice, "party_id").as_deref() == Some(party_id.as_str())
             && opt_text(&invoice, "currency").as_deref() == Some("THB")
@@ -1848,13 +1854,13 @@ async fn payment_row(
 }
 
 pub struct PrepareWithholding<'a, 'p> {
-    actor: &'a WithholdingCommandActor,
-    facts: &'a WithholdingCommandFacts,
-    command: &'a CommandKey,
-    payment_id: &'a str,
-    input: &'a WithholdingPrepareInput,
-    now: i64,
-    ports: &'a WithholdingPorts<'p>,
+    pub actor: &'a WithholdingCommandActor,
+    pub facts: &'a WithholdingCommandFacts,
+    pub command: &'a CommandKey,
+    pub payment_id: &'a str,
+    pub input: &'a WithholdingPrepareInput,
+    pub now: i64,
+    pub ports: &'a WithholdingPorts<'p>,
 }
 
 /// Prepare one withholding assessment draft for a supplier payment.
@@ -2052,13 +2058,13 @@ fn source_input_from_stored(
 }
 
 pub struct DecideWithholding<'a, 'p> {
-    actor: &'a WithholdingCommandActor,
-    facts: &'a WithholdingCommandFacts,
-    command: &'a CommandKey,
-    id: &'a str,
-    input: &'a WithholdingDecisionInput,
-    now: i64,
-    ports: &'a WithholdingPorts<'p>,
+    pub actor: &'a WithholdingCommandActor,
+    pub facts: &'a WithholdingCommandFacts,
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub input: &'a WithholdingDecisionInput,
+    pub now: i64,
+    pub ports: &'a WithholdingPorts<'p>,
 }
 
 /// Decide (approve/reject/cancel) one withholding assessment.
@@ -3557,6 +3563,78 @@ mod tests {
         .unwrap();
         assert_eq!(sql.matches('?').count(), values.len());
         assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn fx_rate_unity_matches_db_bigint_projection() {
+        let projected: Value = serde_json::from_str(r#"{"fx_rate_micros":1000000}"#).unwrap();
+        assert!(fx_rate_unity(&projected));
+        assert!(fx_rate_unity(&json!({"fx_rate_micros": 1000000})));
+        assert!(fx_rate_unity(&json!({"fx_rate_micros": "1000000"})));
+        assert!(fx_rate_unity(&json!({})));
+    }
+
+    #[test]
+    fn fx_rate_unity_rejects_near_misses() {
+        for value in [
+            json!({"fx_rate_micros": 999999}),
+            json!({"fx_rate_micros": 1000001}),
+            json!({"fx_rate_micros": -1000000}),
+            json!({"fx_rate_micros": 1000000.0}),
+            json!({"fx_rate_micros": "1000000.0"}),
+            json!({"fx_rate_micros": "01000000"}),
+            json!({"fx_rate_micros": "+1000000"}),
+            json!({"fx_rate_micros": " 1000000"}),
+            json!({"fx_rate_micros": true}),
+            json!({"fx_rate_micros": null}),
+        ] {
+            assert!(!fx_rate_unity(&value), "accepted {value}");
+        }
+        let huge: Value = serde_json::from_str(r#"{"fx_rate_micros":18446744073709551615}"#).unwrap();
+        assert!(!fx_rate_unity(&huge));
+        let scientific: Value = serde_json::from_str(r#"{"fx_rate_micros":1e6}"#).unwrap();
+        assert!(!fx_rate_unity(&scientific));
+    }
+
+    #[test]
+    fn withholding_requests_construct_from_public_fields() {
+        let actor = WithholdingCommandActor {
+            user_id: "fixture-a".to_owned(),
+            assignment_id: "finance-fixture-a".to_owned(),
+            role: "custom_finance_review".to_owned(),
+            authority: None,
+            iam: None,
+            company_id: "company".to_owned(),
+            holding_id: "h001".to_owned(),
+            branch_id: None,
+            department_id: None,
+        };
+        let facts = WithholdingCommandFacts::default();
+        let command = CommandKey::new("wht-prepare-unit-0001").unwrap();
+        let input = WithholdingPrepareInput::default();
+        let ports = WithholdingPorts::none();
+        let prepare = PrepareWithholding {
+            actor: &actor,
+            facts: &facts,
+            command: &command,
+            payment_id: "payment-1",
+            input: &input,
+            now: 7,
+            ports: &ports,
+        };
+        assert_eq!(prepare.payment_id, "payment-1");
+        assert_eq!(prepare.now, 7);
+        let decision = WithholdingDecisionInput::default();
+        let decide = DecideWithholding {
+            actor: &actor,
+            facts: &facts,
+            command: &command,
+            id: "assessment-1",
+            input: &decision,
+            now: 8,
+            ports: &ports,
+        };
+        assert_eq!(decide.id, "assessment-1");
     }
 
     #[test]

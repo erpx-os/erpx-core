@@ -1096,3 +1096,13 @@ required-features = ["existing-business"]
 name = "finance_invoice_payment_command_postgres"
 path = "../../tests/integration/finance/rust-finance-invoice-payment-command-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "finance_consolidation_command_postgres"
+path = "../../tests/integration/finance/rust-finance-consolidation-command-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "finance_withholding_command_postgres"
+path = "../../tests/integration/finance/rust-finance-withholding-command-postgres.test.rs"
+required-features = ["existing-business"]
