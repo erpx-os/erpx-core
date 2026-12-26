@@ -393,6 +393,16 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
   const collaborationOwnerAssignment=await f.grant(f.claimant,collaborationOwnerRole);
   await env.H001_DB.prepare('UPDATE assignments SET modules_json=? WHERE id=?').bind(JSON.stringify(['sales','collaboration']),collaborationOwnerAssignment).run();
   users.find(user=>user.userId===f.claimant.userId)!.roles.push(collaborationOwnerRole);
+  if(process.env.ERPX_BROWSER_WORKSPACE_DOM==='1'){
+   const menuApproverRole='custom_demo_dom848_menu_approver';
+   await env.H001_DB.batch([
+    env.H001_DB.prepare('INSERT INTO iam_roles(company_id,id,name,built_in,published_revision) VALUES(?,?,?,false,1)').bind(f.company,menuApproverRole,'Fictional menu approver'),
+    env.H001_DB.prepare("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES(?,?,1,?,'[]','[\"holding\"]','fixture',?)").bind(f.company,menuApproverRole,JSON.stringify(['agent.menu.publish','agent.menu.visible:*']),now),
+   ]);
+   const menuApproverAssignment=await f.grant(f.owner,menuApproverRole);
+   await env.H001_DB.prepare('UPDATE assignments SET modules_json=? WHERE id=?').bind(JSON.stringify(['agent']),menuApproverAssignment).run();
+   users.find(user=>user.userId===f.owner.userId)!.roles.push(menuApproverRole);
+  }
   await extraGrant(f.tie,'sales_manager');
   await extraGrant(f.reviewer,'quality_inspector');
   await extraGrant(f.reviewer,'finance_approver');users.find(user=>user.userId===f.reviewer.userId)!.roles.push('finance_approver');
