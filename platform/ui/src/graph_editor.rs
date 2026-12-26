@@ -1769,13 +1769,40 @@ fn clamped_drag_point(current: (f64, f64), delta: (f64, f64), canvas_px: f64) ->
     (move_axis(current.0, delta.0), move_axis(current.1, delta.1))
 }
 
+static NEXT_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_scope() -> u64 {
+    NEXT_SCOPE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+type FocusGen = Signal<std::rc::Rc<std::cell::Cell<u64>>>;
+
 #[cfg(target_arch = "wasm32")]
-fn focus_id(id: &str) {
+fn esc_id(id: &str) -> String {
+    let mut out = String::with_capacity(id.len() + 1);
+    for ch in id.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || !ch.is_ascii() {
+            out.push(ch);
+        } else {
+            out.push('\\');
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(target_arch = "wasm32")]
+fn scoped_el(scope: u64, id: &str) -> Option<web_sys::Element> {
+    let root = web_sys::window()?
+        .document()?
+        .get_element_by_id(&format!("graph-editor-root-{scope}"))?;
+    root.query_selector(&format!("#{}", esc_id(id))).ok().flatten()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_id(scope: u64, id: &str) {
     use web_sys::wasm_bindgen::JsCast;
-    if let Some(el) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id(id))
-    {
+    if let Some(el) = scoped_el(scope, id) {
         if !el.has_attribute("disabled") {
             if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
                 let _ = el.focus();
@@ -1785,15 +1812,36 @@ fn focus_id(id: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn focus_id(_id: &str) {}
+fn focus_id(_scope: u64, _id: &str) {}
 
 #[cfg(target_arch = "wasm32")]
-fn canvas_width_px() -> f64 {
-    use web_sys::wasm_bindgen::JsCast;
-    let Some(el) = web_sys::window()
+fn restore_focus(cell: std::rc::Rc<std::cell::Cell<u64>>, stamp: u64, scope: u64, id: &str) {
+    if cell.get() != stamp {
+        return;
+    }
+    let lost = match web_sys::window()
         .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id("graph-editor-canvas"))
-    else {
+        .and_then(|d| d.active_element())
+    {
+        None => true,
+        Some(active) => {
+            let tag = active.tag_name();
+            tag.eq_ignore_ascii_case("body") || tag.eq_ignore_ascii_case("html")
+        }
+    };
+    if lost {
+        focus_id(scope, id);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn restore_focus(_cell: std::rc::Rc<std::cell::Cell<u64>>, _stamp: u64, _scope: u64, _id: &str) {
+}
+
+#[cfg(target_arch = "wasm32")]
+fn canvas_width_px(scope: u64) -> f64 {
+    use web_sys::wasm_bindgen::JsCast;
+    let Some(el) = scoped_el(scope, "graph-editor-canvas") else {
         return 0.0;
     };
     el.dyn_into::<web_sys::HtmlElement>()
@@ -1802,29 +1850,79 @@ fn canvas_width_px() -> f64 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn canvas_width_px() -> f64 {
+fn canvas_width_px(_scope: u64) -> f64 {
     0.0
 }
 
 #[cfg(target_arch = "wasm32")]
-fn capture_pointer(id: &str, pointer_id: i32) {
-    if let Some(el) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id(id))
-    {
+fn capture_pointer(scope: u64, id: &str, pointer_id: i32) {
+    if let Some(el) = scoped_el(scope, id) {
         let _ = el.set_pointer_capture(pointer_id);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn capture_pointer(_id: &str, _pointer_id: i32) {}
+fn capture_pointer(_scope: u64, _id: &str, _pointer_id: i32) {}
 
-fn focus_selected(state: Signal<GraphEditorState>) {
-    if let Some(id) = state.read().selected_node().map(|id| id.to_owned()) {
-        focus_id(&format!("graph-node-{id}"));
-    } else if let Some(id) = state.read().selected_edge().map(|id| id.to_owned()) {
-        focus_id(&format!("graph-edge-{id}"));
+fn focus_stamp(fgen: FocusGen) -> (std::rc::Rc<std::cell::Cell<u64>>, u64) {
+    let cell = fgen.peek().clone();
+    let stamp = cell.get().wrapping_add(1);
+    cell.set(stamp);
+    (cell, stamp)
+}
+
+fn focus_now(fgen: FocusGen, scope: u64, id: &str) {
+    focus_stamp(fgen);
+    focus_id(scope, id);
+}
+
+fn selected_focus_id(state: &GraphEditorState) -> Option<String> {
+    if let Some(id) = state.selected_node() {
+        Some(format!("graph-node-{id}"))
+    } else {
+        state.selected_edge().map(|id| format!("graph-edge-{id}"))
     }
+}
+
+fn focus_selected(state: Signal<GraphEditorState>, fgen: FocusGen, scope: u64) {
+    let target = selected_focus_id(&state.read());
+    focus_stamp(fgen);
+    if let Some(id) = target {
+        focus_id(scope, &id);
+    }
+}
+
+fn queue_focus(fgen: FocusGen, scope: u64, target: Option<String>) {
+    let Some(id) = target else {
+        focus_stamp(fgen);
+        return;
+    };
+    let (cell, stamp) = focus_stamp(fgen);
+    focus_id(scope, &id);
+    dioxus::dioxus_vdom::queue_effect(move || restore_focus(cell, stamp, scope, &id));
+}
+
+fn retain_selected_focus(state: Signal<GraphEditorState>, fgen: FocusGen, scope: u64) {
+    let target = selected_focus_id(&state.read());
+    queue_focus(fgen, scope, target);
+}
+
+fn acted_focus_target(state: &GraphEditorState, acted_id: &str) -> Option<String> {
+    if state.document().node(acted_id).is_some() {
+        Some(format!("graph-node-{acted_id}"))
+    } else if let Some(id) = state.selected_node() {
+        Some(format!("graph-node-{id}"))
+    } else {
+        state.selected_edge().map(|id| format!("graph-edge-{id}"))
+    }
+}
+
+fn retain_tile_focus(state: Signal<GraphEditorState>, fgen: FocusGen, scope: u64, acted_id: &str) {
+    let target = {
+        let snapshot = state.read();
+        acted_focus_target(&snapshot, acted_id)
+    };
+    queue_focus(fgen, scope, target);
 }
 
 fn set_node_orders(document: &mut GraphDocumentView, ids: &[String]) {
@@ -1845,11 +1943,14 @@ fn node_name(node: &GraphNodeView) -> String {
     node.label.clone().unwrap_or_else(|| node.id.clone())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node_tile(
     node: GraphNodeView,
     style: &str,
     mut state: Signal<GraphEditorState>,
     mut xy_drag: Signal<Option<GraphDrag>>,
+    focus_gen: FocusGen,
+    scope: u64,
     on_change: Option<EventHandler<GraphDocumentView>>,
 ) -> Element {
     let wid = node.id.clone();
@@ -1929,7 +2030,7 @@ fn node_tile(
                 }
                 state.write().select_node(&down_id);
                 let client = evt.client_coordinates();
-                let mut canvas_px = canvas_width_px();
+                let mut canvas_px = canvas_width_px(scope);
                 if canvas_px <= 0.0 {
                     canvas_px = f64::from(preview_width);
                 }
@@ -1939,7 +2040,7 @@ fn node_tile(
                     .node(&down_id)
                     .map(|node| (node.x, node.y))
                     .unwrap_or((500, 500));
-                capture_pointer(&format!("graph-node-{down_id}"), evt.pointer_id());
+                capture_pointer(scope, &format!("graph-node-{down_id}"), evt.pointer_id());
                 xy_drag.set(Some(GraphDrag {
                     id: down_id.clone(),
                     pointer_id: evt.pointer_id(),
@@ -1969,7 +2070,7 @@ fn node_tile(
                     if changed {
                         emit(&up_change, state);
                     }
-                    focus_id(&format!("graph-node-{}", finished.id));
+                    focus_now(focus_gen, scope, &format!("graph-node-{}", finished.id));
                 }
             },
             onpointercancel: move |evt| {
@@ -2010,14 +2111,14 @@ fn node_tile(
                             let changed = state.write().undo();
                             if changed {
                                 emit(&key_change, state);
-                                focus_selected(state);
+                                retain_tile_focus(state, focus_gen, scope, &key_id);
                             }
                         }
                         GraphShortcut::Redo => {
                             let changed = state.write().redo();
                             if changed {
                                 emit(&key_change, state);
-                                focus_selected(state);
+                                retain_tile_focus(state, focus_gen, scope, &key_id);
                             }
                         }
                         GraphShortcut::Delete => {
@@ -2027,7 +2128,7 @@ fn node_tile(
                             };
                             if changed {
                                 emit(&key_change, state);
-                                focus_selected(state);
+                                retain_tile_focus(state, focus_gen, scope, &key_id);
                             }
                         }
                     }
@@ -2047,14 +2148,18 @@ fn node_tile(
                     };
                     if changed {
                         emit(&key_change, state);
+                        retain_tile_focus(state, focus_gen, scope, &key_id);
                     }
                 } else if evt.key() == Key::Named(NamedKey::Escape) {
                     evt.prevent_default();
                     xy_drag.set(None);
-                    let mut editor = state.write();
-                    if !editor.cancel_link() {
-                        editor.deselect();
+                    {
+                        let mut editor = state.write();
+                        if !editor.cancel_link() {
+                            editor.deselect();
+                        }
                     }
+                    retain_tile_focus(state, focus_gen, scope, &key_id);
                 } else if let Some(dir) = key_dir(&evt.key()) {
                     evt.prevent_default();
                     let changed = {
@@ -2063,6 +2168,7 @@ fn node_tile(
                     };
                     if changed {
                         emit(&key_change, state);
+                        retain_tile_focus(state, focus_gen, scope, &key_id);
                     }
                 }
             },
@@ -2104,7 +2210,7 @@ fn node_tile(
                         };
                         if changed {
                             emit(&remove_change, state);
-                            focus_selected(state);
+                            focus_selected(state, focus_gen, scope);
                         }
                     },
                     "Remove"
@@ -2121,6 +2227,8 @@ fn order_row(
     last: usize,
     mut state: Signal<GraphEditorState>,
     mut drag: Signal<Option<String>>,
+    focus_gen: FocusGen,
+    scope: u64,
     on_change: Option<EventHandler<GraphDocumentView>>,
 ) -> Element {
     let wid = node.id.clone();
@@ -2226,7 +2334,7 @@ fn order_row(
                         };
                         if changed {
                             emit(&remove_change, state);
-                            focus_selected(state);
+                            focus_selected(state, focus_gen, scope);
                         }
                     },
                     "Remove"
@@ -2236,12 +2344,15 @@ fn order_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edge_row(
     edge: GraphEdgeView,
     selected: bool,
     editable: bool,
     busy: bool,
     mut state: Signal<GraphEditorState>,
+    focus_gen: FocusGen,
+    scope: u64,
     on_change: Option<EventHandler<GraphDocumentView>>,
 ) -> Element {
     let eid = edge.id.clone();
@@ -2316,7 +2427,7 @@ fn edge_row(
                         };
                         if changed {
                             emit(&remove_change, state);
-                            focus_selected(state);
+                            focus_selected(state, focus_gen, scope);
                         }
                     },
                     "Remove"
@@ -2338,6 +2449,9 @@ pub fn GraphEditor(
     let mut simulating = use_signal(|| false);
     let mut xy_drag = use_signal(|| None::<GraphDrag>);
     let mut reorder_drag = use_signal(|| None::<String>);
+    let mut focus_gen: FocusGen = use_signal(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
+    let scope = use_signal(next_scope);
+    let scope_id = *scope.read();
     let props_changed = {
         let prev = seen.peek();
         prev.0 != document || prev.1 != can_edit || prev.2 != preview_width
@@ -2365,6 +2479,7 @@ pub fn GraphEditor(
             simulating.set(false);
             xy_drag.set(None);
             reorder_drag.set(None);
+            focus_stamp(focus_gen);
         }
     }
     let mut rename_text = use_signal(String::new);
@@ -2466,6 +2581,7 @@ pub fn GraphEditor(
     rsx! {
         div {
             class: "graph-editor",
+            id: "graph-editor-root-{scope_id}",
             role: "region",
             aria_label: "Graph editor",
             onkeydown: move |evt| {
@@ -2475,7 +2591,7 @@ pub fn GraphEditor(
                         let changed = state.write().undo();
                         if changed {
                             emit(&root_undo_change, state);
-                            focus_selected(state);
+                            retain_selected_focus(state, focus_gen, scope_id);
                         }
                     }
                     Some(GraphShortcut::Redo) => {
@@ -2483,7 +2599,7 @@ pub fn GraphEditor(
                         let changed = state.write().redo();
                         if changed {
                             emit(&root_redo_change, state);
-                            focus_selected(state);
+                            retain_selected_focus(state, focus_gen, scope_id);
                         }
                     }
                     Some(GraphShortcut::Delete) => {
@@ -2507,7 +2623,7 @@ pub fn GraphEditor(
                         };
                         if changed {
                             emit(&root_delete_change, state);
-                            focus_selected(state);
+                            retain_selected_focus(state, focus_gen, scope_id);
                         }
                     }
                     None => {
@@ -2595,7 +2711,7 @@ pub fn GraphEditor(
                             let added = state.write().add_node(&new_id, GraphNodeKind::Task);
                             if let Ok(created_id) = added {
                                 emit(&add_change, state);
-                                focus_id(&format!("graph-node-{created_id}"));
+                                focus_now(focus_gen, scope_id, &format!("graph-node-{created_id}"));
                             }
                         },
                         "Add task"
@@ -2609,7 +2725,7 @@ pub fn GraphEditor(
                             let added = state.write().add_node(&new_id, GraphNodeKind::Approval);
                             if let Ok(created_id) = added {
                                 emit(&add_approval_change, state);
-                                focus_id(&format!("graph-node-{created_id}"));
+                                focus_now(focus_gen, scope_id, &format!("graph-node-{created_id}"));
                             }
                         },
                         "Add approval"
@@ -2622,7 +2738,7 @@ pub fn GraphEditor(
                             let added = state.write().insert_split_join_on_selected_edge();
                             if let Ok(created_id) = added {
                                 emit(&add_pair_change, state);
-                                focus_id(&format!("graph-node-{created_id}"));
+                                focus_now(focus_gen, scope_id, &format!("graph-node-{created_id}"));
                             }
                         },
                         "Add parallel branches"
@@ -2715,7 +2831,7 @@ pub fn GraphEditor(
                                         };
                                         if changed {
                                             emit(&rename_change, state);
-                                            focus_id(&format!("graph-node-{commit_id}"));
+                                            focus_now(focus_gen, scope_id, &format!("graph-node-{commit_id}"));
                                         }
                                     }
                                 }
@@ -2744,7 +2860,7 @@ pub fn GraphEditor(
                                     };
                                     if changed {
                                         emit(&rename_change, state);
-                                        focus_id(&format!("graph-node-{commit_id}"));
+                                        focus_now(focus_gen, scope_id, &format!("graph-node-{commit_id}"));
                                     }
                                 }
                             },
@@ -2764,7 +2880,7 @@ pub fn GraphEditor(
                                     };
                                     if changed {
                                         emit(&rename_clear_change, state);
-                                        focus_id(&format!("graph-node-{clear_id}"));
+                                        focus_now(focus_gen, scope_id, &format!("graph-node-{clear_id}"));
                                     }
                                 }
                             },
@@ -2782,7 +2898,7 @@ pub fn GraphEditor(
                     style: "display:flex;flex-direction:column;gap:0.5rem;",
                     for node in &nodes {
                         {
-                            node_tile(node.clone(), "", state, xy_drag, on_change.clone())
+                            node_tile(node.clone(), "", state, xy_drag, focus_gen, scope_id, on_change.clone())
                         }
                     }
                 }
@@ -2810,7 +2926,7 @@ pub fn GraphEditor(
                             if changed {
                                 emit(&canvas_change, state);
                             }
-                            focus_id(&format!("graph-node-{}", finished.id));
+                            focus_now(focus_gen, scope_id, &format!("graph-node-{}", finished.id));
                         }
                     },
                     onpointercancel: move |evt| {
@@ -2869,7 +2985,7 @@ pub fn GraphEditor(
                                 display_x / 10,
                                 display_y / 10
                             );
-                            node_tile(node.clone(), &node_style, state, xy_drag, on_change.clone())
+                            node_tile(node.clone(), &node_style, state, xy_drag, focus_gen, scope_id, on_change.clone())
                         }
                     }
                 }
@@ -2878,7 +2994,7 @@ pub fn GraphEditor(
                 p { class: "fx-muted", "Node order" }
                 for (position, node) in nodes.iter().enumerate() {
                     {
-                        order_row(node.clone(), position, last, state, reorder_drag, on_change.clone())
+                        order_row(node.clone(), position, last, state, reorder_drag, focus_gen, scope_id, on_change.clone())
                     }
                 }
             }
@@ -2890,7 +3006,7 @@ pub fn GraphEditor(
                 for edge in &edges {
                     {
                         let is_selected = selected_edge.as_deref() == Some(edge.id.as_str());
-                        edge_row(edge.clone(), is_selected, editable, pending, state, on_change.clone())
+                        edge_row(edge.clone(), is_selected, editable, pending, state, focus_gen, scope_id, on_change.clone())
                     }
                 }
             }
@@ -5259,6 +5375,48 @@ mod tests {
             shortcut_action(&Key::Named(NamedKey::Enter), Modifiers::CONTROL),
             None
         );
+    }
+
+    #[test]
+    fn tile_keyboard_actions_keep_focus_target_on_acted_tile() {
+        let mut editor = state(chain());
+        assert_eq!(editor.move_node_by("b", MoveDir::Later), Ok(true));
+        assert_eq!(
+            acted_focus_target(&editor, "b").as_deref(),
+            Some("graph-node-b")
+        );
+        assert!(editor.accept());
+        assert!(editor.undo());
+        assert_eq!(
+            acted_focus_target(&editor, "b").as_deref(),
+            Some("graph-node-b")
+        );
+        assert!(editor.redo());
+        assert_eq!(
+            acted_focus_target(&editor, "b").as_deref(),
+            Some("graph-node-b")
+        );
+        assert!(editor.select_node("a"));
+        assert!(editor.undo());
+        assert_eq!(
+            acted_focus_target(&editor, "b").as_deref(),
+            Some("graph-node-b")
+        );
+        let mut linking = state(branch());
+        assert_eq!(linking.begin_link("c"), Ok(true));
+        assert!(linking.complete_link("e", GraphEdgeKind::Next).is_ok());
+        assert_eq!(
+            acted_focus_target(&linking, "e").as_deref(),
+            Some("graph-node-e")
+        );
+        let mut deleting = state(chain());
+        assert!(deleting.select_node("b"));
+        assert_eq!(deleting.remove_node("b"), Ok(true));
+        assert_eq!(
+            acted_focus_target(&deleting, "b").as_deref(),
+            Some("graph-node-a")
+        );
+        assert_eq!(acted_focus_target(&state(chain()), "ghost"), None);
     }
 
     #[test]
