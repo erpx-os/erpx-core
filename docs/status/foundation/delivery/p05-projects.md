@@ -377,3 +377,7 @@ Lane 537 drove Projects on the lane 524 bundles: Shell + standalone home/list/de
 #### Write round-trips (lane 584, 2026-12-21)
 
 Lane 584 proved first live Projects writes: browser work-log create + same-key replay PASS (no duplicate), milestone transition PASS, members roster PASS; PDA-direct project create/edit/replay/stale and milestone create PASS on identical bodies. Browser project create/save and milestone create FAIL typed `404` — gateway lacks `POST projects`, `POST projects/{id}`, `POST projects/{id}/milestones` (and cost GETs; lane 587 registering). Handoff prepare blocked-by-data (owner-only roster). Evidence: `.scratch/dev/ember-native/lane584/REPORT.md`.
+
+#### Task-creation evidence (`bce6776cbd`, tested as WIP before commit)
+
+`bce6776cbd` tested as WIP before commit: Projects UI 392/392 (198 lib, 59 rendered, 135 screen); server `project_task_creation` 7; `operations::staff_work_tests` 13 and `project_task_creation::tests` 3; real leased `projects_live_task_creation_workspace_authorized_and_denied_gates` 1 passed; `private-development-api` check passed with warnings. List/command purchase enforcement, live edit-detail options, and browser verification remain pending. This append adds scoped evidence only; it changes no status and replaces no historical record.
