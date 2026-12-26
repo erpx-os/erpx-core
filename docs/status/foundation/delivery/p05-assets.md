@@ -469,3 +469,21 @@ Lane 520 named the `405` root cause (gateway direct-resource method gate, assets
 #### Re-drive PASS on lane 524 bundles (lane 532, 2026-12-21)
 
 Lane 532 re-drove Assets on the lane 524 bundles (incl. lane 523 parser fix): Register/Custody/Maintenance cards all data-`200`, the red `malformed finance asset row` panel is gone, and the journal-less candidate `FA-ACME-CO-001` lists on the Financial-assets screen (Register-form select correctly offers only `Link after registration` by design). Evidence: `.scratch/dev/ember-native/lane532/REPORT.md`.
+
+#### Denied-matrix interim proof (fixture fixes; all three modes pass, no card closure)
+
+Interim evidence only; this records the named denied-matrix result and closes no card. Tested tree `21c47578ac1542f63746f217a01eb041b4dfa609` (review base `9d0a396775091c490739f2bf5c353bf092a1f50d`); HEAD advanced externally to `1805afaf2273c2e3ba84dd3b56118e42b938cfdf` during the session. Changed path is only the granted fixture file, still uncommitted WIP (+1657/−0): `tests/integration/assets/rust-assets-live-round-trip-postgres.test.rs:2488`.
+
+Fixture-setup fixes (no denial or audit weakening):
+
+- Purchase window in `deny_seed_purchase` now derives from the scenario clock (`starts = now−1000`, `ends = now+315576000000`) instead of hard-coded `1800000000000/3600000000000` in the insert, update, and active-check paths.
+- Preventive plan and its `to_jsonb(p)` event now insert in one transaction with `next_due_at = now+2592000000`, matching the deferred evidence trigger and production's same-transaction event bind. This pre-fix failure is inferred from the migration trigger, not observed, since the fix landed before the first run.
+- Preventive history-right bind corrected to `deny-grant-{run}-assets-preventive` to match the seeded grant event id.
+
+Checks (reported runs, not re-run for this record): exact single named test with `RUSTC_WRAPPER=`, loopback escalated, admin URL privately extracted and host-verified to the leased `127.0.0.1:49152` harness each run; 13 filtered out each time, so the named test really executed.
+
+- Enforced: attempt 1 failed at the retained-history leg (sanitized: FK 23503 on `company_package_history_rights`, preventive `source_event_id` not present); after the bind fix, passed 1/1 in 60.43s (`ASSETS_DENIED_MATRIX_ENFORCED_OBSERVED`, `ASSETS_DENIED_MATRIX_RETAINED_HISTORY_OBSERVED`).
+- Shadow: passed 1/1 in 38.92s.
+- Disabled: passed 1/1 in 35.84s.
+
+Remaining CI coverage and risks: the `starts_at == now` inclusive-boundary case is no longer exercised (window starts 1s before scenario now); default CI still never exercises Enforced (unchanged, outside this grant); the other 13 tests in the binary were not run under these matrix runs. Next action: lead review/integration of the uncommitted fixture WIP, with Enforced-in-CI and the inclusive-boundary case tracked as separate remaining coverage. No card closure is claimed.

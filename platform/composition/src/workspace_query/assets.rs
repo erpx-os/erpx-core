@@ -1,10 +1,13 @@
 use super::*;
+use crate::asset_http::{
+    AssetReadClock, AssetReadSources, asset_purchase, require_register_history,
+};
 use crate::assets_read::AssetsActorResolver;
 use crate::business_http::BusinessScopeSlugs;
-use crate::workspace_query_http::WorkspaceQuerySources;
 use erpx_assets_server::public::asset_register::{Asset, AssetActor, AssetRegisterFilter};
 use erpx_assets_server::public::native_asset_read::{asset_read_for_pool, AssetRead};
 use erpx_assets_server::public::native_read_http::{NativeReadActorFuture, ValidatedActor};
+use erpx_commercial_server::public::purchases::{CommercialCatalogue, PackageEnforcementMode};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
@@ -53,6 +56,9 @@ pub struct PgAssetsActorPort {
     host: String,
     proof: DeviceProof,
     workspace: HoldingWorkspaceRequest,
+    catalogue: Option<Arc<CommercialCatalogue>>,
+    mode: PackageEnforcementMode,
+    clock: Arc<dyn Clock + Send + Sync>,
 }
 
 impl PgAssetsActorPort {
@@ -62,6 +68,9 @@ impl PgAssetsActorPort {
         host: String,
         proof: DeviceProof,
         mut workspace: HoldingWorkspaceRequest,
+        catalogue: Option<Arc<CommercialCatalogue>>,
+        mode: PackageEnforcementMode,
+        clock: Arc<dyn Clock + Send + Sync>,
     ) -> Result<Self, BusinessError> {
         if host.trim().is_empty() {
             return Err(invalid());
@@ -73,6 +82,9 @@ impl PgAssetsActorPort {
             host,
             proof,
             workspace,
+            catalogue,
+            mode,
+            clock,
         })
     }
 }
@@ -99,6 +111,9 @@ impl AssetsActorPort for PgAssetsActorPort {
         let admitted_department = admitted.department_id.clone();
         let admitted_roles = admitted.roles.clone();
         let prepared_at = admitted.prepared_at;
+        let catalogue = self.catalogue.clone();
+        let mode = self.mode;
+        let clock = self.clock.clone();
         Box::pin(async move {
             if admitted_company != workspace.company_id.as_str()
                 || admitted_holding != holding.as_str()
@@ -123,9 +138,11 @@ impl AssetsActorPort for PgAssetsActorPort {
                         destination: "assets".to_owned(),
                         api: true,
                     },
-                    WorkspaceQuerySources,
-                    move |_connection, current| {
+                    AssetReadSources(catalogue.is_some()),
+                    move |connection, current| {
                         let holding = holding.clone();
+                        let catalogue = catalogue.clone();
+                        let clock = clock.clone();
                         let admitted_holding = admitted_holding.clone();
                         let admitted_company = admitted_company.clone();
                         let admitted_user = admitted_user.clone();
@@ -179,6 +196,15 @@ impl AssetsActorPort for PgAssetsActorPort {
                             {
                                 return Err(PgTransactionError::Business(record_denied()));
                             }
+                            require_register_history(
+                                connection,
+                                &holding,
+                                &workspace.company_id,
+                                catalogue.as_deref(),
+                                mode,
+                                clock.now(),
+                            )
+                            .await?;
                             Ok(actor)
                         })
                     },
@@ -442,7 +468,17 @@ impl AssetsOwnerQuery {
     ) -> Result<(Target, Arc<dyn OwnerQuery>), BusinessError> {
         let holding_id = holding.as_str().to_owned();
         let company_id = workspace.company_id.as_str().to_owned();
-        let authority = PgAssetsActorPort::new(authorizer, holding, host, proof, workspace)?;
+        let (mode, catalogue) = asset_purchase(true)?;
+        let authority = PgAssetsActorPort::new(
+            authorizer,
+            holding,
+            host,
+            proof,
+            workspace,
+            catalogue,
+            mode,
+            Arc::new(AssetReadClock),
+        )?;
         Self::registered(
             asset_read_for_pool(pool),
             Arc::new(authority),
@@ -747,12 +783,14 @@ impl AssetsActorResolver for PgAssetsReadActorResolver {
                 company_signal(headers, entry.holding.as_str()).ok_or_else(assets_unauthenticated)?;
             let (branch_slug, department_slug) = entry.scopes.slugs(headers)?;
             let workspace = HoldingWorkspaceRequest {
-                company_id,
+                company_id: company_id.clone(),
                 branch_slug,
                 department_slug,
                 expected: None,
                 mutation: false,
             };
+            let (mode, catalogue) = asset_purchase(true)?;
+            let clock: Arc<dyn Clock + Send + Sync> = Arc::new(AssetReadClock);
             let authorizer = entry.authorizer.clone();
             let host = entry.host.clone();
             let fresh = authorizer
@@ -766,11 +804,25 @@ impl AssetsActorResolver for PgAssetsReadActorResolver {
                         destination: "assets".to_owned(),
                         api: true,
                     },
-                    WorkspaceQuerySources,
-                    move |_connection, current| {
+                    AssetReadSources(catalogue.is_some()),
+                    move |connection, current| {
+                        let catalogue = catalogue.clone();
+                        let clock = clock.clone();
                         Box::pin(async move {
-                            validated_actor_from_context(current)
-                                .map_err(PgTransactionError::Business)
+                            let actor = validated_actor_from_context(current)
+                                .map_err(PgTransactionError::Business)?;
+                            let holding = current.holding_id().clone();
+                            let company = current.selection().workspace().company_id.clone();
+                            require_register_history(
+                                connection,
+                                &holding,
+                                &company,
+                                catalogue.as_deref(),
+                                mode,
+                                clock.now(),
+                            )
+                            .await?;
+                            Ok(actor)
                         })
                     },
                 )
@@ -1692,8 +1744,8 @@ mod tests {
         headers
     }
 
-    #[test]
-    fn read_actor_resolver_rejects_empty_and_duplicate_entries() {
+    #[tokio::test]
+    async fn read_actor_resolver_rejects_empty_and_duplicate_entries() {
         assert!(PgAssetsReadActorResolver::new(Vec::new()).is_err());
         let duplicate = resolver_entry();
         let host = duplicate.host.clone();
@@ -1703,35 +1755,37 @@ mod tests {
         assert_eq!((host, slug), ("acme.example.test".to_owned(), "acme".to_owned()));
     }
 
-    #[test]
-    fn read_actor_resolver_denies_unknown_target() {
+    #[tokio::test]
+    async fn read_actor_resolver_denies_unknown_target() {
         let resolver = PgAssetsReadActorResolver::new(vec![resolver_entry()]).unwrap();
-        let error = block_on(resolver.resolve("unknown.example.test", "acme", &forged_headers()))
+        let error = resolver
+            .resolve("unknown.example.test", "acme", &forged_headers())
+            .await
             .unwrap_err();
         assert_eq!(error.code, "UNAUTHENTICATED");
         assert_eq!(error.kind, FailureKind::Unauthenticated);
     }
 
-    #[test]
-    fn read_actor_resolver_denies_forged_headers_without_session_proof() {
+    #[tokio::test]
+    async fn read_actor_resolver_denies_forged_headers_without_session_proof() {
         let resolver = PgAssetsReadActorResolver::new(vec![resolver_entry()]).unwrap();
-        let error = block_on(
-            resolver.resolve("acme.example.test", "acme", &forged_headers()),
-        )
-        .unwrap_err();
+        let error = resolver
+            .resolve("acme.example.test", "acme", &forged_headers())
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "UNAUTHENTICATED");
         assert_eq!(error.kind, FailureKind::Unauthenticated);
     }
 
-    #[test]
-    fn read_actor_resolver_denies_proof_without_company_signal() {
+    #[tokio::test]
+    async fn read_actor_resolver_denies_proof_without_company_signal() {
         let resolver = PgAssetsReadActorResolver::new(vec![resolver_entry()]).unwrap();
         let mut headers = forged_headers();
         headers.insert(
             "cookie",
             format!("__Host-erpx-product={}", "a".repeat(64)).parse().unwrap(),
         );
-        let error = block_on(resolver.resolve("acme.example.test", "acme", &headers)).unwrap_err();
+        let error = resolver.resolve("acme.example.test", "acme", &headers).await.unwrap_err();
         assert_eq!(error.code, "UNAUTHENTICATED");
     }
 }

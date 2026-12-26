@@ -2437,3 +2437,1660 @@ async fn assets_live_maintenance_transitions_persist_without_partial_writes() {
     })
     .await;
 }
+
+async fn deny_grant(
+    p: &review::Prepared,
+    revision: i64,
+    permissions: &[&str],
+    modules_json: &str,
+    version: i64,
+) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',$2,$1::jsonb,'[]','[\"holding\",\"branch\"]','fixture',0)",
+    )
+    .bind(serde_json::to_string(&permissions).unwrap())
+    .bind(revision)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE iam_roles SET published_revision=$1 WHERE company_id='*' AND id='custom_finance_review'",
+    )
+    .bind(revision)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE assignments SET modules_json=$1::jsonb,version=$2 WHERE id='finance-fixture-a'",
+    )
+    .bind(modules_json)
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE assignments SET modules_json=$1::jsonb WHERE id='finance-fixture-b'",
+    )
+    .bind(modules_json)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE active_work_contexts SET assignment_version=$1 WHERE assignment_id='finance-fixture-a'",
+    )
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn deny_seed_purchase(p: &review::Prepared, run: &str) {
+    let now = p.system.scenario.clock.now().get();
+    let starts = now - 1000;
+    let ends = now + 315576000000;
+    let mut tx = p.system.holdings[0].raw().begin().await.unwrap();
+    for package in ["assets", "assets-preventive"] {
+        let before: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence) FROM company_package_grants WHERE company_id='company' AND package_id=$1",
+        )
+        .bind(package)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+        let Some(before) = before else {
+            sqlx::query(
+                "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) VALUES('company',$1,1,'active',$2,$3,1,'Deny matrix purchase fixture','synthetic evidence',0)",
+            )
+            .bind(package)
+            .bind(starts)
+            .bind(ends)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let event = if package == "assets" {
+                format!("deny-grant-{run}")
+            } else {
+                format!("deny-grant-{run}-{package}")
+            };
+            sqlx::query(
+                "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT $1,company_id,package_id,'fixture-a','deny-matrix-fixture',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id=$2 ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(event)
+            .bind(package)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            continue;
+        };
+        let active = before["state"] == "active"
+            && before["packageVersion"].as_i64() == Some(1)
+            && before["startsAt"].as_i64() == Some(starts)
+            && before["endsAt"].as_i64() == Some(ends)
+            && before["reason"] == "Deny matrix purchase fixture"
+            && before["evidence"] == "synthetic evidence";
+        if active {
+            continue;
+        }
+        let version = before["version"].as_i64().unwrap_or(1) + 1;
+        sqlx::query(
+            "UPDATE company_package_grants SET state='active',starts_at=$2,ends_at=$3,version=version+1,reason='Deny matrix purchase fixture',evidence='synthetic evidence',updated_at=0 WHERE company_id='company' AND package_id=$1",
+        )
+        .bind(package)
+        .bind(starts)
+        .bind(ends)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT $1,company_id,package_id,'fixture-a','deny-matrix-fixture',$2,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id=$3",
+        )
+        .bind(format!("deny-grant-{run}-{package}-v{version}"))
+        .bind(before)
+        .bind(package)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+async fn deny_clear_purchase(p: &review::Prepared, run: &str) {
+    deny_inactivate(p, run, "clear").await;
+}
+
+async fn deny_inactivate(p: &review::Prepared, run: &str, tag: &str) {
+    let mut tx = p.system.holdings[0].raw().begin().await.unwrap();
+    for package in ["assets", "assets-preventive"] {
+        let before: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence) FROM company_package_grants WHERE company_id='company' AND package_id=$1",
+        )
+        .bind(package)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+        let Some(before) = before else {
+            continue;
+        };
+        let version = before["version"].as_i64().unwrap_or(1) + 1;
+        sqlx::query(
+            "UPDATE company_package_grants SET state='inactive',version=version+1,updated_at=0 WHERE company_id='company' AND package_id=$1",
+        )
+        .bind(package)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT $1,company_id,package_id,'fixture-a','deny-matrix-fixture',$2,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id=$3",
+        )
+        .bind(format!("deny-{tag}-{run}-{package}-v{version}"))
+        .bind(before)
+        .bind(package)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+async fn deny_counts(
+    pool: &sqlx::PgPool,
+    purchase_key: &str,
+) -> (i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+         (SELECT count(*)::bigint FROM operational_assets WHERE company_id='company'),\
+         (SELECT count(*)::bigint FROM maintenance_work_orders WHERE company_id='company'),\
+         (SELECT count(*)::bigint FROM maintenance_preventive_plans WHERE company_id='company'),\
+         (SELECT count(*)::bigint FROM finance_assets WHERE company_id='company'),\
+         (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1)",
+    )
+    .bind(purchase_key)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn deny_assert_no_tokens(value: &serde_json::Value, tokens: &[&str]) {
+    let body = value.to_string();
+    for token in tokens {
+        assert!(!body.contains(token), "token leaked: {token} in {body}");
+    }
+    assert!(value.get("data").is_none(), "{value}");
+}
+
+fn deny_resolved_mode(
+) -> Result<erpx_commercial_server::public::purchases::PackageEnforcementMode, BusinessError> {
+    let mode = std::env::var_os("ERPX_ASSETS_PACKAGE_ENFORCEMENT");
+    erpx_commercial_server::public::asset_package_mode::resolve_assets_package_mode(
+        mode.as_deref().map(|value| value.to_str().unwrap_or("")),
+        || {
+            Ok(
+                erpx_commercial_server::public::asset_package_mode::ResolvedPackageEnvironment::from_trusted_runtime(
+                    std::env::var("ERPX_ENVIRONMENT").unwrap_or_default(),
+                ),
+            )
+        },
+    )
+}
+
+fn deny_assert_mode_resolution() {
+    use erpx_commercial_server::public::asset_package_mode::{
+        ResolvedPackageEnvironment, resolve_assets_package_mode,
+    };
+    use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+    let resolved = |value: &str| ResolvedPackageEnvironment::from_trusted_runtime(value);
+    let failed = |error: BusinessError| panic!("ASSETS_DENIED_MATRIX_MODE_RESOLUTION: {}", error.code);
+    assert_eq!(
+        resolve_assets_package_mode(None, || {
+            panic!("ASSETS_DENIED_MATRIX_MODE_ENVIRONMENT_UNEXPECTED")
+        })
+        .unwrap_or_else(failed),
+        PackageEnforcementMode::Disabled
+    );
+    assert_eq!(
+        resolve_assets_package_mode(Some("disabled"), || {
+            panic!("ASSETS_DENIED_MATRIX_MODE_ENVIRONMENT_UNEXPECTED")
+        })
+        .unwrap_or_else(failed),
+        PackageEnforcementMode::Disabled
+    );
+    assert_eq!(
+        resolve_assets_package_mode(Some("shadow"), || Ok(resolved("local")))
+            .unwrap_or_else(failed),
+        PackageEnforcementMode::Shadow
+    );
+    assert_eq!(
+        resolve_assets_package_mode(Some("enforced"), || Ok(resolved("local")))
+            .unwrap_or_else(failed),
+        PackageEnforcementMode::Enforced
+    );
+    match resolve_assets_package_mode(Some("enforced"), || Ok(resolved("production"))) {
+        Ok(_) => panic!("ASSETS_DENIED_MATRIX_MODE_ENVIRONMENT_ACCEPTED"),
+        Err(error) => assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT"),
+    }
+    match resolve_assets_package_mode(Some("shadow"), || Ok(resolved("production"))) {
+        Ok(_) => panic!("ASSETS_DENIED_MATRIX_MODE_SHADOW_ENVIRONMENT_ACCEPTED"),
+        Err(error) => assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT"),
+    }
+    match resolve_assets_package_mode(Some("bogus"), || Ok(resolved("local"))) {
+        Ok(_) => panic!("ASSETS_DENIED_MATRIX_MODE_CONFIGURATION_ACCEPTED"),
+        Err(error) => assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION"),
+    }
+}
+
+async fn deny_inspect_history(
+    p: &review::Prepared,
+    mode: erpx_commercial_server::public::purchases::PackageEnforcementMode,
+) -> (bool, &'static str, bool) {
+    let catalogue = erpx_commercial_server::public::purchases::current_package_catalogue()
+        .unwrap_or_else(|_| panic!("ASSETS_DENIED_MATRIX_CATALOGUE_UNAVAILABLE"));
+    let pool = p.system.holdings[0].clone();
+    let mut transaction = pool
+        .raw()
+        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+        .await
+        .unwrap_or_else(|_| panic!("ASSETS_DENIED_MATRIX_INSPECT_BEGIN_FAILED"));
+    let mut reader = erpx_commercial_server::public::purchases::PgCompanyPurchaseReader::new(
+        HoldingId::new("h001").unwrap(),
+        CompanyId::new("company").unwrap(),
+        &mut *transaction,
+        &catalogue,
+    );
+    let now = p.system.scenario.clock.now();
+    let inspection = reader
+        .inspect(
+            &erpx_commercial_server::public::purchases::PurchaseRequest {
+                capabilities: vec!["assets.register".to_owned()],
+                purpose: erpx_commercial_server::public::purchases::CapabilityPurpose::History,
+                mode,
+            },
+            now,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("ASSETS_DENIED_MATRIX_INSPECT_FAILED"));
+    let access = inspection
+        .access
+        .iter()
+        .find(|access| access.capability == "assets.register")
+        .unwrap_or_else(|| panic!("ASSETS_DENIED_MATRIX_INSPECT_CAPABILITY_ABSENT"));
+    let result = (
+        access.decision.allowed,
+        access.decision.code.as_code(),
+        access.allowed_by_mode,
+    );
+    transaction
+        .commit()
+        .await
+        .unwrap_or_else(|_| panic!("ASSETS_DENIED_MATRIX_INSPECT_COMMIT_FAILED"));
+    result
+}
+
+async fn deny_seed_history_right(p: &review::Prepared, run: &str) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query(
+        "INSERT INTO company_package_history_rights(company_id,package_id,package_version,source_event_id,source_image,source_grant_version,retained_at) \
+         VALUES('company','assets',1,$1,'after',1,0) ON CONFLICT DO NOTHING",
+    )
+    .bind(format!("deny-grant-{run}"))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_package_history_rights(company_id,package_id,package_version,source_event_id,source_image,source_grant_version,retained_at) \
+         VALUES('company','assets-preventive',1,$1,'after',1,0) ON CONFLICT DO NOTHING",
+    )
+    .bind(format!("deny-grant-{run}-assets-preventive"))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn deny_clear_grant(p: &review::Prepared, run: &str) {
+    deny_inactivate(p, run, "retain-clear").await;
+}
+
+fn deny_native_read_router(p: &review::Prepared) -> axum::Router {
+    erpx_assets_server::public::native_asset_read::native_asset_read_router(vec![
+        erpx_assets_server::public::native_asset_read::NativeAssetReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            actor: Arc::new(
+                erpx_platform_composition::asset_http::NativeAssetReadActorSource::new(
+                    Arc::new(review::account::fixture::account::policy()),
+                    p.authorizer.clone(),
+                    HoldingId::new("h001").unwrap(),
+                    CompanyId::new("company").unwrap(),
+                )
+                .with_clock(p.system.scenario.clock.clone()),
+            ),
+            reader: erpx_assets_server::public::native_asset_read::asset_read_for_pool(
+                p.system.holdings[0].clone(),
+            ),
+        },
+    ])
+    .unwrap()
+}
+
+fn deny_unauthenticated() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in to continue.",
+    )
+}
+
+fn deny_unavailable() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Unavailable,
+        "ASSETS_FINANCIAL_READ_UNAVAILABLE",
+        "The native Assets financial read is unavailable.",
+    )
+}
+
+fn deny_header_str<'a>(
+    headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
+    name: &str,
+) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+fn deny_optional_slug(
+    headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+    name: &str,
+) -> Result<Option<String>, BusinessError> {
+    match deny_header_str(headers, name) {
+        None => Ok(None),
+        Some(value)
+            if !value.is_empty()
+                && value.len() <= 128
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                }) =>
+        {
+            Ok(Some(value.to_owned()))
+        }
+        Some(_) => Err(deny_unavailable()),
+    }
+}
+
+fn deny_read_workspace(
+    company: &str,
+    headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+) -> Result<
+    erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest,
+    BusinessError,
+> {
+    if deny_header_str(headers, "x-erpx-context-company").is_none()
+        && deny_header_str(headers, "x-erpx-context-assignment").is_none()
+        && deny_header_str(headers, "x-erpx-context-revision").is_none()
+        && deny_header_str(headers, "x-erpx-context-assignment-version").is_none()
+    {
+        return Err(deny_unauthenticated());
+    }
+    let branch_slug = deny_optional_slug(headers, "x-erpx-workspace-branch")?;
+    let department_slug = deny_optional_slug(headers, "x-erpx-workspace-department")?;
+    let target =
+        CompanyId::new(company.to_owned()).map_err(|_| deny_unauthenticated())?;
+    erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation::capture(
+        headers,
+        branch_slug,
+        department_slug,
+    )
+    .resolve_read(target)
+}
+
+struct DenyFinancialSession {
+    authorizer:
+        Arc<erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer>,
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+}
+
+impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionPort
+    for DenyFinancialSession
+{
+    fn session_actor<'a>(
+        &'a self,
+        company: &'a str,
+        headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> erpx_assets_server::public::financial_assets_http::FinancialAssetsFuture<
+        'a,
+        erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor,
+    > {
+        Box::pin(async move {
+            use erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor;
+            use erpx_identity_access_server::public::effective_authority::{
+                WorkAuthorizationRequest, WorkPermissionRequirement,
+            };
+            let host = deny_header_str(headers, "host")
+                .ok_or_else(deny_unauthenticated)?
+                .to_owned();
+            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                &self.policy,
+                headers,
+            )?;
+            if !matches!(
+                inbound.audience(),
+                erpx_identity_access_server::public::RequestAudience::Holding { .. }
+            ) {
+                return Err(deny_unauthenticated());
+            }
+            let workspace = deny_read_workspace(company, headers)?;
+            let target_company = company.to_owned();
+            self.authorizer
+                .execute(
+                    &host,
+                    inbound.into_proof(),
+                    workspace,
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: None,
+                        destination: "assets/financial-assets".to_owned(),
+                        api: true,
+                    },
+                    move |_connection, current| {
+                        let target_company = target_company.clone();
+                        Box::pin(async move {
+                            let iam = serde_json::to_value(
+                                erpx_identity_access_server::public::command_metadata::project_queued_command_iam(
+                                    current,
+                                )
+                                .map_err(|_| deny_unavailable())?,
+                            )
+                            .map_err(|_| deny_unavailable())?;
+                            let object = iam.as_object().ok_or_else(deny_unavailable)?;
+                            let strings = |key: &str| -> Vec<String> {
+                                object
+                                    .get(key)
+                                    .and_then(|value| value.as_array())
+                                    .map(|values| {
+                                        values
+                                            .iter()
+                                            .filter_map(|value| value.as_str().map(str::to_owned))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default()
+                            };
+                            let selected = current.selection();
+                            let resolved = selected.workspace();
+                            if resolved.company_id.as_str() != target_company {
+                                return Err(PgTransactionError::Business(
+                                    deny_unauthenticated(),
+                                ));
+                            }
+                            Ok(FinancialAssetsSessionActor {
+                                user_id: current.user_id().as_str().to_owned(),
+                                company_id: resolved.company_id.as_str().to_owned(),
+                                person_user_ids: strings("personUserIds"),
+                                beta: current.beta(),
+                                holding_scoped: true,
+                                branch_id: resolved
+                                    .branch_id
+                                    .clone()
+                                    .map(|id| id.as_str().to_owned()),
+                                department_id: resolved
+                                    .department_id
+                                    .clone()
+                                    .map(|id| id.as_str().to_owned()),
+                                permissions: strings("permissions"),
+                                modules: current.modules().to_vec(),
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => deny_unauthenticated(),
+                })
+        })
+    }
+}
+
+struct DenyFinancialPurchase {
+    holding: HoldingId,
+    pool: DatabasePool,
+    clock: Arc<review::TestClock>,
+}
+
+impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsPurchasePort
+    for DenyFinancialPurchase
+{
+    fn purchased_accesses<'a>(
+        &'a self,
+        company: &'a str,
+    ) -> erpx_assets_server::public::financial_assets_http::FinancialAssetsFuture<
+        'a,
+        erpx_assets_server::public::financial_assets_authority::FinancialPurchasedAccess,
+    > {
+        Box::pin(async move {
+            use erpx_assets_server::public::financial_assets_authority::{
+                FinancialPurchasedAccess, PurchasedCapability,
+            };
+            const CAPABILITIES: [&str; 3] = [
+                "assets.register",
+                "finance.asset-recognition",
+                "finance.asset-disposal",
+            ];
+            let catalogue = erpx_commercial_server::public::purchases::current_package_catalogue()
+                .map_err(|_| deny_unavailable())?;
+            let company_id =
+                CompanyId::new(company.to_owned()).map_err(|_| deny_unavailable())?;
+            let mut transaction = self
+                .pool
+                .raw()
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .map_err(|_| deny_unavailable())?;
+            let mut reader =
+                erpx_commercial_server::public::purchases::PgCompanyPurchaseReader::new(
+                    self.holding.clone(),
+                    company_id,
+                    &mut *transaction,
+                    &catalogue,
+                );
+            let now = self.clock.now();
+            let wanted: Vec<String> = CAPABILITIES
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect();
+            let mut flags: std::collections::BTreeMap<(String, &'static str), bool> =
+                std::collections::BTreeMap::new();
+            for (purpose, axis) in [
+                (
+                    erpx_commercial_server::public::purchases::CapabilityPurpose::History,
+                    "history",
+                ),
+                (
+                    erpx_commercial_server::public::purchases::CapabilityPurpose::NewWork,
+                    "new_work",
+                ),
+                (
+                    erpx_commercial_server::public::purchases::CapabilityPurpose::SettleExisting,
+                    "settle_existing",
+                ),
+            ] {
+                let inspection = reader
+                    .inspect(
+                        &erpx_commercial_server::public::purchases::PurchaseRequest {
+                            capabilities: wanted.clone(),
+                            purpose,
+                            mode: erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced,
+                        },
+                        now,
+                    )
+                    .await
+                    .map_err(|_| deny_unavailable())?;
+                for access in &inspection.access {
+                    flags.insert((access.capability.clone(), axis), access.allowed_by_mode);
+                }
+            }
+            let capability = |name: &str| -> Result<PurchasedCapability, BusinessError> {
+                let get = |axis: &'static str| {
+                    flags
+                        .get(&(name.to_owned(), axis))
+                        .copied()
+                        .ok_or_else(deny_unavailable)
+                };
+                Ok(PurchasedCapability {
+                    new_work: get("new_work")?,
+                    settle_existing: get("settle_existing")?,
+                    history: get("history")?,
+                })
+            };
+            let purchased = FinancialPurchasedAccess {
+                register: capability("assets.register")?,
+                recognition: capability("finance.asset-recognition")?,
+                disposal: capability("finance.asset-disposal")?,
+            };
+            transaction
+                .commit()
+                .await
+                .map_err(|_| deny_unavailable())?;
+            Ok(purchased)
+        })
+    }
+}
+
+fn deny_maint_hdrs(p: &review::Prepared, version: &str) -> Vec<(String, String)> {
+    let mut headers = hdrs(p, version, None);
+    headers.push((
+        "x-erpx-maintenance-presentation".to_owned(),
+        "owned".to_owned(),
+    ));
+    headers
+}
+
+fn deny_maintenance_router(p: &review::Prepared) -> axum::Router {
+    let service = erpx_platform_composition::maintenance::MaintenanceService::new(
+        p.authorizer.clone(),
+        erpx_platform_composition::maintenance::MaintenanceConfiguration::new(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+    );
+    let backend = erpx_platform_composition::maintenance::MaintenanceBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(
+            erpx_platform_composition::field_service_reservation_read_http::FieldServiceReadScopeHeaders,
+        ),
+        Arc::new(service),
+    );
+    erpx_maintenance_server::public::http::maintenance_router(vec![
+        erpx_maintenance_server::public::http::MaintenanceHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(backend),
+        },
+    ])
+    .unwrap()
+}
+
+fn deny_financial_router(p: &review::Prepared) -> axum::Router {
+    let session = Arc::new(DenyFinancialSession {
+        authorizer: p.authorizer.clone(),
+        policy: Arc::new(review::account::fixture::account::policy()),
+    });
+    let authority: Arc<
+        dyn erpx_assets_server::public::financial_assets_authority::FinancialAssetsAuthorityPort,
+    > = Arc::new(
+        erpx_assets_server::public::financial_assets_authority::PgFinancialAssetsAuthority::new(
+            session,
+            Arc::new(DenyFinancialPurchase {
+                holding: HoldingId::new("h001").unwrap(),
+                pool: p.system.holdings[0].clone(),
+                clock: p.system.scenario.clock.clone(),
+            }),
+        ),
+    );
+    let backend = Arc::new(
+        erpx_assets_server::public::financial_assets_authority::AuthorizingFinancialAssetsBackend::new(
+            authority,
+            p.system.holdings[0].clone(),
+        ),
+    );
+    erpx_assets_server::public::financial_assets_http::financial_assets_router(vec![
+        erpx_assets_server::public::financial_assets_http::FinancialAssetsTarget::new(
+            "acme.example.test",
+            "acme",
+            "company",
+            backend,
+        ),
+    ])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_and_purchase_required() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ASSETS_DENIED_MATRIX_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let full_perms: [&str; 7] = [
+            "finance.read",
+            "finance.write",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        let finance_id = format!("finance-live-{run}");
+        let finance_number = format!("FA-LIVE-{run}");
+        let code = format!("DENY-{run}");
+        let op_name = "Denied Matrix Asset";
+        seed(&p, &run).await;
+        deny_seed_purchase(&p, &run).await;
+        let asset_addr = serve(router(&p)).await;
+        let maint_addr = serve(deny_maintenance_router(&p)).await;
+        let fin_addr = serve(deny_financial_router(&p)).await;
+        let native_addr = serve(deny_native_read_router(&p)).await;
+        let create_key = format!("deny-create-{run}");
+        let mut ch = hdrs(&p, "4", Some(&create_key));
+        ch.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, created) = call(
+            asset_addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            ch,
+            Some(
+                serde_json::json!({
+                    "branchId": "branch",
+                    "departmentId": "department",
+                    "code": code,
+                    "name": op_name,
+                    "category": "equipment",
+                    "currency": "THB",
+                    "costMinor": 1000,
+                    "acquiredDate": "2026-01-15",
+                    "financeAssetId": finance_id,
+                    "financeAssetVersion": 1
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let op_id = created["data"]["id"].as_str().expect("asset id").to_owned();
+        let work_id = format!("deny-work-{run}");
+        let plan_id = format!("deny-plan-{run}");
+        sqlx::query(
+            "INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at,version) \
+             VALUES($1,'company','branch',$2,'Denied Matrix Work','normal','open','fixture-a','fixture-a',0,0,1)",
+        )
+        .bind(&work_id)
+        .bind(&op_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        let due = p.system.scenario.clock.now().get() + 2592000000;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO maintenance_preventive_plans(id,company_id,branch_id,department_id,asset_id,title,priority,owner_id,interval_days,time_zone,first_due_local,next_due_local,next_due_at,lead_days,created_by,edited_by,created_at,updated_at) \
+             VALUES($1,'company','branch',NULL,$2,'Denied Matrix Plan','normal','fixture-a',30,'Asia/Bangkok','2026-11-10T09:00','2026-11-10T09:00',$3,7,'fixture-a','fixture-a',0,0)",
+        )
+        .bind(&plan_id)
+        .bind(&op_id)
+        .bind(due)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO maintenance_preventive_events(id,plan_id,version,action,actor_id,reason,snapshot_json,created_at) \
+             SELECT $1,id,version,'create','fixture-a','Deny matrix fixture',to_jsonb(p),0 \
+             FROM maintenance_preventive_plans p WHERE id=$2",
+        )
+        .bind(format!("deny-plan-event-{run}"))
+        .bind(&plan_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let purchase_key = format!("deny-purchase-create-{run}");
+        let baseline = deny_counts(pool, &purchase_key).await;
+
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance",
+            deny_maint_hdrs(&p, "4"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(work_id.as_str()), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance?id={work_id}"),
+            deny_maint_hdrs(&p, "4"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(work_id.as_str()), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance/plans",
+            deny_maint_hdrs(&p, "4"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(plan_id.as_str()), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance/plans?id={plan_id}"),
+            deny_maint_hdrs(&p, "4"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(plan_id.as_str()), "{value}");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], true, "{value}");
+        assert!(value.to_string().contains(finance_id.as_str()), "{value}");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{finance_id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], true, "{value}");
+        assert!(value.to_string().contains(finance_number.as_str()), "{value}");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets/prerequisites",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["available"], true, "{value}");
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/native-read",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        assert!(value.to_string().contains(op_id.as_str()), "{value}");
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        assert!(value.to_string().contains(op_id.as_str()), "{value}");
+
+        let all_tokens: [&str; 10] = [
+            op_id.as_str(),
+            code.as_str(),
+            op_name,
+            work_id.as_str(),
+            "Denied Matrix Work",
+            plan_id.as_str(),
+            "Denied Matrix Plan",
+            finance_id.as_str(),
+            finance_number.as_str(),
+            "Live Finance Asset",
+        ];
+        let op_tokens: [&str; 3] = [op_id.as_str(), code.as_str(), op_name];
+
+        let no_records_read: [&str; 6] = [
+            "finance.read",
+            "finance.write",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 3, &no_records_read, all_modules, 5).await;
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets",
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance",
+            deny_maint_hdrs(&p, "5"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance?id={work_id}"),
+            deny_maint_hdrs(&p, "5"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance/plans",
+            deny_maint_hdrs(&p, "5"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance/plans?id={plan_id}"),
+            deny_maint_hdrs(&p, "5"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            value["data"]["workspace"]["canReadPhysicalRegister"], false,
+            "{value}"
+        );
+        for token in op_tokens {
+            assert!(!value.to_string().contains(token), "{value}");
+        }
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{finance_id}"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(
+            value["data"]["workspace"]["canReadPhysicalRegister"], false,
+            "{value}"
+        );
+        for token in op_tokens {
+            assert!(!value.to_string().contains(token), "{value}");
+        }
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/native-read",
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        assert_eq!(deny_counts(pool, &purchase_key).await, baseline);
+
+        deny_grant(&p, 4, &full_perms, all_modules, 6).await;
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance",
+            deny_maint_hdrs(&p, "6"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(work_id.as_str()), "{value}");
+
+        let no_maintenance_perms: [&str; 6] = [
+            "finance.read",
+            "finance.write",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+        ];
+        deny_grant(&p, 5, &no_maintenance_perms, "[\"finance\",\"assets\"]", 7).await;
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets",
+            hdrs(&p, "7", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "7", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance",
+            deny_maint_hdrs(&p, "7"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance?id={work_id}"),
+            deny_maint_hdrs(&p, "7"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance/plans",
+            deny_maint_hdrs(&p, "7"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance/plans?id={plan_id}"),
+            deny_maint_hdrs(&p, "7"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        deny_assert_no_tokens(&value, &all_tokens);
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "7", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], true, "{value}");
+        assert!(value.to_string().contains(finance_id.as_str()), "{value}");
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/native-read",
+            hdrs(&p, "7", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+            hdrs(&p, "7", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        assert_eq!(deny_counts(pool, &purchase_key).await, baseline);
+
+        deny_grant(&p, 6, &full_perms, all_modules, 8).await;
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance?id={work_id}"),
+            deny_maint_hdrs(&p, "8"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(work_id.as_str()), "{value}");
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+
+        deny_clear_purchase(&p, &run).await;
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], false, "{value}");
+        assert_eq!(
+            value["data"]["workspace"]["unavailableReason"], "purchase-required",
+            "{value}"
+        );
+        assert_eq!(value["data"]["workspace"]["canCreate"], false, "{value}");
+        assert_eq!(
+            value["data"]["workspace"]["canReadPhysicalRegister"], false,
+            "{value}"
+        );
+        assert_eq!(
+            value["data"]["workspace"]["canRegisterPhysical"], false,
+            "{value}"
+        );
+        assert_eq!(
+            value["data"]["workspace"]["assets"].as_array().unwrap().len(),
+            0,
+            "{value}"
+        );
+        assert!(value["data"]["workspace"]["detail"].is_null(), "{value}");
+        for token in all_tokens {
+            assert!(!value.to_string().contains(token), "{value}");
+        }
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{finance_id}"),
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], false, "{value}");
+        assert_eq!(
+            value["data"]["workspace"]["unavailableReason"], "purchase-required",
+            "{value}"
+        );
+        assert!(value["data"]["workspace"]["detail"].is_null(), "{value}");
+        for token in all_tokens {
+            assert!(!value.to_string().contains(token), "{value}");
+        }
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets/prerequisites",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["available"], false, "{value}");
+        assert_eq!(value["data"]["unavailableReason"], "purchase-required", "{value}");
+        for field in ["charts", "accounts", "periods", "rates"] {
+            assert_eq!(value["data"][field].as_array().unwrap().len(), 0, "{value}");
+        }
+        for token in all_tokens {
+            assert!(!value.to_string().contains(token), "{value}");
+        }
+        use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+        deny_assert_mode_resolution();
+        let resolved = deny_resolved_mode().unwrap_or_else(|error| {
+            panic!("ASSETS_DENIED_MATRIX_MODE_MISCONFIGURED: {}", error.code)
+        });
+        if matches!(
+            std::env::var("ERPX_ASSETS_DENIED_MATRIX_REQUIRE_ENFORCED").as_deref(),
+            Ok("1" | "true")
+        ) && resolved != PackageEnforcementMode::Enforced
+        {
+            panic!("ASSETS_DENIED_MATRIX_ENFORCED_REQUIRED");
+        }
+        match resolved {
+            PackageEnforcementMode::Enforced => {
+                if std::env::var("ERPX_ASSETS_PACKAGE_ENFORCEMENT").as_deref() != Ok("enforced") {
+                    panic!("ASSETS_DENIED_MATRIX_ENFORCED_EXPLICIT_REQUIRED");
+                }
+                if std::env::var("ERPX_ENVIRONMENT").as_deref() != Ok("local") {
+                    panic!("ASSETS_DENIED_MATRIX_ENFORCED_LOCAL_REQUIRED");
+                }
+                eprintln!("ASSETS_DENIED_MATRIX_ENFORCED_OBSERVED");
+                assert_eq!(
+                    deny_inspect_history(&p, PackageEnforcementMode::Enforced).await,
+                    (false, "PACKAGE_REQUIRED", false)
+                );
+            let (status, value) = call(
+                asset_addr,
+                "GET",
+                "/api/v1/holdings/acme/assets",
+                hdrs(&p, "8", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                asset_addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+                hdrs(&p, "8", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                maint_addr,
+                "GET",
+                "/api/v1/holdings/acme/maintenance",
+                deny_maint_hdrs(&p, "8"),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                maint_addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/maintenance?id={work_id}"),
+                deny_maint_hdrs(&p, "8"),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                maint_addr,
+                "GET",
+                "/api/v1/holdings/acme/maintenance/plans",
+                deny_maint_hdrs(&p, "8"),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                maint_addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/maintenance/plans?id={plan_id}"),
+                deny_maint_hdrs(&p, "8"),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                native_addr,
+                "GET",
+                "/api/v1/holdings/acme/assets/native-read",
+                hdrs(&p, "8", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                native_addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+                hdrs(&p, "8", None),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_assert_no_tokens(&value, &all_tokens);
+            let purchase_code = format!("PUR-{run}");
+            let mut ph = hdrs(&p, "8", Some(&purchase_key));
+            ph.push((
+                "content-type".to_owned(),
+                "application/json".to_owned(),
+            ));
+            let (status, value) = call(
+                asset_addr,
+                "POST",
+                "/api/v1/holdings/acme/assets",
+                ph,
+                Some(
+                    serde_json::json!({
+                        "branchId": "branch",
+                        "departmentId": "department",
+                        "code": purchase_code,
+                        "name": "Denied Purchase Asset",
+                        "category": "equipment",
+                        "currency": "THB",
+                        "costMinor": 1000,
+                        "acquiredDate": "2026-01-15"
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PACKAGE_INACTIVE", "{value}");
+            assert!(value.get("data").is_none(), "{value}");
+            assert!(!value.to_string().contains("Denied Purchase Asset"), "{value}");
+            }
+            PackageEnforcementMode::Shadow => {
+                if std::env::var("ERPX_ASSETS_PACKAGE_ENFORCEMENT").as_deref() != Ok("shadow") {
+                    panic!("ASSETS_DENIED_MATRIX_SHADOW_EXPLICIT_REQUIRED");
+                }
+                if std::env::var("ERPX_ENVIRONMENT").as_deref() != Ok("local") {
+                    panic!("ASSETS_DENIED_MATRIX_SHADOW_LOCAL_REQUIRED");
+                }
+                assert_eq!(
+                    deny_inspect_history(&p, PackageEnforcementMode::Shadow).await,
+                    (false, "PACKAGE_REQUIRED", true)
+                );
+                eprintln!("ASSETS_DENIED_MATRIX_SHADOW_OBSERVED");
+                let (status, value) = call(
+                    maint_addr,
+                    "GET",
+                    "/api/v1/holdings/acme/maintenance",
+                    deny_maint_hdrs(&p, "8"),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(work_id.as_str()), "{value}");
+                let (status, value) = call(
+                    asset_addr,
+                    "GET",
+                    "/api/v1/holdings/acme/assets",
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(code.as_str()), "{value}");
+                let (status, value) = call(
+                    asset_addr,
+                    "GET",
+                    &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+                let (status, value) = call(
+                    native_addr,
+                    "GET",
+                    "/api/v1/holdings/acme/assets/native-read",
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(code.as_str()), "{value}");
+                let (status, value) = call(
+                    native_addr,
+                    "GET",
+                    &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(code.as_str()), "{value}");
+            }
+            PackageEnforcementMode::Disabled => {
+                assert_eq!(
+                    deny_inspect_history(&p, PackageEnforcementMode::Disabled).await,
+                    (false, "PACKAGE_REQUIRED", true)
+                );
+                eprintln!("ASSETS_DENIED_MATRIX_PURCHASE_ENFORCEMENT_DISABLED");
+                let (status, value) = call(
+                    maint_addr,
+                    "GET",
+                    "/api/v1/holdings/acme/maintenance",
+                    deny_maint_hdrs(&p, "8"),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(work_id.as_str()), "{value}");
+                let (status, value) = call(
+                    asset_addr,
+                    "GET",
+                    "/api/v1/holdings/acme/assets",
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(code.as_str()), "{value}");
+                let (status, value) = call(
+                    asset_addr,
+                    "GET",
+                    &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+                let (status, value) = call(
+                    native_addr,
+                    "GET",
+                    "/api/v1/holdings/acme/assets/native-read",
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(code.as_str()), "{value}");
+                let (status, value) = call(
+                    native_addr,
+                    "GET",
+                    &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+                    hdrs(&p, "8", None),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200, "{value}");
+                assert!(value.to_string().contains(code.as_str()), "{value}");
+            }
+        }
+        assert_eq!(deny_counts(pool, &purchase_key).await, baseline);
+
+        deny_seed_purchase(&p, &run).await;
+        deny_seed_history_right(&p, &run).await;
+        deny_clear_grant(&p, &run).await;
+        assert_eq!(
+            deny_inspect_history(&p, PackageEnforcementMode::Enforced).await,
+            (true, "GRANTED", true)
+        );
+        eprintln!("ASSETS_DENIED_MATRIX_RETAINED_HISTORY_OBSERVED");
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance",
+            deny_maint_hdrs(&p, "8"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(work_id.as_str()), "{value}");
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/native-read",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], true, "{value}");
+        assert!(value.to_string().contains(finance_id.as_str()), "{value}");
+        assert_eq!(deny_counts(pool, &purchase_key).await, baseline);
+
+        deny_seed_purchase(&p, &run).await;
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance",
+            deny_maint_hdrs(&p, "8"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(work_id.as_str()), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance/plans",
+            deny_maint_hdrs(&p, "8"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(plan_id.as_str()), "{value}");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], true, "{value}");
+        assert!(value.to_string().contains(finance_id.as_str()), "{value}");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets/prerequisites",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["available"], true, "{value}");
+        let (status, value) = call(
+            native_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets/native-read?id={op_id}"),
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(code.as_str()), "{value}");
+        assert_eq!(deny_counts(pool, &purchase_key).await, baseline);
+    })
+    .await;
+}
