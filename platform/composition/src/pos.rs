@@ -2353,7 +2353,7 @@ mod tests {
         DatabaseConfig, PoolLimits, connect_pool_lazy,
     };
     use erpx_platform_shared_server::public::{
-        CommandKey, CompanyId, HoldingId, TimestampMillis,
+        CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
     };
     use erpx_pos_server::public::commands::{
         FinanceWrite, PosFinancePort, PosHospitalityPort, PosInventoryPort, PosOrganizationPort,
@@ -2961,5 +2961,55 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(business(error).code, "POS_SPLIT_PORT_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn mismatched_company_request_fails_closed_before_authorizer() {
+        let service = split_service();
+        let foreign = HoldingWorkspaceRequest {
+            company_id: CompanyId::new("company-2").unwrap(),
+            branch_slug: None,
+            department_slug: None,
+            expected: None,
+            mutation: false,
+        };
+        let gate = service.input(move || Ok(foreign));
+        let error = match gate() {
+            Ok(_) => panic!("foreign company must fail closed"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "POS_SCOPE_REQUIRED");
+        let gate = service.input(|| Ok(split_request()));
+        let request = match gate() {
+            Ok(request) => request,
+            Err(error) => panic!("configured company must pass the gate, got {}", error.code),
+        };
+        assert!(request.company_id == company());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn read_only_user_without_pos_sell_fails_sell_gates() {
+        let read_only = granted(&["pos.read"]);
+        let access = PosService::<FixedClock>::access();
+        match &access.permission {
+            WorkPermissionRequirement::Exact(permission) => {
+                assert_eq!(permission.as_str(), "pos.sell")
+            }
+            other => panic!("sell access must require exact pos.sell, got {other:?}"),
+        }
+        assert!(!access.permission.is_satisfied_by(&read_only));
+        assert!(!access
+            .permission
+            .is_satisfied_by(&granted(&["pos.read", "finance.read"])));
+        assert!(!access.permission.is_satisfied_by(&granted(&[])));
+        assert!(access.permission.is_satisfied_by(&granted(&["pos.sell"])));
+        assert_eq!(access.module.as_deref(), Some("pos"));
+        assert_eq!(access.destination, "pos");
+        assert!(access.api);
+        let sell = WorkPermissionRequirement::Exact(command_permission("shift.open").to_owned());
+        assert!(!sell.is_satisfied_by(&read_only));
+        assert!(sell.is_satisfied_by(&granted(&["pos.sell"])));
     }
 }
