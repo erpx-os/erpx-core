@@ -66,12 +66,13 @@ it("narrows monthly cross-filters to valid dates inside the current report inter
   expect(filtersForMonth(filters,"2026-04")).toEqual({...filters,from:"2026-04-01"});
   expect(filtersForMonth(filters,"2025-12")).toBeNull();
 });
-it("lists all 32 modules and keeps engineering coverage separate from acceptance and availability",()=>{
+it("lists all 33 modules and keeps engineering coverage separate from acceptance and availability",()=>{
   const modules=executiveCoverage();
-  expect(modules).toHaveLength(32);
-  expect(modules.reduce((count,module)=>count+module.requiredMetrics,0)).toBe(96);
+  expect(modules).toHaveLength(33);
+  expect(modules.reduce((count,module)=>count+module.requiredMetrics,0)).toBe(98);
   expect(modules.reduce((count,module)=>count+module.implementedMetrics,0)).toBe(96);
   expect(modules.filter(module=>module.implemented)).toHaveLength(32);
+  expect(modules.find(module=>module.moduleId==="catalogue")).toMatchObject({requiredMetrics:2,implementedMetrics:0,status:"unavailable",implemented:false,verified:false,available:false});
   expect(modules.every(module=>!module.verified&&!module.productionAccepted&&!module.businessAccepted&&!module.available)).toBe(true);
   expect(modules.flatMap(module=>module.metrics).filter(metric=>metric.implemented).every(metric=>metric.implementation==="platform-executive"||!!metric.implementedMetric&&metricIds.includes(metric.implementedMetric))).toBe(true);
   expect(modules.find(module=>module.moduleId==="operations")).toMatchObject({requiredMetrics:3,implementedMetrics:3,implemented:true,verified:false,available:false});
