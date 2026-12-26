@@ -2977,6 +2977,89 @@ mod submission_context_tests {
     }
 
     #[tokio::test]
+    async fn published_workspace_falls_back_to_first_surviving_page_without_restricted_leak() {
+        use erpx_agent_server::public::workspace_revision::{
+            DocumentNode, NodePropValue, PageDocument,
+        };
+        use std::collections::BTreeMap;
+        let backend = impact_backend();
+        let context = backend
+            .context(
+                &context_headers(Some("agent.menu.visible:menu-1")),
+                "acme",
+            )
+            .unwrap();
+        let mut hours = DocumentNode {
+            id: "node-hours".to_owned(),
+            component: "menu_field_value".to_owned(),
+            field: Some("hours".to_owned()),
+            label: Some("hours".to_owned()),
+            text: None,
+            props: BTreeMap::new(),
+            children: Vec::new(),
+        };
+        hours.props
+            .insert("field".to_owned(), NodePropValue::Text("hours".to_owned()));
+        hours.props
+            .insert("label".to_owned(), NodePropValue::Text("hours".to_owned()));
+        hours.props.insert(
+            "show_empty".to_owned(),
+            NodePropValue::Boolean(false),
+        );
+        let mut document = workspace_document("note");
+        document.pages.insert(
+            0,
+            PageDocument {
+                id: "page-restricted".to_owned(),
+                title: "Restricted".to_owned(),
+                route: "ext/menu-1/restricted".to_owned(),
+                children: vec![hours],
+            },
+        );
+        let mut fake = ImpactFake {
+            published: vec![definition()],
+            stored: vec![stored(1, "note")],
+        };
+        let staff = run_published_workspace(
+            &mut fake,
+            &context,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            "menu-1",
+            Some(document.clone()),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("workspace");
+        assert_eq!(staff.page_id, "page-main");
+        assert_eq!(staff.document.pages.len(), 1);
+        assert_eq!(staff.document.pages[0].id, "page-main");
+        let wire = serde_json::to_string(&staff).unwrap();
+        assert!(!wire.contains("page-restricted"), "{wire}");
+        assert!(!wire.contains("ext/menu-1/restricted"), "{wire}");
+        assert!(!wire.contains("Restricted"), "{wire}");
+        let managers = run_published_workspace(
+            &mut fake,
+            &context,
+            &BTreeSet::new(),
+            &set(&["managers"]),
+            "menu-1",
+            Some(document),
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("workspace");
+        assert_eq!(managers.page_id, "page-restricted");
+        assert_eq!(managers.document.pages.len(), 2);
+        assert_eq!(managers.document.pages[0].id, "page-restricted");
+        assert_eq!(managers.document.pages[1].id, "page-main");
+    }
+
+    #[tokio::test]
     async fn published_workspace_hides_anonymous_missing_and_redacted() {
         let backend = impact_backend();
         let mut anonymous = backend
