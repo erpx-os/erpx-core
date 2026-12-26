@@ -89,6 +89,11 @@ try {
     if (number(selfLeaveReviews?.count) || number(selfPayrollReviews?.count) || number(selfJournalReviews?.count)) throw new Error(`${id}: seeded approval actor was also the creator`);
     const auditEvents = await count("audit_events", "id LIKE 'audit-%'");
     if (auditEvents === 0) throw new Error(`${id}: seeded audit history is missing`);
+    const serviceCompany = id === "h001" ? "acme-co" : "northstar-co";
+    const serviceGrants = await count("company_package_grants", "company_id=? AND package_id IN ('service','service-parts-assets') AND state='active' AND starts_at<=?", [serviceCompany, Date.now()]);
+    if (serviceGrants !== 2) throw new Error(`${id}: seeded service purchase grants are missing for ${serviceCompany}`);
+    const serviceOrders = await count("field_service_orders", "company_id=?", [serviceCompany]);
+    if (!serviceOrders) throw new Error(`${id}: seeded field service orders are missing for ${serviceCompany}`);
 
     const objects = await files.list({ prefix: `${id}/` });
     // Legacy rich-seed leave files were immutable synthetic rows; the current
@@ -140,6 +145,8 @@ try {
       attachments: attachments.results.length,
       paymentExports: paymentFiles.results.length,
       auditEvents,
+      serviceGrants,
+      serviceOrders,
       r2Objects: objects.objects.length,
       unbalancedPostedJournals: badJournals.results.length,
       foreignKeyErrors: foreignKeys.results.length,
