@@ -1091,3 +1091,8 @@ required-features = ["existing-business", "private-field-api"]
 name = "finance_starter_organization_postgres"
 path = "../../tests/integration/finance/rust-finance-starter-organization.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "finance_invoice_payment_command_postgres"
+path = "../../tests/integration/finance/rust-finance-invoice-payment-command-postgres.test.rs"
+required-features = ["existing-business"]
