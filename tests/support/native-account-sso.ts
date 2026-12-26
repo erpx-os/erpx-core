@@ -155,6 +155,16 @@ async function seedBindings(controlUrl: string, holdings: Manifest['slots']) {
   }
 }
 
+function attachmentOnlySelection(): boolean {
+  try {
+    const parsed = JSON.parse(process.env.ERPX_SELECTED_TEST_FILES ?? '[]') as unknown;
+    const files = Array.isArray(parsed) ? parsed.filter((file): file is string => typeof file === 'string') : [];
+    return files.length > 0 && files.every(file => file === 'tests/integration/shared.attachments/file-orphan-preservation.test.ts' || file === 'tests/integration/shared.attachments/attachments-v2.test.ts');
+  } catch {
+    return false;
+  }
+}
+
 async function start(): Promise<Started> {
   const current = manifest();
   const holdings = current.slots.filter(slot => HOLDING_HOSTS[slot.id]);
@@ -166,7 +176,8 @@ async function start(): Promise<Started> {
   const temporaryRoot = process.env.ERPX_DATA_DIR ?? process.cwd();
   const path = join(temporaryRoot, `native-account-sso-${process.pid}-${port}.json`);
   const firstHolding = holdings[0].id;
-  const preregisteredCompanies = Array.from({ length: 256 }, () => `expense-${crypto.randomUUID()}`);
+  const attachmentOnly = attachmentOnlySelection();
+  const preregisteredCompanies = Array.from({ length: attachmentOnly ? 0 : 256 }, () => `expense-${crypto.randomUUID()}`);
   process.env.ERPX_TEST_PREREGISTERED_COMPANIES = preregisteredCompanies.join(',');
   const configuration = {
     version: 1,

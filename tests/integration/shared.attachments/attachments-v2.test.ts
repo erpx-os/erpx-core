@@ -1,5 +1,5 @@
 import {recordField} from "../../support/helpers/required-fact";
-import { afterAll,beforeAll,beforeEach,describe,expect,it,vi } from "vitest";
+import { afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi } from "vitest";
 import { createHash } from "node:crypto";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { applyMigrations,env } from "../../support/runtime-env";
@@ -24,9 +24,25 @@ import { MinioFileStore } from "@erpx/platform-runtime-server/adapters/runtime/m
 import { PostgresDatabase,transactionDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import { sealUnreferencedStoredObjects } from "@erpx/files-server/public/attachments/orphan-preservation";
+import { nativeFilesReadAll } from "@erpx/files-server/public/native-files-command";
 import { DeleteObjectCommand,S3Client } from "@aws-sdk/client-s3";
 
 const db=env.H001_DB,key=()=>crypto.randomUUID();
+const filesEnv="ERPX_NATIVE_FILES_CONFIG";
+let pristineFiles:string|undefined,filesCaptured=false;const enrolledFiles=new Set<string>();
+type FilesHolding={origin:string;holdingSlug:string;holdingId:string;companyId:string;systemUserId?:string;systemAssignmentId?:string};
+function restoreFiles(){enrolledFiles.clear();if(!filesCaptured)return;if(pristineFiles===undefined)delete process.env[filesEnv];else process.env[filesEnv]=pristineFiles;}
+function enrollFiles(...companies:string[]){
+  if(!filesCaptured||pristineFiles===undefined)throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");
+  let config:{privateBaseUrl:string;timeoutMs:number;holdings:FilesHolding[]};
+  try{config=JSON.parse(pristineFiles);}catch{throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");}
+  const entries=(config.holdings??[]).filter(h=>h.holdingId==="h001"&&h.holdingSlug==="acme");
+  if(entries.length!==1)throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");
+  const entry=entries[0]!;
+  if(entry.origin!=="https://acme.jesadakorn.com"||entry.companyId!=="acme-co"||entry.systemUserId!=="system:attachment-reconciliation"||entry.systemAssignmentId!=="system:attachment-reconciliation")throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");
+  for(const company of companies)enrolledFiles.add(company);
+  process.env[filesEnv]=JSON.stringify({...config,holdings:[...config.holdings,...[...enrolledFiles].map(companyId=>({...entry,companyId}))]});
+}
 let companyA:string,companyB:string,productA:string,productB:string,campaignA:string,actorA:WorkContext,peerA:WorkContext,actorB:WorkContext;
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=","base64");
 function actor(companyId:string,userId:string):WorkContext{return {userId,name:userId,email:`${userId}@example.test`,assignmentId:`assignment-${userId}`,role:"holding_owner",companyId,branchId:null,departmentId:null,holdingId:"h001",holdingSlug:"acme",holdingName:"Test",scope:{kind:"holding",holdingId:"h001",holdingSlug:"acme",holdingName:"Test",companyId},assignmentScope:"holding",inherited:false,modules:[],assignments:[],workspaces:[]};}
@@ -38,11 +54,13 @@ const holdingBrandUrl=async(a:WorkContext)=>{
  return row?.primary_publication_id?`/api/public/holdings/${encodeURIComponent(a.holdingSlug)}/media-publications/${encodeURIComponent(row.primary_publication_id)}/content`:null;
 };
 
-beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);process.env.ERPX_ATTACHMENTS_V2="true";delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
-afterAll(()=>{delete process.env.ERPX_ATTACHMENTS_V2;delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
+beforeAll(async()=>{pristineFiles=process.env[filesEnv];filesCaptured=true;await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);process.env.ERPX_ATTACHMENTS_V2="true";delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
+afterEach(()=>restoreFiles());
+afterAll(()=>{restoreFiles();delete process.env.ERPX_ATTACHMENTS_V2;delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
 beforeEach(async()=>{
   companyA=`attachment-co-${key()}`;companyB=`attachment-co-${key()}`;productA=`product-${key()}`;productB=`product-${key()}`;campaignA=`campaign-${key()}`;
   actorA=actor(companyA,`owner-${key()}`);peerA=actor(companyA,`peer-${key()}`);actorB=actor(companyB,`other-${key()}`);
+  enrollFiles(companyA,companyB);
   await db.batch([
     db.prepare("INSERT INTO beta_policy VALUES(?,20,5,100,1073741824,1)").bind(companyA),
     db.prepare("INSERT INTO beta_policy VALUES(?,20,5,100,1073741824,1)").bind(companyB),
@@ -210,6 +228,11 @@ describe("canonical attachment lifecycle",()=>{
     expect(await db.prepare("SELECT state FROM attachment_sets WHERE id=?").bind(set.id).first("state")).toBe("bound");
   });
 
+  it("fails closed with 503 for a company unknown to Files enrollment",async()=>{
+    const unknown=`attachment-unknown-${key()}`;
+    await expect(nativeFilesReadAll("RD_FILES_SET_PURPOSES",[unknown,"[]"],db,unknown)).rejects.toMatchObject({status:503,code:"NATIVE_FILES_UNAVAILABLE"});
+  });
+
   it("enforces the 10 MiB boundary, set count and concurrent Company quota",async()=>{
     const marketingActor={...actorA,modules:["marketing"]};
     await db.prepare("UPDATE assignments SET modules_json='[\"marketing\"]' WHERE id=?").bind(actorA.assignmentId).run();
@@ -225,6 +248,7 @@ describe("canonical attachment lifecycle",()=>{
       db.prepare("INSERT INTO assignments(id,user_id,role,company_id,scope_kind,modules_json,valid_from,valid_until) VALUES(?,?,? ,?,'holding','[\"marketing\"]',0,9999999999999)").bind(quotaActor.assignmentId,quotaActor.userId,quotaActor.role,quotaCompany),
       db.prepare("INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES(?,?,?,?,?,?)").bind(quotaCampaign,quotaCompany,`CAM-${key()}`,"Quota campaign",quotaActor.userId,Date.now()),
     ]);
+    enrollFiles(quotaCompany);
     const [source,consent]=await Promise.all([
       createAttachmentSet(db,quotaActor,{targetType:"marketing_campaign",targetId:quotaCampaign,componentKind:"record",purposeKey:"source",expectedTargetVersion:1},key()),
       createAttachmentSet(db,quotaActor,{targetType:"marketing_campaign",targetId:quotaCampaign,componentKind:"record",purposeKey:"consent",expectedTargetVersion:1},key()),
