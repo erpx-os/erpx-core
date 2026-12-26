@@ -155,6 +155,79 @@ describe('native Commerce read transport', () => {
     expect(calls).toEqual([]);
   });
 
+  it('sends the validated actor session headers on a complete actor read', async () => {
+    let request: { headers: Record<string, unknown>; url?: string; body: string } | undefined;
+    const base = await listen(req => {
+      request = req;
+      return { status: 200, value: { data: { results: [{ one: 1 }] } } };
+    });
+    process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: 'user-1',
+        companyId: 'company-actor',
+        assignmentId: 'assignment-1',
+      }),
+    ).resolves.toEqual({ one: 1 });
+    expect(request!.headers).toMatchObject({
+      'x-erpx-context-user': 'user-1',
+      'x-erpx-context-company': 'company-actor',
+      'x-erpx-context-assignment': 'assignment-1',
+    });
+  });
+
+  it('rejects a supplied actor without a company instead of using the default holding company', async () => {
+    let hits = 0;
+    const base = await listen(() => {
+      hits += 1;
+      return { status: 200, value: { data: { results: [{ one: 1 }] } } };
+    });
+    process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = JSON.stringify({
+      privateBaseUrl: base,
+      timeoutMs: 1000,
+      holdings: [{ host, holdingSlug: 'acme', origin, companyId: 'acme-co' }],
+    });
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: 'user-1',
+        assignmentId: 'assignment-1',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMERCE_READ_SESSION_REQUIRED', status: 401 });
+    expect(hits).toBe(0);
+  });
+
+  it('rejects partial actors without a request', async () => {
+    let hits = 0;
+    const base = await listen(() => {
+      hits += 1;
+      return { status: 200, value: { data: { results: [{ one: 1 }] } } };
+    });
+    process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: 'user-1',
+        companyId: 'company-actor',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMERCE_READ_SESSION_REQUIRED', status: 401 });
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: '',
+        companyId: 'company-actor',
+        assignmentId: 'assignment-1',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMERCE_READ_SESSION_REQUIRED', status: 401 });
+    expect(hits).toBe(0);
+  });
+
+  it('threads the WorkContext actor into the Files attachment witness read', () => {
+    const text = readFileSync(
+      new URL('../../../modules/commerce/server/src/adapters/attachment-purchases.ts', import.meta.url),
+      'utf8',
+    );
+    expect(text).toContain('{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}');
+    expect(text).toContain('await witness(database,target,actor)');
+  });
+
   it('returns null when the natively executed read yields no rows', async () => {
     const base = await listen(() => ({ status: 200, value: { data: { results: [] } } }));
     process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
@@ -173,11 +246,14 @@ describe('native Commerce read transport', () => {
 
   it('plans a caller-unit guard and runs it through the workflow assertion writer', async () => {
     const guardSql = "EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND version=? AND status='active')";
+    let workflowRequest: { headers: Record<string, unknown>; url?: string; body: string } | undefined;
     const base = await listen(req => {
       if (req.url?.endsWith('/commerce/command-plan'))
         return { status: 200, value: { data: { statements: [{ sql: guardSql, values: ['product', 3] }] } } };
-      if (req.url?.includes('/workflow/wave3-command'))
+      if (req.url?.includes('/workflow/wave3-command')) {
+        workflowRequest = req;
         return { status: 200, value: { data: { sql: 'SELECT 1', values: [] } } };
+      }
       return { status: 404, value: {} };
     });
     process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
@@ -194,8 +270,13 @@ describe('native Commerce read transport', () => {
       'guard',
       'commerce_rd_guard_product_active_version',
       ['product', 3],
-    ) as unknown as { withContext(context: { companyId: string; db: SqlDatabase; now: number }): { run(): Promise<unknown> } };
-    await guard.withContext({ companyId: company, db, now: 1 }).run();
+    ) as unknown as { withContext(context: { companyId: string; userId: string; assignmentId: string; db: SqlDatabase; now: number }): { run(): Promise<unknown> } };
+    await guard.withContext({ companyId: company, userId: 'user-1', assignmentId: 'assignment-1', db, now: 1 }).run();
+    expect(workflowRequest!.headers).toMatchObject({
+      'x-erpx-context-company': company,
+      'x-erpx-context-user': 'user-1',
+      'x-erpx-context-assignment': 'assignment-1',
+    });
     expect(calls).toEqual([{ sql: 'SELECT 1', values: [], first: false }]);
     delete process.env.ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG;
   });
@@ -1335,7 +1416,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
   it('owns the order source-id lookup as a native kind', async () => {
     const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
     expect(plans).toContain('pub const RD_ORDER_BY_SOURCE_ID: &str = "commerce_rd_order_by_source_id";');
-    expect(plans).toContain('"SELECT id,number FROM commerce_orders WHERE source_id=?"');
+    expect(plans).toContain('"SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?"');
     expect(plans).toContain('kind: RD_ORDER_BY_SOURCE_ID,');
     expect(plans).toContain('fn order_by_source_id_keeps_its_exact_literal()');
     // Lane483 P1 cutover round6: order-read bridge consts retired; the
@@ -1344,7 +1425,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       "export const RD_ORDER_BY_SOURCE_ID = 'commerce_rd_order_by_source_id';",
     );
     const source = await readFile(adapters('commerce-order-read.ts'), 'utf8');
-    expect(source).not.toContain('SELECT id,number FROM commerce_orders WHERE source_id=?');
+    expect(source).not.toContain('SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?');
     expect(source).toContain("nativeCommerceReadAll<Row>('commerce_rd_order_by_source_id',[facts.id],db)");
     expect(source).not.toContain('people_payrollProjectionSources');
     expect(source).not.toMatch(/db\.prepare\(/);

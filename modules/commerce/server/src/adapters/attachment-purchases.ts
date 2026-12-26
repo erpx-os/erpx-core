@@ -20,9 +20,9 @@ export type CommerceAttachmentPurchase={companyId:string;capability:string;purpo
 function targetFor(type:string,id:string):Target|null{
  return ["commerce_order","commerce_order_delivery","purchase_order","purchase_receipt"].includes(type)?{type:"order",id}:type==="commerce_fulfillment"?{type:"fulfillment",id}:type==="commerce_return"?{type:"return",id}:null;
 }
-async function witness(database:SqlDatabase,target:Target){
+async function witness(database:SqlDatabase,target:Target,actor:WorkContext){
  const kind=target.type==="order"?'commerce_rd_attachment_witness_order':target.type==="fulfillment"?'commerce_rd_attachment_witness_fulfillment':'commerce_rd_attachment_witness_return';
- return (await nativeCommerceReadFirst<{witness:string}>(kind,[target.id],database))?.witness??null;
+ return (await nativeCommerceReadFirst<{witness:string}>(kind,[target.id],database,{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}))?.witness??null;
 }
 function sourceGuard(database:SqlDatabase,key:string,target:Target,record:CommerceAttachmentPurchase["source"],witness:string){
  const kind=target.type==="order"?'commerce_rd_guard_attachment_source_order':target.type==="fulfillment"?'commerce_rd_guard_attachment_source_fulfillment':'commerce_rd_guard_attachment_source_return';
@@ -41,7 +41,7 @@ function permissions(policy:Pick<AttachmentPolicy,"targetType"|"purposeKey">,kin
 export async function commerceAttachmentPurchaseScope(database:SqlDatabase,actor:WorkContext,policy:Pick<AttachmentPolicy,"targetType"|"purposeKey">,targetId:string,purpose:CapabilityPurpose="settle-existing"):Promise<CommerceAttachmentPurchase|null>{
  const target=targetFor(policy.targetType,targetId);if(!target||await commercePackageEnforcementMode()==="disabled")return null;
  const source=await commercePurchaseSource(database,actor,target);if(!source)throw new ApiError(404,"ATTACHMENT_TARGET_NOT_FOUND","The original Commerce file source was not found.");
- const image=await witness(database,target);
+ const image=await witness(database,target,actor);
  if(!image)throw new ApiError(404,"ATTACHMENT_TARGET_NOT_FOUND","The original Commerce file source was not found.");
  return {companyId:source.company_id,capability:commerceKindCapability(source.kind),purpose,actor,target,source,witness:image,permissions:permissions(policy,source.kind)};
 }

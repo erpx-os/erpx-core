@@ -332,13 +332,30 @@ async function plan(kind: string, values: readonly unknown[]): Promise<Planned> 
   return { sql: entry.sql, values: entry.values as unknown[] };
 }
 
+export type NativeCommerceReadActor = Readonly<{
+  userId: string;
+  companyId?: string;
+  assignmentId?: string;
+}>;
+
+function validActorId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && [...value].length <= 200 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function sessionRequired(): never {
+  throw new NativeCommerceReadError('COMMERCE_READ_SESSION_REQUIRED', 401, 'Use a current Commerce work session.');
+}
+
 /** Execute one allow-listed owner read natively. Only the typed kind and
  * positional values cross the wire; the reply is validated to carry exactly
  * an array of row objects under `data.results`. No SQL returns to (or is
  * prepared by) TypeScript. */
-async function executeRead(kind: string, values: readonly unknown[]): Promise<Record<string, unknown>[]> {
+async function executeRead(kind: string, values: readonly unknown[], actor?: NativeCommerceReadActor): Promise<Record<string, unknown>[]> {
   const cfg = config();
   const selected = holdingFor(cfg, values);
+  if (actor !== undefined && (!validActorId(actor?.userId) || !validActorId(actor?.companyId) || !validActorId(actor?.assignmentId)))
+    sessionRequired();
+  const companyId = actor !== undefined ? actor.companyId : selected.companyId;
   let response: { status: number; value: unknown };
   try {
     response = await post(
@@ -348,7 +365,9 @@ async function executeRead(kind: string, values: readonly unknown[]): Promise<Re
         origin: selected.origin,
         accept: 'application/json',
         'content-type': 'application/json',
-        ...(selected.companyId !== undefined ? { 'x-erpx-context-company': selected.companyId } : {}),
+        ...(companyId !== undefined ? { 'x-erpx-context-company': companyId } : {}),
+        ...(actor !== undefined ? { 'x-erpx-context-user': actor.userId } : {}),
+        ...(actor?.assignmentId !== undefined ? { 'x-erpx-context-assignment': actor.assignmentId } : {}),
       },
       JSON.stringify({ kind, values }),
       cfg.timeoutMs,
@@ -377,8 +396,9 @@ export async function nativeCommerceReadAll<T>(
   kind: string,
   values: readonly unknown[],
   _db: SqlDatabase,
+  actor?: NativeCommerceReadActor,
 ): Promise<T[]> {
-  return (await executeRead(kind, values)) as T[];
+  return (await executeRead(kind, values, actor)) as T[];
 }
 
 /** Natively executed owner read returning a single row (retired `.first()`
@@ -387,8 +407,9 @@ export async function nativeCommerceReadFirst<T>(
   kind: string,
   values: readonly unknown[],
   _db: SqlDatabase,
+  actor?: NativeCommerceReadActor,
 ): Promise<T | null> {
-  const rows = await executeRead(kind, values);
+  const rows = await executeRead(kind, values, actor);
   return (rows[0] as T | undefined) ?? null;
 }
 
