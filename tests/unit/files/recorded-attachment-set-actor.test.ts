@@ -125,7 +125,11 @@ describe('recorded attachment-set identity threading', () => {
   it('unit-only direct reads pass unitActor and unitOptions', () => {
     expect(repository).toContain("nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID_FOR_UPDATE', [facts.setId, facts.companyId], db, facts.companyId, unitActor, unitOptions)");
     expect(repository).toContain("nativeFilesRead<Record<string, unknown>>('RD_FILES_SCAN_ATTEMPT', [facts.attachment_id], db, unitCompany, unitActor, unitOptions)");
-    expect(repository).toContain("nativeFilesRead('RD_FILES_LEGAL_ADVISORY', [], db, unitCompany, unitActor, unitOptions)");
+  });
+
+  it('lock140 dispatches only via systemCleanupOptions, never unit scope', () => {
+    expect(repository).toContain("nativeFilesRead('RD_FILES_LEGAL_ADVISORY', [], db, undefined, undefined, systemCleanupOptions())");
+    expect(repository).not.toContain("nativeFilesRead('RD_FILES_LEGAL_ADVISORY', [], db, unitCompany, unitActor, unitOptions)");
   });
 
   it('scan holding scope prefers explicit facts, checks holding, and denies holding without company', () => {

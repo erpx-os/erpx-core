@@ -107,7 +107,9 @@ describe('Files read-tail r53 source-state head fold', () => {
     // Both source-state sites retired into native kinds with the same
     // [attachmentId] bind; the historical record keeps them byte-exact.
     expect(sr).toContain("native('RD_FILES_SOURCE_STATE', [facts.attachmentId], undefined).first<");
-    expect(sr).toContain("native('RD_FILES_SOURCE_STATE_HOLD', [facts.attachmentId], undefined).first<");
+    expect(sr).toContain("nativeFilesRead<{source_state: string; legal_hold: number}>('RD_FILES_SOURCE_STATE_HOLD', [facts.attachmentId], db, undefined, undefined, systemCleanupOptions())");
+    expect(count(sr, "'RD_FILES_SOURCE_STATE_HOLD'")).toBe(1);
+    expect(count(sr, "native('RD_FILES_SOURCE_STATE_HOLD'")).toBe(0);
     expect(count(sr, 'SOURCE_STATE_HEAD_SQL + "')).toBe(0);
     expect(count(sr, '.bind(facts.attachmentId)')).toBe(0);
     expect(count(base, '.bind(facts.attachmentId)')).toBe(2);

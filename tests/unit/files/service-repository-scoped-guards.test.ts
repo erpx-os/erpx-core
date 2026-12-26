@@ -4,6 +4,7 @@ import { PostgresDatabase, isOwnedTransactionDatabase } from '@erpx/platform-run
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { repository } from '../../../modules/files/server/src/adapters/attachments/service-repository';
 import { portalAttachmentCommandForRequest, reserveAttachmentFile } from '../../../modules/files/server/src/adapters/attachments/service';
+import { setNativeFinanceReadTransportForTest } from '../../../modules/finance/server/src/adapters/native-finance-read';
 
 const t = vi.hoisted(() => {
   const descriptors: Array<{
@@ -182,17 +183,17 @@ describe('guard facts', () => {
     expect(a[5]).toEqual(holding);
   });
 
-  it('passes undefined facts through the guard', async () => {
-    const repo = repository(db, userUnit);
+  it('passes undefined facts through the guard on a holding-only system unit', async () => {
+    const repo = repository(db, systemUnit);
     await call(repo, 'readAttachments145', undefined);
     expect(t.readAll).toHaveBeenCalledTimes(1);
     const a = t.readAll.mock.calls[0]!;
     expect(a[0]).toBe('RD_FILES_ATTACHMENT_OBJECT_KEYS');
     expect(a[1]).toEqual([]);
     expect(a[2]).toBe(db);
-    expect(a[3]).toBe('company-1');
-    expect(a[4]).toEqual({ userId: 'user-1', assignmentId: 'assignment-1' });
-    expect(a[5]).toEqual(holding);
+    expect(a[3]).toBeUndefined();
+    expect(a[4]).toBeUndefined();
+    expect(a[5]).toEqual({ systemActor: true, ...holding });
   });
 });
 
@@ -244,6 +245,99 @@ describe('orphan cleanup', () => {
     throwsScope(() => call(repo, 'writeAttachmentStorageLedger143', { now: 1, id: 'attachment-1' }));
     expect(t.readAll).not.toHaveBeenCalled();
     expectNoWriteEffect();
+  });
+
+  const cleanupReads: Array<[string, Record<string, unknown> | undefined, 'read' | 'readAll', string, unknown[]]> = [
+    ['readAttachmentSets126', { now: 7, arg2: 5 }, 'readAll', 'RD_FILES_DRAFT_SET_TARGETS', [7, 5]],
+    ['lock139', { arg1: 'attachment-destroy:attachment-1' }, 'read', 'RD_FILES_ADVISORY', ['attachment-destroy:attachment-1']],
+    ['lock140', undefined, 'read', 'RD_FILES_LEGAL_ADVISORY', []],
+    ['readAttachments141', { id: 'attachment-1' }, 'read', 'RD_FILES_ATTACHMENT_AVAILABLE_LOCK', ['attachment-1']],
+    ['readAttachments145', undefined, 'readAll', 'RD_FILES_ATTACHMENT_OBJECT_KEYS', []],
+    ['readAttachments148', { id: 'attachment-1' }, 'read', 'RD_FILES_ATTACHMENT_LOCK', ['attachment-1']],
+    ['readAttachmentEvents149', { id: 'attachment-1' }, 'read', 'RD_FILES_SOURCE_BYTES_DELETED', ['attachment-1']],
+    ['readAttachmentStorageLedger150', { id: 'attachment-1' }, 'readAll', 'RD_FILES_LEDGER_OBJECT_KEYS', ['attachment-1']],
+  ];
+  it.each(cleanupReads)('%s dispatches only as systemActor on a holding-only system unit', async (method, facts, transport, kind, values) => {
+    const repo = repository(db, systemUnit);
+    await call(repo, method, facts);
+    const mock = transport === 'read' ? t.read : t.readAll;
+    expect(mock).toHaveBeenCalledTimes(1);
+    const a = mock.mock.calls[0]!;
+    expect(a[0]).toBe(kind);
+    expect(a[1]).toEqual(values);
+    expect(a[2]).toBe(db);
+    expect(a[3]).toBeUndefined();
+    expect(a[4]).toBeUndefined();
+    expect(a[5]).toEqual({ systemActor: true, ...holding });
+  });
+
+  it.each(deniedUnits)('denies %s for every system cleanup read without transport', (_name, unit) => {
+    const repo = repository(db, unit);
+    for (const [method, facts] of cleanupReads) throwsScope(() => call(repo, method, facts));
+    expectNoTransport();
+  });
+
+  it('denies systemActor escalation on user and company units for every system cleanup read', () => {
+    for (const unit of [userUnit, scopedUnit]) {
+      const repo = repository(db, unit);
+      for (const [method, facts] of cleanupReads) throwsScope(() => call(repo, method, { ...(facts ?? {}), ...holding, systemActor: true }));
+    }
+    expectNoTransport();
+  });
+
+  it('denies user and company units for every system cleanup write without a write effect', () => {
+    for (const unit of [userUnit, scopedUnit]) {
+      const repo = repository(db, unit);
+      for (const [, method, , facts] of cleanupWrites) throwsScope(() => call(repo, method, facts));
+    }
+    expectNoWriteEffect();
+  });
+});
+
+describe('source-state and link-retention reads (122/123/124)', () => {
+  it('readAttachments122 dispatches as systemActor on a holding-only system unit with systemActor facts', async () => {
+    const repo = repository(db, systemUnit);
+    await call(repo, 'readAttachments122', { attachmentId: 'attachment-1', ...holding, systemActor: true });
+    expect(t.read).toHaveBeenCalledTimes(1);
+    expect(t.read).toHaveBeenCalledWith('RD_FILES_SOURCE_STATE', ['attachment-1'], db, undefined, undefined, { systemActor: true, ...holding });
+  });
+
+  it('readAttachments122 dispatches as systemActor on a holding-only system unit without facts', async () => {
+    const repo = repository(db, systemUnit);
+    await call(repo, 'readAttachments122', { attachmentId: 'attachment-1' });
+    expect(t.read).toHaveBeenCalledTimes(1);
+    expect(t.read).toHaveBeenCalledWith('RD_FILES_SOURCE_STATE', ['attachment-1'], db, undefined, undefined, { systemActor: true, ...holding });
+  });
+
+  it('readAttachments123 dispatches only as systemActor on a holding-only system unit', async () => {
+    const repo = repository(db, systemUnit);
+    await call(repo, 'readAttachments123', { attachmentId: 'attachment-1' });
+    expect(t.read).toHaveBeenCalledTimes(1);
+    expect(t.read).toHaveBeenCalledWith('RD_FILES_SOURCE_STATE_HOLD', ['attachment-1'], db, undefined, undefined, { systemActor: true, ...holding });
+  });
+
+  it('readAttachmentLinks124 dispatches only as systemActor on a holding-only system unit', async () => {
+    const repo = repository(db, systemUnit);
+    await call(repo, 'readAttachmentLinks124', { now: 7, attachmentId: 'attachment-1' });
+    expect(t.read).toHaveBeenCalledTimes(1);
+    expect(t.read).toHaveBeenCalledWith('RD_FILES_LINK_RETENTION', [7, 'attachment-1'], db, undefined, undefined, { systemActor: true, ...holding });
+  });
+
+  it('denies user and company+holding units for 123/124 and systemActor escalation on 122 without transport', () => {
+    for (const unit of [userUnit, scopedUnit]) {
+      const repo = repository(db, unit);
+      throwsScope(() => call(repo, 'readAttachments123', { attachmentId: 'attachment-1' }));
+      throwsScope(() => call(repo, 'readAttachmentLinks124', { now: 7, attachmentId: 'attachment-1' }));
+      throwsScope(() => call(repo, 'readAttachments122', { attachmentId: 'attachment-1', ...holding, systemActor: true }));
+    }
+    expectNoTransport();
+  });
+
+  it('legitimate 122 user read keeps the unit company, actor and holding scope', async () => {
+    const repo = repository(db, userUnit);
+    await call(repo, 'readAttachments122', { attachmentId: 'attachment-1' });
+    expect(t.read).toHaveBeenCalledTimes(1);
+    expect(t.read).toHaveBeenCalledWith('RD_FILES_SOURCE_STATE', ['attachment-1'], db, 'company-1', { userId: 'user-1', assignmentId: 'assignment-1' }, holding);
   });
 });
 
@@ -598,9 +692,21 @@ describe('adapter atomic reserve transaction branches', () => {
     return client;
   };
 
+  const financeKinds: string[] = [];
   beforeEach(() => {
     vi.stubEnv('ERPX_ATTACHMENTS_V2', 'true');
     vi.stubEnv('ERPX_ATTACHMENT_UPLOAD_FREEZE', 'false');
+    financeKinds.length = 0;
+    vi.stubEnv('ERPX_NATIVE_FINANCE_READ_CONFIG', JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:44992',
+      timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'holding-1', holdingId: 'holding-1', companyId: 'company-1' }],
+    }));
+    setNativeFinanceReadTransportForTest(async (_url, init) => {
+      const body = JSON.parse(String(init.body)) as { kind: string; values?: unknown[] };
+      financeKinds.push(body.kind);
+      return new Response(JSON.stringify({ data: { statements: [{ sql: 'SELECT 1 AS row', values: body.values ?? [] }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
     policy.authorize.mockClear();
     policy.authorize.mockResolvedValue({ companyId: 'company-1', branchId: null, departmentId: null, version: 1, editable: true });
     t.read.mockImplementation((async (kind: unknown) => {
@@ -610,7 +716,10 @@ describe('adapter atomic reserve transaction branches', () => {
       return { id: 'row-1' };
     }) as never);
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    setNativeFinanceReadTransportForTest(async () => { throw new Error('finance read transport not stubbed'); });
+    vi.unstubAllEnvs();
+  });
 
   it('fresh transactional db receives the reserve sessionLockKey as attachment-reserve sessionLock and runs the action on the tx unit', async () => {
     const { db, tx } = fresh();
@@ -712,5 +821,6 @@ describe('adapter atomic reserve transaction branches', () => {
     const advisory = readsOf('RD_FILES_ADVISORY');
     expect(advisory).toHaveLength(1);
     expect(advisory[0]![2]).toBe(tx);
+    expect(financeKinds).toEqual(['finance_lock_book_projection_immediate', 'finance_lock_book_projection_deferred', 'finance_lock_all_constraints_immediate']);
   });
 });
