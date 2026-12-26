@@ -3,7 +3,10 @@
 mod fixture;
 
 use erpx_finance_server::public::downstream_reads::ReadFacts;
-use erpx_finance_server::public::finance_refund_command::RefundCommandActor;
+use erpx_finance_server::public::finance_refund_command::{
+    RefundApprovalInput, RefundApproveResult, RefundCommandActor, RefundCommandFacts,
+    approve_refund_obligation, lock_finance_refund_command_sources,
+};
 use erpx_finance_server::public::finance_refund_workspace::{
     FinanceRefundReadFacts, RefundBankScopeFacts, RefundBankScopeInput,
     lock_finance_refund_workspace_sources, refund_bank_scope_facts,
@@ -11,7 +14,7 @@ use erpx_finance_server::public::finance_refund_workspace::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::Connection;
@@ -477,6 +480,202 @@ async fn refund_bank_scope_postgres_legs() {
         .await;
         assert!(relaxed.is_err());
         tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+fn approver() -> RefundCommandActor {
+    RefundCommandActor {
+        user_id: "approver-1".to_owned(),
+        assignment_id: "assign-approver-1".to_owned(),
+        role: "finance_approver".to_owned(),
+        authority: None,
+        iam: None,
+        holding_id: "acme".to_owned(),
+        company_id: "co".to_owned(),
+        branch_id: None,
+        department_id: None,
+    }
+}
+
+fn command_facts() -> RefundCommandFacts {
+    RefundCommandFacts {
+        has_read_permission: true,
+        has_pay_permission: false,
+        has_write_permission: false,
+        has_approve_permission: true,
+        purchased: true,
+        strict_purchased: false,
+        authority_current: false,
+        holding_scoped: false,
+        enforcement_disabled: false,
+    }
+}
+
+async fn seed_pending(pool: &Pool) {
+    sqlx::query(
+        "UPDATE commerce_returns SET status='approved',approved_by='checker' WHERE id='ret-1'",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finance_refund_obligations(id,company_id,branch_id,department_id,return_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,status,beneficiary_name,beneficiary_account,approval_reason,created_by,approved_by,approved_at,created_at,updated_at) VALUES ('ref-pending','co','br',NULL,'ret-1','inv-1','cust-1','outgoing','THB','ch-1','acc-cash',100,100,'pending',NULL,NULL,NULL,'maker',NULL,NULL,1,1)",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn approve_once(
+    pool: &Pool,
+    key: &CommandKey,
+    actor: &RefundCommandActor,
+    input: &RefundApprovalInput,
+) -> Result<RefundApproveResult, Error> {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+        .await
+        .unwrap();
+    lock_finance_refund_command_sources(&mut tx).await?;
+    let result = approve_refund_obligation(
+        &mut tx,
+        actor,
+        &command_facts(),
+        key,
+        "ref-pending",
+        input,
+        10,
+    )
+    .await;
+    match result {
+        Ok(result) => {
+            tx.commit().await.unwrap();
+            Ok(result)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn ledger_counts(pool: &Pool, key: &str) -> (i64, i64, i64) {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(key)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let audits: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE command_id=$1")
+            .bind(key)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    let outbox: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE command_id=$1")
+            .bind(key)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    (receipts, audits, outbox)
+}
+
+fn json_field(row: &Value, column: &str) -> Value {
+    match row.get(column) {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
+        Some(value) => value.clone(),
+        None => Value::Null,
+    }
+}
+
+#[tokio::test]
+async fn refund_approve_obligation_postgres_replay() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        seed_pending(&pool).await;
+        let key = CommandKey::new("refund-approve-0001").unwrap();
+        let actor = approver();
+        let input = RefundApprovalInput {
+            expected_version: 1,
+            reason: "Verified return and beneficiary".to_owned(),
+            beneficiary_name: "Beneficiary".to_owned(),
+            beneficiary_account: "123-456".to_owned(),
+        };
+        assert_eq!(ledger_counts(&pool, key.as_str()).await, (0, 0, 0));
+        let result = approve_once(&pool, &key, &actor, &input).await.unwrap();
+        assert_eq!(result.id, "ref-pending");
+        assert_eq!(result.status, "approved");
+        assert_eq!(result.version, 2);
+        assert_eq!(ledger_counts(&pool, key.as_str()).await, (1, 1, 1));
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let receipt: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(c) FROM command_receipts c WHERE command_id=$1",
+        )
+        .bind(key.as_str())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(receipt["operation"], "finance.refund.approve");
+        assert_eq!(receipt["actor_id"], "approver-1");
+        assert_eq!(receipt["record_id"], "ref-pending");
+        assert_eq!(receipt["created_at"].as_i64(), Some(10));
+        assert_eq!(
+            receipt["request_hash"].as_str().map(str::len),
+            Some(64)
+        );
+        let stored = json_field(&receipt, "result_json");
+        assert_eq!(stored["id"], "ref-pending");
+        assert_eq!(stored["status"], "approved");
+        assert_eq!(stored["version"], 2);
+        let authority = json_field(&receipt, "authority_json");
+        assert_eq!(authority["role"], "finance_approver");
+        assert_eq!(authority["assignmentId"], "assign-approver-1");
+        assert_eq!(authority["companyId"], "co");
+        let audit: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(a) FROM audit_events a WHERE command_id=$1",
+        )
+        .bind(key.as_str())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(audit["actor_id"], "approver-1");
+        assert_eq!(audit["assignment_id"], "assign-approver-1");
+        assert_eq!(audit["action"], "finance.refund.approve");
+        assert_eq!(audit["record_type"], "finance_owner_write");
+        assert_eq!(audit["record_id"], "ref-pending");
+        let owner: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(o) FROM finance_refund_obligations o WHERE id='ref-pending'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(owner["status"], "approved");
+        assert_eq!(owner["approved_by"], "approver-1");
+        assert_eq!(owner["approved_at"].as_i64(), Some(10));
+        assert_eq!(owner["version"].as_i64(), Some(2));
+        assert_eq!(owner["updated_at"].as_i64(), Some(10));
+        assert_eq!(owner["created_by"], "maker");
+        assert_eq!(owner["beneficiary_name"], "Beneficiary");
+        assert_eq!(owner["beneficiary_account"], "123-456");
+        assert_eq!(owner["approval_reason"], "Verified return and beneficiary");
+        let replayed = approve_once(&pool, &key, &actor, &input).await.unwrap();
+        assert_eq!(replayed, result);
+        assert_eq!(ledger_counts(&pool, key.as_str()).await, (1, 1, 1));
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let owner: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(o) FROM finance_refund_obligations o WHERE id='ref-pending'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(owner["status"], "approved");
+        assert_eq!(owner["version"].as_i64(), Some(2));
+        assert_eq!(owner["updated_at"].as_i64(), Some(10));
     })
     .await;
 }
