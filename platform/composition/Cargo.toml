@@ -1111,3 +1111,8 @@ required-features = ["existing-business"]
 name = "finance_tax_identity_command_postgres"
 path = "../../tests/integration/finance/rust-finance-tax-identity-command-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "product_install_postgres"
+path = "../../tests/integration/shared.runtime/rust-product-install-postgres.test.rs"
+required-features = ["existing-business"]
