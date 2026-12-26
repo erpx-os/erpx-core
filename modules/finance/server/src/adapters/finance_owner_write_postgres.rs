@@ -165,6 +165,19 @@ fn bank_match_propose_count(values: &[Value]) -> Result<usize, BusinessError> {
     Ok(count)
 }
 
+fn bank_import_rows(count: usize, rows_value: Option<&Value>) -> Result<usize, BusinessError> {
+    if count < 16 {
+        return Err(unavailable());
+    }
+    let rows = rows_value
+        .and_then(Value::as_u64)
+        .ok_or_else(unavailable)? as usize;
+    if rows > 1000 || count != 16 + rows * 8 {
+        return Err(unavailable());
+    }
+    Ok(rows)
+}
+
 /// Parsed `collab_bank_match_group_decide` layout: action, bank count
 /// and ids, line count and ids, then the 7 retained decision binds
 /// (the group id is the last bind). `reject` carries no ids.
@@ -464,13 +477,7 @@ async fn collaboration_statements(
             );
         }
         "collab_bank_import" => {
-            if count < 17 {
-                return Err(unavailable());
-            }
-            let rows = values[15].as_u64().ok_or_else(unavailable)? as usize;
-            if rows > 1000 || count != 16 + rows * 8 {
-                return Err(unavailable());
-            }
+            let rows = bank_import_rows(count, values.get(15))?;
             for (kind, start, end, arity) in
                 [("finance_stmt_41", 0, 3, 3), ("finance_stmt_42", 3, 15, 12)]
             {
@@ -2020,6 +2027,23 @@ mod tests {
         assert_eq!(bank_match_propose_count(&values).unwrap(), 2);
         values.pop();
         assert!(bank_match_propose_count(&values).is_err());
+    }
+
+    #[test]
+    fn bank_import_rows_accepts_zero_rows_and_rejects_bad_shapes() {
+        let zero = json!(0);
+        assert_eq!(bank_import_rows(16, Some(&zero)).unwrap(), 0);
+        let one = json!(1);
+        assert_eq!(bank_import_rows(24, Some(&one)).unwrap(), 1);
+        assert_eq!(
+            bank_import_rows(15, Some(&zero)).unwrap_err().code,
+            "FINANCE_OWNER_WRITE_UNAVAILABLE"
+        );
+        assert!(bank_import_rows(16, Some(&one)).is_err());
+        assert!(bank_import_rows(24, Some(&zero)).is_err());
+        assert!(bank_import_rows(16, None).is_err());
+        let many = json!(1001);
+        assert!(bank_import_rows(16 + 1001 * 8, Some(&many)).is_err());
     }
 
     #[test]

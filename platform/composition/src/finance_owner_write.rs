@@ -29,7 +29,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PersistenceError, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
@@ -58,6 +58,16 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
     }
+}
+
+const OWNER_WRITE_MAX_ATTEMPTS: usize = 8;
+
+fn owner_write_outer_retryable(
+    error: &PgTransactionError<BusinessError>,
+    attempt: usize,
+) -> bool {
+    attempt + 1 < OWNER_WRITE_MAX_ATTEMPTS
+        && matches!(error, PgTransactionError::Persistence(e) if e.retryable())
 }
 
 pub(crate) fn owner_write_transaction_error(
@@ -323,15 +333,24 @@ impl FinanceOwnerWriteBackend for FinanceOwnerWriteBackendImpl {
             let envelope = request.command.envelope();
             let pool = self.pool(&company);
             let company = CompanyId::new(&company).map_err(|_| invalid())?;
-            let outcome = PgUnitOfWork::new(pool)
+            let mut attempt = 0usize;
+            let outcome = loop {
+                let outcome_kind = kind.clone();
+                let outcome_values = values.clone();
+                let outcome_key = key.clone();
+                let outcome_envelope = envelope.clone();
+                let outcome_company = company.clone();
+                let outcome_actor_user = actor_user.clone();
+                let outcome_actor_assignment = actor_assignment.clone();
+                let result = PgUnitOfWork::new(pool.clone())
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let kind = kind.clone();
-                    let values = values.clone();
-                    let key = key.clone();
-                    let envelope = envelope.clone();
-                    let company = company.clone();
-                    let actor_user = actor_user.clone();
-                    let actor_assignment = actor_assignment.clone();
+                    let kind = outcome_kind.clone();
+                    let values = outcome_values.clone();
+                    let key = outcome_key.clone();
+                    let envelope = outcome_envelope.clone();
+                    let company = outcome_company.clone();
+                    let actor_user = outcome_actor_user.clone();
+                    let actor_assignment = outcome_actor_assignment.clone();
                     Box::pin(async move {
                         let mut repository = PgFinanceOwnerWriteRepository::new(connection, company);
                         repository
@@ -353,8 +372,16 @@ impl FinanceOwnerWriteBackend for FinanceOwnerWriteBackendImpl {
                             .map_err(owner_write_transaction_error)
                     })
                 })
-                .await
-                .map_err(business)?;
+                .await;
+                match result {
+                    Ok(outcome) => break outcome,
+                    Err(error) if owner_write_outer_retryable(&error, attempt) => {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(25u64 << attempt.min(4))).await;
+                    }
+                    Err(error) => return Err(business(error)),
+                }
+            };
             Ok(OwnerWriteOutcome {
                 kind: outcome.kind,
                 rows: outcome.rows,
@@ -588,5 +615,27 @@ mod tests {
             }
             PgTransactionError::Persistence(error) => panic!("expected business, got {error:?}"),
         }
+    }
+
+    #[test]
+    fn outer_retry_covers_only_exhausted_serialization_persistence() {
+        let serialization = PgTransactionError::Persistence(
+            PersistenceError::serialization_failure("FINANCE_OWNER_WRITE_SERIALIZATION"),
+        );
+        assert!(owner_write_outer_retryable(&serialization, 0));
+        assert!(owner_write_outer_retryable(
+            &serialization,
+            OWNER_WRITE_MAX_ATTEMPTS - 2
+        ));
+        assert!(!owner_write_outer_retryable(
+            &serialization,
+            OWNER_WRITE_MAX_ATTEMPTS - 1
+        ));
+        let business = PgTransactionError::Business(unavailable());
+        assert!(!owner_write_outer_retryable(&business, 0));
+        let plain = PgTransactionError::Persistence(PersistenceError::new(
+            "POSTGRES_OPERATION_FAILED",
+        ));
+        assert!(!owner_write_outer_retryable(&plain, 0));
     }
 }
