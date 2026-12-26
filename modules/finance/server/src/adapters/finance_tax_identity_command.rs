@@ -593,12 +593,16 @@ fn bind_all<'q>(
     query
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -677,6 +681,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -811,12 +818,18 @@ pub async fn prepare_tax_identity(
                 "Choose an active Company party for this statutory identity.",
             ));
         }
-        let _ = guard_ok(
+        if !guard_ok(
             c,
             FINANCE_GUARD_TAX_IDENTITY_ACTIVE_PARTY,
             &[json!(party_id), json!(actor.company_id)],
         )
-        .await?;
+        .await?
+        {
+            return Err(invalid(
+                "TAX_IDENTITY_PARTY_INVALID",
+                "Choose an active Company party for this statutory identity.",
+            ));
+        }
     }
     if let Some(previous_id) = &prepared.previous_identity_id {
         let found = json_rows(
@@ -1166,5 +1179,92 @@ mod tests {
         let mut bad = valid_input();
         bad.effective_to = "2024-12-31".to_owned();
         assert!(validate_tax_identity_input(&bad).is_err());
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_parties WHERE id=? AND company_id=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2))"
+        );
+    }
+
+    #[test]
+    fn guard_sql_wraps_registered_tax_identity_guards() {
+        let kinds = [
+            FINANCE_GUARD_TAX_IDENTITY_ACTIVE_PARTY,
+            FINANCE_GUARD_TAX_IDENTITY_DRAFT_VERSION,
+            FINANCE_GUARD_TAX_IDENTITY_PREVIOUS,
+            FINANCE_GUARD_TAX_IDENTITY_ONE_CURRENT,
+            FINANCE_GUARD_TAX_IDENTITY_STATUS_VERSION,
+        ];
+        let mut saw_not_exists_cast = false;
+        for kind in kinds {
+            let guard = guard_statement(kind).unwrap();
+            let sql = guard_sql(guard.condition);
+            assert!(sql.starts_with("SELECT (") && sql.ends_with(')'), "{kind}: {sql}");
+            assert!(!sql.contains('?'), "{kind}: {sql}");
+            assert_eq!(guard.condition.matches('?').count(), guard.bind_count, "{kind}");
+            assert_eq!(sql.matches('$').count(), guard.bind_count, "{kind}: {sql}");
+            for index in 1..=guard.bind_count {
+                assert!(sql.contains(&format!("${index}")), "{kind}: {sql}");
+            }
+            assert_eq!(
+                sql.contains("::text"),
+                guard.condition.contains("::text"),
+                "{kind}: {sql}"
+            );
+            if guard.condition.contains("NOT EXISTS") && guard.condition.contains("::text") {
+                saw_not_exists_cast = true;
+            }
+            if kind == FINANCE_GUARD_TAX_IDENTITY_ONE_CURRENT {
+                assert_eq!(
+                    sql,
+                    "SELECT (NOT EXISTS(SELECT 1 FROM finance_tax_identities WHERE company_id=$1 AND party_id IS NOT DISTINCT FROM $2::text AND status='approved'))"
+                );
+            }
+        }
+        assert!(saw_not_exists_cast);
+    }
+
+    fn actor(user_id: &str, person_user_ids: &[&str]) -> TaxIdentityCommandActor {
+        TaxIdentityCommandActor {
+            user_id: user_id.to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            role: "finance_approver".to_owned(),
+            authority: None,
+            iam: Some(json!({"personUserIds": person_user_ids})),
+            company_id: "company-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+        }
+    }
+
+    #[test]
+    fn same_person_denies_alias_self_review() {
+        let aliased = actor("reviewer", &["reviewer", "preparer"]);
+        assert!(same_person(&aliased, Some("reviewer")));
+        assert!(same_person(&aliased, Some("preparer")));
+    }
+
+    #[test]
+    fn same_person_allows_independent_reviewer() {
+        let independent = actor("reviewer", &["reviewer", "reviewer-alias"]);
+        assert!(!same_person(&independent, Some("preparer")));
+        assert!(!same_person(&independent, None));
+        let unlinked = actor("reviewer", &[]);
+        assert!(same_person(&unlinked, Some("reviewer")));
+        assert!(!same_person(&unlinked, Some("preparer")));
+    }
+
+    #[test]
+    fn fingerprint_ignores_iam_person_aliases() {
+        let linked = actor("reviewer", &["preparer"]);
+        let mut unlinked = actor("reviewer", &[]);
+        unlinked.iam = None;
+        assert_eq!(
+            fingerprint(&linked, "finance.taxIdentity.decide", "identity-1", "{}"),
+            fingerprint(&unlinked, "finance.taxIdentity.decide", "identity-1", "{}")
+        );
     }
 }

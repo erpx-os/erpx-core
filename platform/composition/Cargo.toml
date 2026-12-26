@@ -1106,3 +1106,8 @@ required-features = ["existing-business"]
 name = "finance_withholding_command_postgres"
 path = "../../tests/integration/finance/rust-finance-withholding-command-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "finance_tax_identity_command_postgres"
+path = "../../tests/integration/finance/rust-finance-tax-identity-command-postgres.test.rs"
+required-features = ["existing-business"]

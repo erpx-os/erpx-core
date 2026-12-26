@@ -103,13 +103,14 @@ impl HoldingWorkSourcePreparation for TaxIdentityCommandSources {
 }
 
 /// Organization-id actor for the owner fingerprint. The TS
-/// authority/iam facts stay unset: no synchronous composition
-/// accessor exposes the TS WorkContext projections, so Rust-written
-/// receipts are self-consistent while a TS-minted key replayed here
-/// fails closed as an idempotency conflict (instrument precedent;
-/// lead probe decides whether byte parity is required before
-/// pinning). Linked person user ids come from the command IAM
-/// metadata where the owner actor carries them.
+/// authority facts stay unset: no synchronous composition accessor
+/// exposes the TS WorkContext projections, so Rust-written receipts
+/// are self-consistent while a TS-minted key replayed here fails
+/// closed as an idempotency conflict (instrument precedent; lead
+/// probe decides whether byte parity is required before pinning).
+/// The iam facts carry only the linked person user ids from the
+/// command IAM metadata, so the owner self-review check stays
+/// alias-aware.
 fn tax_identity_actor(current: &AuthorizedWorkContext) -> TaxIdentityCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
@@ -119,7 +120,14 @@ fn tax_identity_actor(current: &AuthorizedWorkContext) -> TaxIdentityCommandActo
         assignment_id: assignment.id.as_str().to_owned(),
         role: assignment.role.clone(),
         authority: None,
-        iam: None,
+        iam: Some(serde_json::json!({
+            "personUserIds": current
+                .command_iam_metadata()
+                .person_user_ids
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        })),
         company_id: workspace.company_id.as_str().to_owned(),
         branch_id: workspace
             .branch_id
