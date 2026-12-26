@@ -603,6 +603,7 @@ async fn retained_typescript_reads_match_native_plans_on_one_transaction() {
         let step_plan = plans::plan(plans::WR_ATTACHMENT_SCENARIO_VERSION_STEP).unwrap();
         let step_scope = ReadScope {
             record_id: Some("scenario"),
+            company_id: Some("company"),
             version: Some(3),
             now: Some("400"),
             ..ReadScope::default()
@@ -610,7 +611,12 @@ async fn retained_typescript_reads_match_native_plans_on_one_transaction() {
         let step = bind(step_plan.kind, &step_scope).unwrap();
         assert_eq!(
             step.binds,
-            vec![Some("400".to_owned()), Some("scenario".to_owned()), Some("3".to_owned())]
+            vec![
+                Some("400".to_owned()),
+                Some("scenario".to_owned()),
+                Some("company".to_owned()),
+                Some("3".to_owned())
+            ]
         );
         let step_values: Vec<Value> = step_plan
             .binds

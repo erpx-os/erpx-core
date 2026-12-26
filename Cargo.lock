@@ -2941,6 +2941,7 @@ dependencies = [
  "erpx-commerce-server",
  "erpx-commercial-server",
  "erpx-identity-access-server",
+ "erpx-planning-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "serde",

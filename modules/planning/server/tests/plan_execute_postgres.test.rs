@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-#[path = "support.rs"]
+#[path = "../../../../tests/support/rust-postgres.rs"]
 mod fixture;
 
 use erpx_planning_server::public::native_lane_36::application::{LanePlanRequest, handle_plan};

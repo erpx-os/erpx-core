@@ -14,6 +14,7 @@ path = "src/lib.rs"
 erpx-commerce-server.workspace = true
 erpx-commercial-server.workspace = true
 erpx-identity-access-server.workspace = true
+erpx-planning-server.workspace = true
 erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 serde.workspace = true
