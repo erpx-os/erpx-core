@@ -138,6 +138,43 @@ const safeEnv=(secret:string)=>({
   ...(process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG?{ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG:process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG}:{}),
  }:{}),
 });
+const ephemeralFilesActor={systemUserId:'system:attachment-reconciliation',systemAssignmentId:'system:attachment-reconciliation'};
+const validFilesActorId=(value:unknown):value is string=>typeof value==='string'&&value.length>0&&value.length<=200&&!/[\s\x00-\x1f]/.test(value);
+function validatedOfflineFilesConfig(source:string|undefined,enrolled:Record<string,string[]>,options:{allowEphemeralStub?:boolean}={}){
+ const allowEphemeralStub=options.allowEphemeralStub===true;
+ let parsed:{holdings?:unknown};
+ try{parsed=JSON.parse(source??'') as {holdings?:unknown};}catch{throw new Error('OFFLINE_FILES_CONFIG_REQUIRED');}
+ if(!parsed||typeof parsed!=='object'||!Array.isArray(parsed.holdings))throw new Error('OFFLINE_FILES_CONFIG_REQUIRED');
+ const ambient=new Map<string,{entry:Record<string,unknown>;signature:string}>();
+ for(const entry of parsed.holdings as Array<Record<string,unknown>>){
+  if(!entry||typeof entry!=='object'||typeof entry.holdingId!=='string'||!entry.holdingId)continue;
+  const stripped:Record<string,unknown>={};
+  for(const key of Object.keys(entry).sort())if(key!=='companyId')stripped[key]=entry[key];
+  const signature=JSON.stringify(stripped),known=ambient.get(entry.holdingId);
+  if(known&&known.signature!==signature&&entry.holdingId in enrolled)throw new Error(`OFFLINE_FILES_CONFIG_DUPLICATE_HOLDING:${entry.holdingId}`);
+  if(!known)ambient.set(entry.holdingId,{entry,signature});
+ }
+ const seen=new Set<string>(),holdings:Array<Record<string,unknown>>=[];
+ for(const [holdingId,list] of Object.entries(enrolled)){
+  const companyIds=[...new Set(list.filter((companyId):companyId is string=>typeof companyId==='string'&&Boolean(companyId)))];
+  if(!companyIds.length)throw new Error(`OFFLINE_FILES_ENROLLMENT_EMPTY:${holdingId}`);
+  const known=ambient.get(holdingId);
+  if(!known)throw new Error(`OFFLINE_FILES_CONFIG_HOLDING_MISSING:${holdingId}`);
+  const {systemUserId,systemAssignmentId}=known.entry;
+  const pairPresent=systemUserId!==undefined||systemAssignmentId!==undefined;
+  if(pairPresent&&(!validFilesActorId(systemUserId)||!validFilesActorId(systemAssignmentId)))throw new Error(`OFFLINE_FILES_SYSTEM_PAIR_INVALID:${holdingId}`);
+  if(pairPresent&&systemUserId===ephemeralFilesActor.systemUserId&&systemAssignmentId===ephemeralFilesActor.systemAssignmentId&&!allowEphemeralStub)throw new Error(`OFFLINE_FILES_SYSTEM_PAIR_STUB_REJECTED:${holdingId}`);
+  if(!pairPresent&&!allowEphemeralStub)throw new Error(`OFFLINE_FILES_SYSTEM_PAIR_MISSING:${holdingId}`);
+  const pair=pairPresent?{systemUserId,systemAssignmentId}:ephemeralFilesActor;
+  for(const companyId of companyIds){
+   const key=`${holdingId}\0${companyId}`;
+   if(seen.has(key))continue;
+   seen.add(key);holdings.push({...known.entry,companyId,systemUserId:pair.systemUserId,systemAssignmentId:pair.systemAssignmentId});
+  }
+ }
+ if(!holdings.length)throw new Error('OFFLINE_FILES_ENROLLMENT_EMPTY');
+ return JSON.stringify({...parsed,holdings});
+}
 async function assertAdmin(admin:Pool){const role=(await admin.query('SELECT current_user name,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user')).rows[0];if(role.name!=='erpx_test_admin'||role.rolsuper||!role.rolcreatedb||role.rolcreaterole)throw new Error('UNSAFE_TEST_DATABASE_ROLE');const forbidden=await admin.query("SELECT datname FROM pg_database WHERE (datname LIKE 'epsx\\_%' ESCAPE '\\' OR datname IN ('n8n','plf_webapp_dev')) AND has_database_privilege(current_user,datname,'CONNECT')");if(forbidden.rowCount)throw new Error('TEST_ADMIN_CAN_CONNECT_TO_OTHER_PROJECT');}
 async function writePrivate(path:string,value:unknown){await writeFile(path,JSON.stringify(value,null,2)+'\n',{mode:0o600});await chmod(path,0o600);}
 function assertCohortManifest(value:{version:number;databases:Record<string,string>;slots:Array<{id:string;write:string;read:string;files:string;internal?:boolean}>}){
@@ -296,7 +333,7 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  ERPX_NATIVE_INVENTORY_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
  ERPX_NATIVE_INVENTORY_COUNT_COMMAND_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
  ERPX_NATIVE_COLLABORATION_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
- ERPX_NATIVE_FILES_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
+ ERPX_NATIVE_FILES_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows.map(row=>({...row,...ephemeralFilesActor}))}),
  ERPX_NATIVE_OPERATIONS_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[{...seedLead,companyId:'acme-co'}]}),
  ERPX_NATIVE_OPERATIONS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
  ERPX_NATIVE_OPERATIONS_LANE28_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),...seedCompanyRows]}),
@@ -607,24 +644,38 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
   }
   }
   }
- }finally{await closeRuntime();await stopSeedNative();}
- // Fixture diagnostics never become a runnable cohort or release evidence.
- // They exercise every native seed while implementation continues, avoiding
- // an expensive app copy and a misleading ready flag on changing source.
- if(diagnostic){state.ready=false;state.diagnostic=true;await writePrivate(statePath,state);console.log(JSON.stringify({run,origin,statePath,ready:false,diagnostic:true,nativeSeedsCompleted:true}));process.exit(0);}
- if(localAttachmentMode){
+ if(localAttachmentMode&&!diagnostic){
+  const baselineHoldingIds=profile==='booking'?['h001']:['h001','h002','h003'];
+  const baselineCompanyIds:Record<string,string[]>={};
+  for(const [holdingId,db] of [['h001',env.H001_DB],['h002',env.H002_DB],['h003',env.H003_DB]] as const){
+   if(!baselineHoldingIds.includes(holdingId))continue;
+   baselineCompanyIds[holdingId]=[seedCompanyRows.find(row=>row.holdingId===holdingId)!.companyId];
+   const rows=(await db.prepare("SELECT id FROM organization_nodes WHERE kind='company' ORDER BY id").all<{id:string}>()).results;
+   for(const row of rows)if(typeof row.id==='string'&&row.id&&!baselineCompanyIds[holdingId]!.includes(row.id))baselineCompanyIds[holdingId]!.push(row.id);
+  }
+  const baselineFilesConfig=validatedOfflineFilesConfig(process.env.ERPX_NATIVE_FILES_CONFIG,baselineCompanyIds,{allowEphemeralStub:true});
   // Establish actual scanner/checksum/quota receipts once before freezing the
   // template. Each isolated case inherits only this prerequisite evidence.
+  // The baseline runs while the seed native service is alive and uses the
+  // same validated enrolled scope as the offline path; it never inherits an
+  // ambient Files config bound to another Holding.
   const resultLog=await open(join(directory,'attachment-baseline.json'),'w',0o600),errorLog=await open(join(directory,'attachment-baseline-error.log'),'w',0o600);
   try{
-   const reconciliation=Bun.spawn([process.execPath,'--env-file=/dev/null',join(root,'scripts/local/run-server-script.ts'),join(root,'scripts/local/reconcile-attachments.ts'),'--apply','--checksum','--scan','--final'],{
-    cwd:root,env:{...process.env,...safeEnv(secret),ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdout:resultLog.fd,stderr:errorLog.fd,
+   const reconciliation=Bun.spawn([process.execPath,'--env-file=/dev/null',join(root,'scripts/local/run-server-script.ts'),join(root,'scripts/local/reconcile-attachments.ts'),'--apply','--checksum','--scan','--final',`--holdings=${baselineHoldingIds.join(',')}`],{
+    cwd:root,env:{...process.env,...safeEnv(secret),ERPX_NATIVE_FILES_CONFIG:baselineFilesConfig,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdout:resultLog.fd,stderr:errorLog.fd,
    });
    if(await reconciliation.exited!==0)throw new Error('BROWSER_BASELINE_RECONCILIATION_FAILED');
   }finally{await resultLog.close();await errorLog.close();}
   const receipt=JSON.parse(await readFile(join(directory,'attachment-baseline.json'),'utf8'));
   if(receipt.gateReady!==true||receipt.sourceFingerprint!==sourceFingerprint)throw new Error('BROWSER_BASELINE_ATTACHMENT_GATE_NOT_READY');
+  const baselineResultIds=[...new Set((receipt.results as Array<{holdingId:string}>).map(result=>result.holdingId))].sort();
+  if(JSON.stringify(baselineResultIds)!==JSON.stringify([...baselineHoldingIds].sort()))throw new Error('BROWSER_BASELINE_RECONCILIATION_SCOPE_MISMATCH');
  }
+ }finally{await closeRuntime();await stopSeedNative();}
+ // Fixture diagnostics never become a runnable cohort or release evidence.
+ // They exercise every native seed while implementation continues, avoiding
+ // an expensive app copy and a misleading ready flag on changing source.
+ if(diagnostic){state.ready=false;state.diagnostic=true;await writePrivate(statePath,state);console.log(JSON.stringify({run,origin,statePath,ready:false,diagnostic:true,nativeSeedsCompleted:true}));process.exit(0);}
  await mkdir(app,{recursive:true});for(const name of ['apps','modules','products','platform','public','scripts','fixtures','migrations/postgres','tests/support','tests/catalogue','tests/config','ops/macos/clamav','ops/macos/install-attachment-runtime.py','ops/macos/attachment-rollout.md','ops/macos/erpxctl.py','ops/macos/offsite.py','ops/macos/recovery_status.py','package.json','bun.lock','next.config.ts','tsconfig.json','tsconfig.base.json','next-env.d.ts','postcss.config.mjs','Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','NOTICE','docs/community/LICENSING.md','CONTRIBUTING.md','SECURITY.md','CODE_OF_CONDUCT.md','.github/SECURITY.md','.github/CODE_OF_CONDUCT.md','docs/community/GOVERNANCE.md','node_modules'])await copyWorkspaceSnapshot(join(root,name),join(app,name),path=>workspaceCopyInput(root,path));for(const name of ['LICENSING.md','GOVERNANCE.md'])if(existsSync(join(root,name)))await copyWorkspaceSnapshot(join(root,name),join(app,name),path=>workspaceCopyInput(root,path));
  await assertPreparationSource(root,app,sourceFingerprint);
  state.softwareVersion=`release-${sourceFingerprint}`;
@@ -709,6 +760,9 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
   if(!bookingFixture&&!completeNormalAccountCohort&&(!moduleCompanyIds||productHosts))throw new Error('COMPLETE_NORMAL_ACCOUNT_COHORT_REQUIRED');
   const enrollment={run,sourceFingerprint:release.sourceFingerprint,softwareVersion:release.softwareVersion,fileManifestSha256:release.fileManifestSha256};
   const first=new PostgresDatabase({connectionString:urls.H001_DB,max:1}),second=new PostgresDatabase({connectionString:urls.H002_DB,max:1}),third=new PostgresDatabase({connectionString:urls.H003_DB,max:1});
+  const enrolledCompanyIds:Record<string,string[]>={};
+  const offlineCompanyIds:Record<string,string[]>={};
+  const reconcileHoldingIds=bookingFixture||(moduleCompanyIds&&!completeNormalAccountCohort)?['h001']:['h001','h002','h003'];
   try{
    let attestation;
    if(bookingFixture){
@@ -716,30 +770,46 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
     // arbitrary IDs from metadata or reuse the broad normal-account cohort.
     const hotel=await first.prepare('SELECT id FROM pms_properties WHERE id=? AND company_id=?').bind(state.fixture!.propertyId,company).first();
     if(!hotel)throw new Error('EXACT_BOOKING_PROPERTY_REQUIRED');
+    enrolledCompanyIds.h001=[company];
     attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:[company]});
    }else if(moduleCompanyIds&&!completeNormalAccountCohort){
     // General module suites exercise their exact native Company fixture. They
     // need the isolated compiled-runtime attestation, but must not inherit the
     // unrelated all-product engineering cohort or its Company grants.
+    enrolledCompanyIds.h001=[...moduleCompanyIds];
     attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:moduleCompanyIds});
    }else{
-    attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:[company,...moneyPeople!.companyIds,...thaiPayroll!.companyIds,...financeClose!.companyIds,workplace!.companyId,...(legal?.companies?.A?[legal.companies.A.id]:[])],disabledCompanyIds:legal?.companies?.B?[legal.companies.B.id]:[]});
-    await enrollEngineeringVerification(second,{...enrollment,companyIds:[hospitality.companyId,...(legal?.companies?.C?[legal.companies.C.id]:[])]});
-    await enrollEngineeringVerification(third,{...enrollment,companyIds:[workplace!.realmCompanyId]});
+    enrolledCompanyIds.h001=[company,...moneyPeople!.companyIds,...thaiPayroll!.companyIds,...financeClose!.companyIds,workplace!.companyId,...(legal?.companies?.A?[legal.companies.A.id]:[])];
+    enrolledCompanyIds.h002=[hospitality.companyId,...(legal?.companies?.C?[legal.companies.C.id]:[])];
+    enrolledCompanyIds.h003=[workplace!.realmCompanyId];
+    attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:enrolledCompanyIds.h001,disabledCompanyIds:legal?.companies?.B?[legal.companies.B.id]:[]});
+    await enrollEngineeringVerification(second,{...enrollment,companyIds:enrolledCompanyIds.h002});
+    await enrollEngineeringVerification(third,{...enrollment,companyIds:enrolledCompanyIds.h003});
    }
    await writePrivate(join(directory,'engineering-attestation.json'),attestation);
+   for(const [holdingId,db] of [['h001',first],['h002',second],['h003',third]] as const){
+    if(!reconcileHoldingIds.includes(holdingId))continue;
+    offlineCompanyIds[holdingId]=[...(enrolledCompanyIds[holdingId]??[])];
+    const rows=(await db.prepare("SELECT id FROM organization_nodes WHERE kind='company' ORDER BY id").all<{id:string}>()).results;
+    for(const row of rows)if(typeof row.id==='string'&&row.id&&!offlineCompanyIds[holdingId]!.includes(row.id))offlineCompanyIds[holdingId]!.push(row.id);
+   }
   }finally{await first.close();await second.close();await third.close();}
   // Establish real scan, ownership, checksum and quota receipts before the
   // isolated gate is opened. No web/jobs process can upload during this pass.
+  const offlineFilesConfig=validatedOfflineFilesConfig(environment.ERPX_NATIVE_FILES_CONFIG,offlineCompanyIds);
+  const offlineHoldingIds=[...new Set((JSON.parse(offlineFilesConfig).holdings as Array<{holdingId:string}>).map(entry=>entry.holdingId))].sort();
+  if(JSON.stringify(offlineHoldingIds)!==JSON.stringify([...reconcileHoldingIds].sort()))throw new Error('OFFLINE_FILES_SPAWN_SCOPE_MISMATCH');
   const reconcileLog=await open(join(directory,'attachment-final.json'),'w',0o600);
-  const reconciliation=spawn(node,[join(workingDirectory,'tools/reconcile-attachments.mjs'),'--apply','--checksum','--scan','--final'],{
-   cwd:workingDirectory,env:{...environment,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdio:['ignore',reconcileLog.fd,reconcileLog.fd],
+  const reconciliation=spawn(node,[join(workingDirectory,'tools/reconcile-attachments.mjs'),'--apply','--checksum','--scan','--final',`--holdings=${reconcileHoldingIds.join(',')}`],{
+   cwd:workingDirectory,env:{...environment,ERPX_NATIVE_FILES_CONFIG:offlineFilesConfig,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdio:['ignore',reconcileLog.fd,reconcileLog.fd],
   });
   const reconciliationExit=await new Promise<number|null>((ok,no)=>{reconciliation.once('error',no);reconciliation.once('exit',ok);});
   await reconcileLog.close();
   if(reconciliationExit!==0)throw new Error('BROWSER_FINAL_ATTACHMENT_RECONCILIATION_FAILED');
   const receipt=JSON.parse(await readFile(join(directory,'attachment-final.json'),'utf8'));
   if(receipt.gateReady!==true)throw new Error('BROWSER_FINAL_ATTACHMENT_GATE_NOT_READY');
+  const finalResultIds=[...new Set((receipt.results as Array<{holdingId:string}>).map(result=>result.holdingId))].sort();
+  if(JSON.stringify(finalResultIds)!==JSON.stringify([...reconcileHoldingIds].sort()))throw new Error('OFFLINE_FILES_FINAL_SCOPE_MISMATCH');
  }
  if(localJobsEnabled&&!suppliedRelease){
   const outdir=join(app,'.runtime/jobs');await mkdir(outdir,{recursive:true});

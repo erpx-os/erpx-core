@@ -2,16 +2,18 @@
 import { getRuntime, closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
 import { resourceSlots, registeredResources } from "@erpx/platform-runtime-ui/lib/holding-registry";
 import { reconcileAttachmentStorage } from "@erpx/files-server/public/attachments/migration";
+import { activeHoldingHosts } from "@erpx/platform-runtime-ui/lib/holding-hosts";
 
 const env = getRuntime();
 if (env.ERPX_ENVIRONMENT !== "local") throw new Error("DEVELOPMENT_FILE_AUDIT_ONLY");
 try {
   const result = [];
   for (const slot of resourceSlots(env)) {
-    const { write, files } = registeredResources(env, slot.id);
+    const { write, files } = registeredResources(env, slot.id), slug = activeHoldingHosts().find(host => host.holdingId === slot.id)?.holdingSlug;
+    if (!slug) throw new Error(`HOLDING_SLUG_UNRESOLVED:${slot.id}`);
     const database = await write.prepare("SELECT current_database() name").first<{ name: string }>();
     if (!database || !/^erpx_(?:dev|browser)_/.test(database.name)) throw new Error("DEVELOPMENT_DATABASE_REQUIRED");
-    const report = await reconcileAttachmentStorage(write, files, { verifyChecksums: true });
+    const report = await reconcileAttachmentStorage(write, files, { verifyChecksums: true }, { holdingId: slot.id, holdingSlug: slug });
     const columns = (await write.prepare(`SELECT table_name,column_name FROM information_schema.columns
       WHERE table_schema='public' AND data_type IN ('text','character varying')
         AND column_name IN ('object_key','preview_object_key','thumbnail_key','file_key','staging_key','quarantine_key','final_key')

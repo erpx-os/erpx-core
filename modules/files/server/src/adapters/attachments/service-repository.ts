@@ -15,6 +15,8 @@ export function repository(db: SqlDatabase) {
             }),
         all: <T = Record<string, unknown>>() => nativeFilesReadAll<T>(kind, values, db, companyId, actor),
     });
+    const scanOptions = (facts: {holdingId?: string; holdingSlug?: string; systemActor?: boolean}) => facts.systemActor ? {systemActor: true, holdingId: facts.holdingId, holdingSlug: facts.holdingSlug} : undefined;
+    const scanWrite = (kind: string, values: unknown[], facts: {holdingId?: string; holdingSlug?: string; systemActor?: boolean}) => { const effect = nativeWrite(kind, values); return facts.systemActor ? effect.withContext({systemActor: true, holdingId: facts.holdingId, holdingSlug: facts.holdingSlug}) : effect; };
     return {
         readAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string;assignmentId?:string}) => native('RD_FILES_SET_ALIAS', [`set-alias-${facts.id}`,facts.companyId,facts.userId,facts.id], facts.companyId, {userId: facts.userId, assignmentId: facts.assignmentId}).first<SetRow>(),
         stepAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string;setId:string;now:number}) => nativeWrite('SR_001', [`set-alias-${facts.id}`,facts.userId,facts.id,facts.now,facts.setId,facts.companyId,facts.userId]),
@@ -686,20 +688,26 @@ export function repository(db: SqlDatabase) {
             alt_text: string;
             revision: number;
         }>(); },
-        legacyScanGuard: (facts: {sourceId:string;jobId:string;lease:string}) => nativeWrite('RD_FILES_ASSERT_LEGACY_SCAN',[facts.sourceId,facts.jobId,facts.lease]).withContext({db}),
-        legacyScanMark: (facts: {sourceId:string}) => nativeWrite('SR_033', [facts.sourceId]),
+        legacyScanGuard: (facts: {sourceId:string;jobId:string;lease:string;holdingId?:string;holdingSlug?:string;systemActor?:boolean}) => { const guard = nativeWrite('RD_FILES_ASSERT_LEGACY_SCAN',[facts.sourceId,facts.jobId,facts.lease]).withContext({db}); return facts.systemActor ? guard.withContext({systemActor: true, holdingId: facts.holdingId, holdingSlug: facts.holdingSlug}) : guard; },
+        legacyScanMark: (facts: {sourceId:string;holdingId?:string;holdingSlug?:string;systemActor?:boolean}) => scanWrite('SR_033', [facts.sourceId], facts),
         readAttachmentScanAttempts106: (facts: {
             now: number;
             arg2: number;
             lease: string;
             arg4: string | null;
             arg5: string | null;
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
         }) => {
-            return nativeFilesRead<Record<string, unknown>>('RD_FILES_CLAIM_LEGACY_SCAN',[facts.now, facts.arg2, facts.lease, facts.arg4],db);
+            return nativeFilesRead<Record<string, unknown>>('RD_FILES_CLAIM_LEGACY_SCAN',[facts.now, facts.arg2, facts.lease, facts.arg4],db,undefined,undefined,scanOptions(facts));
         },
         readAttachments107: (facts: {
             attachment_id: unknown;
-        }) => { return native('RD_FILES_ATTACHMENT_STAR', [facts.attachment_id], undefined).first<Record<string, unknown>>(); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_ATTACHMENT_STAR', [facts.attachment_id], db, undefined, undefined, scanOptions(facts)); },
         stepAttachmentScanAttempts109: (facts: {
             engine: string;
             signature: string | null;
@@ -707,13 +715,19 @@ export function repository(db: SqlDatabase) {
             arg4: number;
             id: unknown;
             lease: string;
-        }) => { return nativeWrite('SR_034', [facts.engine, facts.signature, facts.definitionUpdatedAt, facts.arg4, facts.id, facts.lease]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_034', [facts.engine, facts.signature, facts.definitionUpdatedAt, facts.arg4, facts.id, facts.lease], facts); },
         stepAttachments110: (facts: {
             detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             arg2: number;
             definitionUpdatedAt: number;
             id: unknown;
-        }) => { return nativeWrite('SR_035', [facts.detected, facts.arg2, facts.definitionUpdatedAt, facts.id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_035', [facts.detected, facts.arg2, facts.definitionUpdatedAt, facts.id], facts); },
         stepAttachmentEvents111: (facts: {
             arg1: string;
             company_id: unknown;
@@ -722,14 +736,20 @@ export function repository(db: SqlDatabase) {
             arg5: "scan.malware_rejected";
             arg6: string;
             arg7: number;
-        }) => { return nativeWrite('SR_036', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.arg7]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_036', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.arg7], facts); },
         stepAttachmentScanAttempts112: (facts: {
             engine: string;
             definitionUpdatedAt: number;
             completed: number;
             id: unknown;
             lease: string;
-        }) => { return nativeWrite('SR_037', [facts.engine, facts.definitionUpdatedAt, facts.completed, facts.id, facts.lease]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_037', [facts.engine, facts.definitionUpdatedAt, facts.completed, facts.id, facts.lease], facts); },
         stepAttachments113: (facts: {
             detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             completed: number;
@@ -739,15 +759,24 @@ export function repository(db: SqlDatabase) {
             previewChecksum: string | null;
             arg7: number | null;
             id: unknown;
-        }) => { return nativeWrite('SR_038', [facts.detected, facts.completed, facts.definitionUpdatedAt, facts.previewKey, facts.arg5, facts.previewChecksum, facts.arg7, facts.id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_038', [facts.detected, facts.completed, facts.definitionUpdatedAt, facts.previewKey, facts.arg5, facts.previewChecksum, facts.arg7, facts.id], facts); },
         stepUploadIntents114: (facts: {
             completed: number;
             upload_id: unknown;
-        }) => { return nativeWrite('SR_039', [facts.completed, facts.upload_id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_039', [facts.completed, facts.upload_id], facts); },
         stepAttachmentLinks115: (facts: {
             arg1: number;
             upload_id: unknown;
-        }) => { return nativeWrite('SR_040', [facts.arg1, facts.upload_id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_040', [facts.arg1, facts.upload_id], facts); },
         stepAttachmentEvents116: (facts: {
             arg1: string;
             company_id: unknown;
@@ -756,7 +785,10 @@ export function repository(db: SqlDatabase) {
             arg5: "scan.available";
             arg6: string;
             completed: number;
-        }) => { return nativeWrite('SR_041', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_041', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed], facts); },
         stepAttachmentStorageLedger117: (facts: {
             arg1: string;
             company_id: unknown;
@@ -764,16 +796,25 @@ export function repository(db: SqlDatabase) {
             previewKey: string;
             byteLength: number;
             completed: number;
-        }) => { return nativeWrite('SR_042', [facts.arg1, facts.company_id, facts.id, facts.previewKey, facts.byteLength, facts.completed]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_042', [facts.arg1, facts.company_id, facts.id, facts.previewKey, facts.byteLength, facts.completed], facts); },
         stepAttachmentScanAttempts118: (facts: {
             code: string;
             completed: number;
             id: unknown;
             lease: string;
-        }) => { return nativeWrite('SR_043', [facts.code, facts.completed, facts.id, facts.lease]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_043', [facts.code, facts.completed, facts.id, facts.lease], facts); },
         stepAttachments119: (facts: {
             id: unknown;
-        }) => { return nativeWrite('SR_044', [facts.id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_044', [facts.id], facts); },
         stepAttachmentEvents120: (facts: {
             arg1: string;
             company_id: unknown;
@@ -782,13 +823,19 @@ export function repository(db: SqlDatabase) {
             arg5: "scan.error";
             arg6: string;
             completed: number;
-        }) => { return nativeWrite('SR_045', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_045', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed], facts); },
         stepAttachmentScanAttempts121: (facts: {
             arg1: string;
             id: unknown;
             arg3: number;
             arg4: number;
-        }) => { return nativeWrite('SR_046', [facts.arg1, facts.id, facts.arg3, facts.arg4]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_046', [facts.arg1, facts.id, facts.arg3, facts.arg4], facts); },
         readAttachments122: (facts: {
             attachmentId: string;
         }) => { return native('RD_FILES_SOURCE_STATE', [facts.attachmentId], undefined).first<{

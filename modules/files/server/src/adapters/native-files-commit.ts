@@ -14,6 +14,10 @@ import { filesNativeCommandReceipt } from './native-files-command';
 
 const { workflowAssignmentGuard } = createWorkflowCommandGuards(assertion);
 
+function validId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\s\x00-\x1f]/.test(value);
+}
+
 async function runEffects(db: SqlDatabase, actor: WorkContext, effects: readonly unknown[]): Promise<SqlResult[]> {
   const results: SqlResult[] = [];
   const sql: SqlStatement[] = [];
@@ -23,10 +27,10 @@ async function runEffects(db: SqlDatabase, actor: WorkContext, effects: readonly
     const candidate = effect as SqlStatement & {
       sql?: unknown;
       __nativeWrite?: boolean;
-      withContext?: (context: { now: number; db: SqlDatabase; companyId: string; userId?: string; assignmentId?: string }) => SqlStatement;
+      withContext?: (context: { now: number; db: SqlDatabase; companyId: string; userId?: string; assignmentId?: string; holdingId?: string; holdingSlug?: string }) => SqlStatement;
     };
     if (candidate.__nativeWrite === true && typeof candidate.withContext === 'function') {
-      await candidate.withContext({ now: Date.now(), db, companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId }).run();
+      await candidate.withContext({ now: Date.now(), db, companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId, holdingId: actor.holdingId, holdingSlug: actor.holdingSlug }).run();
       continue;
     }
     if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string') {
@@ -77,11 +81,15 @@ export async function nativeFilesCommandCommit<Result>(
   result: Result,
   effects: readonly SqlStatement[],
   boundary?: NativeFilesBoundary,
-  scope?: Pick<WorkContext, 'companyId' | 'branchId' | 'departmentId'>,
+  scope?: Pick<WorkContext, 'companyId' | 'branchId' | 'departmentId' | 'holdingId' | 'holdingSlug'>,
 ): Promise<Result> {
   if (scope) actor = { ...actor, ...scope };
   if (!/^[a-zA-Z0-9:_.-]{8,180}$/.test(key))
     throw new BusinessRuleError(422, 'COMMAND_KEY_REQUIRED', 'Use a valid Idempotency-Key for this action.');
+  if (scope && (scope.holdingId === undefined) !== (scope.holdingSlug === undefined))
+    throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command scope is invalid.');
+  if (!validId(actor.userId) || !validId(actor.assignmentId))
+    throw new ApiError(503, 'NATIVE_FILES_OFFLINE_ACTOR_UNAVAILABLE', 'The native Files offline actor is unavailable.');
   const prior = await replayCommand<Result>(db, actor, key, operation, recordId, input);
   if (prior) return prior;
   const requestHash = await fingerprint(actor, operation, recordId, input);

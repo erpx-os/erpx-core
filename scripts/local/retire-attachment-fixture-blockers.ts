@@ -14,6 +14,7 @@ import { Pool } from "pg";
 import { getRuntime, closeRuntime } from "@erpx/platform-runtime-server/adapters/runtime/env";
 import { resourceSlots, registeredResources } from "@erpx/platform-runtime-ui/lib/holding-registry";
 import { backfillLegacyAttachments, backfillSpecializedAttachments, reconcileAttachmentStorage } from "@erpx/files-server/public/attachments/migration";
+import { activeHoldingHosts } from "@erpx/platform-runtime-ui/lib/holding-hosts";
 import { billingEvidenceStore } from "@erpx/billing-server/public/billing-attachments";
 import { createBillingEvidence, type BillingEvidencePorts, type BillingEvidenceRepository } from "@erpx/billing-server/application/evidence";
 import { nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
@@ -72,9 +73,11 @@ try {
   const unknownCompanies = new Map<string, string>();
   const reports: Record<string, unknown> = {};
   for (const slot of resourceSlots(env2)) {
-    const { write, files } = registeredResources(env2, slot.id);
-    const legacy = await backfillLegacyAttachments(write), specialized = await backfillSpecializedAttachments(write);
-    const reconciliation = await reconcileAttachmentStorage(write, files, { verifyChecksums: true });
+    const { write, files } = registeredResources(env2, slot.id), slug = activeHoldingHosts().find(host => host.holdingId === slot.id)?.holdingSlug;
+    if (!slug) throw new Error(`HOLDING_SLUG_UNRESOLVED:${slot.id}`);
+    const context = { holdingId: slot.id, holdingSlug: slug };
+    const legacy = await backfillLegacyAttachments(write, {}, context), specialized = await backfillSpecializedAttachments(write, {}, context);
+    const reconciliation = await reconcileAttachmentStorage(write, files, { verifyChecksums: true }, context);
     reports[slot.id] = { legacy, specialized, reconciliation };
     if (reconciliation.unavailable !== expected[slot.id as keyof typeof expected]) throw new Error(`SOURCE_COUNT_DRIFT:${slot.id}`);
     if (specialized.unknown.length || reconciliation.missingObjects.length || reconciliation.sizeMismatches.length || reconciliation.checksumMismatches.length || reconciliation.orphanObjects.length || reconciliation.duplicateLedgerObjects || reconciliation.crossCompanyLinks.length || reconciliation.crossCompanyIntents.length || reconciliation.crossCompanyStorage.length || reconciliation.crossCompanyDerivatives.length || reconciliation.crossCompanyPublications.length) throw new Error(`OTHER_BLOCKERS:${slot.id}`);

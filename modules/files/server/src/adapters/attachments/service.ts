@@ -76,6 +76,7 @@ import { remainingOperationalAttachmentRecordVersionStep, remainingOperationalAt
 import type { AttachmentBindingContract } from "@erpx/files-server/public/attachments/types";
 import type { AttachmentComponentKind } from "@erpx/files-server/public/attachments/types";
 import { createAttachmentService, type AttachmentServiceUnit } from "@erpx/files-server/application/attachments/service";
+import type { HoldingIdentity } from '@erpx/records-server/public/attachment-migration-owner';
 import type { AttachmentByteStore } from "@erpx/files-server/domain/file-object";
 import { repository } from "@erpx/files-server/adapters/attachments/service-repository";
 import { nativeFilesRead, nativeFinanceAttachmentBinding, nativeWrite, resolveNativeEffects, type NativeContext } from "../native-files-command";
@@ -485,6 +486,6 @@ export function approveAttachmentPublication(db: SqlDatabase, actor: WorkContext
 export function publicAttachmentPublication(db: SqlDatabase, files: FileStore, id: string) { return withPublicationContentRead(db,id,database=>service.publicAttachmentPublication(unit(database),byteStore(files),id)); }
 export function drainAttachmentScans(db: SqlDatabase, files: FileStore, attachmentId?: string, options: {
     offlineMigration?: boolean;
-} = {}) { return service.drainAttachmentScans(unit(db), byteStore(files), attachmentId, options); }
+} & Partial<HoldingIdentity> = {}) { return service.drainAttachmentScans(unit(db), byteStore(files), attachmentId, options); }
 export async function scanAttachmentNow(db: SqlDatabase, files: FileStore, attachmentId: string) { const owned=await nativeFilesRead<{owned:boolean}>('RD_FILES_FIELD_ATTACHMENT_OWNED',[attachmentId],db);if(owned?.owned)throw new ApiError(503,'FIELD_FILE_SCAN_NATIVE_REQUIRED','The native Field file scanner is required.');return service.scanAttachmentNow(unit(db), byteStore(files), attachmentId); }
 export function cleanupAttachmentDrafts(db: SqlDatabase, files: FileStore) { return service.cleanupAttachmentDrafts(unit(db), byteStore(files)); }
