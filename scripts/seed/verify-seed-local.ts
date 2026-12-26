@@ -18,6 +18,9 @@ try {
     const badJournals = await db.prepare("SELECT j.id FROM finance_journals j WHERE j.status IN ('posted','reversed') AND (SELECT COALESCE(SUM(base_debit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=j.id) != (SELECT COALESCE(SUM(base_credit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=j.id)").all<{ id: string }>();
     if (badJournals.results.length) throw new Error(`${id}: unbalanced posted journals (${badJournals.results.map((row) => row.id).join(", ")})`);
 
+    const mismatchedCharts = await db.prepare("SELECT c.id FROM finance_charts c JOIN finance_accounts a ON a.chart_id=c.id WHERE c.id IN ('chart-acme-co','chart-beacon-co','chart-northstar-co') AND a.currency IS NOT NULL AND a.currency<>c.base_currency GROUP BY c.id").all<{ id: string }>();
+    if (mismatchedCharts.results.length) throw new Error(`${id}: seeded chart account currency differs from chart base currency (${mismatchedCharts.results.map((row) => row.id).join(", ")})`);
+
     // Only seeded runs carry their declared totals; live in-progress runs have
     // an empty totals document and are not seed evidence.
     const payrollRuns = await db.prepare("SELECT id,totals_json FROM hr_payroll_runs WHERE id LIKE 'payrun-%' AND totals_json <> '{}'").all<{ id: string; totals_json: string }>();
