@@ -201857,6 +201857,87 @@
         "@erpx/work-projection-ui",
         "@erpx/workflow-server"
       ]
+    },
+    {
+      "id": "shared.testing.native-api-proxy-rfq-stamps.unit",
+      "lane": "unit",
+      "owner": "shared.testing",
+      "modules": [
+        "agent",
+        "assets",
+        "benefits",
+        "brand",
+        "collaboration",
+        "commercial",
+        "crm",
+        "customer_360",
+        "customer_authority",
+        "ecommerce",
+        "field_service",
+        "finance",
+        "identity_access",
+        "inventory",
+        "learning",
+        "legal",
+        "maintenance",
+        "manage_erpx",
+        "manufacturing",
+        "marketing",
+        "operations",
+        "organization",
+        "people_payroll",
+        "planning",
+        "platform_administration",
+        "pms",
+        "pos",
+        "procurement",
+        "projects",
+        "quality",
+        "sales",
+        "support",
+        "talent"
+      ],
+      "files": [
+        "tests/unit/shared.testing/native-api-proxy-rfq-stamps.test.ts"
+      ],
+      "verificationInputs": [
+        "scripts/local/native-api-proxy.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "The gateway must forward only the complete server-derived RFQ stamp set, reject forged client stamps, and fail closed for anonymous or stale work contexts."
+      },
+      "apps": [
+        "apps",
+        "pos",
+        "pms",
+        "finance",
+        "people",
+        "sales",
+        "supply",
+        "assets",
+        "projects",
+        "recruit",
+        "learn",
+        "support",
+        "service",
+        "legal",
+        "manufacturing",
+        "account",
+        "admin",
+        "booking",
+        "portal",
+        "legal-portal",
+        "forms"
+      ],
+      "packages": [
+        "@erpx/platform-contracts"
+      ]
     }
   ]
 }
