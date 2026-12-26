@@ -31,6 +31,8 @@ PROJECT = "erpx-macdev"
 BIN_RE = re.compile(r"supplementary_menu_postgres(?:-[0-9a-f]+)?")
 URL_RE = re.compile(r"postgres(?:ql)?://[^\s'\"]+")
 KV_RE = re.compile(r"(?i)\b(password|passwd|secret|token)\b\s*[:=]\s*\S+")
+NATIVE_NAME_RE = re.compile(r"erpx-nt-[A-Za-z0-9]{6,12}")
+NATIVE_PORT = 5432
 
 
 class ProbeError(Exception):
@@ -247,7 +249,7 @@ def setup_cluster(ex, tmp, state):
     return data, port, started
 
 
-def verify_inside(ex, tmp, port):
+def verify_inside(psql, sock, port, listen):
     sql = (
         "SELECT version() LIKE 'PostgreSQL 18.%';"
         "SELECT current_setting('listen_addresses');"
@@ -262,16 +264,17 @@ def verify_inside(ex, tmp, port):
         f"WHERE r.rolname='{APP}' AND u.rolname='{MIG}');"
         "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname='erpx_probe';"
     )
-    got = out(ex + ["psql", "-h", tmp, "-p", str(port), "-U", ADMIN, "-d", "postgres",
-                    "-XqAt", "-v", "ON_ERROR_STOP=1"], 60, "inside verification", inp=sql)
+    got = out(psql + ["-h", sock, "-p", str(port), "-U", ADMIN, "-d", "postgres",
+                  "-XqAt", "-v", "ON_ERROR_STOP=1"], 60, "inside verification", inp=sql)
     want = [
-        "t", "127.0.0.1", str(port),
+        "t", listen, str(port),
         f"{APP}|f|f|f|f", f"{JOBS}|f|f|f|f", f"{MIG}|t|f|f|t",
         "t", MIG,
     ]
     if got.splitlines() != want:
         raise ProbeError("disposable cluster isolation verification mismatch")
-    print("workspace role probe: isolated cluster verified (PG18, loopback only, roles)", flush=True)
+    mode = "loopback only" if listen else "unix socket only"
+    print(f"workspace role probe: isolated cluster verified (PG18, {mode}, roles)", flush=True)
 
 
 def read_exact(sock, n):
@@ -466,6 +469,190 @@ def cleanup(ex, tmp, data, started):
     print("workspace role probe: disposable cluster removed", flush=True)
 
 
+def pg_tools(spec):
+    raw = Path(spec)
+    if not raw.is_absolute():
+        raise ProbeError("--postgres-bin must be an absolute path")
+    cand = raw.resolve()
+    if cand.is_file() and cand.name == "postgres":
+        bindir = cand.parent
+    elif (cand / "bin" / "postgres").is_file():
+        bindir = (cand / "bin").resolve()
+    elif (cand / "postgres").is_file():
+        bindir = cand
+    else:
+        raise ProbeError(
+            "--postgres-bin must be a PostgreSQL bin directory, "
+            "installation prefix, or postgres binary"
+        )
+    if "postgresql@18" not in bindir.parts:
+        raise ProbeError("--postgres-bin must resolve into a Homebrew postgresql@18 installation")
+    tools = {}
+    for name in ("postgres", "initdb", "pg_ctl", "psql", "pg_config"):
+        path = (bindir / name).resolve()
+        if path.parent != bindir or not path.is_file() or not os.access(path, os.X_OK):
+            raise ProbeError(f"--postgres-bin installation is missing executable {name}")
+        tools[name] = path
+    env = clean_env()
+    for name in ("postgres", "initdb", "pg_config"):
+        ver = out([str(tools[name]), "--version"], 30, f"{name} --version", env=env)
+        if not re.search(r"PostgreSQL\)? 18\.", ver):
+            raise ProbeError(f"{name} at --postgres-bin is not PostgreSQL 18")
+    cfg = out([str(tools["pg_config"]), "--bindir"], 30, "pg_config --bindir", env=env)
+    if Path(cfg.strip()).resolve() != bindir:
+        raise ProbeError("pg_config --bindir does not match the --postgres-bin installation")
+    return tools
+
+
+def native_root():
+    raw = Path(tempfile.mkdtemp(prefix="erpx-nt-", dir="/tmp"))
+    try:
+        os.chmod(raw, 0o700)
+        root = raw.resolve()
+        if not NATIVE_NAME_RE.fullmatch(root.name):
+            raise ProbeError("native socket directory name unvalidated")
+        if root.parent != Path("/tmp").resolve():
+            raise ProbeError("native socket directory must be directly under /tmp")
+        if raw.is_symlink() or not root.is_dir():
+            raise ProbeError("native socket directory must be a real directory")
+        if root.stat().st_mode & 0o077:
+            raise ProbeError("native socket directory must be owner-only (0700)")
+        if "'" in str(root) or any(ch.isspace() for ch in str(root)):
+            raise ProbeError("native socket directory path contains unsafe characters")
+        if len(str(root)) > 90:
+            raise ProbeError("native socket directory path too long for a Unix socket")
+    except BaseException:
+        if raw.is_dir() and not raw.is_symlink():
+            try:
+                os.rmdir(raw)
+            except OSError:
+                pass
+        raise
+    return root
+
+
+def check_native_cluster(psql, root, data):
+    sql = (
+        "SELECT version() LIKE 'PostgreSQL 18.%';"
+        "SELECT current_setting('server_version_num');"
+        "SELECT current_setting('data_directory');"
+        "SELECT current_setting('config_file');"
+        "SELECT current_setting('unix_socket_directories');"
+        "SELECT current_setting('listen_addresses');"
+        "SELECT current_setting('port');"
+        f"SELECT count(*) FROM pg_roles WHERE rolname IN ('{MIG}','{APP}','{JOBS}');"
+    )
+    got = out(psql + ["-h", str(root), "-p", str(NATIVE_PORT), "-U", ADMIN, "-d", "postgres",
+                      "-XqAt", "-v", "ON_ERROR_STOP=1"], 60, "cluster identity check",
+              inp=sql, env=clean_env())
+    lines = got.splitlines()
+    want_tail = [str(data), str(data / "postgresql.conf"), str(root), "", str(NATIVE_PORT), "0"]
+    if len(lines) != 8 or lines[0] != "t" or lines[2:] != want_tail:
+        raise ProbeError("disposable cluster identity mismatch before role creation")
+    try:
+        num = int(lines[1])
+    except ValueError:
+        raise ProbeError("cluster server_version_num unparsable") from None
+    if not 180000 <= num < 190000:
+        raise ProbeError("disposable cluster is not PostgreSQL 18 before role creation")
+    print("workspace role probe: native PG18 cluster identity verified before role creation", flush=True)
+
+
+def setup_native(tools, root, state):
+    data = root / "cluster"
+    state["data"] = str(data)
+    env = clean_env()
+    print("workspace role probe: starting disposable cluster on private unix socket", flush=True)
+    out([str(tools["initdb"]), "-D", str(data), "--auth-local=trust", "--auth-host=reject",
+         "--no-locale", "-E", "UTF8", "-U", ADMIN], 120, "initdb", env=env, cwd=str(root))
+    hba = [
+        f"local all {ADMIN} trust",
+        f"local all {MIG} trust",
+        "local all all reject",
+        "host all all all reject",
+    ]
+    (data / "pg_hba.conf").write_text("\n".join(hba) + "\n", encoding="utf-8")
+    if (data / "pg_hba.conf").read_text(encoding="utf-8").splitlines() != hba:
+        raise ProbeError("pg_hba.conf verification mismatch")
+    conf = [
+        "listen_addresses = ''",
+        f"unix_socket_directories = '{root}'",
+        f"port = {NATIVE_PORT}",
+        "unix_socket_permissions = 0700",
+        "shared_buffers = '16MB'",
+        "max_connections = 12",
+    ]
+    with (data / "postgresql.conf").open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(conf) + "\n")
+    res = run([str(tools["pg_ctl"]), "-D", str(data), "-l", str(root / "probe.log"), "-w", "start"],
+              60, "pg_ctl start", env=env)
+    if res.returncode != 0:
+        status = run([str(tools["pg_ctl"]), "-D", str(data), "status"], 30, "pg_ctl status", env=env)
+        if status.returncode != 0:
+            raise ProbeError(f"pg_ctl start failed rc={res.returncode}: {red(res.stderr or res.stdout)}")
+    state["started"] = True
+    psql = [str(tools["psql"])]
+    check_native_cluster(psql, root, data)
+    sql = (
+        f"CREATE ROLE {MIG} LOGIN CREATEDB NOINHERIT; "
+        f"CREATE ROLE {APP} NOLOGIN; CREATE ROLE {JOBS} NOLOGIN; "
+        f"GRANT {APP} TO {MIG}; "
+        f"CREATE DATABASE erpx_probe OWNER {MIG} TEMPLATE template0;"
+    )
+    out(psql + ["-h", str(root), "-p", str(NATIVE_PORT), "-U", ADMIN, "-d", "postgres",
+                "-XqAt", "-v", "ON_ERROR_STOP=1"], 60, "role bootstrap", inp=sql, env=env)
+    return data, NATIVE_PORT
+
+
+def cleanup_native(tools, root, data, started):
+    if root is None or root != root.resolve() or not NATIVE_NAME_RE.fullmatch(root.name):
+        raise ProbeError("native directory unvalidated; left in place")
+    if root.parent != Path("/tmp").resolve() or root.is_symlink() or not root.is_dir():
+        raise ProbeError("native directory unvalidated; left in place")
+    if root.stat().st_mode & 0o077:
+        raise ProbeError("native directory not owner-only; left in place")
+    if data != root / "cluster":
+        raise ProbeError("native data directory unvalidated; left in place")
+    env = clean_env()
+    pid = data / "postmaster.pid"
+    if started:
+        res = run([str(tools["pg_ctl"]), "-D", str(data), "-m", "fast", "-w", "stop"],
+                  60, "pg_ctl stop", env=env)
+        if res.returncode != 0:
+            raise ProbeError(f"pg_ctl stop failed rc={res.returncode}: {red(res.stderr)}")
+        status = run([str(tools["pg_ctl"]), "-D", str(data), "status"], 30, "pg_ctl status", env=env)
+        if status.returncode == 0 or pid.exists():
+            raise ProbeError("disposable cluster stop unconfirmed; directory left in place")
+    elif pid.exists():
+        raise ProbeError("pid file present but cluster not started by this probe; directory left in place")
+    shutil.rmtree(root)
+    if root.exists():
+        raise ProbeError("native directory cleanup unconfirmed")
+    print("workspace role probe: disposable cluster removed", flush=True)
+
+
+def run_exact(binary, fixture, args):
+    env = clean_env()
+    env["ERPX_PROBE_FIXTURE_URL"] = fixture
+    print(f"workspace role probe: running only {TEST}", flush=True)
+    try:
+        res = run([str(binary), "--ignored", "--exact", TEST],
+                  args.timeout, "test binary", env=env, cwd=str(ROOT))
+    except ProbeError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 124
+    shown = red((res.stdout or "") + (res.stderr or ""), limit=20000)
+    if shown:
+        print(shown, flush=True)
+    if res.returncode != 0:
+        return res.returncode if 0 < res.returncode < 256 else 1
+    if re.search(rf"(?m)^test {re.escape(TEST)} \.\.\. ok$", res.stdout or "") and "1 passed; 0 failed" in (res.stdout or ""):
+        print("workspace role probe: PASS", flush=True)
+        return 0
+    print("error: named test did not run exactly once (zero or mismatched tests)", file=sys.stderr)
+    return 1
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=(
@@ -477,7 +664,13 @@ def parse_args(argv=None):
             "directory, container loopback only, no exposed ports), relay "
             "it over a private host Unix socket, and run only the named "
             "ignored workspace role test. Never connects to the default "
-            "PostgreSQL instance and never touches shared databases."
+            "PostgreSQL instance and never touches shared databases. "
+            "With --native and --postgres-bin it instead runs a disposable "
+            "PostgreSQL 18 cluster from the existing Homebrew installation "
+            "on a private Unix socket only (TCP disabled) in a short "
+            "owner-only socket directory directly under /tmp, with "
+            "authentication limited to the probe admin and migration roles "
+            "and every other local or host connection rejected."
         ),
         epilog=(
             "examples: workspace_role_probe.py "
@@ -487,18 +680,29 @@ def parse_args(argv=None):
             "--docker-context colima-erpx-foundation "
             "--container <id-or-name> --test-binary "
             "target/debug/deps/supplementary_menu_postgres-<hash> "
-            "(skips compilation). The precompiled binary must have been "
+            "(skips compilation). Native mode: workspace_role_probe.py "
+            "--native --postgres-bin /opt/homebrew/opt/postgresql@18/bin "
+            "(reuses the exact test binary selection; private Unix socket "
+            "only, TCP disabled). The precompiled binary must have been "
             "built from this checkout. Exit status propagates the test "
             "binary status; zero matched tests is a failure."
         ),
     )
     parser.add_argument(
-        "--container", required=True,
-        help="explicit Compose erpx-macdev postgres container name or ID, validated by docker inspect compose labels, postgres:18 image and network mode; no default",
+        "--container",
+        help="explicit Compose erpx-macdev postgres container name or ID, validated by docker inspect compose labels, postgres:18 image and network mode; required unless --native; no default",
     )
     parser.add_argument(
-        "--docker-context", required=True,
-        help="required docker context; only colima-erpx-foundation is accepted on this host",
+        "--docker-context",
+        help="required docker context unless --native; only colima-erpx-foundation is accepted on this host",
+    )
+    parser.add_argument(
+        "--native", action="store_true",
+        help="run the disposable cluster natively from --postgres-bin on a private Unix socket only, without Docker",
+    )
+    parser.add_argument(
+        "--postgres-bin",
+        help="absolute path to an existing Homebrew PostgreSQL 18 bin directory, installation prefix, or postgres binary; required with --native, forbidden without it",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
@@ -518,10 +722,18 @@ def parse_args(argv=None):
         help="cargo build timeout in seconds (default 1800)",
     )
     args = parser.parse_args(argv)
-    if not NAME_RE.fullmatch(args.container or ""):
-        parser.error("--container must be a plain container name or ID")
-    if args.docker_context != CTX:
-        parser.error("--docker-context must be colima-erpx-foundation")
+    if args.native:
+        if args.container or args.docker_context:
+            parser.error("--container and --docker-context are not allowed with --native")
+        if not args.postgres_bin:
+            parser.error("--postgres-bin is required with --native")
+    else:
+        if args.postgres_bin:
+            parser.error("--postgres-bin requires --native")
+        if not NAME_RE.fullmatch(args.container or ""):
+            parser.error("--container must be a plain container name or ID")
+        if args.docker_context != CTX:
+            parser.error("--docker-context must be colima-erpx-foundation")
     if not 1 <= args.timeout <= 3600:
         parser.error("--timeout must be between 1 and 3600")
     if not 1 <= args.compile_timeout <= 7200:
@@ -531,7 +743,7 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    if os.environ.get("DOCKER_HOST"):
+    if not args.native and os.environ.get("DOCKER_HOST"):
         print("error: inherited DOCKER_HOST redirect refused; unset it and pass --docker-context colima-erpx-foundation", file=sys.stderr)
         return 1
     os.environ.pop("DOCKER_HOST", None)
@@ -539,7 +751,7 @@ def main(argv=None):
     if not (ROOT / "Cargo.toml").is_file():
         print("error: workspace Cargo.toml not found from script location", file=sys.stderr)
         return 1
-    if not shutil.which("docker"):
+    if not args.native and not shutil.which("docker"):
         print("error: docker not found on PATH", file=sys.stderr)
         return 1
 
@@ -548,62 +760,69 @@ def main(argv=None):
 
     signal.signal(signal.SIGTERM, halt)
     signal.signal(signal.SIGINT, halt)
-    base = docker_base()
+    base = None if args.native else docker_base()
     tmp = None
     ex = None
+    root = None
+    tools = None
     state = {"started": False, "data": None}
     relay = None
     rc = 1
     try:
+        if args.native:
+            tools = pg_tools(args.postgres_bin)
         if args.test_binary:
             binary = check_binary(Path(args.test_binary))
         else:
             binary = build_binary(args.compile_timeout)
-        cid = inspect_container(base, args.container)
-        print("workspace role probe: container validated, creating disposable cluster", flush=True)
-        ex = exec_base(base, cid)
-        tmp = out(ex + ["mktemp", "-d", "/tmp/erpx-wsrole-XXXXXXXX"], 30, "mktemp")
-        if not TMP_RE.fullmatch(tmp):
-            raise ProbeError("container mktemp returned an unvalidated path; refusing to proceed")
-        data, port, started = setup_cluster(ex, tmp, state)
-        verify_inside(ex, tmp, port)
-        host_parent = "/tmp" if Path("/tmp").is_dir() else None
-        with tempfile.TemporaryDirectory(prefix="erpx-wsrole-", dir=host_parent) as host_dir:
-            relay = Relay(ex, port, host_dir)
-            relay.start()
-            handshake(relay.path)
-            quoted = urllib.parse.quote(host_dir, safe="/-_.")
+        if args.native:
+            root = native_root()
+            print("workspace role probe: creating disposable cluster on private unix socket", flush=True)
+            data, port = setup_native(tools, root, state)
+            verify_inside([str(tools["psql"])], str(root), port, "")
+            handshake(str(root / f".s.PGSQL.{port}"))
+            quoted = urllib.parse.quote(str(root), safe="/-_.")
             fixture = f"postgres://{MIG}@localhost/postgres?host={quoted}"
-            env = clean_env()
-            env["ERPX_PROBE_FIXTURE_URL"] = fixture
-            print(f"workspace role probe: running only {TEST}", flush=True)
-            try:
-                res = run([str(binary), "--ignored", "--exact", TEST],
-                          args.timeout, "test binary", env=env, cwd=str(ROOT))
-                shown = red((res.stdout or "") + (res.stderr or ""), limit=20000)
-                if shown:
-                    print(shown, flush=True)
-                if res.returncode != 0:
-                    rc = res.returncode if 0 < res.returncode < 256 else 1
-                elif re.search(rf"(?m)^test {re.escape(TEST)} \.\.\. ok$", res.stdout or "") and "1 passed; 0 failed" in (res.stdout or ""):
-                    print("workspace role probe: PASS", flush=True)
-                    rc = 0
-                else:
-                    print("error: named test did not run exactly once (zero or mismatched tests)", file=sys.stderr)
-                    rc = 1
-            except ProbeError as err:
-                print(f"error: {err}", file=sys.stderr)
-                rc = 124
-            finally:
-                relay.stop()
-                relay = None
+            rc = run_exact(binary, fixture, args)
+        else:
+            cid = inspect_container(base, args.container)
+            print("workspace role probe: container validated, creating disposable cluster", flush=True)
+            ex = exec_base(base, cid)
+            tmp = out(ex + ["mktemp", "-d", "/tmp/erpx-wsrole-XXXXXXXX"], 30, "mktemp")
+            if not TMP_RE.fullmatch(tmp):
+                raise ProbeError("container mktemp returned an unvalidated path; refusing to proceed")
+            data, port, started = setup_cluster(ex, tmp, state)
+            verify_inside(ex + ["psql"], tmp, port, "127.0.0.1")
+            host_parent = "/tmp" if Path("/tmp").is_dir() else None
+            with tempfile.TemporaryDirectory(prefix="erpx-wsrole-", dir=host_parent) as host_dir:
+                relay = Relay(ex, port, host_dir)
+                relay.start()
+                handshake(relay.path)
+                quoted = urllib.parse.quote(host_dir, safe="/-_.")
+                fixture = f"postgres://{MIG}@localhost/postgres?host={quoted}"
+                try:
+                    rc = run_exact(binary, fixture, args)
+                finally:
+                    relay.stop()
+                    relay = None
     except ProbeError as err:
         print(f"error: {err}", file=sys.stderr)
         rc = 1
     finally:
         if relay is not None:
             relay.stop()
-        if tmp is not None and ex is not None:
+        if root is not None and tools is not None:
+            try:
+                cleanup_native(tools, root, Path(state["data"]) if state["data"] else root / "cluster", state["started"])
+            except ProbeError as err:
+                print(f"error: cleanup: {err}", file=sys.stderr)
+                if rc == 0:
+                    rc = 1
+            except Exception as err:
+                print(f"error: cleanup: {red(str(err))}", file=sys.stderr)
+                if rc == 0:
+                    rc = 1
+        elif tmp is not None and ex is not None:
             try:
                 cleanup(ex, tmp, state["data"] or tmp + "/cluster", state["started"])
             except ProbeError as err:
