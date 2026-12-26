@@ -1,0 +1,74 @@
+{
+  "no_maintenance_maintenance": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "MODULE_UNAVAILABLE",
+        "message": "This module is unavailable for the current role."
+      }
+    }
+  },
+  "no_records_read_assets": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "PERMISSION_REQUIRED",
+        "message": "Your selected role does not grant this permission."
+      }
+    }
+  },
+  "no_records_read_maintenance": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "PERMISSION_REQUIRED",
+        "message": "Your selected role does not grant this permission."
+      }
+    }
+  },
+  "no_records_read_native": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "PERMISSION_REQUIRED",
+        "message": "Your selected role does not grant this permission."
+      }
+    }
+  },
+  "purchase_required_enforced_assets": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "PACKAGE_REQUIRED",
+        "message": "The Company purchase does not permit this capability purpose."
+      }
+    }
+  },
+  "purchase_required_enforced_create": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "PACKAGE_INACTIVE",
+        "message": "The Company purchase does not permit this capability purpose."
+      }
+    }
+  },
+  "purchase_required_enforced_maintenance": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "PACKAGE_REQUIRED",
+        "message": "This package does not permit the requested work."
+      }
+    }
+  },
+  "purchase_required_enforced_native": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "PACKAGE_REQUIRED",
+        "message": "The Company purchase does not permit this capability purpose."
+      }
+    }
+  }
+}

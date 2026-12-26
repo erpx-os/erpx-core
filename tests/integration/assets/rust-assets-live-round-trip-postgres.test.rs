@@ -1132,6 +1132,7 @@ async fn assets_live_register_server_filters_scope_and_fail_closed() {
         assert_eq!(status, 200, "{value}");
         assert_eq!(item_ids(&value), Vec::<String>::new(), "{value}");
 
+        let denied_fixtures = deny_fixtures();
         grant(
             &p,
             3,
@@ -1147,7 +1148,7 @@ async fn assets_live_register_server_filters_scope_and_fail_closed() {
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(&denied_fixtures, "no_records_read_assets", status, &value);
         assert!(value.get("data").is_none(), "{value}");
 
         grant(
@@ -2619,6 +2620,33 @@ fn deny_assert_no_tokens(value: &serde_json::Value, tokens: &[&str]) {
     assert!(value.get("data").is_none(), "{value}");
 }
 
+fn deny_fixtures() -> serde_json::Value {
+    serde_json::from_str(include_str!("fixtures/live-denied.json"))
+        .expect("live denied fixtures parse")
+}
+
+fn deny_expect(
+    fixtures: &serde_json::Value,
+    key: &str,
+    status: u16,
+    value: &serde_json::Value,
+) {
+    let entry = fixtures
+        .get(key)
+        .unwrap_or_else(|| panic!("live denied fixture missing: {key}"));
+    let object = entry.as_object().expect("live denied fixture object");
+    assert_eq!(object.len(), 2, "{key}");
+    assert_eq!(
+        u64::from(status),
+        entry["status"]
+            .as_u64()
+            .expect("live denied fixture status"),
+        "{key} {value}"
+    );
+    assert!(entry["body"].is_object(), "{key}");
+    assert_eq!(*value, entry["body"], "{key} {value}");
+}
+
 fn deny_resolved_mode(
 ) -> Result<erpx_commercial_server::public::purchases::PackageEnforcementMode, BusinessError> {
     let mode = std::env::var_os("ERPX_ASSETS_PACKAGE_ENFORCEMENT");
@@ -3132,6 +3160,27 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
     review::account::with_system(|system| async move {
         let p = review::setup_with_finance(system, false).await;
         let pool = p.system.holdings[0].raw();
+        let denied_fixtures = deny_fixtures();
+        let mut denied_keys: Vec<String> = denied_fixtures
+            .as_object()
+            .expect("live denied fixtures object")
+            .keys()
+            .cloned()
+            .collect();
+        denied_keys.sort();
+        assert_eq!(
+            denied_keys,
+            vec![
+                "no_maintenance_maintenance".to_owned(),
+                "no_records_read_assets".to_owned(),
+                "no_records_read_maintenance".to_owned(),
+                "no_records_read_native".to_owned(),
+                "purchase_required_enforced_assets".to_owned(),
+                "purchase_required_enforced_create".to_owned(),
+                "purchase_required_enforced_maintenance".to_owned(),
+                "purchase_required_enforced_native".to_owned(),
+            ]
+        );
         let full_perms: [&str; 7] = [
             "finance.read",
             "finance.write",
@@ -3370,7 +3419,7 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(&denied_fixtures, "no_records_read_assets", status, &value);
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             asset_addr,
@@ -3380,7 +3429,7 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(&denied_fixtures, "no_records_read_assets", status, &value);
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             maint_addr,
@@ -3390,7 +3439,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_records_read_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             maint_addr,
@@ -3400,7 +3454,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_records_read_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             maint_addr,
@@ -3410,7 +3469,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_records_read_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             maint_addr,
@@ -3420,7 +3484,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_records_read_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             fin_addr,
@@ -3462,7 +3531,7 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(&denied_fixtures, "no_records_read_native", status, &value);
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             native_addr,
@@ -3472,7 +3541,7 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(&denied_fixtures, "no_records_read_native", status, &value);
         deny_assert_no_tokens(&value, &all_tokens);
         assert_eq!(deny_counts(pool, &purchase_key).await, baseline);
 
@@ -3535,7 +3604,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_maintenance_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             maint_addr,
@@ -3545,7 +3619,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_maintenance_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             maint_addr,
@@ -3555,7 +3634,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_maintenance_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             maint_addr,
@@ -3565,7 +3649,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
             None,
         )
         .await;
-        assert_eq!(status, 403, "{value}");
+        deny_expect(
+            &denied_fixtures,
+            "no_maintenance_maintenance",
+            status,
+            &value,
+        );
         deny_assert_no_tokens(&value, &all_tokens);
         let (status, value) = call(
             fin_addr,
@@ -3733,8 +3822,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_assets",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let (status, value) = call(
                 asset_addr,
@@ -3744,8 +3837,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_assets",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let (status, value) = call(
                 maint_addr,
@@ -3755,8 +3852,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_maintenance",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let (status, value) = call(
                 maint_addr,
@@ -3766,8 +3867,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_maintenance",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let (status, value) = call(
                 maint_addr,
@@ -3777,8 +3882,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_maintenance",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let (status, value) = call(
                 maint_addr,
@@ -3788,8 +3897,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_maintenance",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let (status, value) = call(
                 native_addr,
@@ -3799,8 +3912,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_native",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let (status, value) = call(
                 native_addr,
@@ -3810,8 +3927,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 None,
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_REQUIRED", "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_native",
+                status,
+                &value,
+            );
             deny_assert_no_tokens(&value, &all_tokens);
             let purchase_code = format!("PUR-{run}");
             let mut ph = hdrs(&p, "8", Some(&purchase_key));
@@ -3839,9 +3960,12 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 ),
             )
             .await;
-            assert_eq!(status, 403, "{value}");
-            assert_eq!(value["error"]["code"], "PACKAGE_INACTIVE", "{value}");
-            assert!(value.get("data").is_none(), "{value}");
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_create",
+                status,
+                &value,
+            );
             assert!(!value.to_string().contains("Denied Purchase Asset"), "{value}");
             }
             PackageEnforcementMode::Shadow => {

@@ -9173,10 +9173,15 @@ mod record_rendered {
 
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
     use dioxus::prelude::*;
-    use erpx_assets_product_ui::port::AssetsPort;
-    use erpx_assets_product_ui::screens::{AssetRecord, FinancialList, PlanRecord, WorkRecord};
+    use erpx_assets_product_ui::port::{AssetsError, AssetsPort, CreateRequest};
+    use erpx_assets_product_ui::screens::{
+        AssetRecord, FinancialList, PlanRecord, RECORD_UNAVAILABLE_TEXT, WorkRecord,
+    };
 
-    use super::{FIN_PAGE, Rec, detail_body, http, plan_detail_body, work_detail_body};
+    use super::{
+        CmdRec, FIN_PAGE, Rec, cmd_http, detail_body, header, http, ok_key, plan_detail_body, run,
+        work_detail_body,
+    };
 
     #[derive(Clone)]
     struct RPort(Arc<dyn AssetsPort>);
@@ -9351,8 +9356,113 @@ mod record_rendered {
         Arc::new(http(Rec::new(status, body)))
     }
 
+    const LIVE_DENIED: &str =
+        include_str!("../../../../tests/integration/assets/fixtures/live-denied.json");
+
+    fn live_denied() -> std::collections::BTreeMap<String, (u16, String)> {
+        let value: serde_json::Value =
+            serde_json::from_str(LIVE_DENIED).expect("live-denied fixture must parse as JSON");
+        let scenarios = value
+            .as_object()
+            .expect("live-denied fixture must be an object keyed by scenario");
+        scenarios
+            .iter()
+            .map(|(key, entry)| {
+                let status = entry
+                    .get("status")
+                    .and_then(serde_json::Value::as_u64)
+                    .expect("live-denied scenario status must be a number");
+                let body = entry
+                    .get("body")
+                    .expect("live-denied scenario body is required");
+                assert!(
+                    body.is_object(),
+                    "live-denied scenario body must be a JSON object"
+                );
+                let status =
+                    u16::try_from(status).expect("live-denied scenario status must fit u16");
+                (key.clone(), (status, body.to_string()))
+            })
+            .collect()
+    }
+
+    fn live_code(key: &str) -> &'static str {
+        match key {
+            "no_maintenance_maintenance" => "MODULE_UNAVAILABLE",
+            "no_records_read_assets" | "no_records_read_maintenance" | "no_records_read_native" => {
+                "PERMISSION_REQUIRED"
+            }
+            "purchase_required_enforced_assets"
+            | "purchase_required_enforced_maintenance"
+            | "purchase_required_enforced_native" => "PACKAGE_REQUIRED",
+            "purchase_required_enforced_create" => "PACKAGE_INACTIVE",
+            other => panic!("live-denied fixture unexpected key: {other}"),
+        }
+    }
+
+    fn live(key: &str) -> (u16, String) {
+        let scenario = live_denied()
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| panic!("live-denied fixture missing key: {key}"));
+        assert_eq!(scenario.0, 403, "live-denied {key} status");
+        let body: serde_json::Value =
+            serde_json::from_str(&scenario.1).expect("live-denied scenario body must parse");
+        assert_eq!(
+            body.pointer("/error/code").and_then(serde_json::Value::as_str),
+            Some(live_code(key)),
+            "live-denied {key} error code"
+        );
+        scenario
+    }
+
+    fn live_message(body: &str) -> String {
+        let value: serde_json::Value =
+            serde_json::from_str(body).expect("live-denied scenario body must parse");
+        value
+            .pointer("/error/message")
+            .and_then(serde_json::Value::as_str)
+            .expect("live-denied scenario message is required")
+            .to_owned()
+    }
+
+    fn denied_port(status: u16, body: &str) -> (Rec, Arc<dyn AssetsPort>) {
+        let rec = Rec::new(status, body);
+        (rec.clone(), Arc::new(http(rec)))
+    }
+
+    fn assert_get(rec: &Rec, url: &str, wrong: &[&str]) {
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "expected exactly one request: {calls:?}");
+        assert_eq!(calls[0].0, "GET", "expected GET: {calls:?}");
+        assert_eq!(calls[0].1, url, "wrong endpoint: {calls:?}");
+        for bad in wrong {
+            assert!(
+                !calls[0].1.contains(bad),
+                "wrong endpoint fragment {bad} in {}",
+                calls[0].1
+            );
+        }
+    }
+
+    fn assert_no_leak(rendered: &Rendered, key: &str, body: &str, needles: &[&str]) {
+        for needle in needles {
+            assert!(!rendered.has(needle), "{key} leaked {needle:?}: {:?}", rendered.texts);
+        }
+        assert!(
+            !rendered.has(live_code(key)),
+            "{key} leaked error code: {:?}",
+            rendered.texts
+        );
+        assert!(
+            !rendered.has(&live_message(body)),
+            "{key} leaked error message: {:?}",
+            rendered.texts
+        );
+    }
+
     #[test]
-    fn work_record_forbidden_renders_unavailable_without_detail() {
+    fn synthetic_work_record_forbidden_renders_unavailable_without_detail() {
         let rendered = render(
             work_record_root,
             props(
@@ -9370,7 +9480,7 @@ mod record_rendered {
     }
 
     #[test]
-    fn plan_record_forbidden_renders_unavailable_without_detail() {
+    fn synthetic_plan_record_forbidden_renders_unavailable_without_detail() {
         let rendered = render(
             plan_record_root,
             props(
@@ -9419,7 +9529,7 @@ mod record_rendered {
     }
 
     #[test]
-    fn asset_record_forbidden_renders_unavailable_without_detail() {
+    fn synthetic_asset_record_forbidden_renders_unavailable_without_detail() {
         let rendered = render(
             asset_record_root,
             props(
@@ -9474,7 +9584,7 @@ mod record_rendered {
     }
 
     #[test]
-    fn financial_list_forbidden_renders_permission_error_without_rows() {
+    fn synthetic_financial_list_forbidden_renders_permission_error_without_rows() {
         let rendered = render(
             financial_list_root,
             props(
@@ -9519,6 +9629,257 @@ mod record_rendered {
         assert!(before.has("AST-1"), "{:?}", before.texts);
         assert!(after.has("asset id mismatch"), "{:?}", after.texts);
         assert!(!after.has("AST-1"), "{:?}", after.texts);
+    }
+
+    #[test]
+    fn live_denied_fixture_has_exact_b_c_and_enforced_purchase_keys() {
+        let map = live_denied();
+        let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "no_maintenance_maintenance",
+                "no_records_read_assets",
+                "no_records_read_maintenance",
+                "no_records_read_native",
+                "purchase_required_enforced_assets",
+                "purchase_required_enforced_create",
+                "purchase_required_enforced_maintenance",
+                "purchase_required_enforced_native",
+            ]
+        );
+        for (key, (status, body)) in &map {
+            assert_eq!(*status, 403, "{key} status");
+            let value: serde_json::Value =
+                serde_json::from_str(body).expect("live-denied scenario body must parse");
+            assert_eq!(
+                value.pointer("/error/code").and_then(serde_json::Value::as_str),
+                Some(live_code(key)),
+                "{key} error code"
+            );
+            assert!(
+                !live_message(body).is_empty(),
+                "{key} error message must be present"
+            );
+        }
+    }
+
+    fn asset_denied(key: &str) {
+        let (status, body) = live(key);
+        let (rec, port) = denied_port(status, &body);
+        let rendered = render(asset_record_root, props(port, "ast1"));
+        assert_get(
+            &rec,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/assets?id=ast1",
+            &["/maintenance", "/financial"],
+        );
+        assert!(
+            rendered.has(RECORD_UNAVAILABLE_TEXT),
+            "{key} {:?}",
+            rendered.texts
+        );
+        assert_no_leak(
+            &rendered,
+            key,
+            &body,
+            &["AST-1", "Pump", "Maintenance history"],
+        );
+        let control = render(
+            asset_record_root,
+            props(http_port(200, detail_body()), "ast1"),
+        );
+        assert!(control.has("AST-1"), "{key} {:?}", control.texts);
+        assert!(control.has("Pump"), "{key} {:?}", control.texts);
+    }
+
+    fn work_denied(key: &str) {
+        let (status, body) = live(key);
+        let url = "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance?id=w1";
+        let (rec, port) = denied_port(status, &body);
+        let rendered = render(work_record_root, props(port, "w1"));
+        assert_get(&rec, url, &["/assets", "/financial", "/maintenance/plans"]);
+        assert!(
+            rendered.has(RECORD_UNAVAILABLE_TEXT),
+            "{key} {:?}",
+            rendered.texts
+        );
+        assert_no_leak(
+            &rendered,
+            key,
+            &body,
+            &["Fix pump", "Spare parts issued"],
+        );
+        let (direct_rec, direct_port) = denied_port(status, &body);
+        assert_eq!(
+            run(direct_port.get_work_detail("w1"))
+                .expect_err("denied work detail must be Err, not Ok(None)"),
+            AssetsError::Forbidden,
+            "{key} work detail"
+        );
+        assert_get(&direct_rec, url, &["/assets", "/financial", "/maintenance/plans"]);
+        let missing_rec = Rec::new(
+            404,
+            r#"{"error":{"code":"MAINTENANCE_WORK_NOT_FOUND","message":"Work not found in this scope."}}"#,
+        );
+        assert_eq!(
+            run(http(missing_rec.clone()).get_work_detail("w1"))
+                .expect("missing work detail must be Ok"),
+            None,
+            "{key} missing work detail contrasts with denied"
+        );
+        assert_get(
+            &missing_rec,
+            url,
+            &["/assets", "/financial", "/maintenance/plans"],
+        );
+        let control = render(
+            work_record_root,
+            props(http_port(200, &work_detail_body(1)), "w1"),
+        );
+        assert!(control.has("Fix pump"), "{key} {:?}", control.texts);
+        assert!(
+            control.has("Spare parts issued"),
+            "{key} {:?}",
+            control.texts
+        );
+    }
+
+    fn plan_denied(key: &str) {
+        let (status, body) = live(key);
+        let url = "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance/plans?id=plan1";
+        let (rec, port) = denied_port(status, &body);
+        let rendered = render(plan_record_root, props(port, "plan1"));
+        assert_get(&rec, url, &["/assets", "/financial", "/maintenance?id="]);
+        assert!(
+            rendered.has(RECORD_UNAVAILABLE_TEXT),
+            "{key} {:?}",
+            rendered.texts
+        );
+        assert_no_leak(
+            &rendered,
+            key,
+            &body,
+            &["Weekly inspection", "Generated work"],
+        );
+        let (direct_rec, direct_port) = denied_port(status, &body);
+        assert_eq!(
+            run(direct_port.get_plan_detail("plan1"))
+                .expect_err("denied plan detail must be Err, not Ok(None)"),
+            AssetsError::Forbidden,
+            "{key} plan detail"
+        );
+        assert_get(&direct_rec, url, &["/assets", "/financial", "/maintenance?id="]);
+        let missing_rec = Rec::new(
+            404,
+            r#"{"error":{"code":"MAINTENANCE_PLAN_NOT_FOUND","message":"Plan not found in this scope."}}"#,
+        );
+        assert_eq!(
+            run(http(missing_rec.clone()).get_plan_detail("plan1"))
+                .expect("missing plan detail must be Ok"),
+            None,
+            "{key} missing plan detail contrasts with denied"
+        );
+        assert_get(
+            &missing_rec,
+            url,
+            &["/assets", "/financial", "/maintenance?id="],
+        );
+        let control = render(
+            plan_record_root,
+            props(http_port(200, &plan_detail_body()), "plan1"),
+        );
+        assert!(
+            control.has("Weekly inspection"),
+            "{key} {:?}",
+            control.texts
+        );
+        assert!(control.has("Generated work"), "{key} {:?}", control.texts);
+    }
+
+    #[test]
+    fn live_no_records_read_assets_renders_unavailable_without_data() {
+        asset_denied("no_records_read_assets");
+    }
+
+    #[test]
+    fn live_no_records_read_maintenance_work_renders_unavailable_without_data() {
+        work_denied("no_records_read_maintenance");
+    }
+
+    #[test]
+    fn live_no_records_read_maintenance_plan_renders_unavailable_without_data() {
+        plan_denied("no_records_read_maintenance");
+    }
+
+    #[test]
+    fn live_no_maintenance_work_renders_unavailable_without_data() {
+        work_denied("no_maintenance_maintenance");
+    }
+
+    #[test]
+    fn live_no_maintenance_plan_renders_unavailable_without_data() {
+        plan_denied("no_maintenance_maintenance");
+    }
+
+    #[test]
+    fn live_purchase_required_enforced_assets_renders_unavailable_without_data() {
+        asset_denied("purchase_required_enforced_assets");
+    }
+
+    #[test]
+    fn live_purchase_required_enforced_maintenance_work_renders_unavailable_without_data() {
+        work_denied("purchase_required_enforced_maintenance");
+    }
+
+    #[test]
+    fn live_purchase_required_enforced_maintenance_plan_renders_unavailable_without_data() {
+        plan_denied("purchase_required_enforced_maintenance");
+    }
+
+    #[test]
+    fn live_purchase_required_enforced_create_posts_once_and_maps_forbidden() {
+        let (status, body) = live("purchase_required_enforced_create");
+        let rec = CmdRec::new(status, &body);
+        let port = cmd_http(rec.clone());
+        let key = ok_key();
+        let request = CreateRequest {
+            branch_id: "b1".to_owned(),
+            department_id: None,
+            code: "AST-9".to_owned(),
+            name: "Compressor".to_owned(),
+            category: "machinery".to_owned(),
+            currency: "THB".to_owned(),
+            cost: "1250.50".to_owned(),
+            acquired_date: "2026-01-15".to_owned(),
+            warranty_end: None,
+            finance_asset_id: None,
+            finance_asset_version: None,
+            idempotency_key: key.clone(),
+        };
+        assert_eq!(
+            run(port.create_asset(&request))
+                .expect_err("purchase-required create must be Err, not a receipt"),
+            AssetsError::Forbidden
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "expected exactly one request: {calls:?}");
+        assert_eq!(calls[0].0, "POST", "expected POST: {calls:?}");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/assets",
+            "wrong endpoint: {calls:?}"
+        );
+        assert!(!calls[0].1.contains("/maintenance"), "wrong endpoint: {}", calls[0].1);
+        assert!(!calls[0].1.contains("/financial"), "wrong endpoint: {}", calls[0].1);
+        assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+        let sent: serde_json::Value =
+            serde_json::from_str(&calls[0].3).expect("create body must parse");
+        assert_eq!(sent["branchId"], "b1");
+        assert_eq!(sent["code"], "AST-9");
+        assert_eq!(sent["name"], "Compressor");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["cost"], "1250.50");
+        assert_eq!(sent["acquiredDate"], "2026-01-15");
     }
 }
 
