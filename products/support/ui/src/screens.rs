@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     BindEvidence, ContactNote, CreateDeskRequest, CreateIncident, CreatePortalBinding,
-    CreateSession, CreateSlaPolicy, CreateTicket, DeskRequestItem, DeskRequestParent,
+    CreateSession, CreateSlaPolicy, CreateTicket, DeskRequestDetail, DeskRequestItem,
+    DeskRequestParent,
     EVIDENCE_MAX_BYTES, EvidenceItem, EvidencePurpose,
     EvidenceUploadFile,
     FieldSupportRead,
@@ -1955,6 +1956,110 @@ pub fn same_create_desk_request(a: &CreateDeskRequest, b: &CreateDeskRequest) ->
 
 pub fn desk_parent_allows(parent: &DeskRequestParent, kind: &str) -> bool {
     parent.kind.trim() == "service" && kind.trim() != "service"
+}
+
+pub fn desk_request_mutating(action: &str) -> bool {
+    matches!(
+        action.trim(),
+        "submit"
+            | "cancel"
+            | "approve"
+            | "return"
+            | "reject"
+            | "repair"
+            | "comment"
+            | "start"
+            | "ask"
+            | "reply"
+            | "resolve"
+            | "confirm"
+            | "reopen"
+    )
+}
+
+pub fn desk_request_actions(detail: &DeskRequestDetail) -> Vec<String> {
+    let mut out = Vec::new();
+    for action in &detail.actions {
+        let action = action.trim();
+        if desk_request_mutating(action) && !out.iter().any(|listed: &String| listed == action) {
+            out.push(action.to_owned());
+        }
+    }
+    out
+}
+
+pub fn desk_fallback_request(
+    want: &str,
+    done: &Result<Option<TicketDetail>, SupportError>,
+) -> bool {
+    match done {
+        Ok(None) => true,
+        Ok(Some(detail)) => {
+            detail.ticket.id == want
+                && !detail.ticket.managed
+                && !is_desk_ticket(&detail.ticket)
+        }
+        Err(SupportError::NotFound | SupportError::Denied(_) | SupportError::Unavailable(_)) => {
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+pub const DESK_CONFLICT_TEXT: &str =
+    "This request changed since it was loaded. Reload it, then try again.";
+
+pub fn desk_request_conflict(error: &SupportError) -> bool {
+    matches!(error, SupportError::Conflict(_))
+}
+
+pub fn desk_request_action_label(action: &str) -> String {
+    match action.trim() {
+        "submit" => "Submit request".to_owned(),
+        "cancel" => "Cancel request".to_owned(),
+        "edit" => "Edit request".to_owned(),
+        "approve" => "Approve request".to_owned(),
+        "return" => "Return request".to_owned(),
+        "reject" => "Reject request".to_owned(),
+        "repair" => "Repair request".to_owned(),
+        "comment" => "Add comment".to_owned(),
+        "start" => "Start request".to_owned(),
+        "ask" => "Ask requester".to_owned(),
+        "reply" => "Reply to request".to_owned(),
+        "resolve" => "Resolve request".to_owned(),
+        "confirm" => "Confirm request".to_owned(),
+        "reopen" => "Reopen request".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub fn same_desk_request_action(
+    a: &(String, i64, String),
+    b: &(String, i64, String),
+) -> bool {
+    a == b
+}
+
+pub fn build_desk_request_action(
+    detail: &DeskRequestDetail,
+    action: &str,
+    note: &str,
+) -> Result<(String, i64, String), String> {
+    let action = action.trim();
+    if !desk_request_mutating(action)
+        || !desk_request_actions(detail)
+            .iter()
+            .any(|listed| listed == action)
+    {
+        return Err("Choose an available request action.".to_owned());
+    }
+    if detail.version < 1 {
+        return Err("Reload the request before acting.".to_owned());
+    }
+    if !bounded_text(note, 0, 1_000) {
+        return Err("Shorten the action note.".to_owned());
+    }
+    Ok((action.to_owned(), detail.version, note.trim().to_owned()))
 }
 
 pub fn source_support_href(base: &str, link: &SourceTicketLink) -> String {
@@ -11121,6 +11226,257 @@ pub fn CaseRecordSection(
     ticket_record_screen(port, holding_slug, id, Kind::Case)
 }
 
+#[component]
+fn DeskRequestBlock(
+    port: TicketPort,
+    request: DeskRequestDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    desk_request_block(port.0, request, on_refresh)
+}
+
+fn desk_request_block(
+    port: Arc<dyn SupportPort>,
+    request: DeskRequestDetail,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut note = use_signal(String::new);
+    let mut intent = use_signal(|| None::<(String, i64, String)>);
+    let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
+    let mut key = use_signal(String::new);
+    let mut seq = use_signal(|| 0u64);
+    let mut validation = use_signal(|| None::<String>);
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let request_id = request.id.clone();
+    let submit = use_resource(move || {
+        let request_id = request_id.clone();
+        async move {
+            let p = held_port
+                .peek()
+                .clone()
+                .unwrap_or_else(|| live_port.peek().clone());
+            let request_id = request_id.clone();
+            let held_input = intent.peek().clone();
+            match held_input {
+                Some((action, version, act_note)) => {
+                    let held = key.peek().clone();
+                    let done = p
+                        .act_desk_request_with_key(
+                            &request_id, &action, version, &act_note, &held,
+                        )
+                        .await
+                        .map(Some);
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let pending_now =
+        mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
+    let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
+    let note_now = note.read().clone();
+    let validation_now = validation.read().clone();
+    let receipt_done = receipt.clone();
+    let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
+    let refresh_for_retry = on_refresh.clone();
+    let retry_submit = Callback::new(move |_: ()| {
+        validation.set(None);
+        if held_retry_ok(held_uncertain, held_same_port) {
+            let mut s = submit;
+            s.restart();
+        } else {
+            intent.set(None);
+            held_port.set(None);
+            key.set(String::new());
+            let mut s = submit;
+            s.restart();
+            refresh_for_retry.call(());
+        }
+    });
+    let conflicted = submit_error
+        .as_ref()
+        .map(desk_request_conflict)
+        .unwrap_or(false);
+    let conflict_refresh = on_refresh.clone();
+    let detail_for_submit = request.clone();
+    let actions = desk_request_actions(&request);
+    let act_details = actions
+        .iter()
+        .map(|act| (act.clone(), detail_for_submit.clone()))
+        .collect::<Vec<_>>();
+    rsx! {
+        div { class: "sup-actions", aria_label: "Desk request",
+            p { class: "sup-empty-title", "{request.title}" }
+            dl { class: "sup-fields",
+                div { class: "sup-field", dt { "Type" } dd { "{request.kind}" } }
+                div { class: "sup-field", dt { "State" } dd { "{request.state}" } }
+                div { class: "sup-field", dt { "Version" } dd { "{request.version}" } }
+            }
+            if actions.is_empty() {
+                p { class: "sup-muted", role: "status", "No further actions are available for this request." }
+            } else if let Some(done) = &receipt_done {
+                div { class: "sup-done", role: "status",
+                    p { class: "sup-empty-title", "Request action recorded" }
+                    p { class: "sup-muted", "Request {done.id} is {done.state} (version {done.version})." }
+                    button {
+                        class: "sup-btn sup-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            intent.set(None);
+                            key.set(String::new());
+                            note.set(String::new());
+                            validation.set(None);
+                            let mut s = submit;
+                            s.restart();
+                            on_refresh.call(());
+                        },
+                        "Reload request"
+                    }
+                }
+            } else {
+                label { class: "sup-form-label", for: "sup-desk-request-note",
+                    "Optional action note"
+                    input {
+                        id: "sup-desk-request-note",
+                        class: "sup-input",
+                        value: "{note_now}",
+                        oninput: move |event| note.set(event.value()),
+                    }
+                }
+                if let Some(message) = &validation_now {
+                    p { class: "sup-error", role: "alert", "{message}" }
+                }
+                if held_uncertain {
+                    {outcome_unknown_block()}
+                }
+                if let Some(error) = &submit_error {
+                    if desk_request_conflict(error) {
+                        div { class: "sup-load-error",
+                            p { class: "sup-error", role: "alert", "{DESK_CONFLICT_TEXT}" }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    intent.set(None);
+                                    held_port.set(None);
+                                    key.set(String::new());
+                                    note.set(String::new());
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                    conflict_refresh.call(());
+                                },
+                                "Reload request"
+                            }
+                        }
+                    } else if matches!(error, SupportError::Denied(_)) {
+                        div { class: "sup-load-error",
+                            p { class: "sup-error", role: "alert", "{CASE_DENIED_TEXT}" }
+                        }
+                    } else {
+                        {fail_block(error, retry_submit)}
+                    }
+                }
+                div { class: "sup-rows",
+                    for (act, detail_for_submit) in act_details {
+                        button {
+                            key: "{act}",
+                            class: "sup-btn",
+                            type: "button",
+                            disabled: submitting || conflicted,
+                            onclick: move |_| {
+                                if pending_now || conflicted {
+                                    return;
+                                }
+                                match build_desk_request_action(
+                                    &detail_for_submit,
+                                    &act,
+                                    &note.read(),
+                                ) {
+                                    Ok(input) => {
+                                        validation.set(None);
+                                        let held = intent.read().clone();
+                                        match held {
+                                            Some(prev)
+                                                if held_uncertain
+                                                    && held_same_port
+                                                    && !key.read().is_empty()
+                                                    && same_desk_request_action(&input, &prev) =>
+                                            {
+                                                intent.set(Some(prev));
+                                            }
+                                            Some(_)
+                                                if uncertain_port_changed(
+                                                    held_uncertain,
+                                                    held_same_port,
+                                                ) && !key.read().is_empty() =>
+                                            {
+                                                validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            Some(prev)
+                                                if held_uncertain
+                                                    && held_same_port
+                                                    && !key.read().is_empty()
+                                                    && !same_desk_request_action(&input, &prev) =>
+                                            {
+                                                validation.set(Some(
+                                                    EDIT_AFTER_UNCERTAIN.to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            _ => {
+                                                let next = seq.read().saturating_add(1);
+                                                match mint("desk-request-action", next) {
+                                                    Some(fresh) => {
+                                                        seq.set(next);
+                                                        key.set(fresh);
+                                                    }
+                                                    None => {
+                                                        validation.set(Some(
+                                                            ENTROPY_ERROR.to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
+                                                }
+                                                intent.set(Some(input));
+                                            }
+                                        }
+                                        held_port.set(Some(live_port.read().clone()));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => validation.set(Some(message)),
+                                }
+                            },
+                            "{desk_request_action_label(&act)}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecordRoute {
+    Ticket(Option<TicketDetail>),
+    Request(Option<DeskRequestDetail>),
+}
+
 fn ticket_record_screen(
     port: Arc<dyn SupportPort>,
     holding_slug: String,
@@ -11140,6 +11496,21 @@ fn ticket_record_screen(
         let held = route.read().clone();
         let want = held.1.clone();
         let done = p.get_ticket_detail(&want).await;
+        let done = if kind == Kind::Desk && desk_fallback_request(&want, &done) {
+            match p.get_desk_request_detail(&want).await {
+                Ok(Some(request)) => Ok(RecordRoute::Request(Some(request))),
+                Ok(None) => match done {
+                    Ok(None) => Ok(RecordRoute::Request(None)),
+                    other => other.map(RecordRoute::Ticket),
+                },
+                Err(error) => match done {
+                    Ok(None) => Err(error),
+                    other => other.map(RecordRoute::Ticket),
+                },
+            }
+        } else {
+            done.map(RecordRoute::Ticket)
+        };
         fresh(
             accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
             done,
@@ -11177,15 +11548,8 @@ fn ticket_record_screen(
                         case_denied_block()
                     }
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail))
-                        if detail.ticket.id == id
-                            && kind.matches(&detail.ticket)
-                            && (!matches!(kind, Kind::Case)
-                                || selected_case_detail(
-                                    &Some(id.clone()),
-                                    (*got).as_ref(),
-                                )
-                                .is_some()) =>
+                    View::Ready(RecordRoute::Ticket(Some(detail)))
+                        if detail.ticket.id == id && kind.matches(&detail.ticket) =>
                     {
                         rsx! {
                             TicketDetailBlock {
@@ -11197,19 +11561,36 @@ fn ticket_record_screen(
                             }
                         }
                     }
-                    View::Ready(Some(detail))
+                    View::Ready(RecordRoute::Ticket(Some(detail)))
                         if kind == Kind::Case && detail.ticket.id != id =>
                     {
                         rsx! { p { class: "sup-muted", "Loading…" } }
                     }
-                    View::Ready(Some(_)) => not_found(match kind {
+                    View::Ready(RecordRoute::Request(Some(request)))
+                        if request.id == id =>
+                    {
+                        rsx! {
+                            DeskRequestBlock {
+                                key: "desk-request-{holding_slug}-{request.id}-v{request.version}",
+                                port: TicketPort(port.clone()),
+                                request: request.clone(),
+                                on_refresh: refresh.clone(),
+                            }
+                        }
+                    }
+                    View::Ready(RecordRoute::Request(Some(_))) =>
+                        not_found("Desk ticket not found"),
+                    View::Ready(RecordRoute::Ticket(Some(_))) => not_found(match kind {
                         Kind::Desk => "Desk ticket not found",
                         Kind::Case => "Case not found",
                         Kind::All => "Ticket not found",
                     }),
-                    View::Ready(None) if kind == Kind::Case => case_denied_block(),
-                    View::Ready(None) if kind == Kind::Desk => desk_denied_block(),
-                    View::Ready(None) => not_found(match kind {
+                    View::Ready(RecordRoute::Request(None)) => desk_denied_block(),
+                    View::Ready(RecordRoute::Ticket(None)) if kind == Kind::Case =>
+                        case_denied_block(),
+                    View::Ready(RecordRoute::Ticket(None)) if kind == Kind::Desk =>
+                        desk_denied_block(),
+                    View::Ready(RecordRoute::Ticket(None)) => not_found(match kind {
                         Kind::Desk => "Desk ticket not found",
                         Kind::Case => "Case not found",
                         Kind::All => "Ticket not found",
@@ -17189,6 +17570,19 @@ mod tests {
         }
 
         fn get_ticket_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+            match &self.reply {
+                Some(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+                None => Box::pin(async move { Ok(None) }),
+            }
+        }
+
+        fn get_desk_request_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<DeskRequestDetail>> {
             match &self.reply {
                 Some(error) => {
                     let error = error.clone();

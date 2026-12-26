@@ -5,7 +5,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_support_product_ui::port::{
     BindEvidence, CreateDeskRequest, CreateIncident, CreatePortalBinding, CreateSession,
-    CreateSlaPolicy, CreateTicket, DeskRequestItem, EvidenceItem, EvidenceWorkspace, Fut,
+    CreateSlaPolicy, CreateTicket, DeskRequestDetail, DeskRequestItem, DeskRequestResult,
+    EvidenceItem,
+    EvidenceWorkspace, Fut,
     HttpSupportPort, Incident,
     IncidentCandidate, IncidentChangeInput, IncidentDetail, IncidentEvent, IncidentLink,
     IncidentPage, PortalBinding, PortalDecisionInput, PortalRespond, PortalResponse,
@@ -17,11 +19,13 @@ use erpx_support_product_ui::port::{
     TicketPage, TicketWorkspace,
 };
 use erpx_support_product_ui::screens::{
-    build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
+    build_bind_evidence, build_desk_request_action, build_portal_decision, build_portal_prepare,
+    build_portal_respond,
     build_create_general, build_revoke_evidence, build_service_team_input, case_tickets,
-    CASE_DENIED_TEXT, CaseRecord, DeskRecord, IncidentRecord, PortalList, PortalRecord,
-    SessionRecord,
-    customer_portal_href, desk_tickets, error_line,
+    CASE_DENIED_TEXT, CaseRecord, DESK_CONFLICT_TEXT, DeskRecord, IncidentRecord, PortalList,
+    PortalRecord, SessionRecord,
+    customer_portal_href, desk_fallback_request, desk_request_actions, desk_request_conflict,
+    desk_request_mutating, desk_tickets, error_line,
     evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
     is_desk_ticket, key_plan, portal_actions, portal_ready, portal_row, retryable,
     same_create_desk_request, same_create_sla_policy, same_incident_create, same_portal_decision,
@@ -4985,6 +4989,8 @@ struct RecordStub {
     tickets: Vec<TicketDetail>,
     incidents: Vec<IncidentDetail>,
     sessions: Vec<SessionDetail>,
+    desk_request: Option<DeskRequestDetail>,
+    desk_error: Option<SupportError>,
     portal: Option<PortalWorkspace>,
     portal_list: Option<Result<PortalWorkspace, SupportError>>,
     ticket_error: Option<SupportError>,
@@ -5013,6 +5019,24 @@ impl SupportPort for RecordStub {
     fn get_ticket_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketDetail>> {
         let found = self.tickets.iter().find(|item| item.ticket.id == id).cloned();
         match &self.ticket_error {
+            Some(error) => {
+                let error = error.clone();
+                Box::pin(async move { Err(error) })
+            }
+            None => Box::pin(async move { Ok(found) }),
+        }
+    }
+
+    fn get_desk_request_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<DeskRequestDetail>> {
+        let found = self
+            .desk_request
+            .as_ref()
+            .filter(|item| item.id == id)
+            .cloned();
+        match &self.desk_error {
             Some(error) => {
                 let error = error.clone();
                 Box::pin(async move { Err(error) })
@@ -5374,6 +5398,188 @@ fn desk_record_renders_matching_general_ticket_section() {
         assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
     }
     assert!(!text.contains("Desk ticket not found"), "{text}");
+}
+
+#[test]
+fn desk_record_request_id_renders_server_submit_action() {
+    let stub = RecordStub {
+        desk_request: Some(DeskRequestDetail {
+            id: "t1".to_owned(),
+            kind: "service".to_owned(),
+            state: "draft".to_owned(),
+            version: 1,
+            title: "Fix pump".to_owned(),
+            actions: vec![
+                "edit".to_owned(),
+                "submit".to_owned(),
+                "cancel".to_owned(),
+            ],
+        }),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    for needle in ["Fix pump", "draft", "Submit request", "Cancel request"] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    assert!(!text.contains("Edit request"), "{text}");
+    assert!(!text.contains("Desk ticket not found"), "{text}");
+
+    let stub = RecordStub {
+        desk_error: Some(SupportError::Denied("other-holding-secret-scope".into())),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle(&mut dom);
+    assert!(
+        text.contains("This record is unavailable in your current work scope."),
+        "{text}"
+    );
+    assert!(!text.contains("other-holding-secret-scope"), "{text}");
+    assert!(!text.contains("Fix pump"), "{text}");
+    assert!(!text.contains("Submit request"), "{text}");
+}
+
+fn desk_detail_fixture(actions: Vec<String>) -> DeskRequestDetail {
+    DeskRequestDetail {
+        id: "t1".to_owned(),
+        kind: "service".to_owned(),
+        state: "draft".to_owned(),
+        version: 1,
+        title: "Fix pump".to_owned(),
+        actions,
+    }
+}
+
+#[test]
+fn desk_actions_offer_only_mutating_server_actions() {
+    let detail = desk_detail_fixture(vec![
+        "edit".to_owned(),
+        "submit".to_owned(),
+        " submit ".to_owned(),
+        "cancel".to_owned(),
+        "resource-request".to_owned(),
+        "assign".to_owned(),
+        "link-order".to_owned(),
+        "bogus".to_owned(),
+    ]);
+    assert_eq!(desk_request_actions(&detail), vec!["submit", "cancel"]);
+    assert!(desk_request_mutating("submit"));
+    assert!(!desk_request_mutating("edit"));
+    assert!(!desk_request_mutating("resource-request"));
+    assert!(build_desk_request_action(&detail, "edit", "").is_err());
+    assert!(build_desk_request_action(&detail, "bogus", "").is_err());
+    assert_eq!(
+        build_desk_request_action(&detail, "submit", " go ").expect("submit builds"),
+        ("submit".to_owned(), 1, "go".to_owned())
+    );
+    assert!(desk_request_conflict(&SupportError::Conflict("stale".into())));
+    assert!(!desk_request_conflict(&SupportError::Unavailable("down".into())));
+    assert!(DESK_CONFLICT_TEXT.contains("Reload"));
+}
+
+#[test]
+fn desk_fallback_request_covers_ticket_probe_outcomes() {
+    let general = ticket_detail("open");
+    assert!(desk_fallback_request("t1", &Ok(None)));
+    assert!(desk_fallback_request(
+        "t1",
+        &Err(SupportError::NotFound)
+    ));
+    assert!(desk_fallback_request(
+        "t1",
+        &Err(SupportError::Denied("scope".into()))
+    ));
+    assert!(desk_fallback_request(
+        "t1",
+        &Err(SupportError::Unavailable(
+            "malformed ticket row in Support response".into()
+        ))
+    ));
+    assert!(!desk_fallback_request("t1", &Err(SupportError::Unauthorized)));
+    assert!(!desk_fallback_request(
+        "t1",
+        &Err(SupportError::Invalid("bad".into()))
+    ));
+    assert!(!desk_fallback_request("t1", &Ok(Some(general))));
+    let mut case = ticket_detail("open");
+    case.ticket = kind_ticket("t1", "Order broken", "sales_order");
+    assert!(desk_fallback_request("t1", &Ok(Some(case.clone()))));
+    case.ticket.managed = true;
+    assert!(!desk_fallback_request("t1", &Ok(Some(case))));
+    let mut wrong_id = ticket_detail("open");
+    wrong_id.ticket = kind_ticket("t9", "Order broken", "sales_order");
+    assert!(!desk_fallback_request("t1", &Ok(Some(wrong_id))));
+}
+
+#[test]
+fn desk_record_falls_back_to_request_when_ticket_probe_fails() {
+    for ticket_error in [
+        SupportError::NotFound,
+        SupportError::Denied("other-holding-secret-scope".into()),
+        SupportError::Unavailable("malformed ticket row in Support response".into()),
+    ] {
+        let stub = RecordStub {
+            ticket_error: Some(ticket_error),
+            desk_request: Some(desk_detail_fixture(vec![
+                "edit".to_owned(),
+                "submit".to_owned(),
+            ])),
+            ..Default::default()
+        };
+        let port: Arc<dyn SupportPort> = Arc::new(stub);
+        let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+        let text = settle_full(&mut dom);
+        assert!(text.contains("Fix pump"), "{text}");
+        assert!(text.contains("Submit request"), "{text}");
+        assert!(!text.contains("Edit request"), "{text}");
+        assert!(!text.contains("other-holding-secret-scope"), "{text}");
+        assert!(!text.contains("Desk ticket not found"), "{text}");
+    }
+}
+
+#[test]
+fn desk_record_mismatched_ticket_falls_back_unless_managed() {
+    let mut case = ticket_detail("open");
+    case.ticket = kind_ticket("t1", "Order broken", "sales_order");
+    let stub = RecordStub {
+        tickets: vec![case],
+        desk_request: Some(desk_detail_fixture(vec!["submit".to_owned()])),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    assert!(text.contains("Fix pump"), "{text}");
+    assert!(!text.contains("Order broken"), "{text}");
+
+    let mut managed = ticket_detail("open");
+    managed.ticket = kind_ticket("t1", "Order broken", "sales_order");
+    managed.ticket.managed = true;
+    let stub = RecordStub {
+        tickets: vec![managed],
+        desk_request: Some(desk_detail_fixture(vec!["submit".to_owned()])),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    assert!(!text.contains("Fix pump"), "{text}");
+    assert!(text.contains("Desk ticket not found"), "{text}");
+
+    let mut case = ticket_detail("open");
+    case.ticket = kind_ticket("t1", "Order broken", "sales_order");
+    let stub = RecordStub {
+        tickets: vec![case],
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    assert!(text.contains("Desk ticket not found"), "{text}");
+    assert!(!text.contains("Order broken"), "{text}");
 }
 
 #[test]
@@ -6435,4 +6641,254 @@ fn ticket_record_failed_resolve_retry_keeps_selection_across_permissions() {
     }
     assert!(rt_picked(&tree), "selection lost after retry");
     assert!(!rt_shown(&tree).contains("Change recorded"));
+}
+
+type RtDeskActs = Vec<(String, String, i64, String, String)>;
+
+struct RtDeskStub {
+    detail: Arc<Mutex<DeskRequestDetail>>,
+    acts: Arc<Mutex<RtDeskActs>>,
+    fails: Arc<Mutex<Vec<SupportError>>>,
+}
+
+impl SupportPort for RtDeskStub {
+    fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+        Box::pin(async move {
+            Err(SupportError::Unavailable("bare port".to_owned()))
+        })
+    }
+
+    fn get_ticket_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_desk_request_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<DeskRequestDetail>> {
+        let found = self.detail.lock().expect("detail lock").clone();
+        Box::pin(async move { Ok((found.id == id).then_some(found)) })
+    }
+
+    fn act_desk_request_with_key<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DeskRequestResult> {
+        self.acts.lock().expect("acts lock").push((
+            id.to_owned(),
+            action.to_owned(),
+            expected_version,
+            note.to_owned(),
+            key.to_owned(),
+        ));
+        let fail = {
+            let mut queue = self.fails.lock().expect("fails lock");
+            if queue.is_empty() {
+                None
+            } else {
+                Some(queue.remove(0))
+            }
+        };
+        let done_id = id.to_owned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(DeskRequestResult {
+                    id: done_id,
+                    state: "submitted".to_owned(),
+                    version: expected_version + 1,
+                }),
+            }
+        })
+    }
+}
+
+fn rt_desk(
+    detail: DeskRequestDetail,
+    fails: Vec<SupportError>,
+) -> (
+    Arc<dyn SupportPort>,
+    Arc<Mutex<DeskRequestDetail>>,
+    Arc<Mutex<RtDeskActs>>,
+) {
+    let detail = Arc::new(Mutex::new(detail));
+    let acts = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn SupportPort> = Arc::new(RtDeskStub {
+        detail: Arc::clone(&detail),
+        acts: Arc::clone(&acts),
+        fails: Arc::new(Mutex::new(fails)),
+    });
+    (port, detail, acts)
+}
+
+fn rt_desk_dom(port: Arc<dyn SupportPort>) -> (VirtualDom, RtTree) {
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let mut tree = RtTree::new();
+    tree.apply(dom.rebuild_to_vec());
+    rt_pump(&mut dom, &mut tree);
+    (dom, tree)
+}
+
+#[test]
+fn desk_request_submit_resends_exactly_after_unavailable() {
+    let (port, _detail, acts) = rt_desk(
+        desk_detail_fixture(vec![
+            "edit".to_owned(),
+            "submit".to_owned(),
+            "cancel".to_owned(),
+        ]),
+        vec![SupportError::Unavailable("support store unreachable".into())],
+    );
+    let (mut dom, mut tree) = rt_desk_dom(port);
+    let shown = rt_shown(&tree);
+    assert!(shown.contains("Submit request"), "{shown}");
+    assert!(!shown.contains("Edit request"), "{shown}");
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    {
+        let sent = acts.lock().expect("acts lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "t1");
+        assert_eq!(sent[0].1, "submit");
+        assert_eq!(sent[0].2, 1);
+        assert_eq!(sent[0].3, "");
+        assert!(!sent[0].4.is_empty());
+    }
+    assert!(rt_shown(&tree).contains("Outcome unknown"), "{}", rt_shown(&tree));
+    rt_fill(&mut dom, &tree, "sup-desk-request-note", "Changed note");
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(acts.lock().expect("acts lock").len(), 1);
+    assert!(
+        rt_shown(&tree).contains("The previous attempt may have reached the server."),
+        "{}",
+        rt_shown(&tree)
+    );
+    rt_fill(&mut dom, &tree, "sup-desk-request-note", "");
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    {
+        let sent = acts.lock().expect("acts lock");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], sent[1]);
+    }
+    let shown = rt_shown(&tree);
+    assert!(shown.contains("Request action recorded"), "{shown}");
+    assert!(shown.contains("t1 is submitted (version 2)"), "{shown}");
+}
+
+#[test]
+fn desk_request_conflict_offers_reload_and_blocks_stale_resubmit() {
+    let (port, detail, acts) = rt_desk(
+        desk_detail_fixture(vec!["submit".to_owned(), "cancel".to_owned()]),
+        vec![SupportError::Conflict("stale-version-secret".into())],
+    );
+    let (mut dom, mut tree) = rt_desk_dom(port);
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(acts.lock().expect("acts lock").len(), 1);
+    let shown = rt_shown(&tree);
+    assert!(shown.contains(DESK_CONFLICT_TEXT), "{shown}");
+    assert!(shown.contains("Reload request"), "{shown}");
+    assert!(!shown.contains("stale-version-secret"), "{shown}");
+    assert!(!shown.contains("Try again"), "{shown}");
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(acts.lock().expect("acts lock").len(), 1);
+    {
+        let mut held = detail.lock().expect("detail lock");
+        held.state = "submitted".to_owned();
+        held.version = 2;
+        held.actions = Vec::new();
+    }
+    rt_click(&mut dom, &tree, "Reload request");
+    rt_pump(&mut dom, &mut tree);
+    let shown = rt_shown(&tree);
+    assert!(
+        shown.contains("No further actions are available for this request."),
+        "{shown}"
+    );
+    assert!(!shown.contains(DESK_CONFLICT_TEXT), "{shown}");
+    assert_eq!(acts.lock().expect("acts lock").len(), 1);
+}
+
+#[test]
+fn desk_request_held_intent_stays_with_originating_port() {
+    let down = || SupportError::Unavailable("support store unreachable".to_owned());
+    let (first, _first_detail, first_acts) = rt_desk(
+        desk_detail_fixture(vec!["submit".to_owned()]),
+        vec![down(), down(), down()],
+    );
+    let (second, _second_detail, second_acts) =
+        rt_desk(desk_detail_fixture(vec!["submit".to_owned()]), Vec::new());
+    let gate = Arc::new(Mutex::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        rt_switch_root,
+        RtSwitchP {
+            ports: vec![first, second],
+            gate: Arc::clone(&gate),
+        },
+    );
+    let mut tree = RtTree::new();
+    tree.apply(dom.rebuild_to_vec());
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    assert_eq!(first_acts.lock().expect("acts lock").len(), 1);
+    rt_go(&mut dom, &gate, 1);
+    rt_pump(&mut dom, &mut tree);
+    assert!(
+        second_acts.lock().expect("acts lock").is_empty(),
+        "held intent auto-resubmitted on port switch"
+    );
+    let shown = rt_shown(&tree);
+    assert!(shown.contains("Outcome unknown"), "{shown}");
+    assert!(shown.contains("Submit request"), "{shown}");
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    assert!(
+        second_acts.lock().expect("acts lock").is_empty(),
+        "held key sent to the new port"
+    );
+    assert!(
+        rt_shown(&tree).contains("The previous attempt may have reached the server."),
+        "{}",
+        rt_shown(&tree)
+    );
+    rt_click_after(&mut dom, &tree, "Outcome unknown", "Try again");
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Submit request");
+    rt_pump(&mut dom, &mut tree);
+    let first_key = first_acts.lock().expect("acts lock")[0].4.clone();
+    let resent = second_acts.lock().expect("acts lock");
+    assert_eq!(resent.len(), 1);
+    assert_eq!(resent[0].0, "t1");
+    assert_eq!(resent[0].1, "submit");
+    assert_eq!(resent[0].2, 1);
+    assert_ne!(resent[0].4, first_key);
+    assert!(rt_shown(&tree).contains("Request action recorded"), "{}", rt_shown(&tree));
 }
