@@ -31,7 +31,7 @@ export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) 
   const slots = ['CONTROL_DB', 'CONTROL_READ_DB', 'H001_DB', 'H001_READ_DB', 'H002_DB', 'H002_READ_DB', 'H003_DB', 'H003_READ_DB'];
   assert(Object.keys(manifest.databases).length === 8 && slots.every(binding => {
     const url = new URL(manifest.databases[binding]);
-    return url.hostname === '127.0.0.1' && url.port === '5432' && url.username === 'erpx_test_admin' && url.pathname === `/erpx_browser_${input.run}_${binding.toLowerCase()}`;
+    return url.hostname === '127.0.0.1' && ['5432', '49152'].includes(url.port) && url.username === 'erpx_test_admin' && url.pathname === `/erpx_browser_${input.run}_${binding.toLowerCase()}`;
   }), 'DEVELOPMENT_HOST_OWNED_DATABASES_REQUIRED');
   const origins = apps[0] === 'compat' ? ['https://console-dev-erpx.jesadakorn.com'] : apps.map(id => appDefinition(id).origin);
   assert(apps.includes(input.entryApp), 'DEVELOPMENT_HOST_ENTRY_APP_REQUIRED');

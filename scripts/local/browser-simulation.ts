@@ -87,6 +87,9 @@ const pmsScalePool=process.env.ERPX_BROWSER_SIMULATION_PMS_POOL_MAX??'4';
 if(!['4','8','16'].includes(pmsScalePool)||(!pmsScaleEnabled&&process.env.ERPX_BROWSER_SIMULATION_PMS_POOL_MAX!==undefined))throw new Error('EXACT_PMS_SCALE_POOL_REQUIRED');
 const pmsControlPool=process.env.ERPX_BROWSER_SIMULATION_PMS_CONTROL_POOL_MAX??'5';
 if(!['5','8'].includes(pmsControlPool)||(!pmsScaleEnabled&&process.env.ERPX_BROWSER_SIMULATION_PMS_CONTROL_POOL_MAX!==undefined))throw new Error('EXACT_PMS_CONTROL_POOL_REQUIRED');
+const assetsEnforced=process.env.ERPX_ASSETS_PACKAGE_ENFORCEMENT==='enforced';
+if(process.env.ERPX_ASSETS_PACKAGE_ENFORCEMENT!==undefined&&!assetsEnforced)throw new Error('UNSUPPORTED_ASSETS_PACKAGE_ENFORCEMENT');
+if(assetsEnforced&&((process.env.ERPX_ENVIRONMENT!==undefined&&process.env.ERPX_ENVIRONMENT!=='local')||productHosts||executiveWorkHosts||formsHosts||workspaceApps))throw new Error('ASSETS_ENFORCEMENT_REQUIRES_ISOLATED_LOCAL_RUN');
 const safeEnv=(secret:string)=>({
  ...Object.fromEntries(Object.entries(process.env).filter(([name])=>name.startsWith('NEXT_PUBLIC_'))),
  PATH:`${dirname(node)}:${process.env.PATH??''}`,
@@ -97,6 +100,7 @@ const safeEnv=(secret:string)=>({
  // Match workspace dev headroom while compiling the complete route inventory.
  NODE_OPTIONS:'--max-old-space-size=8192',
  ERPX_ENVIRONMENT:'local',
+ ...(assetsEnforced?{ERPX_ASSETS_PACKAGE_ENFORCEMENT:'enforced'}:{}),
  ERPX_BROWSER_SIMULATION_PORT:String(port),
  ERPX_BROWSER_SIMULATION_RUN_ID:run,
  ERPX_BROWSER_SIMULATION:'thai-hotel-v1',
