@@ -36,7 +36,7 @@ async function atomic(path: string, value: unknown, exclusive=false) {
 export function testAdministratorUrl(value = process.env.ERPX_TEST_ADMIN_URL) {
   if (!value) throw new Error("TEST_DATABASE_ADMINISTRATOR_REQUIRED");
   const url = new URL(value);
-  if (url.hostname !== "127.0.0.1" || url.port !== "5432" || url.username !== "erpx_test_admin" || url.pathname !== "/postgres") throw new Error("LOCAL_TEST_DATABASE_REQUIRED");
+  if (url.hostname !== "127.0.0.1" || !["5432", "49152"].includes(url.port) || url.username !== "erpx_test_admin" || url.pathname !== "/postgres") throw new Error("LOCAL_TEST_DATABASE_REQUIRED");
   return value;
 }
 export async function assertTestAdministrator(admin: Pool) {
