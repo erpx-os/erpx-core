@@ -1,4 +1,5 @@
 {
+  "acceptance": "project1_only_trace_evidence_is_not_done",
   "alias_groups": 953,
   "alias_member_cases": 2758,
   "background_candidates": 168,
@@ -157,6 +158,9 @@
     "settings_view": 114,
     "worker_startup": 35
   },
+  "by_signoff_status": {
+    "pending_owner_review": 2950
+  },
   "by_source_kind": {
     "background_candidate": 168,
     "route": 2782
@@ -165,8 +169,15 @@
     "not_verified": 2950
   },
   "cases": 2950,
+  "cases_missing_test_id": 1928,
+  "cases_unregistered_owner": 1132,
+  "cross_kind_duplicate_source_paths": 4,
+  "evidence_records": 0,
+  "evidence_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "input_sha256": {
     "background-candidates.csv": "3054fbda44323273ee1b182d2d7dc883cea22745b84e64180ea87161fe6345ff",
+    "evidence.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "intents": "b0c46e3bdd756e11b6bf9cf916c2f68a819ec5e1d5d58e9b8ebbcb92ea229f6a",
     "owners.csv": "7ba3328af3a3b0fc3d8a7f006c818fba10e0fbf045cd1a91f8ae375596e4e9d3",
     "routes.csv": "ec137192e032d4e56deacf8157985918083b3225790eed5cfe3f7ac2a0170216",
     "source.json": "d4cfa5660c9e234a91d7479b8d78891461eef4132a544f0a59eadeea2ee65800"

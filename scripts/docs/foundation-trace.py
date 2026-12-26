@@ -1,10 +1,18 @@
 import collections
+import contextlib
 import csv
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 ROOT = Path(__file__).resolve().parents[2]
 INV = ROOT / "docs/status/foundation/inventory"
@@ -76,6 +84,28 @@ ALIAS_H = [
     "parallel_slots",
     "file_kinds",
 ]
+EV_FIELDS = {
+    "case_id",
+    "input_sha256",
+    "evidence_sha256",
+    "source_sha256",
+    "tested_sha",
+    "outcomes",
+    "test_ids",
+    "evidence_paths",
+    "reviewer",
+    "signatories",
+    "prev_hash",
+    "record_hash",
+}
+EV_OUTCOMES = ("allow", "deny", "persistence")
+EV_BASE_FIELDS = EV_FIELDS - {
+    "input_sha256",
+    "evidence_sha256",
+    "source_sha256",
+    "prev_hash",
+    "record_hash",
+}
 
 
 def digest(b):
@@ -84,6 +114,316 @@ def digest(b):
 
 def short_id(prefix, text):
     return prefix + "-" + digest(text.encode("utf-8"))[:12]
+
+
+GENESIS = digest(b"erpx-trace-evidence-v2")
+
+
+def ev_path():
+    return OUT / "evidence.jsonl"
+
+
+def canon(obj):
+    return json.dumps(
+        obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def case_input_hash(case):
+    lines = [
+        h + "=" + case[h]
+        for h in CASE_H
+        if h not in ("verification_status", "signoff_status")
+    ]
+    for k in ("_inventory_row", "_intent_row"):
+        if k in case:
+            lines.append(k + "=" + case[k])
+    return digest("\n".join(lines).encode("utf-8"))
+
+
+def head_sha():
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() or None
+
+
+def is_ancestor(sha):
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", sha, "HEAD"],
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+def git_blob(sha, path):
+    if not _hex(sha, 40):
+        raise ValueError("Bad SHA for git blob: " + repr(sha))
+    if (
+        not isinstance(path, str)
+        or not path
+        or path != path.strip()
+        or Path(path).is_absolute()
+        or ".." in Path(path).parts
+    ):
+        raise ValueError("Bad repo path: " + repr(path))
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(ROOT), "show", sha + ":" + path],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError("Cannot read git blob " + sha + ":" + path) from e
+    if r.returncode != 0:
+        raise ValueError("Missing git blob " + sha + ":" + path)
+    return r.stdout
+
+
+def evidence_digest(paths, sha):
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("Evidence needs a non-empty list of distinct evidence_paths")
+    if not all(isinstance(p, str) for p in paths):
+        raise ValueError("Bad evidence path: " + repr(paths))
+    if len(set(paths)) != len(paths):
+        raise ValueError("Evidence needs a non-empty list of distinct evidence_paths")
+    lines = []
+    for p in paths:
+        if (
+            not isinstance(p, str)
+            or not p
+            or p != p.strip()
+            or Path(p).is_absolute()
+            or ".." in Path(p).parts
+        ):
+            raise ValueError("Bad evidence path: " + repr(p))
+        lines.append(p + "\0" + digest(git_blob(sha, p)) + "\n")
+    return digest("".join(lines).encode("utf-8"))
+
+
+def source_digest(case, sha):
+    return digest(git_blob(sha, case["source_path"]))
+
+
+def load_evidence():
+    p = ev_path()
+    if not p.exists():
+        return [], b""
+    raw = p.read_bytes()
+    if not raw:
+        return [], raw
+    if not raw.strip():
+        raise ValueError(f"Whitespace-only evidence log in {p}")
+    records = []
+    for i, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+        if not line.strip():
+            raise ValueError(f"Blank evidence line {i} in {p}")
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid evidence JSON on line {i}: {e}") from e
+    return records, raw
+
+
+def _hex(v, n):
+    return isinstance(v, str) and re.fullmatch(r"[0-9a-f]{%d}" % n, v) is not None
+
+
+def validate_evidence(records, by_id, folders):
+    seen_cases = set()
+    seen_hashes = set()
+    prev = GENESIS
+    for i, rec in enumerate(records, 1):
+        tag = f"Evidence record {i}"
+        if not isinstance(rec, dict) or set(rec) != EV_FIELDS:
+            raise ValueError(tag + ": wrong fields")
+        if (
+            not _hex(rec["input_sha256"], 64)
+            or not _hex(rec["evidence_sha256"], 64)
+            or not _hex(rec["source_sha256"], 64)
+        ):
+            raise ValueError(tag + ": bad hash")
+        if not _hex(rec["tested_sha"], 40):
+            raise ValueError(tag + ": tested_sha must be full 40-hex SHA")
+        if not _hex(rec["prev_hash"], 64) or not _hex(rec["record_hash"], 64):
+            raise ValueError(tag + ": bad chain hash")
+        if rec["prev_hash"] != prev:
+            raise ValueError(tag + ": broken evidence chain")
+        body = {k: v for k, v in rec.items() if k != "record_hash"}
+        if digest(canon(body)) != rec["record_hash"]:
+            raise ValueError(tag + ": record_hash mismatch")
+        if rec["record_hash"] in seen_hashes:
+            raise ValueError(tag + ": duplicate record_hash")
+        seen_hashes.add(rec["record_hash"])
+        prev = rec["record_hash"]
+        cid = rec["case_id"]
+        if not isinstance(cid, str) or cid not in by_id:
+            raise ValueError(tag + ": unknown case " + repr(cid))
+        if cid in seen_cases:
+            raise ValueError(tag + ": duplicate proof for case " + cid)
+        seen_cases.add(cid)
+        case = by_id[cid]
+        if rec["input_sha256"] != case_input_hash(case):
+            raise ValueError(tag + ": stale input hash for case " + cid)
+        out = rec["outcomes"]
+        if (
+            not isinstance(out, dict)
+            or set(out) != set(EV_OUTCOMES)
+            or any(out[k] != "pass" for k in EV_OUTCOMES)
+        ):
+            raise ValueError(tag + ": partial or invalid outcomes for case " + cid)
+        tids = rec["test_ids"]
+        if (
+            not isinstance(tids, list)
+            or not tids
+            or not all(isinstance(t, str) for t in tids)
+            or len(set(tids)) != len(tids)
+            or not all(t and t == t.strip() for t in tids)
+        ):
+            raise ValueError(tag + ": bad test_ids for case " + cid)
+        if not case["test_id"].strip():
+            raise ValueError(tag + ": case has empty test_id for case " + cid)
+        if case["test_id"] not in tids:
+            raise ValueError(tag + ": test_ids missing case test_id for case " + cid)
+        head = head_sha()
+        if head is None:
+            raise ValueError(tag + ": cannot verify tested_sha without git HEAD")
+        if rec["tested_sha"] != head and not is_ancestor(rec["tested_sha"]):
+            raise ValueError(tag + ": stale tested_sha for case " + cid)
+        if not isinstance(rec["evidence_paths"], list):
+            raise ValueError(tag + ": bad evidence_paths for case " + cid)
+        if rec["source_sha256"] != source_digest(case, rec["tested_sha"]):
+            raise ValueError(tag + ": source hash mismatch for case " + cid)
+        if rec["evidence_sha256"] != evidence_digest(
+            rec["evidence_paths"], rec["tested_sha"]
+        ):
+            raise ValueError(tag + ": evidence hash mismatch for case " + cid)
+        if rec["source_sha256"] != source_digest(case, head):
+            raise ValueError(tag + ": source changed since tested_sha for case " + cid)
+        if rec["evidence_sha256"] != evidence_digest(rec["evidence_paths"], head):
+            raise ValueError(tag + ": evidence changed since tested_sha for case " + cid)
+        rev = rec["reviewer"]
+        sigs = rec["signatories"]
+        if not isinstance(rev, str) or not rev.strip() or rev != rev.strip():
+            raise ValueError(tag + ": bad reviewer for case " + cid)
+        if (
+            not isinstance(sigs, list)
+            or not sigs
+            or not all(isinstance(s, str) for s in sigs)
+            or len(set(sigs)) != len(sigs)
+            or not all(s and s.strip() and s == s.strip() for s in sigs)
+        ):
+            raise ValueError(tag + ": bad signatories for case " + cid)
+        if rev in sigs:
+            raise ValueError(tag + ": reviewer cannot sign own proof for case " + cid)
+        owner = case["review_owner_proposed"].strip()
+        if owner not in folders:
+            raise ValueError(tag + ": unregistered owner " + owner + " for case " + cid)
+        if owner not in sigs:
+            raise ValueError(tag + ": missing owner signatory " + owner)
+    return records
+
+
+def apply_evidence(cases, records):
+    by_id = {c["case_id"]: c for c in cases}
+    for rec in records:
+        cid = rec["case_id"]
+        if not isinstance(cid, str) or cid not in by_id:
+            raise ValueError("Unknown case: " + repr(cid))
+        by_id[cid]["verification_status"] = "evidence_verified"
+        by_id[cid]["signoff_status"] = "evidence_signed_off"
+
+
+def make_record(base, cases, existing):
+    if not isinstance(base, dict) or set(base) != EV_BASE_FIELDS:
+        raise ValueError("Evidence record needs fields: " + ", ".join(sorted(EV_BASE_FIELDS)))
+    by_id = {c["case_id"]: c for c in cases}
+    cid = base["case_id"]
+    if not isinstance(cid, str) or cid not in by_id:
+        raise ValueError("Unknown case: " + repr(cid))
+    if not _hex(base["tested_sha"], 40):
+        raise ValueError("tested_sha must be full 40-hex SHA")
+    rec = dict(base)
+    rec["input_sha256"] = case_input_hash(by_id[cid])
+    rec["evidence_sha256"] = evidence_digest(base["evidence_paths"], base["tested_sha"])
+    rec["source_sha256"] = source_digest(by_id[cid], base["tested_sha"])
+    rec["prev_hash"] = existing[-1]["record_hash"] if existing else GENESIS
+    rec["record_hash"] = digest(canon(rec))
+    return rec
+
+
+def _fsync_dir(path):
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_generated(files):
+    for name, data in sorted(files.items()):
+        with (OUT / name).open("wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+
+
+@contextlib.contextmanager
+def evidence_lock():
+    if fcntl is None:
+        raise ValueError("fcntl unavailable; refusing evidence append")
+    p = ev_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = open(p, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_file.close()
+
+
+def append_evidence(base):
+    with evidence_lock():
+        _, _, owners, _, cases, _, _ = build()
+        review_intents(cases)
+        folders = {o["owner_folder"] for o in owners}
+        by_id = {c["case_id"]: c for c in cases}
+        existing, raw = load_evidence()
+        if raw and not raw.endswith(b"\n"):
+            raise ValueError("Evidence log missing trailing newline; refusing append")
+        validate_evidence(existing, by_id, folders)
+        rec = make_record(base, cases, existing)
+        validate_evidence(existing + [rec], by_id, folders)
+        p = ev_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(canon(rec).decode("utf-8") + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        _fsync_dir(p.parent)
+        files, _ = render()
+        _write_generated(files)
+        return rec
 
 
 def read_csv(path, header):
@@ -360,6 +700,7 @@ def review_intents(cases):
                 raise ValueError(f"Invalid or repeated case {key} in {file}")
             case = routes.pop(key)
             case["review_owner_proposed"] = intent["owner"]
+            case["_intent_row"] = "\x00".join(intent[h] for h in header)
             case["semantic_basis"] = f"intents/{file.name}#{key}"
             for outcome in ("allow", "deny", "failure"):
                 case["expected_" + outcome] = f"{key}.{outcome}"
@@ -372,6 +713,8 @@ def build():
     bg = read_csv(INV / "background-candidates.csv", BG_H)
     owners = read_csv(INV / "owners.csv", OWN_H)
     source = json.loads((INV / "source.json").read_text(encoding="utf-8"))
+    if source.get("source_sha") and not _hex(source["source_sha"], 40):
+        raise ValueError("Bad source_sha in source.json")
     for name, rows in (("routes", routes), ("background", bg)):
         ids = [r["source_id"] for r in rows]
         paths = [r["source_path"] for r in rows]
@@ -442,6 +785,7 @@ def build():
                 "verification_status": "not_verified",
                 "signoff_status": "pending_owner_review",
                 "test_id": r["test_id"],
+                "_inventory_row": "\x00".join(r[h] for h in ROUTES_H),
             }
         )
     for r in bg:
@@ -506,6 +850,7 @@ def build():
                 "verification_status": "not_verified",
                 "signoff_status": "pending_owner_review",
                 "test_id": r["test_id"],
+                "_inventory_row": "\x00".join(r[h] for h in BG_H),
             }
         )
     cases.sort(key=lambda c: (c["source_path"], c["source_id"]))
@@ -520,13 +865,40 @@ The [main table](cases.csv) contains {summary["routes"]} routes and {summary["ba
 Look up each route's `case_id` in the [intents](../intents/) files via `semantic_basis`. The `.allow`, `.deny`, and `.failure` suffixes correspond to the expected-outcome columns in that row. The `intent` and `permission` fields state the designed task and conditions. The owner must compare them against actual behavior and policy before decommissioning the legacy system. Crate names are search aids only.
 
 [Route groups](aliases.csv) collect parallel views and matching URLs; review host and app before treating them as interchangeable. A job-named file may be only an employee page or UI tool, so check its registration in [Rust](../mounts/) and its actual callers before proceeding. Generating this table certifies and retires no feature.
+
+## Evidence and signoff
+
+Trace evidence is not acceptance. [ERPX Community Roadmap (Project #1)](https://github.com/orgs/erpx-os/projects/1) is the sole live acceptance source and Codex confirms Done; never read `evidence_verified`/`evidence_signed_off` here as Done or pass. The hash chain is unkeyed and tamper-evident only: reviewer and signatory strings are unattested, so a recomputed forged log still validates structurally and proves nothing about identity.
+
+[evidence.jsonl](evidence.jsonl) is an append-only, hash-chained log. Append one record per proven case with `python3 scripts/docs/foundation-trace.py --append-evidence <record.json>`, where the JSON carries `case_id`, `tested_sha` (full 40-hex SHA the tests ran at), `outcomes` (`allow`, `deny` and `persistence`, each `pass`), `test_ids` (must include the case `test_id`), `evidence_paths` (repo-relative files committed at `tested_sha` and hashed into `evidence_sha256`), `reviewer`, and `signatories` (must include the case owner, which must be a registered [owners.csv](../inventory/owners.csv) folder; the reviewer cannot also sign). The generator fills `input_sha256` (hash of the case row excluding status columns, the full inventory row and, for routes, the full intent row), `evidence_sha256` and `source_sha256` (source file content, both hashed from git at `tested_sha`), `prev_hash` and `record_hash`, revalidates the whole chain, and appends nothing on failure. Append holds an exclusive lock, fsyncs, refuses a log without a trailing newline, and regenerates the generated files. Generation and `--check` fail closed on stale input or `tested_sha`, source or evidence changed since `tested_sha` in the HEAD tree, partial outcomes, missing test IDs or signatories, unregistered owners, duplicate case proof, a broken chain, a missing evidence log, or changed evidence files. A case becomes `evidence_verified`/`evidence_signed_off` only with a valid record; with no records every case stays `not_verified`/`pending_owner_review`. Currently {summary["cases_missing_test_id"]} cases have no inventory `test_id` and {summary["cases_unregistered_owner"]} cases have an unregistered owner; the generator invents neither, so those cases can never gain evidence until inventory registers them. Run `python3 scripts/docs/foundation-trace-test.py` for the synthetic checks.
 """
+
+
+def route_cases_by_path(cases):
+    by_path = {}
+    for c in cases:
+        if c["source_kind"] != "route":
+            continue
+        if c["source_path"] in by_path:
+            raise ValueError("Duplicate route source_path: " + c["source_path"])
+        by_path[c["source_path"]] = c
+    return by_path
 
 
 def render():
     routes, bg, owners, source, cases, url_groups, mirror_groups = build()
     review_intents(cases)
-    by_path = {c["source_path"]: c for c in cases}
+    if not ev_path().exists():
+        raise ValueError("Missing evidence log: " + str(ev_path()))
+    records, ev_bytes = load_evidence()
+    folders = {o["owner_folder"] for o in owners}
+    validate_evidence(
+        records,
+        {c["case_id"]: c for c in cases},
+        folders,
+    )
+    apply_evidence(cases, records)
+    by_path = route_cases_by_path(cases)
     alias_rows = []
     for url in sorted(url_groups):
         members = sorted(url_groups[url])
@@ -548,6 +920,14 @@ def render():
     ih = {}
     for n in ("routes.csv", "background-candidates.csv", "owners.csv", "source.json"):
         ih[n] = digest((INV / n).read_bytes())
+    ih["intents"] = digest(
+        "".join(
+            f.name + "\0" + digest(f.read_bytes()) + "\n"
+            for f in sorted((OUT.parent / "intents").glob("*.csv"))
+        ).encode("utf-8")
+    )
+    ih["evidence.jsonl"] = digest(ev_bytes)
+    signed = sum(1 for c in cases if c["signoff_status"] == "evidence_signed_off")
     summary = {
         "source_sha": source.get("source_sha", ""),
         "input_sha256": ih,
@@ -584,7 +964,26 @@ def render():
         "by_verification_status": dict(
             sorted(collections.Counter(c["verification_status"] for c in cases).items())
         ),
-        "signoff": "pending_owner_review_all_cases_no_false_signoff",
+        "by_signoff_status": dict(
+            sorted(collections.Counter(c["signoff_status"] for c in cases).items())
+        ),
+        "evidence_records": len(records),
+        "evidence_sha256": digest(ev_bytes),
+        "cases_missing_test_id": sum(
+            1 for c in cases if not c["test_id"].strip()
+        ),
+        "cases_unregistered_owner": sum(
+            1 for c in cases if c["review_owner_proposed"].strip() not in folders
+        ),
+        "cross_kind_duplicate_source_paths": len(
+            {r["source_path"] for r in routes} & {r["source_path"] for r in bg}
+        ),
+        "acceptance": "project1_only_trace_evidence_is_not_done",
+        "signoff": (
+            "pending_owner_review_all_cases_no_false_signoff"
+            if signed == 0
+            else f"evidence_signed_off:{signed}_of_{len(cases)}_cases_not_project1_acceptance"
+        ),
     }
     files = {
         "cases.csv": None,
@@ -611,10 +1010,29 @@ def render():
 
 
 def main():
-    check = "--check" in sys.argv[1:]
-    extra = [a for a in sys.argv[1:] if a != "--check"]
+    args = sys.argv[1:]
+    if args[:1] == ["--append-evidence"]:
+        if len(args) != 2:
+            raise SystemExit(
+                "Usage: python3 scripts/docs/foundation-trace.py "
+                "[--check | --append-evidence <record.json>]"
+            )
+        base = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+        rec = append_evidence(base)
+        print(
+            "appended evidence for "
+            + rec["case_id"]
+            + " record "
+            + rec["record_hash"]
+        )
+        return
+    check = "--check" in args
+    extra = [a for a in args if a != "--check"]
     if extra:
-        raise SystemExit("Usage: python3 scripts/docs/foundation-trace.py [--check]")
+        raise SystemExit(
+            "Usage: python3 scripts/docs/foundation-trace.py "
+            "[--check | --append-evidence <record.json>]"
+        )
     files, summary = render()
     if check:
         bad = []
@@ -633,8 +1051,7 @@ def main():
         )
         return
     OUT.mkdir(parents=True, exist_ok=True)
-    for name, data in sorted(files.items()):
-        (OUT / name).write_bytes(data)
+    _write_generated(files)
     print(
         "wrote "
         + str(len(files))
