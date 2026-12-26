@@ -3,7 +3,7 @@ pub mod screens;
 
 pub use port::{
     SETTINGS_ACCOUNT_KEYS, BankEvidence, BankTxn, CashMovement, CatalogEdit, CatalogItem,
-    CustomerHit, DayBlocker, DayClose,
+    CustomerAddress, CustomerCreate, CustomerHit, DayBlocker, DayClose,
     DayClosePage, DayReport, DayTotals, FlowPerson, FlowStep, FlowView, HttpPosPort, InitialLot,
     InitialPage, InitialProduct, InitialRecord, InitialWarehouse, KitchenItem, KitchenPage, Line,
     OpsPage, PackageNotice, PairCommandStatus, PairInboxSync, PairReceiptOutcome, PairStatus,

@@ -1342,6 +1342,21 @@ pub struct CustomerHit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerCreate {
+    pub name: String,
+    pub phone: String,
+    pub email: String,
+    pub address: Option<CustomerAddress>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerAddress {
+    pub line1: String,
+    pub city: String,
+    pub postal_code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PushPreferences {
     pub enabled: bool,
     pub work_enabled: bool,
@@ -1691,6 +1706,13 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Customer search is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn create_customer<'a>(&'a self, _input: &'a CustomerCreate) -> Fut<'a, String> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Customer creation is unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -4022,6 +4044,28 @@ fn split_receipt(body: &str, sale: &str) -> Result<String, PosError> {
         return Ok(id.to_owned());
     }
     Err(PosError::Unavailable("bill split receipt mismatch".to_owned()))
+}
+
+fn customer_created_receipt(body: &str, name: &str) -> Result<String, PosError> {
+    let data = data_of(body)?;
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let found = data.get("name").and_then(Value::as_str).unwrap_or_default();
+    if !id.is_empty() && found == name {
+        return Ok(id.to_owned());
+    }
+    Err(PosError::Unavailable("customer receipt mismatch".to_owned()))
+}
+
+pub(crate) fn customer_email_ok(email: &str) -> bool {
+    email.chars().count() <= 254
+        && !email.bytes().any(|b| b <= 0x20)
+        && email.matches('@').count() == 1
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+        })
 }
 
 fn discount_approve_receipt(body: &str, sale: &str) -> Result<(), PosError> {
@@ -7672,6 +7716,58 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             );
             let reply = self.post_cmd("sale.customer", &body, &key)?;
             sale_receipt(&reply.body, sale, version)
+        })
+    }
+    fn create_customer<'a>(&'a self, input: &'a CustomerCreate) -> Fut<'a, String> {
+        Box::pin(async move {
+            let name = input.name.trim();
+            if name.is_empty() || name.chars().count() > 200 {
+                return Err(PosError::Invalid("Review the customer details.".into()));
+            }
+            let phone = input.phone.trim();
+            if phone.chars().count() > 50 {
+                return Err(PosError::Invalid("Review the customer details.".into()));
+            }
+            let email = input.email.as_str();
+            if !email.is_empty() && !customer_email_ok(email) {
+                return Err(PosError::Invalid("Review the customer details.".into()));
+            }
+            let mut key_parts = vec![name, phone, email];
+            let address = match &input.address {
+                Some(value) => {
+                    let line1 = value.line1.trim();
+                    let city = value.city.trim();
+                    let postal_code = value.postal_code.trim();
+                    if line1.chars().count() > 200
+                        || city.chars().count() > 100
+                        || postal_code.chars().count() > 30
+                    {
+                        return Err(PosError::Invalid(
+                            "Review the customer address.".into(),
+                        ));
+                    }
+                    key_parts.extend([line1, city, postal_code, "1"]);
+                    serde_json::json!({
+                        "line1": line1,
+                        "city": city,
+                        "postalCode": postal_code,
+                        "countryCode": "TH"
+                    })
+                }
+                None => {
+                    key_parts.extend(["", "", "", "0"]);
+                    Value::Null
+                }
+            };
+            let body = serde_json::json!({
+                "name": name,
+                "phone": phone,
+                "email": email,
+                "address": address
+            });
+            let key = command_key("pos.customer.create", &key_parts);
+            let reply = self.post_cmd("customer.create", &body, &key)?;
+            customer_created_receipt(&reply.body, name)
         })
     }
     fn search_customers<'a>(&'a self, query: &'a str) -> Fut<'a, Vec<CustomerHit>> {
@@ -13362,6 +13458,190 @@ mod tests {
         let port = BarePort;
         assert!(matches!(
             run(port.search_customers("nida")),
+            Err(PosError::Unavailable(_))
+        ));
+    }
+
+    fn customer_create_input() -> CustomerCreate {
+        CustomerCreate {
+            name: " Nida ".to_owned(),
+            phone: " 081-111 ".to_owned(),
+            email: "nida@example.test".to_owned(),
+            address: Some(CustomerAddress {
+                line1: " 12/1 Rd ".to_owned(),
+                city: " Bangkok ".to_owned(),
+                postal_code: " 10200 ".to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn http_create_customer_wire_and_receipt() {
+        let reply = r#"{"data":{"id":"party-9","name":"Nida"}}"#;
+        let port = seat_port("", reply);
+        assert_eq!(
+            run(port.create_customer(&customer_create_input())),
+            Ok("party-9".to_owned())
+        );
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/customer.create "));
+        let body: serde_json::Value = serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+            .expect("json body");
+        assert_eq!(
+            body,
+            json!({
+                "name": "Nida",
+                "phone": "081-111",
+                "email": "nida@example.test",
+                "address": {"line1": "12/1 Rd", "city": "Bangkok", "postalCode": "10200", "countryCode": "TH"}
+            })
+        );
+        let key = posts[0]
+            .2
+            .iter()
+            .find(|(name, _)| name == "idempotency-key")
+            .map(|(_, value)| value.clone())
+            .expect("idempotency key");
+        let replay = seat_port("", reply);
+        assert_eq!(
+            run(replay.create_customer(&customer_create_input())),
+            Ok("party-9".to_owned())
+        );
+        let replay_key = replay.transport.posts()[0]
+            .2
+            .iter()
+            .find(|(name, _)| name == "idempotency-key")
+            .map(|(_, value)| value.clone())
+            .expect("idempotency key");
+        assert_eq!(key, replay_key);
+        let mut corrected = customer_create_input();
+        corrected.phone = "082-222".to_owned();
+        let changed = seat_port("", reply);
+        assert_eq!(
+            run(changed.create_customer(&corrected)),
+            Ok("party-9".to_owned())
+        );
+        let changed_key = changed.transport.posts()[0]
+            .2
+            .iter()
+            .find(|(name, _)| name == "idempotency-key")
+            .map(|(_, value)| value.clone())
+            .expect("idempotency key");
+        assert_ne!(key, changed_key);
+        let bare = seat_port("", r#"{"data":{"id":"party-9","name":"Nida"}}"#);
+        assert_eq!(
+            run(bare.create_customer(&CustomerCreate {
+                name: "Nida".to_owned(),
+                phone: String::new(),
+                email: String::new(),
+                address: None,
+            })),
+            Ok("party-9".to_owned())
+        );
+        let bare_body: serde_json::Value =
+            serde_json::from_str(&bare.transport.posts()[0].1[bare.transport.posts()[0].1.find('{').expect("body")..])
+                .expect("json body");
+        assert_eq!(
+            bare_body,
+            json!({"name": "Nida", "phone": "", "email": "", "address": null})
+        );
+    }
+
+    #[test]
+    fn http_create_customer_validation_stays_local() {
+        let reply = r#"{"data":{"id":"party-9","name":"Nida"}}"#;
+        let port = seat_port("", reply);
+        let mut cases = Vec::new();
+        let mut input = customer_create_input();
+        input.name = "   ".to_owned();
+        cases.push(input);
+        let mut input = customer_create_input();
+        input.name = "a".repeat(201);
+        cases.push(input);
+        let mut input = customer_create_input();
+        input.phone = "a".repeat(51);
+        cases.push(input);
+        let mut input = customer_create_input();
+        input.email = "nida@example".to_owned();
+        cases.push(input);
+        let mut input = customer_create_input();
+        input.email = " nida@example.test ".to_owned();
+        cases.push(input);
+        let mut input = customer_create_input();
+        input.address = Some(CustomerAddress {
+            line1: "a".repeat(201),
+            city: "Bangkok".to_owned(),
+            postal_code: "10200".to_owned(),
+        });
+        cases.push(input);
+        let mut input = customer_create_input();
+        input.address = Some(CustomerAddress {
+            line1: "12/1 Rd".to_owned(),
+            city: "a".repeat(101),
+            postal_code: "10200".to_owned(),
+        });
+        cases.push(input);
+        let mut input = customer_create_input();
+        input.address = Some(CustomerAddress {
+            line1: "12/1 Rd".to_owned(),
+            city: "Bangkok".to_owned(),
+            postal_code: "a".repeat(31),
+        });
+        cases.push(input);
+        for input in &cases {
+            assert!(matches!(
+                run(port.create_customer(input)),
+                Err(PosError::Invalid(_))
+            ));
+        }
+        assert!(port.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn http_create_customer_malformed_receipt_fails_closed() {
+        let cases = [
+            "{}",
+            r#"{"data":{}}"#,
+            r#"{"data":{"id":"","name":"Nida"}}"#,
+            r#"{"data":{"id":"party-9"}}"#,
+            r#"{"data":{"id":"party-9","name":"Other"}}"#,
+            r#"{"data":{"id":"party-9","name":" Nida "}}"#,
+            r#"{"data":{"id":9,"name":"Nida"}}"#,
+        ];
+        for body in cases {
+            let port = seat_port("", body);
+            assert!(
+                matches!(
+                    run(port.create_customer(&customer_create_input())),
+                    Err(PosError::Unavailable(_))
+                ),
+                "malformed customer receipt must fail closed: {body}"
+            );
+            assert_eq!(port.transport.posts().len(), 1);
+        }
+    }
+
+    #[test]
+    fn http_create_customer_duplicate_surfaces_as_error() {
+        let port = pair_port(PairRec::new(
+            200,
+            "",
+            422,
+            r#"{"error":{"code":"POS_CUSTOMER_DUPLICATE","message":"duplicate customer"}}"#,
+        ));
+        assert_eq!(
+            run(port.create_customer(&customer_create_input())),
+            Err(PosError::Invalid("duplicate customer".to_owned()))
+        );
+        assert_eq!(port.transport.posts().len(), 1);
+    }
+
+    #[test]
+    fn bare_port_customer_create_defaults_fail_closed() {
+        let port = BarePort;
+        assert!(matches!(
+            run(port.create_customer(&customer_create_input())),
             Err(PosError::Unavailable(_))
         ));
     }

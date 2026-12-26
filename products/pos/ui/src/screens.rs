@@ -6,14 +6,14 @@ use dioxus::prelude::*;
 use serde_json::Value as JsonValue;
 
 use crate::port::{
-    BankTxn, BootstrapSetup, CashMovement, CatalogEdit, CatalogItem, CustomerHit, DayClose, DayClosePage, DayReport, FlowPerson,
+    BankTxn, BootstrapSetup, CashMovement, CatalogEdit, CatalogItem, CustomerAddress, CustomerCreate, CustomerHit, DayClose, DayClosePage, DayReport, FlowPerson,
     FlowView, InitialPage, InitialRecord, KitchenItem, KitchenPage, Line, OpsPage, PackageNotice,
     PairCommandStatus, PairReceiptOutcome, PairStatus, Pay, PendingPage, PendingTransfer,
     PosError, PosPort,
     ProviderConnectionPage, ProviderJob, PushSettings, ReceiptPay, ReceiptSnapshot, Refund, RoomChargeReview, RoomChargeSubmit,
     RoomChargeSubmitReply, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
     SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, StartupPage, Ticket,
-    SETTINGS_ACCOUNT_KEYS,
+    SETTINGS_ACCOUNT_KEYS, customer_email_ok,
 };
 
 const CSS: &str = include_str!("pos.css");
@@ -571,6 +571,52 @@ pub fn customer_landed(ticket: &Ticket, held: &CustAct) -> bool {
 
 pub fn customer_done_text() -> &'static str {
     "Customer updated."
+}
+
+pub fn customer_create_input(
+    name: &str,
+    phone: &str,
+    email: &str,
+    line1: &str,
+    city: &str,
+    postal_code: &str,
+) -> Option<CustomerCreate> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return None;
+    }
+    let phone = phone.trim();
+    if phone.chars().count() > 50 {
+        return None;
+    }
+    if !email.is_empty() && !customer_email_ok(email) {
+        return None;
+    }
+    let line1 = line1.trim();
+    let city = city.trim();
+    let postal_code = postal_code.trim();
+    if line1.chars().count() > 200 || city.chars().count() > 100 || postal_code.chars().count() > 30 {
+        return None;
+    }
+    let address = if line1.is_empty() && city.is_empty() && postal_code.is_empty() {
+        None
+    } else {
+        Some(CustomerAddress {
+            line1: line1.to_owned(),
+            city: city.to_owned(),
+            postal_code: postal_code.to_owned(),
+        })
+    };
+    Some(CustomerCreate {
+        name: name.to_owned(),
+        phone: phone.to_owned(),
+        email: email.to_owned(),
+        address,
+    })
+}
+
+pub fn customer_create_ready(ticket: &Ticket, input: Option<&CustomerCreate>) -> bool {
+    customer_ready(ticket, None) && input.is_some()
 }
 
 pub fn customer_query_ready(query: &str) -> bool {
@@ -2816,6 +2862,23 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
             }
         }
     });
+    let mut cust_name = use_signal(String::new);
+    let mut cust_phone = use_signal(String::new);
+    let mut cust_email = use_signal(String::new);
+    let mut cust_line1 = use_signal(String::new);
+    let mut cust_city = use_signal(String::new);
+    let mut cust_postal = use_signal(String::new);
+    let mut cust_create_act = use_signal(|| None::<CustomerCreate>);
+    let cust_create_port = port.clone();
+    let cust_create_done = use_resource(move || {
+        let p = cust_create_port.clone();
+        async move {
+            match cust_create_act.read().clone() {
+                Some(input) => Ok(Some(p.create_customer(&input).await?)),
+                None => Ok(None),
+            }
+        }
+    });
     let mut pay_retry_act = use_signal(|| None::<PayRetryAct>);
     let pay_retry_port = port.clone();
     let pay_retry = use_resource(move || {
@@ -3072,6 +3135,14 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
     let cust_search_searched =
         cust_search_act.read().is_some() && matches!(view((*got_cust_search).as_ref()), View::Ready(Some(_)));
     let cust_search_busy = cust_search_act.read().is_some() && (*got_cust_search).is_none();
+    let got_cust_create = cust_create_done.read();
+    let cust_create_now = matches!(view((*got_cust_create).as_ref()), View::Ready(Some(_)));
+    let cust_create_error = match view((*got_cust_create).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let cust_create_uncertain_now =
+        cust_create_act.read().is_some() && cust_create_error.as_ref().is_some_and(uncertain);
     let got_pay_retry = pay_retry.read();
     let pay_retry_now = matches!(view((*got_pay_retry).as_ref()), View::Ready(Some(())));
     let pay_retry_error = match view((*got_pay_retry).as_ref()) {
@@ -3090,6 +3161,12 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         pay_cancel_act.read().is_some() && pay_cancel_error.as_ref().is_some_and(uncertain);
     let pay_retry_draft = pay_retry_email.read().clone();
     let cust_query_value = cust_query.read().clone();
+    let cust_name_value = cust_name.read().clone();
+    let cust_phone_value = cust_phone.read().clone();
+    let cust_email_value = cust_email.read().clone();
+    let cust_line1_value = cust_line1.read().clone();
+    let cust_city_value = cust_city.read().clone();
+    let cust_postal_value = cust_postal.read().clone();
     let got_bills = bills.read();
     let bills_known = matches!(view((*got_bills).as_ref()), View::Ready(_));
     let bill_rows: Vec<Sale> = match view((*got_bills).as_ref()) {
@@ -3108,6 +3185,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         || split_uncertain_now
         || merge_uncertain_now
         || cust_uncertain_now
+        || cust_create_uncertain_now
         || pay_retry_uncertain_now
         || pay_cancel_uncertain_now
         || transfer_uncertain_now;
@@ -3412,6 +3490,25 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                 && !merge_uncertain_now
         })
         .unwrap_or(false);
+    let cust_new_input = customer_create_input(
+        &cust_name_value,
+        &cust_phone_value,
+        &cust_email_value,
+        &cust_line1_value,
+        &cust_city_value,
+        &cust_postal_value,
+    );
+    let can_cust_create = ready
+        .as_ref()
+        .map(|found| {
+            customer_create_ready(found, cust_new_input.as_ref())
+                && !dirty
+                && !cust_uncertain_now
+                && !cust_create_uncertain_now
+                && !split_uncertain_now
+                && !merge_uncertain_now
+        })
+        .unwrap_or(false);
     let current_seat = ready
         .as_ref()
         .and_then(|found| seat_at(&seat_rows, &found.sale.id).cloned());
@@ -3520,6 +3617,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         || (split_act.read().is_some() && (*got_split).is_none())
         || (merge_act.read().is_some() && (*got_merge).is_none())
         || (cust_act.read().is_some() && (*got_cust).is_none())
+        || (cust_create_act.read().is_some() && (*got_cust_create).is_none())
         || (pay_retry_act.read().is_some() && (*got_pay_retry).is_none())
         || (pay_cancel_act.read().is_some() && (*got_pay_cancel).is_none())
         || (transfer_act.read().is_some() && (*got_transfer).is_none())
@@ -3604,6 +3702,10 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         let mut r = cust_search;
         r.restart();
     });
+    let retry_cust_create = Callback::new(move |_: ()| {
+        let mut r = cust_create_done;
+        r.restart();
+    });
     let retry_pay_retry = Callback::new(move |_: ()| {
         let mut r = pay_retry;
         r.restart();
@@ -3641,6 +3743,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
     let split_keep = split_uncertain_now;
     let merge_keep = merge_uncertain_now;
     let cust_keep = cust_uncertain_now;
+    let cust_create_keep = cust_create_uncertain_now;
     let pay_retry_keep = pay_retry_uncertain_now;
     let pay_cancel_keep = pay_cancel_uncertain_now;
     let transfer_keep = transfer_uncertain_now;
@@ -3714,6 +3817,15 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
             cust_text.set(String::new());
             cust_search_act.set(None);
             cust_query.set(String::new());
+        }
+        if !cust_create_keep {
+            cust_create_act.set(None);
+            cust_name.set(String::new());
+            cust_phone.set(String::new());
+            cust_email.set(String::new());
+            cust_line1.set(String::new());
+            cust_city.set(String::new());
+            cust_postal.set(String::new());
         }
         if !pay_retry_keep {
             pay_retry_act.set(None);
@@ -3939,6 +4051,31 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                     recovered.set(Some(transfer_cancel_done_text()));
                 }
             }
+        }
+    });
+    use_effect(move || {
+        let fresh = match (*ticket.read()).as_ref() {
+            Some(Ok(Some(found))) => found.clone(),
+            _ => return,
+        };
+        if cust_create_act.read().is_none() {
+            return;
+        }
+        let created = match (*cust_create_done.read()).as_ref() {
+            Some(Ok(Some(created))) => created.clone(),
+            _ => return,
+        };
+        cust_create_act.set(None);
+        cust_name.set(String::new());
+        cust_phone.set(String::new());
+        cust_email.set(String::new());
+        cust_line1.set(String::new());
+        cust_city.set(String::new());
+        cust_postal.set(String::new());
+        cust_text.set(created.clone());
+        recovered.set(None);
+        if customer_ready(&fresh, Some(&created)) {
+            cust_act.set(Some((Some(created), fresh.version)));
         }
     });
     rsx! {
@@ -4466,6 +4603,131 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                     }
                     if cust_search_searched && cust_hits.is_empty() {
                         p { class: "pos-muted", "No active customers matched. Check the name, phone or email and try again." }
+                    }
+                    p { class: "pos-row-title", "New customer" }
+                    div { class: "pos-field",
+                        span { "Name" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{cust_name_value}",
+                            placeholder: "Customer name",
+                            aria_label: "New customer name",
+                            disabled: !found.can_sell || busy || cust_uncertain_now || cust_create_uncertain_now,
+                            oninput: move |evt| {
+                                cust_name.set(evt.value());
+                                recovered.set(None);
+                            },
+                        }
+                    }
+                    div { class: "pos-field",
+                        span { "Phone" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{cust_phone_value}",
+                            placeholder: "Phone",
+                            aria_label: "New customer phone",
+                            disabled: !found.can_sell || busy || cust_uncertain_now || cust_create_uncertain_now,
+                            oninput: move |evt| {
+                                cust_phone.set(evt.value());
+                                recovered.set(None);
+                            },
+                        }
+                    }
+                    div { class: "pos-field",
+                        span { "Email" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{cust_email_value}",
+                            placeholder: "Email",
+                            aria_label: "New customer email",
+                            disabled: !found.can_sell || busy || cust_uncertain_now || cust_create_uncertain_now,
+                            oninput: move |evt| {
+                                cust_email.set(evt.value());
+                                recovered.set(None);
+                            },
+                        }
+                    }
+                    div { class: "pos-field",
+                        span { "Address" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{cust_line1_value}",
+                            placeholder: "Address line",
+                            aria_label: "New customer address",
+                            disabled: !found.can_sell || busy || cust_uncertain_now || cust_create_uncertain_now,
+                            oninput: move |evt| {
+                                cust_line1.set(evt.value());
+                                recovered.set(None);
+                            },
+                        }
+                    }
+                    div { class: "pos-field",
+                        span { "City" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{cust_city_value}",
+                            placeholder: "City",
+                            aria_label: "New customer city",
+                            disabled: !found.can_sell || busy || cust_uncertain_now || cust_create_uncertain_now,
+                            oninput: move |evt| {
+                                cust_city.set(evt.value());
+                                recovered.set(None);
+                            },
+                        }
+                    }
+                    div { class: "pos-field",
+                        span { "Postal code" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{cust_postal_value}",
+                            placeholder: "Postal code",
+                            aria_label: "New customer postal code",
+                            disabled: !found.can_sell || busy || cust_uncertain_now || cust_create_uncertain_now,
+                            oninput: move |evt| {
+                                cust_postal.set(evt.value());
+                                recovered.set(None);
+                            },
+                        }
+                    }
+                    if let Some(error) = &cust_create_error {
+                        {fail_block(error, retry_or_refresh(error, retry_cust_create, refresh_ticket.clone()))}
+                    }
+                    if cust_create_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same customer creation once — it will not create it twice. Refresh the status, or search the name again, to check whether it landed; the new customer stays locked until the outcome is known." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
+                    if can_cust_create && !cust_create_now && !cust_create_uncertain_now {
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            aria_label: "Create customer and add to this bill",
+                            onclick: move |_| {
+                                if let Some(input) = customer_create_input(
+                                    &cust_name.read(),
+                                    &cust_phone.read(),
+                                    &cust_email.read(),
+                                    &cust_line1.read(),
+                                    &cust_city.read(),
+                                    &cust_postal.read(),
+                                ) {
+                                    recovered.set(None);
+                                    cust_create_act.set(Some(input));
+                                }
+                            },
+                            "Create customer"
+                        }
                     }
                     div { class: "pos-rows",
                         for hit in cust_hits.clone() {
@@ -14842,6 +15104,68 @@ mod tests {
         assert!(customer_landed(&fresh, &(None, 4)));
         assert!(!customer_landed(&fresh, &(None, 5)));
         assert_eq!(customer_done_text(), "Customer updated.");
+    }
+
+    #[test]
+    fn customer_create_helpers_match_server_bounds() {
+        let input = customer_create_input(
+            " Nida ",
+            " 081-111 ",
+            "nida@example.test",
+            " 12/1 Rd ",
+            " Bangkok ",
+            " 10200 ",
+        )
+        .expect("valid customer input");
+        assert_eq!(input.name, "Nida");
+        assert_eq!(input.phone, "081-111");
+        assert_eq!(input.email, "nida@example.test");
+        let address = input.address.as_ref().expect("address present");
+        assert_eq!(address.line1, "12/1 Rd");
+        assert_eq!(address.city, "Bangkok");
+        assert_eq!(address.postal_code, "10200");
+        let bare = customer_create_input("Nida", "", "", "  ", "", " ").expect("bare input");
+        assert_eq!(bare.phone, "");
+        assert_eq!(bare.email, "");
+        assert_eq!(bare.address, None);
+        let partial = customer_create_input("Nida", "", "", "12/1 Rd", "", "").expect("partial address");
+        let partial_address = partial.address.as_ref().expect("partial address present");
+        assert_eq!(partial_address.city, "");
+        assert_eq!(partial_address.postal_code, "");
+        assert!(customer_create_input("", "", "", "", "", "").is_none());
+        assert!(customer_create_input("   ", "", "", "", "", "").is_none());
+        assert!(customer_create_input(&"a".repeat(200), "", "", "", "", "").is_some());
+        assert!(customer_create_input(&"a".repeat(201), "", "", "", "", "").is_none());
+        assert!(customer_create_input("Nida", &"a".repeat(50), "", "", "", "").is_some());
+        assert!(customer_create_input("Nida", &"a".repeat(51), "", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", "nida@example", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", "nida@.example.test", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", "nida@example.test.", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", "@example.test", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", "nida@@example.test", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", " nida@example.test", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", "nida@example.test ", "", "", "").is_none());
+        assert!(customer_create_input("Nida", "", "", &"a".repeat(200), "", "").is_some());
+        assert!(customer_create_input("Nida", "", "", &"a".repeat(201), "", "").is_none());
+        assert!(customer_create_input("Nida", "", "", "", &"a".repeat(100), "").is_some());
+        assert!(customer_create_input("Nida", "", "", "", &"a".repeat(101), "").is_none());
+        assert!(customer_create_input("Nida", "", "", "", "", &"a".repeat(30)).is_some());
+        assert!(customer_create_input("Nida", "", "", "", "", &"a".repeat(31)).is_none());
+        let open = ticket(10000, Vec::new(), Vec::new(), true);
+        assert!(customer_create_ready(&open, Some(&input)));
+        assert!(!customer_create_ready(&open, None));
+        let mut held = open.clone();
+        held.sale.state = "held".to_owned();
+        assert!(customer_create_ready(&held, Some(&input)));
+        let mut completed = open.clone();
+        completed.sale.state = "completed".to_owned();
+        assert!(!customer_create_ready(&completed, Some(&input)));
+        let mut denied = open.clone();
+        denied.can_sell = false;
+        assert!(!customer_create_ready(&denied, Some(&input)));
+        let mut stale = open;
+        stale.version = 0;
+        assert!(!customer_create_ready(&stale, Some(&input)));
     }
 
     #[test]
