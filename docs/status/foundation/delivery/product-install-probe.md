@@ -194,6 +194,93 @@ database, service, Git, or GitHub command was invoked to produce it.
   it under `/tmp` was removed. No shared service or database was
   touched and no Git or GitHub change was made.
 
+### Interim isolated probe evidence (latest working-tree test)
+
+Supplied granted-run receipt, recorded here as interim evidence only.
+The older proof above is kept intact; that documented PASS predates
+the uncommitted guard bytes now present in the working-tree test.
+No Cargo, database, service, Git, or GitHub command was invoked to
+record this subsection; fingerprints below were re-read from the
+working tree and prebuilt binaries at documentation time.
+
+- Verdict: PASS — isolated probe passed for all 18 products; no
+  failing assertion. No blocking fault falsifies the install proof.
+  Acceptable as interim install evidence only, conditional on
+  re-running the granted outer Cargo path on the final integrated
+  tree (see Limitations and Next action).
+- Tested HEAD: `519d5590fc11020cc36c79d4eb58e518d6018f4c`. At
+  documentation time HEAD had advanced to
+  `a1d2dc8dedd00916e8e5a566b1c5aefb10207271` (one commit later) and
+  the test below was still modified against HEAD, so this is not
+  clean-tree proof.
+- Run path: direct harness with prebuilt binaries, no Cargo
+  compilation in that run:
+  `python3 scripts/testing/foundation/product_install_probe.py
+  --postgres-bin /opt/homebrew/opt/postgresql@18/bin
+  --test-binary target/debug/deps/product_install_postgres-7c1b94d3f6850a09
+  --server-bin target/debug/erpx-server`.
+- Binary fingerprints (SHA-256, unchanged after the run; re-confirmed
+  at documentation time):
+  - Server `target/debug/erpx-server`:
+    `7aba2e23a5b72ee463748bc0459ffb8915f49437fbfbb7e34082d839d84d9120`
+    (expected prefix `7aba2e23`).
+  - Test `target/debug/deps/product_install_postgres-7c1b94d3f6850a09`:
+    `b014b89881a776e828b8696403dbddfd962a3f00c2dd7f9f39cb6484bc1e3625`
+    (expected prefix `b014b898`).
+- Source fingerprints at documentation time (SHA-256):
+  - Test `tests/integration/shared.runtime/rust-product-install-postgres.test.rs`:
+    `97b286febaedbebbec72ff9fad6c89ef33866b0547a2d74caeb9f7782dbbfc35`.
+  - Harness `scripts/testing/foundation/product_install_probe.py`:
+    `9ebc73186d8a2bf017502e9350a5c4d2164db5b30d3de685fa4179bcf407cbda`.
+- Freshness: both binaries `2026-12-26T21:47:40+0700`, after the test
+  at `21:45:19` and the harness at `21:02:12`. The test binary
+  contains one each of `pg_available_extension_versions`,
+  `PRODUCT_PROBE_LIFECYCLE`, `PRODUCT_PROBE_DONE`, and the
+  untrusted-extension, scope-rollback, and restored-extension
+  messages (presence re-confirmed in the binary at documentation
+  time).
+- Coverage: `inner_probe` loops over every selected product
+  (`products.iter().enumerate()`, test line 1337) and calls
+  `probe_product` for each (lines 1343-1357). The `first` flag
+  (`index == 0`, line 1355) only adds the app-role cluster-identity
+  check (line 890). The extension-trust query (line 1047) and the
+  lifecycle rollback asserts (lines 1199-1229) are inside
+  `probe_product`, so they run per product.
+- Cleanup: the probe removed its cluster; afterwards no
+  `/tmp/erpx-nt-*` or `/tmp/erpx-product-probe-*` remained (also
+  absent at documentation time). No edits, Cargo run, service
+  change, or Git/GitHub mutation was made by that run.
+
+Interim caveats — no full rollback or restoration claim:
+
+- Restore compares only the selection row plus extensions, not full
+  schema/data/ACLs: the snapshot is `selection_rows` plus
+  `pg_extension` rows (lines 1029-1038), and the restored asserts
+  compare only those two (lines 1172-1185), after `pg_dump` /
+  `pg_restore --no-owner --exit-on-error` (lines 1068-1161). This
+  proves dump/restore of the selection and extension list, not
+  byte- or schema-identical restoration.
+- Library rollback deliberately leaves scope at v2 while the
+  registry returns to v1: `rollback` returns and persists v1.0.0
+  (lines 1196-1207), a second rollback reports
+  `NothingToRollBack` (lines 1208-1213), but the scope file is
+  asserted unchanged and still `2.0.0` (lines 1222-1228, "only a
+  full product-install rollback writes scope"). This blocks any
+  rollback-consistency claim for a full product-install rollback;
+  it does not falsify the install proof.
+- The extension-trust guard runs only when the migration role is
+  not a superuser (`if !migration_super`, lines 1039-1056); a
+  superuser migration role would skip it. The harness provisions a
+  non-superuser `CREATEDB` migration role, so the recorded path is
+  covered; the superuser path is not proven.
+- Cross-role cluster identity is checked only for the first
+  product (lines 890-919, gated by `index == 0` at line 1355).
+- Restore pools are not retained for failure-path cleanup: the
+  restore migration/app pools (lines 1120, 1163) are local and
+  closed on the success path (lines 1186-1187), unlike the retained
+  per-product pools drained in `inner_probe` (lines 1358-1365).
+  Non-blocking for the recorded PASS.
+
 ## Limitations and risks
 
 - Per-product evidence is indirect on success: the 18 `PRODUCT_PROBE`
@@ -210,10 +297,20 @@ database, service, Git, or GitHub command was invoked to produce it.
   installation. It is not migration acceptance for any shared
   environment and not, by itself, a direct CI gate (catalogue-driven
   selection is indirect; see Boundaries).
+- Interim evidence above is conditional: it is a direct-harness PASS
+  over prebuilt binaries built from uncommitted working-tree sources
+  over tested HEAD `519d5590fc11020cc36c79d4eb58e518d6018f4c`, and it
+  makes no full rollback or restoration claim (see Interim caveats).
+  It must be superseded by a re-run of the granted outer Cargo path
+  on the final integrated tree before acceptance.
 
 ## Next action
 
 Lead to review and integrate
-`scripts/testing/foundation/product_install_probe.py` via the serialized
-queue; dispatch a `--nocapture` variant only if direct per-product line
-evidence is required.
+`scripts/testing/foundation/product_install_probe.py` and the latest
+`tests/integration/shared.runtime/rust-product-install-postgres.test.rs`
+via the serialized queue, re-run the probe on the clean integrated tree
+(add `--nocapture` if per-product lines are required), confirm cleanup,
+then accept; file the Rust-side 18-set equality and rollback-scope
+fixes as follow-ups. Dispatch a `--nocapture` variant only if direct
+per-product line evidence is required.

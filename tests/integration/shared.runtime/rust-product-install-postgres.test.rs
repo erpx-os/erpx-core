@@ -1,6 +1,7 @@
 use erpx_catalog::{
-    Dependency, FileStore, Manifest, Migration, ProductId, Registry, RegistryStore, RingSeal,
-    SealPort as _, Surface, Version, WorkflowRef, package_digest, sign,
+    Dependency, Ed25519Trust, Error as CatalogError, FileStore, Manifest, Migration, ProductId,
+    Registry, RegistryStore, RingSeal, SealKey, SealPort as _, Surface, TrustError, TrustPort,
+    TrustSnapshot, TrustedEntry, Version, WorkflowRef, package_digest, sign,
 };
 use erpx_platform_composition::module_assembly::canonical_product_modules;
 use erpx_platform_runtime_server::public::postgres::{
@@ -249,7 +250,7 @@ async fn verify_cluster(
 
 async fn verify_roles(admin: &mut PgConnection, products: &[String]) {
     let migration = sqlx::query(
-        "SELECT rolcanlogin,rolsuper,rolcreatedb FROM pg_roles WHERE rolname=$1",
+        "SELECT rolcanlogin,rolsuper,rolcreatedb,rolcreaterole,rolbypassrls FROM pg_roles WHERE rolname=$1",
     )
     .bind(MIGRATION)
     .fetch_one(&mut *admin)
@@ -262,6 +263,14 @@ async fn verify_roles(admin: &mut PgConnection, products: &[String]) {
     assert!(
         migration.get::<bool, _>("rolsuper") || migration.get::<bool, _>("rolcreatedb"),
         "probe migration role must be privileged enough to create databases"
+    );
+    assert!(
+        !migration.get::<bool, _>("rolcreaterole"),
+        "probe migration role must not hold rolcreaterole"
+    );
+    assert!(
+        !migration.get::<bool, _>("rolbypassrls"),
+        "probe migration role must not hold rolbypassrls"
     );
     let app_roles: Vec<String> = products
         .iter()
@@ -279,6 +288,14 @@ async fn verify_roles(admin: &mut PgConnection, products: &[String]) {
         app_roles.len(),
         "probe must provision one app role per selected product"
     );
+    let mut found: Vec<String> = rows
+        .iter()
+        .map(|row| row.get::<String, _>("rolname"))
+        .collect();
+    found.sort();
+    let mut want = app_roles;
+    want.sort();
+    assert_eq!(found, want, "probe app roles must match the selected products");
     for row in &rows {
         let name: String = row.get("rolname");
         assert!(
@@ -306,6 +323,17 @@ async fn verify_roles(admin: &mut PgConnection, products: &[String]) {
         base_roles.len(),
         "probe must provision the baseline app and jobs roles"
     );
+    let mut found: Vec<String> = base_rows
+        .iter()
+        .map(|row| row.get::<String, _>("rolname"))
+        .collect();
+    found.sort();
+    let mut want = base_roles;
+    want.sort();
+    assert_eq!(
+        found, want,
+        "probe baseline roles must be erpx_probe_app and erpx_probe_jobs"
+    );
     for row in &base_rows {
         let name: String = row.get("rolname");
         assert!(
@@ -331,6 +359,9 @@ struct Fixture {
     registry: PathBuf,
     command_id: String,
     digest: String,
+    signing_key: SealKey,
+    version: Version,
+    workflow_version: i64,
 }
 
 fn databases_document(socket: &Path, port: u16, user: &str, database: &str, product: &str) -> Value {
@@ -354,6 +385,7 @@ fn databases_document(socket: &Path, port: u16, user: &str, database: &str, prod
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_fixture(
     dir: &Path,
     product: &str,
@@ -361,19 +393,28 @@ fn write_fixture(
     socket: &Path,
     port: u16,
     database: &str,
-    token: &str,
+    version: Version,
+    workflow_version: i64,
+    command_id: String,
+    signing_key: Option<SealKey>,
+    registry_path: &Path,
 ) -> Fixture {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).expect("probe fixture directory must be created");
-    let key = RingSeal.generate().expect("probe signing key must generate");
-    let package = format!("probe-package:{product}\n").into_bytes();
+    let key = signing_key
+        .unwrap_or_else(|| RingSeal.generate().expect("probe signing key must generate"));
+    let package = if version == Version::new(1, 0, 0) {
+        format!("probe-package:{product}\n").into_bytes()
+    } else {
+        format!("probe-package:{product}:{version}\n").into_bytes()
+    };
     let digest = package_digest(&package);
     let mut manifest = Manifest {
         schema: 1,
         product_id: ProductId::new(product.to_owned()).unwrap(),
         owner: format!("{product}-team"),
         publisher: "ERPX".to_owned(),
-        version: Version::new(1, 0, 0),
+        version,
         digest: digest.clone(),
         signature: None,
         provides_api_major: 3,
@@ -394,7 +435,7 @@ fn write_fixture(
             id: "m1".to_owned(),
             reversible: true,
         },
-        default_workflow: Some(WorkflowRef::new("approve", 3).unwrap()),
+        default_workflow: Some(WorkflowRef::new("approve", workflow_version).unwrap()),
     };
     manifest.signature = Some(sign(key.pkcs8(), &manifest).expect("probe manifest must sign"));
     let manifest_path = dir.join("manifest.json");
@@ -433,9 +474,12 @@ fn write_fixture(
         trust: trust_path,
         databases: databases_path,
         databases_migration: databases_migration_path,
-        registry: dir.join("registry.json"),
-        command_id: format!("probe-{product}-{token}"),
+        registry: registry_path.to_path_buf(),
+        command_id,
         digest,
+        signing_key: key,
+        version,
+        workflow_version,
     }
 }
 
@@ -503,15 +547,51 @@ fn receipt(output: &std::process::Output) -> Value {
     serde_json::from_str(line).expect("product-install receipt must be json")
 }
 
+fn scope_path(registry: &Path) -> PathBuf {
+    let mut path = registry.as_os_str().to_owned();
+    path.push(".scope.json");
+    PathBuf::from(path)
+}
+
+fn file_bytes(path: &Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok()
+}
+
+fn registry_snapshot(fixture: &Fixture) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    (
+        file_bytes(&fixture.registry),
+        file_bytes(&scope_path(&fixture.registry)),
+    )
+}
+
+fn qident(name: &str) -> String {
+    assert!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+        "probe identifier must be normalized lowercase: {name}"
+    );
+    format!("\"{name}\"")
+}
+
+fn qlit(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 fn assert_receipt(output: &std::process::Output, fixture: &Fixture, product: &str, outcome: &str) {
     let value = receipt(output);
+    let version = fixture.version.to_string();
     assert_eq!(value["product"], product, "receipt product");
-    assert_eq!(value["version"], "1.0.0", "receipt version");
+    assert_eq!(value["version"], version.as_str(), "receipt version");
     assert_eq!(value["holding"], HOLDING, "receipt holding");
     assert_eq!(value["company"], COMPANY, "receipt company");
     assert_eq!(value["outcome"], outcome, "receipt outcome");
     assert_eq!(value["workflow"], "approve", "receipt workflow");
-    assert_eq!(value["workflow_version"], 3, "receipt workflow version");
+    assert_eq!(
+        value["workflow_version"], fixture.workflow_version,
+        "receipt workflow version"
+    );
     assert_eq!(value["command_id"], fixture.command_id, "receipt command id");
     assert_eq!(
         value["registry_digest"], fixture.digest,
@@ -520,11 +600,15 @@ fn assert_receipt(output: &std::process::Output, fixture: &Fixture, product: &st
 }
 
 fn assert_no_pending(fixture: &Fixture) {
-    let pending = fixture
-        .dir
-        .join(format!("registry.json.{}.pending.json", fixture.command_id));
+    let mut pending_os = fixture.registry.as_os_str().to_owned();
+    pending_os.push(format!(".{}.pending.json", fixture.command_id));
+    let pending = PathBuf::from(pending_os);
     assert!(!pending.exists(), "no pending file may remain after install");
-    let stray: Vec<String> = std::fs::read_dir(&fixture.dir)
+    let base = fixture
+        .registry
+        .parent()
+        .expect("probe registry must have a parent directory");
+    let stray: Vec<String> = std::fs::read_dir(base)
         .expect("probe fixture directory must be readable")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
@@ -533,15 +617,22 @@ fn assert_no_pending(fixture: &Fixture) {
     assert!(stray.is_empty(), "no pending file may remain: {stray:?}");
 }
 
-async fn assert_selection(pool: &DatabasePool, product: &str) {
-    let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(
+async fn selection_rows(
+    pool: &DatabasePool,
+    product: &str,
+) -> Vec<(String, String, String, i64, String)> {
+    sqlx::query_as(
         "SELECT company_id,product,workflow,version,origin FROM default_workflow_selections WHERE company_id=$1 AND product=$2",
     )
     .bind(COMPANY)
     .bind(product)
     .fetch_all(pool.raw())
     .await
-    .expect("default workflow selection must be readable as app role");
+    .expect("default workflow selection must be readable as app role")
+}
+
+async fn assert_selection(pool: &DatabasePool, product: &str) {
+    let rows = selection_rows(pool, product).await;
     assert_eq!(rows.len(), 1, "exactly one default workflow selection");
     assert_eq!(
         rows[0],
@@ -557,18 +648,102 @@ async fn assert_selection(pool: &DatabasePool, product: &str) {
 }
 
 fn assert_scope(fixture: &Fixture, product: &str) {
-    let path = fixture.dir.join("registry.json.scope.json");
-    let raw = std::fs::read_to_string(&path).expect("registry scope must be written");
+    let raw = std::fs::read_to_string(scope_path(&fixture.registry))
+        .expect("registry scope must be written");
     let scope: Value = serde_json::from_str(&raw).expect("registry scope must be json");
     let entries = scope["entries"].as_array().expect("registry scope entries");
     assert_eq!(entries.len(), 1, "registry scope holds one entry");
     let entry = &entries[0];
+    let version = fixture.version.to_string();
     assert_eq!(entry["holding"], HOLDING, "scope holding");
     assert_eq!(entry["company"], COMPANY, "scope company");
     assert_eq!(entry["product"], product, "scope product");
-    assert_eq!(entry["version"], "1.0.0", "scope version");
+    assert_eq!(entry["version"], version.as_str(), "scope version");
     assert_eq!(entry["digest"], fixture.digest, "scope digest");
     assert_eq!(entry["command_id"], fixture.command_id, "scope command id");
+}
+
+fn load_registry_at(path: &Path) -> Registry {
+    FileStore::new(path)
+        .load()
+        .expect("probe registry must load")
+        .expect("probe registry must exist")
+}
+
+fn assert_active_at(path: &Path, product: &str, version: Version) {
+    let product_id = ProductId::new(product.to_owned()).expect("probe product id must be valid");
+    let registry = load_registry_at(path);
+    assert_eq!(
+        registry.active_version(&product_id),
+        Some(version),
+        "probe registry active version"
+    );
+}
+
+struct ProbeTrust(Ed25519Trust);
+
+impl TrustPort for ProbeTrust {
+    fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+        self.0.verify(manifest)
+    }
+}
+
+fn trust_from_file(path: &Path) -> ProbeTrust {
+    let raw = std::fs::read_to_string(path).expect("probe trust config must be readable");
+    let snapshot: Value = serde_json::from_str(&raw).expect("probe trust config must be json");
+    let issued_at_unix = snapshot["issued_at_unix"]
+        .as_u64()
+        .expect("probe trust issued_at_unix must be present");
+    let max_age_secs = snapshot["max_age_secs"]
+        .as_u64()
+        .expect("probe trust max_age_secs must be present");
+    let entries = snapshot["entries"]
+        .as_array()
+        .expect("probe trust entries must be present");
+    let mut trusted = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let text = |field: &str| {
+            entry[field]
+                .as_str()
+                .unwrap_or_else(|| panic!("probe trust entry {field} must be present"))
+                .to_owned()
+        };
+        let product_id = ProductId::new(text("product_id")).expect("probe trust product must parse");
+        let mut trusted_entry = TrustedEntry::new(
+            text("publisher"),
+            text("owner"),
+            product_id,
+            &text("public_key_hex"),
+        )
+        .expect("probe trust entry must parse");
+        if entry["revoked"].as_bool() == Some(true) {
+            trusted_entry = trusted_entry.revoked();
+        }
+        if let Some(expires_at) = entry["expires_at_unix"].as_u64() {
+            trusted_entry = trusted_entry.expires_at(expires_at);
+        }
+        trusted.push(trusted_entry);
+    }
+    ProbeTrust(
+        Ed25519Trust::from_snapshot(
+            TrustSnapshot::new(trusted, issued_at_unix, max_age_secs),
+            now_secs(),
+        )
+        .expect("probe trust snapshot must be fresh"),
+    )
+}
+
+async fn run_pg_tool(tool: PathBuf, args: Vec<String>) -> std::process::Output {
+    assert!(exec_ok(&tool), "probe PostgreSQL tool must be executable");
+    tokio::task::spawn_blocking(move || {
+        Command::new(tool)
+            .args(&args)
+            .env_clear()
+            .output()
+            .expect("probe PostgreSQL tool spawn failed")
+    })
+    .await
+    .expect("probe PostgreSQL tool task failed")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -588,7 +763,20 @@ async fn probe_product(
 ) {
     let roots = canonical_product_modules(product).expect("canonical product roots");
     let dir = std::env::temp_dir().join(format!("erpx-product-probe-{product}-{token}"));
-    let fixture = write_fixture(&dir, product, roots, socket, port, name, token);
+    let registry_path = dir.join("registry.json");
+    let fixture = write_fixture(
+        &dir,
+        product,
+        roots,
+        socket,
+        port,
+        name,
+        Version::new(1, 0, 0),
+        3,
+        format!("probe-{product}-{token}"),
+        None,
+        &registry_path,
+    );
     let denied_empty = run_install(
         bin.to_path_buf(),
         install_args(&fixture, product, &fixture.databases),
@@ -608,20 +796,27 @@ async fn probe_product(
         "empty registry denial must not create a registry"
     );
     assert!(
-        !fixture.dir.join("registry.json.scope.json").exists(),
+        !scope_path(&fixture.registry).exists(),
         "empty registry denial must not write scope"
     );
     assert_no_pending(&fixture);
     seed_registry(&fixture, roots);
     let app_role = format!("erpx_probe_{product}_app");
     sqlx::raw_sql(AssertSqlSafe(format!(
-        "CREATE DATABASE \"{name}\" OWNER {MIGRATION} TEMPLATE template0"
+        "CREATE DATABASE {} OWNER {} TEMPLATE template0",
+        qident(name),
+        qident(MIGRATION)
     )))
     .execute(&mut *admin)
     .await
     .unwrap();
     sqlx::raw_sql(AssertSqlSafe(format!(
-        "REVOKE CONNECT ON DATABASE \"{name}\" FROM PUBLIC; GRANT CONNECT,TEMPORARY ON DATABASE \"{name}\" TO {app_role}; COMMENT ON DATABASE \"{name}\" IS '{lease}'"
+        "REVOKE CONNECT ON DATABASE {} FROM PUBLIC; GRANT CONNECT,TEMPORARY ON DATABASE {} TO {}; COMMENT ON DATABASE {} IS {}",
+        qident(name),
+        qident(name),
+        qident(&app_role),
+        qident(name),
+        qlit(lease)
     )))
     .execute(&mut *admin)
     .await
@@ -640,7 +835,12 @@ async fn probe_product(
         .unwrap_or_else(|error| error.into_inner())
         .push(migration_pool.clone());
     sqlx::raw_sql(AssertSqlSafe(format!(
-        "ALTER DEFAULT PRIVILEGES FOR ROLE {MIGRATION} IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO {app_role}; ALTER DEFAULT PRIVILEGES FOR ROLE {MIGRATION} IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO {app_role}; GRANT USAGE ON SCHEMA public TO {app_role}"
+        "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO {}; ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO {}; GRANT USAGE ON SCHEMA public TO {}",
+        qident(MIGRATION),
+        qident(&app_role),
+        qident(MIGRATION),
+        qident(&app_role),
+        qident(&app_role)
     )))
     .execute(migration_pool.raw())
     .await
@@ -748,6 +948,12 @@ async fn probe_product(
     assert_selection(&app_pool, product).await;
     assert_scope(&fixture, product);
     assert_no_pending(&fixture);
+    let before = registry_snapshot(&fixture);
+    assert!(
+        before.0.is_some() && before.1.is_some(),
+        "registry and scope must exist before the migration-role denial"
+    );
+    assert_active_at(&fixture.registry, product, Version::new(1, 0, 0));
     let denied = run_install(
         bin.to_path_buf(),
         install_args(&fixture, product, &fixture.databases_migration),
@@ -762,8 +968,265 @@ async fn probe_product(
         stderr.contains("PRODUCT_INSTALL_DATABASE_IDENTITY_MISMATCH"),
         "migration role install must report identity mismatch: {stderr}"
     );
+    assert_eq!(
+        registry_snapshot(&fixture),
+        before,
+        "migration-role denial must not mutate registry or scope bytes"
+    );
+    assert_active_at(&fixture.registry, product, Version::new(1, 0, 0));
     assert_selection(&app_pool, product).await;
     assert_no_pending(&fixture);
+    let upgrade_dir = dir.join("upgrade");
+    let upgrade = write_fixture(
+        &upgrade_dir,
+        product,
+        roots,
+        socket,
+        port,
+        name,
+        Version::new(2, 0, 0),
+        3,
+        format!("probe-{product}-{token}-v2"),
+        Some(fixture.signing_key.clone()),
+        &fixture.registry,
+    );
+    let upgraded_output = run_install(
+        bin.to_path_buf(),
+        install_args(&upgrade, product, &upgrade.databases),
+    )
+    .await;
+    assert_receipt(&upgraded_output, &upgrade, product, "already_default");
+    assert_scope(&upgrade, product);
+    assert_no_pending(&upgrade);
+    assert_selection(&app_pool, product).await;
+    assert_active_at(&fixture.registry, product, Version::new(2, 0, 0));
+    let product_id = ProductId::new(product.to_owned()).expect("probe product id must be valid");
+    let clone_path = dir.join("registry-clone.json");
+    std::fs::copy(&fixture.registry, &clone_path).expect("probe registry clone must be written");
+    let revoked_text =
+        std::fs::read_to_string(&upgrade.trust).expect("probe upgrade trust must be readable");
+    let mut revoked_json: Value =
+        serde_json::from_str(&revoked_text).expect("probe upgrade trust must be json");
+    revoked_json["entries"][0]["revoked"] = json!(true);
+    let revoked_trust_path = dir.join("trust-revoked.json");
+    std::fs::write(&revoked_trust_path, revoked_json.to_string())
+        .expect("probe revoked trust must be written");
+    let revoked_trust = trust_from_file(&revoked_trust_path);
+    let mut clone_registry = load_registry_at(&clone_path);
+    let clone_before = file_bytes(&clone_path);
+    assert_eq!(
+        clone_registry.rollback(&revoked_trust, &product_id),
+        Err(CatalogError::Trust(TrustError::Revoked)),
+        "revoked trust must deny rollback"
+    );
+    assert_eq!(
+        file_bytes(&clone_path),
+        clone_before,
+        "revoked rollback denial must not mutate the cloned registry"
+    );
+    assert_active_at(&clone_path, product, Version::new(2, 0, 0));
+    assert_active_at(&fixture.registry, product, Version::new(2, 0, 0));
+    let snapshot = selection_rows(&app_pool, product).await;
+    let extensions: Vec<(String, String)> =
+        sqlx::query_as("SELECT extname,extversion FROM pg_extension ORDER BY extname")
+            .fetch_all(migration_pool.raw())
+            .await
+            .expect("probe source extensions must be readable");
+    assert!(
+        !extensions.is_empty(),
+        "probe source database must report its extensions before dump"
+    );
+    let migration_super: bool =
+        sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname=$1")
+            .bind(MIGRATION)
+            .fetch_one(&mut *admin)
+            .await
+            .expect("probe migration superuser flag must be readable");
+    if !migration_super {
+        let untrusted: Vec<String> = sqlx::query_scalar(
+            "SELECT e.extname FROM pg_extension e LEFT JOIN pg_available_extension_versions ae ON ae.name=e.extname AND ae.version=e.extversion WHERE e.extname<>'plpgsql' AND (ae.name IS NULL OR NOT ae.trusted) ORDER BY e.extname",
+        )
+        .fetch_all(migration_pool.raw())
+        .await
+        .expect("probe source extension trust must be readable");
+        assert!(
+            untrusted.is_empty(),
+            "untrusted extensions cannot restore as the non-superuser migration role: {untrusted:?}"
+        );
+    }
+    let pg_bin = outer_pg();
+    let dump_path = dir.join("probe.dump");
+    let socket_text = socket
+        .to_str()
+        .expect("probe socket directory must be utf8")
+        .to_owned();
+    let port_text = port.to_string();
+    let dump_file = dump_path
+        .to_str()
+        .expect("probe dump path must be utf8")
+        .to_owned();
+    let dumped = run_pg_tool(
+        pg_bin.join("pg_dump"),
+        vec![
+            "--format".to_owned(),
+            "custom".to_owned(),
+            "--file".to_owned(),
+            dump_file.clone(),
+            "--host".to_owned(),
+            socket_text.clone(),
+            "--port".to_owned(),
+            port_text.clone(),
+            "--username".to_owned(),
+            MIGRATION.to_owned(),
+            "--dbname".to_owned(),
+            name.to_owned(),
+        ],
+    )
+    .await;
+    assert!(
+        dumped.status.success(),
+        "pg_dump must succeed: {}",
+        String::from_utf8_lossy(&dumped.stderr)
+    );
+    let dump_len = std::fs::metadata(&dump_path)
+        .expect("probe dump must exist")
+        .len();
+    assert!(dump_len > 0, "probe dump must not be empty");
+    let restored = format!("{name}r");
+    assert!(
+        restored.len() <= 63,
+        "probe restored database name must fit identifier limits"
+    );
+    let restore_lease = format!("erpx-product-probe-restore:{token}");
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE DATABASE {} OWNER {} TEMPLATE template0",
+        qident(&restored),
+        qident(MIGRATION)
+    )))
+    .execute(&mut *admin)
+    .await
+    .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "REVOKE CONNECT ON DATABASE {} FROM PUBLIC; GRANT CONNECT,TEMPORARY ON DATABASE {} TO {}; COMMENT ON DATABASE {} IS {}",
+        qident(&restored),
+        qident(&restored),
+        qident(&app_role),
+        qident(&restored),
+        qlit(&restore_lease)
+    )))
+    .execute(&mut *admin)
+    .await
+    .unwrap();
+    let restore_migration_pool = connect_pool(
+        &DatabaseConfig::from_options(options(socket, port, MIGRATION, &restored)).unwrap(),
+        PoolLimits {
+            max_connections: 2,
+            acquire_timeout: Duration::from_secs(10),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO {}; ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO {}; GRANT USAGE ON SCHEMA public TO {}",
+        qident(MIGRATION),
+        qident(&app_role),
+        qident(MIGRATION),
+        qident(&app_role),
+        qident(&app_role)
+    )))
+    .execute(restore_migration_pool.raw())
+    .await
+    .unwrap();
+    let restored_dump = run_pg_tool(
+        pg_bin.join("pg_restore"),
+        vec![
+            "--no-owner".to_owned(),
+            "--exit-on-error".to_owned(),
+            "--host".to_owned(),
+            socket_text,
+            "--port".to_owned(),
+            port_text,
+            "--username".to_owned(),
+            MIGRATION.to_owned(),
+            "--dbname".to_owned(),
+            restored.clone(),
+            dump_file,
+        ],
+    )
+    .await;
+    assert!(
+        restored_dump.status.success(),
+        "pg_restore must succeed: {}",
+        String::from_utf8_lossy(&restored_dump.stderr)
+    );
+    std::fs::remove_file(&dump_path).expect("probe dump must be removed after use");
+    let restore_app_pool = connect_pool(
+        &DatabaseConfig::from_options(options(socket, port, &app_role, &restored)).unwrap(),
+        PoolLimits {
+            max_connections: 2,
+            acquire_timeout: Duration::from_secs(10),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        selection_rows(&restore_app_pool, product).await,
+        snapshot,
+        "restored selection must match the pre-dump snapshot"
+    );
+    let restored_extensions: Vec<(String, String)> =
+        sqlx::query_as("SELECT extname,extversion FROM pg_extension ORDER BY extname")
+            .fetch_all(restore_migration_pool.raw())
+            .await
+            .expect("restored extensions must be readable");
+    assert_eq!(
+        restored_extensions, extensions,
+        "restored extensions must match the pre-dump snapshot"
+    );
+    restore_app_pool.close().await;
+    restore_migration_pool.close().await;
+    drop_db(admin, &restored, &restore_lease).await;
+    let good_trust = trust_from_file(&upgrade.trust);
+    let scope_before_rollback = file_bytes(&scope_path(&fixture.registry));
+    assert!(
+        scope_before_rollback.is_some(),
+        "probe scope must exist before library rollback"
+    );
+    let mut registry = load_registry_at(&fixture.registry);
+    let rolled_back = registry
+        .rollback(&good_trust, &product_id)
+        .expect("probe rollback must succeed with good trust");
+    assert_eq!(
+        rolled_back.version,
+        Version::new(1, 0, 0),
+        "probe rollback must return v1"
+    );
+    FileStore::new(&fixture.registry)
+        .save(&registry)
+        .expect("probe rollback must persist");
+    assert_active_at(&fixture.registry, product, Version::new(1, 0, 0));
+    let mut reloaded = load_registry_at(&fixture.registry);
+    assert_eq!(
+        reloaded.rollback(&good_trust, &product_id),
+        Err(CatalogError::NothingToRollBack(product_id.clone())),
+        "second rollback must report nothing to roll back"
+    );
+    let scope_raw = std::fs::read_to_string(scope_path(&fixture.registry))
+        .expect("probe registry scope must be readable after rollback");
+    let scope_json: Value =
+        serde_json::from_str(&scope_raw).expect("probe registry scope must be json");
+    let scope_version = scope_json["entries"][0]["version"]
+        .as_str()
+        .expect("probe scope version must be present")
+        .to_owned();
+    assert_eq!(
+        file_bytes(&scope_path(&fixture.registry)),
+        scope_before_rollback,
+        "library rollback must not rewrite scope; only a full product-install rollback writes scope"
+    );
+    assert_selection(&app_pool, product).await;
+    assert_eq!(scope_version, "2.0.0", "probe scope must stay at v2 after rollback");
+    println!("PRODUCT_PROBE_LIFECYCLE product={product} upgraded=2.0.0 rollback=1.0.0 scope_after_rollback={scope_version}");
     println!("PRODUCT_PROBE product={product} db={name} outcome=installed replay=already_default negative=denied");
 }
 
@@ -786,7 +1249,7 @@ async fn drop_db(admin: &mut PgConnection, name: &str, lease: &str) {
         "probe database lease must be verified before drop"
     );
     for attempt in 0..30 {
-        match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+        match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE {}", qident(name))))
             .execute(&mut *admin)
             .await
         {
@@ -802,6 +1265,18 @@ async fn drop_db(admin: &mut PgConnection, name: &str, lease: &str) {
                 error.as_database_error().and_then(|e| e.code())
             ),
         }
+    }
+}
+
+async fn drop_db_if_present(admin: &mut PgConnection, name: &str, lease: &str) {
+    let present: Option<String> =
+        sqlx::query_scalar("SELECT datname FROM pg_database WHERE datname=$1")
+            .bind(name)
+            .fetch_optional(&mut *admin)
+            .await
+            .expect("probe database presence must be queryable");
+    if present.is_some() {
+        drop_db(admin, name, lease).await;
     }
 }
 
@@ -850,6 +1325,15 @@ fn inner_probe() {
             .expect("probe migration role unavailable");
         let cluster = verify_cluster(&mut admin, &socket, port).await;
         verify_roles(&mut admin, &products).await;
+        let pg_bin = outer_pg();
+        assert!(
+            exec_ok(&pg_bin.join("pg_dump")),
+            "probe pg_dump must be executable before any product runs"
+        );
+        assert!(
+            exec_ok(&pg_bin.join("pg_restore")),
+            "probe pg_restore must be executable before any product runs"
+        );
         for (index, product) in products.iter().enumerate() {
             let token = token();
             let name = format!("erpx_probe_{product}_{token}");
@@ -879,20 +1363,45 @@ fn inner_probe() {
             for pool in pools {
                 pool.close().await;
             }
+            let restored = format!("{name}r");
+            let restore_lease = format!("erpx-product-probe-restore:{token}");
+            let restored_cleanup =
+                run_guarded(drop_db_if_present(&mut admin, &restored, &restore_lease)).await;
             let cleanup = run_guarded(drop_db(&mut admin, &name, &lease)).await;
             let dir = std::env::temp_dir().join(format!("erpx-product-probe-{product}-{token}"));
             let _ = std::fs::remove_dir_all(&dir);
-            match (outcome, cleanup) {
-                (Err(panic), Err(cleanup_panic)) => {
-                    eprintln!(
-                        "owned probe database cleanup failed after test panic: {}",
-                        panic_text(&cleanup_panic)
-                    );
+            match outcome {
+                Err(panic) => {
+                    if let Err(cleanup_panic) = restored_cleanup {
+                        eprintln!(
+                            "owned probe restored database cleanup failed after test panic: {}",
+                            panic_text(&cleanup_panic)
+                        );
+                    }
+                    if let Err(cleanup_panic) = cleanup {
+                        eprintln!(
+                            "owned probe database cleanup failed after test panic: {}",
+                            panic_text(&cleanup_panic)
+                        );
+                    }
                     std::panic::resume_unwind(panic);
                 }
-                (Err(panic), Ok(())) => std::panic::resume_unwind(panic),
-                (Ok(()), Err(panic)) => std::panic::resume_unwind(panic),
-                (Ok(()), Ok(())) => {}
+                Ok(()) => match restored_cleanup {
+                    Err(panic) => {
+                        if let Err(cleanup_panic) = cleanup {
+                            eprintln!(
+                                "owned probe database cleanup failed after restored cleanup panic: {}",
+                                panic_text(&cleanup_panic)
+                            );
+                        }
+                        std::panic::resume_unwind(panic);
+                    }
+                    Ok(()) => {
+                        if let Err(panic) = cleanup {
+                            std::panic::resume_unwind(panic);
+                        }
+                    }
+                },
             }
         }
         println!(
@@ -938,7 +1447,15 @@ fn outer_pg() -> PathBuf {
             .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
             .unwrap_or(false);
         if plain
-            && ["postgres", "initdb", "pg_ctl", "psql", "pg_config"]
+            && [
+                "postgres",
+                "initdb",
+                "pg_ctl",
+                "psql",
+                "pg_config",
+                "pg_dump",
+                "pg_restore",
+            ]
                 .iter()
                 .all(|tool| exec_ok(&path.join(tool)))
         {
