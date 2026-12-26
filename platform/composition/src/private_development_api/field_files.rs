@@ -1613,6 +1613,26 @@ mod tests {
         std::fs::create_dir_all(htroot.join("clamdb")).expect("http867 clamdb dir");
         std::fs::create_dir_all(&hfroot).expect("http867 files root");
         std::fs::write(htroot.join("clamdb/daily.cvd"), b"pilot867").expect("http867 clamdb definitions");
+        std::fs::write(
+            htroot.join("preview-stub.sh"),
+            r#"#!/bin/sh
+d=${1%/*}
+printf 'RIFF\022\000\000\000WEBPVP8L\005\000\000\000/\000\000\000\000\000' > "$d/preview.webp"
+c=$(/usr/bin/shasum -a 256 "$d/preview.webp")
+c=${c%% *}
+r=$(/bin/cat "$2" | /usr/bin/sed 's/.*"checksum_sha256":"\([0-9a-f]*\)".*/\1/')
+printf '{"kind":"rendered","source_checksum_sha256":"%s","checksum_sha256":"%s","media":"webp","width":1,"height":1,"libvips":"8.19.0"}' "$r" "$c"
+"#,
+        )
+        .expect("http867 preview stub write");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                htroot.join("preview-stub.sh"),
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .expect("http867 preview stub mode");
+        }
         {
             use std::os::unix::fs::PermissionsExt;
             for d in [&hroot, &hfroot, &htroot] {
@@ -1712,12 +1732,14 @@ mod tests {
             erpx_commercial_server::public::purchases::current_package_catalogue()
                 .expect("http867 catalogue"),
         );
+        let mut hproviders = tgt("h001", "c001", FB, &hfroot, &htroot).providers;
+        hproviders.preview_binary = htroot.join("preview-stub.sh");
         let hworker = crate::files_scan_native::assemble_native_isolated_files_scan_with_pool(
             &binding,
             proof.clone(),
             pool.clone(),
             sc.clone(),
-            tgt("h001", "c001", FB, &hfroot, &htroot).providers,
+            hproviders,
             hclock.clone(),
             true,
         )
@@ -1796,9 +1818,91 @@ mod tests {
             "FIELD_UPLOAD_RUNTIME_UNAVAILABLE",
             "unmounted company scope must fail upload router construction"
         );
+        assert!(
+            crate::field_attachment_intake_http::field_intake_router(
+                hpolicy.clone(),
+                hregistry.clone(),
+                hscopes.clone(),
+                vec![hmk(std::collections::BTreeSet::from([hc001.clone(), hc999.clone()]))],
+            )
+            .is_ok(),
+            "legacy unisolated intake mount must remain available for companies rejected by the scoped mount"
+        );
+        assert!(
+            crate::field_upload_http::field_upload_router(
+                hpolicy.clone(),
+                hregistry.clone(),
+                hscopes.clone(),
+                vec![crate::field_upload_http::FieldUploadTarget {
+                    intake: Arc::new(hmk(std::collections::BTreeSet::from([hc001.clone(), hc999.clone()]))),
+                    pool: pool.raw().clone(),
+                    writer: hwriter.clone(),
+                    store: hstore.clone(),
+                }],
+            )
+            .is_ok(),
+            "legacy unisolated upload mount must remain available for companies rejected by the scoped mount"
+        );
+        assert!(
+            matches!(files_preflight(None, &[]), Ok(None)),
+            "legacy unisolated preflight must remain available alongside scoped rejection"
+        );
         for t in ["attachment_sets", "attachments", "attachment_links", "upload_intents"] {
             assert_eq!(cnt(&pool, t).await, 0, "construction rejections must write zero rows to {t}");
         }
+        let wdb_owner = sdb(&socket, port, FROLE, FDB, FDB, FROLE);
+        let wrole_owner = sdb(&socket, port, FROLE, "erpx_probe_holding", "erpx_probe_holding", FROLE);
+        for bad_owners in [vec![&wdb_owner], vec![&wrole_owner]] {
+            assert_eq!(
+                crate::field_attachment_intake_http::field_intake_router_isolated(
+                    hpolicy.clone(),
+                    hregistry.clone(),
+                    hscopes.clone(),
+                    vec![crate::field_attachment_intake_http::IsolatedFieldIntakeTarget {
+                        target: hmk(std::collections::BTreeSet::from([hc001.clone()])),
+                        holding_pool: pool.raw().clone(),
+                        binding: binding.clone(),
+                        proofs: hproofs.clone(),
+                    }],
+                    &bad_owners,
+                )
+                .unwrap_err()
+                .code,
+                "ISOLATED_FILES_PILOT_UNAVAILABLE",
+                "wrong database/role owner must fail intake router construction"
+            );
+            assert_eq!(
+                crate::field_upload_http::field_upload_router_isolated(
+                    hpolicy.clone(),
+                    hregistry.clone(),
+                    hscopes.clone(),
+                    vec![crate::field_upload_http::IsolatedFieldUploadTarget {
+                        upload: crate::field_upload_http::FieldUploadTarget {
+                            intake: Arc::new(hmk(std::collections::BTreeSet::from([hc001.clone()]))),
+                            pool: pool.raw().clone(),
+                            writer: hwriter.clone(),
+                            store: hstore.clone(),
+                        },
+                        holding_pool: pool.raw().clone(),
+                        binding: binding.clone(),
+                        proofs: hproofs.clone(),
+                    }],
+                    &bad_owners,
+                )
+                .unwrap_err()
+                .code,
+                "FIELD_UPLOAD_RUNTIME_UNAVAILABLE",
+                "wrong database/role owner must fail upload router construction"
+            );
+        }
+        for t in ["attachment_sets", "attachments", "attachment_links", "upload_intents"] {
+            assert_eq!(cnt(&pool, t).await, 0, "wrong database/role mount denial must write zero rows to {t}");
+        }
+        let wtn: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname='public'")
+            .fetch_one(wpool.raw())
+            .await
+            .unwrap();
+        assert_eq!(wtn, 0, "wrong database must write zero tables");
         let htarget = hmk(std::collections::BTreeSet::from([hc001.clone()]));
         let hintake = crate::field_attachment_intake_http::field_intake_router_isolated(
             hpolicy.clone(),
@@ -2139,6 +2243,58 @@ mod tests {
         assert_eq!(cnt(&pool, "attachment_links").await, 2, "http867 contract links");
         assert_eq!(cnt(&pool, "upload_intents").await, 2, "http867 contract intents");
         assert_eq!(cnt(&pool, "field_file_scan_cursor").await, 1, "http867 contract scan cursor");
+        let hsrc1_id = match erpx_platform_shared_server::public::RecordId::new(hsrc1.as_str()) {
+            Ok(v) => v,
+            Err(_) => panic!("http867 source1 record id"),
+        };
+        let hsrc2_id = match erpx_platform_shared_server::public::RecordId::new(hsrc2.as_str()) {
+            Ok(v) => v,
+            Err(_) => panic!("http867 source2 record id"),
+        };
+        match hworker.run_next(Some(&hsrc1_id)).await {
+            Ok(
+                erpx_files_server::public::attachment_scan::AttachmentScanRunOutcome::Settled(
+                    erpx_files_server::public::attachment_scan::AttachmentScanSettlement::Available,
+                ),
+            ) => {}
+            _ => panic!("http867 scan worker must settle source1 available"),
+        }
+        match hworker.run_next(Some(&hsrc2_id)).await {
+            Ok(
+                erpx_files_server::public::attachment_scan::AttachmentScanRunOutcome::Settled(
+                    erpx_files_server::public::attachment_scan::AttachmentScanSettlement::Available,
+                ),
+            ) => {}
+            _ => panic!("http867 scan worker must settle source2 available"),
+        }
+        for hsrc in [&hsrc1, &hsrc2] {
+            let state: (String, String, String, String) = sqlx::query_as("SELECT a.source_state,u.status,j.state,j.result_code FROM attachments a JOIN upload_intents u ON u.id=a.upload_id JOIN attachment_scan_attempts j ON j.attachment_id=a.id AND j.attempt=1 WHERE a.id=$1")
+                .bind(hsrc.as_str())
+                .fetch_one(pool.raw())
+                .await
+                .expect("http867 settled state query");
+            assert_eq!(
+                state,
+                ("available".to_owned(), "ready".to_owned(), "clean".to_owned(), "OK".to_owned()),
+                "http867 scan settlement must be durable on the verified database"
+            );
+            let ev: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_events WHERE attachment_id=$1 AND action='scan.available'")
+                .bind(hsrc.as_str())
+                .fetch_one(pool.raw())
+                .await
+                .expect("http867 settlement event query");
+            assert_eq!(ev, 1, "http867 settlement must record exactly one scan.available event per source");
+        }
+        let (status, body) = hsend!(
+            hbase("acme.example.test", "c001")
+                .method("GET")
+                .uri(format!("/api/v1/holdings/acme/field-service/attachment-links/{hlink2}/status"))
+                .body(axum::body::Body::empty())
+                .unwrap()
+        );
+        assert_eq!(status, axum::http::StatusCode::OK, "settled status link2 must 200: {body}");
+        assert!(body.contains(&hlink2), "settled status link2 body link id: {body}");
+        assert!(body.contains("\"sourceState\":\"available\""), "settled status link2 must report available: {body}");
         drop(hmk);
         drop(hrouter);
         hstub.abort();
@@ -2248,10 +2404,10 @@ mod tests {
         assert!(owned, "pilot867 scan source must be field-owned on the verified database");
         match tx.next_field_candidate().await {
             Ok(Some(candidate)) => assert!(
-                candidate.as_str() == hsrc1 || candidate.as_str() == hsrc2,
-                "pilot867 field candidate must be a pending http867 source"
+                candidate.as_str() == src,
+                "pilot867 field candidate must be the seeded source after http867 settlement"
             ),
-            _ => panic!("pilot867 field candidate must be a pending http867 source"),
+            _ => panic!("pilot867 field candidate must be the seeded source"),
         }
         let prepared = match tx.claim_and_prepare(Some(src)).await {
             Ok(Some(prepared)) => prepared,
@@ -2288,11 +2444,8 @@ mod tests {
             .expect("pilot867 settlement event query");
         assert_eq!(ev, 1, "pilot867 settlement must record exactly one scan.available event");
         match tx.next_field_candidate().await {
-            Ok(Some(candidate)) => assert!(
-                candidate.as_str() == hsrc1 || candidate.as_str() == hsrc2,
-                "pilot867 remaining field candidate must be a pending http867 source"
-            ),
-            _ => panic!("pilot867 remaining field candidate must be a pending http867 source"),
+            Ok(None) => {}
+            _ => panic!("pilot867 remaining field candidate must be none after seeded settlement"),
         }
         let cb: &[u8] = b"pilot867,cleanup\n";
         let cs = hex::encode(Sha256::digest(cb));
