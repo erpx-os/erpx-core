@@ -3380,6 +3380,43 @@ fn front_locations(
         .unwrap_or_default()
 }
 
+fn holding_front_choice(
+    context: &erpx_client::Context,
+    work: Option<&erpx_client::WorkContext>,
+    holding: &str,
+) -> Option<FrontCompanyChoice> {
+    let work = work.filter(|work| work_in_scope(context, work))?;
+    if !work.valid() || !erpx_client::slug(holding) || work.branch_slug().is_some() {
+        return None;
+    }
+    if work.lease_expired(erpx_client::now_ms()) {
+        return None;
+    }
+    let id = work.company_id()?.trim();
+    if id.is_empty() || id.chars().count() > 256 || id.chars().any(char::is_control) {
+        return None;
+    }
+    if id != context.company() {
+        return None;
+    }
+    let company_slug = work.company_slug()?;
+    if !erpx_client::slug(company_slug) {
+        return None;
+    }
+    let label = work
+        .company_name()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| company_slug.to_owned());
+    Some(FrontCompanyChoice {
+        id: id.to_owned(),
+        label,
+        holding: holding.to_owned(),
+        slug: company_slug.to_owned(),
+    })
+}
+
 fn front_branch_ok(raw: Option<&str>, slug: &str, locations: &[String]) -> bool {
     let Some(raw) = raw else {
         return true;
@@ -4110,6 +4147,21 @@ pub fn PmsStandalone() -> Element {
         let headers = stand.headers.clone();
         move || crate::select::live_window_context(&base, &slug, &headers).1
     });
+    let gate_context = match &opened {
+        Gate::Open(context) => Some(context.clone()),
+        Gate::SignInRequired => None,
+    };
+    let holding_locations_memo = use_signal({
+        let base = stand.base.clone();
+        let slug = stand.slug.clone();
+        let headers = stand.headers.clone();
+        move || match (&gate_context, work_memo.read().clone()) {
+            (Some(context), Some(work)) => crate::select::live_window_locations(
+                &base, &slug, &headers, context, &work, denied,
+            ),
+            _ => Vec::new(),
+        }
+    });
     let Gate::Open(context) = opened else {
         let raw = raw_route(&stand.slug);
         let login = raw.as_deref().and_then(login_params).or_else(|| {
@@ -4146,6 +4198,20 @@ pub fn PmsStandalone() -> Element {
         .filter(|work| !denied && work_in_scope(&context, work));
     let choices = front_choices(&context, work.as_ref(), &stand.slug);
     let locations = front_locations(&context, work.as_ref(), &stand.slug);
+    let choices = if choices.is_empty() {
+        holding_front_choice(&context, work.as_ref(), &stand.slug)
+            .map(|choice| vec![choice])
+            .unwrap_or_default()
+    } else {
+        choices
+    };
+    let locations = if locations.is_empty()
+        && holding_front_choice(&context, work.as_ref(), &stand.slug).is_some()
+    {
+        holding_locations_memo.read().clone()
+    } else {
+        locations
+    };
     let front = front_decision(
         choices.clone(),
         context.company(),
@@ -4811,7 +4877,8 @@ mod screen_tests {
         Gate, HOTEL_MAX, Link, PmsError, REFUND_MAX, RES_MAX, ROOM_MAX, SNAPSHOT_MAX, STAY_MAX, Screen,
         base_first_screen, clean_id, continued_entry, entry_for, document_record_section_ok, first_work_screen,
         follow, front_access_entry, front_base_entry, front_branch_ok, front_choose, front_choices, login_params,
-        front_company_href, front_decision, front_locations, front_remembered, gate, id_ok,
+        front_company_href, front_decision, front_locations, front_remembered, gate,
+        holding_front_choice, id_ok,
         night_location_ok, notification_locations, port_scope, role_choice_key, tenant_key,
         work_role_error,
         work_role_result,
@@ -14228,6 +14295,155 @@ mod screen_tests {
         assert_eq!(
             FRONT_NO_LOCATION_TEXT,
             "No available locations for this account. Contact your company administrator."
+        );
+    }
+
+    #[test]
+    fn holding_scope_front_choice_requires_holding_work_without_branch() {
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        let context = erpx_client::Context::new("acme-co", "as-7", 4, 2, None, None)
+            .expect("holding context");
+        assert!(front_choices(&context, Some(&work), "acme").is_empty());
+        assert!(front_locations(&context, Some(&work), "acme").is_empty());
+        let choice =
+            holding_front_choice(&context, Some(&work), "acme").expect("holding choice");
+        assert_eq!(choice.id, "acme-co");
+        assert_eq!(choice.slug, "acme-co");
+        assert_eq!(choice.label, "Acme Corporation");
+        assert_eq!(choice.holding, "acme");
+        let branched = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            Some("bangkok".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(holding_front_choice(&context, Some(&branched), "acme").is_none());
+        let foreign =
+            erpx_client::Context::new("co-south", "as-7", 4, 2, None, None).expect("foreign");
+        assert!(holding_front_choice(&foreign, Some(&work), "acme").is_none());
+        let invalid = erpx_client::WorkContext::new(
+            false,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(holding_front_choice(&context, Some(&invalid), "acme").is_none());
+        assert!(holding_front_choice(&context, None, "acme").is_none());
+        assert!(holding_front_choice(&context, Some(&work), "").is_none());
+        assert!(holding_front_choice(&context, Some(&work), "Bad Slug").is_none());
+        let expired = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            Some(1),
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(holding_front_choice(&context, Some(&expired), "acme").is_none());
+        let bad_slug = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("Bad Slug".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(holding_front_choice(&context, Some(&bad_slug), "acme").is_none());
+        let bad_company = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co\u{1}".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(holding_front_choice(&context, Some(&bad_company), "acme").is_none());
+        let locations = vec!["branches/bangkok".to_owned()];
+        assert_eq!(
+            front_decision(vec![choice], "acme-co", None, &locations, false),
+            FrontAccess::Redirect("/acme/acme-co".to_owned())
+        );
+        assert_eq!(
+            front_decision(
+                vec![holding_front_choice(&context, Some(&work), "acme").expect("choice")],
+                "acme-co",
+                None,
+                &[],
+                false
+            ),
+            FrontAccess::Denied
+        );
+    }
+
+    #[test]
+    fn holding_locations_fetch_receives_validated_context_work_and_denied() {
+        let source = include_str!("pms.rs");
+        let start = source.find("pub fn PmsStandalone").expect("mount");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let mount = &source[start..tests_at];
+        let memo_at = mount.find("let gate_context").expect("gate context");
+        let memo_end = mount
+            .find("let Gate::Open(context) = opened")
+            .expect("gate destructure");
+        let memo = &mount[memo_at..memo_end];
+        assert!(memo.contains("Gate::Open(context) => Some(context.clone())"));
+        assert!(memo.contains("holding_locations_memo"));
+        assert!(memo.contains("live_window_locations("));
+        assert!(memo.contains("context, &work, denied"));
+        assert!(!memo.contains("company_id()"));
+        let fetch_at = mount.find("live_window_locations(").expect("holding fetch");
+        let front_at = mount.find("front_decision(").expect("front decision");
+        assert!(memo_at < fetch_at && fetch_at < front_at);
+        assert_eq!(mount.matches("live_window_locations(").count(), 1);
+        assert!(
+            mount.contains("holding_front_choice(&context, work.as_ref(), &stand.slug).is_some()")
         );
     }
 

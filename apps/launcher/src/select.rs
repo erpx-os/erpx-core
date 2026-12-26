@@ -2339,6 +2339,222 @@ pub(crate) fn live_window_context(
     (inbox.context().cloned(), work, denied)
 }
 
+pub(crate) fn holding_location_company(
+    context: Option<&erpx_client::Context>,
+    held: Option<&erpx_client::WorkContext>,
+    denied: bool,
+    slug: &str,
+    selector: Option<&str>,
+) -> Option<String> {
+    if denied {
+        return None;
+    }
+    let context = context?;
+    let held = held?;
+    if !erpx_client::slug(slug) || context.branch().is_some() {
+        return None;
+    }
+    if !held.valid() || held.branch_slug().is_some() {
+        return None;
+    }
+    if held.lease_expired(erpx_client::now_ms()) {
+        return None;
+    }
+    let company = held.company_id()?.trim();
+    if company.is_empty() || company.chars().count() > 256 || company.chars().any(char::is_control) {
+        return None;
+    }
+    if company != context.company() {
+        return None;
+    }
+    let company_slug = held.company_slug()?;
+    if !erpx_client::slug(company_slug) {
+        return None;
+    }
+    if let Some(selector) = selector {
+        if !valid_company_selector(selector) || selector != context.company() {
+            return None;
+        }
+    }
+    Some(company.to_owned())
+}
+
+pub(crate) fn live_window_locations(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    context: &erpx_client::Context,
+    held: &erpx_client::WorkContext,
+    denied: bool,
+) -> Vec<String> {
+    let selector = company_selector();
+    let Some(company) =
+        holding_location_company(Some(context), Some(held), denied, slug, selector.as_deref())
+    else {
+        return Vec::new();
+    };
+    let mut send: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            let lowered = name.to_ascii_lowercase();
+            !lowered.starts_with("x-erpx-context-")
+                && !lowered.starts_with("x-erpx-workspace-")
+                && !lowered.eq("origin")
+                && !lowered.eq("x-erpx-requested-company")
+        })
+        .cloned()
+        .collect();
+    if let Some(selector) = &selector {
+        send.push(("x-erpx-requested-company".to_owned(), selector.clone()));
+    }
+    let url = format!(
+        "{}/api/v1/holdings/{}/field-service/work-roles/context",
+        base.trim_end_matches('/'),
+        erpx_client::wire::escape(slug)
+    );
+    use erpx_client::Transport as _;
+    let Ok(response) = erpx_ui::live_transport().get(&url, &send) else {
+        return Vec::new();
+    };
+    if response.status != 200 {
+        return Vec::new();
+    }
+    workspace_locations(
+        &response.body,
+        &company,
+        held.user_id(),
+        held.company_slug(),
+        selector.as_deref(),
+    )
+}
+
+fn workspace_locations(
+    body: &str,
+    company: &str,
+    user: Option<&str>,
+    expected_slug: Option<&str>,
+    selector: Option<&str>,
+) -> Vec<String> {
+    if company.is_empty()
+        || company.trim() != company
+        || company.chars().count() > 256
+        || company.chars().any(char::is_control)
+    {
+        return Vec::new();
+    }
+    if let Some(selector) = selector {
+        if !valid_company_selector(selector) || selector != company {
+            return Vec::new();
+        }
+    }
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(data) = root.get("data").and_then(|value| value.as_object()) else {
+        return Vec::new();
+    };
+    if data.get("valid").and_then(|value| value.as_bool()) != Some(true) {
+        return Vec::new();
+    }
+    if data.get("companyId").and_then(|value| value.as_str()) != Some(company) {
+        return Vec::new();
+    }
+    match data.get("userId") {
+        Some(value) if !value.is_null() => {
+            let Some(got) = value.as_str() else {
+                return Vec::new();
+            };
+            if got.is_empty()
+                || got.trim() != got
+                || got.chars().count() > 256
+                || got.chars().any(char::is_control)
+            {
+                return Vec::new();
+            }
+            if user.is_some_and(|expected| expected != got) {
+                return Vec::new();
+            }
+        }
+        _ if user.is_some() => return Vec::new(),
+        _ => {}
+    }
+    match data.get("companySlug") {
+        Some(value) if !value.is_null() => {
+            let Some(got) = value.as_str() else {
+                return Vec::new();
+            };
+            if !erpx_client::slug(got) {
+                return Vec::new();
+            }
+            if expected_slug.is_some_and(|expected| expected != got) {
+                return Vec::new();
+            }
+        }
+        _ => {}
+    }
+    let expires = data
+        .get("context")
+        .and_then(|value| value.get("expiresAt"))
+        .or_else(|| {
+            data.get("selection")
+                .and_then(|value| value.get("expiresAt"))
+        })
+        .or_else(|| data.get("expiresAt"));
+    if let Some(value) = expires.filter(|value| !value.is_null()) {
+        let expired = value
+            .as_i64()
+            .or_else(|| {
+                value
+                    .as_f64()
+                    .filter(|number| number.is_finite() && number.fract() == 0.0)
+                    .map(|number| number as i64)
+            })
+            .is_none_or(|expires_at| {
+                erpx_client::now_ms().is_none_or(|now| expires_at <= now)
+            });
+        if expired {
+            return Vec::new();
+        }
+    }
+    let Some(entries) = data.get("workspaces").and_then(|value| value.as_array()) else {
+        return Vec::new();
+    };
+    let mut locations = Vec::new();
+    for entry in entries {
+        let branch = entry.get("branchSlug").and_then(|value| value.as_str());
+        let department = entry
+            .get("departmentSlug")
+            .and_then(|value| value.as_str());
+        let department_present = entry
+            .get("departmentSlug")
+            .is_some_and(|value| !value.is_null());
+        let location = match entry.get("kind").and_then(|value| value.as_str()) {
+            Some("branch")
+                if branch.is_some_and(erpx_client::slug) && !department_present =>
+            {
+                branch.map(|value| format!("branches/{value}"))
+            }
+            Some("department")
+                if branch.is_some_and(erpx_client::slug)
+                    && department.is_some_and(erpx_client::slug) =>
+            {
+                Some(format!(
+                    "branches/{}/departments/{}",
+                    branch.unwrap_or_default(),
+                    department.unwrap_or_default()
+                ))
+            }
+            _ => None,
+        };
+        if let Some(location) = location {
+            if !locations.contains(&location) {
+                locations.push(location);
+            }
+        }
+    }
+    locations
+}
+
 pub(crate) fn live_context(
     base: &str,
     slug: &str,
@@ -6319,6 +6535,289 @@ mod tests {
         assert!(boot_at < valid_at && valid_at < user_at);
         assert!(source.contains("pub(crate) fn company_selector() -> Option<String>"));
         assert!(source.contains("stored_company_selector()"));
+    }
+
+    #[test]
+    fn workspace_locations_keep_only_authorized_branches_for_the_company() {
+        let body = r#"{"data":{"holdingName":"Acme Holding","holdingId":"hold-1","companyId":"acme-co","userId":"user-1","sessionId":"sess-1","expiresAt":9999999999000,"companyName":"Acme Corporation","companySlug":"acme-co","branchName":null,"departmentName":null,"workspaces":[{"kind":"holding","id":"acme-co","label":"Holding","branchSlug":null,"departmentSlug":null,"inherited":false},{"kind":"branch","id":"br-bangkok","label":"Bangkok","branchSlug":"bangkok","departmentSlug":null,"inherited":true},{"kind":"branch","id":"br-new-york","label":"New York","branchSlug":"new-york","departmentSlug":null,"inherited":false},{"kind":"branch","id":"br-bangkok","label":"Bangkok","branchSlug":"bangkok","departmentSlug":null,"inherited":true},{"kind":"department","id":"dept-accounting","label":"Accounting","branchSlug":"bangkok","departmentSlug":"accounting","inherited":true},{"kind":"department","id":"dept-bad","label":"Bad Dept","branchSlug":"bangkok","departmentSlug":"Bad Dept","inherited":true},{"kind":"branch","id":"br-bad","label":"Bad Slug","branchSlug":"Bad Slug","departmentSlug":null,"inherited":true}],"context":null,"options":[],"selection":null,"valid":true,"branchId":null,"departmentId":null,"branchSlug":null,"departmentSlug":null}}"#;
+        let expected = vec![
+            "branches/bangkok".to_owned(),
+            "branches/new-york".to_owned(),
+            "branches/bangkok/departments/accounting".to_owned(),
+        ];
+        assert_eq!(
+            super::workspace_locations(
+                body,
+                "acme-co",
+                Some("user-1"),
+                Some("acme-co"),
+                Some("acme-co"),
+            ),
+            expected
+        );
+        assert_eq!(
+            super::workspace_locations(body, "acme-co", None, None, None),
+            expected
+        );
+        assert!(super::workspace_locations(body, "co-south", Some("user-1"), None, None).is_empty());
+        assert!(super::workspace_locations(body, "", None, None, None).is_empty());
+        assert!(super::workspace_locations(body, "acme-co ", None, None, None).is_empty());
+        assert!(
+            super::workspace_locations(body, "acme-co", Some("user-1"), None, Some("co-south"))
+                .is_empty()
+        );
+        assert!(
+            super::workspace_locations(body, "acme-co", Some("user-1"), None, Some("bad\nco"))
+                .is_empty()
+        );
+        assert!(
+            super::workspace_locations(body, "acme-co", Some("user-2"), None, None).is_empty()
+        );
+        assert!(
+            super::workspace_locations(body, "acme-co", None, Some("other-co"), None).is_empty()
+        );
+        let invalid = body.replace("\"valid\":true", "\"valid\":false");
+        assert!(super::workspace_locations(&invalid, "acme-co", Some("user-1"), None, None).is_empty());
+        let typed = body.replace("\"valid\":true", "\"valid\":\"true\"");
+        assert!(super::workspace_locations(&typed, "acme-co", Some("user-1"), None, None).is_empty());
+        let bad_user = body.replace("\"userId\":\"user-1\"", "\"userId\":7");
+        assert!(super::workspace_locations(&bad_user, "acme-co", None, None, None).is_empty());
+        let missing_user = body.replace("\"userId\":\"user-1\",", "");
+        assert!(
+            super::workspace_locations(&missing_user, "acme-co", Some("user-1"), None, None)
+                .is_empty()
+        );
+        assert_eq!(
+            super::workspace_locations(&missing_user, "acme-co", None, None, None),
+            expected
+        );
+        let bad_slug = body.replace("\"companySlug\":\"acme-co\"", "\"companySlug\":\"Bad Slug\"");
+        assert!(super::workspace_locations(&bad_slug, "acme-co", None, None, None).is_empty());
+        let expired = body.replace("9999999999000", "1");
+        assert!(super::workspace_locations(&expired, "acme-co", Some("user-1"), None, None).is_empty());
+        let expired_context = body.replace("\"context\":null", "\"context\":{\"expiresAt\":1}");
+        assert!(
+            super::workspace_locations(&expired_context, "acme-co", Some("user-1"), None, None)
+                .is_empty()
+        );
+        let malformed_expiry = body.replace("\"expiresAt\":9999999999000", "\"expiresAt\":\"soon\"");
+        assert!(
+            super::workspace_locations(&malformed_expiry, "acme-co", Some("user-1"), None, None)
+                .is_empty()
+        );
+        let empty = r#"{"data":{"holdingName":"Acme Holding","holdingId":"hold-1","companyId":"acme-co","userId":"user-1","sessionId":"sess-1","expiresAt":9999999999000,"companyName":"Acme Corporation","companySlug":"acme-co","branchName":null,"departmentName":null,"workspaces":[],"context":null,"options":[],"selection":null,"valid":true,"branchId":null,"departmentId":null,"branchSlug":null,"departmentSlug":null}}"#;
+        assert!(super::workspace_locations(empty, "acme-co", Some("user-1"), None, None).is_empty());
+        assert!(super::workspace_locations("not json", "acme-co", None, None, None).is_empty());
+        assert!(
+            super::workspace_locations(r#"{"data":{"valid":true,"companyId":"acme-co"}}"#, "acme-co", None, None, None)
+                .is_empty()
+        );
+        assert!(super::workspace_locations(r#"{"data":[]}"#, "acme-co", None, None, None).is_empty());
+        assert!(
+            super::workspace_locations(
+                r#"{"data":{"valid":true,"companyId":"acme-co","userId":"user-1","companySlug":"acme-co","workspaces":{}}}"#,
+                "acme-co",
+                Some("user-1"),
+                Some("acme-co"),
+                None,
+            )
+            .is_empty()
+        );
+        let ragged = r#"{"data":{"valid":true,"companyId":"acme-co","userId":"user-1","companySlug":"acme-co","expiresAt":9999999999000,"workspaces":[{"kind":"branch","branchSlug":"bangkok","departmentSlug":null},{"kind":"branch","branchSlug":7,"departmentSlug":null},{"kind":"department","branchSlug":"bangkok","departmentSlug":null},{"kind":"branch","branchSlug":"north","departmentSlug":"ops"},{"kind":"department","branchSlug":"bangkok","departmentSlug":"Bad Dept"},{"kind":"department","branchSlug":"bangkok","departmentSlug":"accounting"}]}}"#;
+        assert_eq!(
+            super::workspace_locations(ragged, "acme-co", Some("user-1"), Some("acme-co"), None),
+            vec![
+                "branches/bangkok".to_owned(),
+                "branches/bangkok/departments/accounting".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn holding_location_company_requires_validated_context_live_lease_and_selector() {
+        let context =
+            erpx_client::Context::new("acme-co", "as-7", 4, 2, None, None).expect("context");
+        let held = |expires: Option<i64>| {
+            erpx_client::WorkContext::new(
+                true,
+                vec!["pms.read".to_owned()],
+                vec!["pms".to_owned()],
+                Some("pms_frontdesk".to_owned()),
+                None,
+                None,
+                expires,
+            )
+            .with_company(
+                Some("acme-co".to_owned()),
+                Some("acme-co".to_owned()),
+                Some("Acme Corporation".to_owned()),
+            )
+            .with_user_id(Some("user-1".to_owned()))
+        };
+        let live = held(Some(9999999999000));
+        assert_eq!(
+            super::holding_location_company(
+                Some(&context),
+                Some(&live),
+                false,
+                "acme",
+                Some("acme-co"),
+            ),
+            Some("acme-co".to_owned())
+        );
+        assert_eq!(
+            super::holding_location_company(Some(&context), Some(&live), false, "acme", None),
+            Some("acme-co".to_owned())
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&live), true, "acme", None)
+                .is_none()
+        );
+        let expired = held(Some(1));
+        assert!(
+            super::holding_location_company(Some(&context), Some(&expired), false, "acme", None)
+                .is_none()
+        );
+        let invalid = erpx_client::WorkContext::new(
+            false,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&invalid), false, "acme", None)
+                .is_none()
+        );
+        let foreign = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("co-south".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&foreign), false, "acme", None)
+                .is_none()
+        );
+        let bad_slug = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("Bad Slug".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&bad_slug), false, "acme", None)
+                .is_none()
+        );
+        let branched = erpx_client::WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            Some("pms_frontdesk".to_owned()),
+            Some("bangkok".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("acme-co".to_owned()),
+            Some("acme-co".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&branched), false, "acme", None)
+                .is_none()
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&live), false, "acme", Some("co-south"))
+                .is_none()
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&live), false, "acme", Some("bad\nco"))
+                .is_none()
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&live), false, "", None).is_none()
+        );
+        assert!(
+            super::holding_location_company(Some(&context), Some(&live), false, "Bad Slug", None)
+                .is_none()
+        );
+        assert!(super::holding_location_company(None, Some(&live), false, "acme", None).is_none());
+        assert!(super::holding_location_company(Some(&context), None, false, "acme", None).is_none());
+        let branched_context = erpx_client::Context::new(
+            "acme-co",
+            "as-7",
+            4,
+            2,
+            Some("bangkok".to_owned()),
+            None,
+        )
+        .expect("branched context");
+        assert!(
+            super::holding_location_company(
+                Some(&branched_context),
+                Some(&live),
+                false,
+                "acme",
+                None,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn holding_locations_fetch_is_gated_before_transport() {
+        let source = include_str!("select.rs");
+        let gate_start = source
+            .find("pub(crate) fn holding_location_company")
+            .expect("holding gate");
+        let gate_rest = &source[gate_start..];
+        let gate_end = gate_rest
+            .find("pub(crate) fn live_window_locations")
+            .expect("live locations");
+        let gate_body = &gate_rest[..gate_end];
+        assert!(gate_body.contains("if denied"));
+        assert!(gate_body.contains("held.lease_expired(erpx_client::now_ms())"));
+        assert!(gate_body.contains("company != context.company()"));
+        assert!(gate_body.contains("valid_company_selector(selector)"));
+        assert!(gate_body.contains("selector != context.company()"));
+        let start = source
+            .find("pub(crate) fn live_window_locations")
+            .expect("live locations");
+        let rest = &source[start..];
+        let end = rest.find("pub(crate) fn live_context").expect("live context");
+        let body = &rest[..end];
+        let gate_at = body.find("holding_location_company(").expect("gate call");
+        let fetch_at = body
+            .find("live_transport().get(&url, &send)")
+            .expect("transport get");
+        assert!(gate_at < fetch_at);
+        assert_eq!(body.matches("live_transport().get(&url, &send)").count(), 1);
+        assert!(body.contains("held.user_id()"));
+        assert!(body.contains("held.company_slug()"));
     }
 
     #[test]
