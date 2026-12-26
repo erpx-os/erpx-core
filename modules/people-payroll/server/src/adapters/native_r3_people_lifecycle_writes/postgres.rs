@@ -36,8 +36,7 @@ pub const SQL_CASE: &str = "SELECT status,effective_at,definition::text definiti
 /// `people_payroll_rd_lifecycle_engagement_person` scope projection.
 pub const SQL_ENGAGEMENT_SCOPE: &str = "SELECT e.branch_id,e.department_id FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id WHERE e.id=$1 AND e.person_id=$2 AND e.company_id=$3 AND p.merged_into_id IS NULL";
 /// Workflow replay read (binds `[key]`).
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json FROM command_receipts WHERE command_id=$1";
 /// Guard `pp_guard_lifecycle_settings_version`.
 pub const GUARD_SETTINGS_VERSION: &str =
     "COALESCE((SELECT version FROM people_lifecycle_settings WHERE company_id=$1),0)=$2";
@@ -153,12 +152,54 @@ fn people_changed(message: &'static str) -> BusinessError {
     err(FailureKind::Conflict, "PEOPLE_CHANGED", message)
 }
 
+struct StoredReceipt {
+    hash: String,
+    operation: String,
+    actor_id: String,
+    record_id: String,
+    company_id: Option<String>,
+}
+
+struct ReceiptScope<'a> {
+    operation: &'a str,
+    actor_id: &'a str,
+    company_id: &'a str,
+    record_id: &'a str,
+}
+
+fn receipt_company(authority_json: Option<&str>) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(authority_json?).ok()?;
+    value.get("companyId")?.as_str().map(ToOwned::to_owned)
+}
+
+fn stored_receipt(
+    row: &sqlx::postgres::PgRow,
+) -> Result<(StoredReceipt, Option<String>), BusinessError> {
+    let authority: Option<String> = optional_text(row, "authority_json")?;
+    Ok((
+        StoredReceipt {
+            hash: text(row, "request_hash")?,
+            operation: text(row, "operation")?,
+            actor_id: text(row, "actor_id")?,
+            record_id: text(row, "record_id")?,
+            company_id: receipt_company(authority.as_deref()),
+        },
+        optional_text(row, "result_json")?,
+    ))
+}
+
 fn prior_result<T: serde::de::DeserializeOwned>(
-    stored_hash: &str,
+    stored: &StoredReceipt,
     raw: Option<String>,
     expected: &str,
+    scope: &ReceiptScope<'_>,
 ) -> Result<T, BusinessError> {
-    if stored_hash != expected {
+    if stored.hash != expected
+        || stored.operation != scope.operation
+        || scope.actor_id != stored.actor_id
+        || Some(scope.company_id) != stored.company_id.as_deref()
+        || scope.record_id != stored.record_id
+    {
         return Err(conflict());
     }
     let text = raw.ok_or_else(unavailable)?;
@@ -307,6 +348,7 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
     key: &str,
     hash: &str,
+    scope: &ReceiptScope<'_>,
 ) -> Result<Option<T>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
@@ -315,11 +357,28 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
         .map_err(|_| biz(unavailable()))?;
     match &prior {
         Some(row) => {
-            let stored: String = row
-                .try_get("request_hash")
-                .map_err(|_| biz(unavailable()))?;
-            let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
-            Ok(Some(prior_result(&stored, raw, hash).map_err(biz)?))
+            let (stored, raw) = stored_receipt(row).map_err(biz)?;
+            Ok(Some(prior_result(&stored, raw, hash, scope).map_err(biz)?))
+        }
+        None => Ok(None),
+    }
+}
+
+async fn replay_row<T: serde::de::DeserializeOwned>(
+    pool: &DatabasePool,
+    key: &str,
+    hash: &str,
+    scope: &ReceiptScope<'_>,
+) -> Result<Option<T>, BusinessError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
+        .bind(key)
+        .fetch_optional(pool.raw())
+        .await
+        .map_err(|_| unavailable())?;
+    match &row {
+        Some(row) => {
+            let (stored, raw) = stored_receipt(row)?;
+            Ok(Some(prior_result(&stored, raw, hash, scope)?))
         }
         None => Ok(None),
     }
@@ -347,76 +406,67 @@ fn cancel_hash(actor: &LifecycleActor, case_id: &str, expected_version: i64) -> 
 impl LifecycleUnit for PgLifecycleWrites {
     fn replay_settings<'a>(
         &'a self,
+        actor: &'a LifecycleActor,
+        record_id: &'a str,
         key: &'a str,
         hash: &str,
     ) -> LifecycleFuture<'a, Option<SettingsResult>> {
+        let actor = actor.clone();
+        let record_id = record_id.to_owned();
         let key = key.to_owned();
         let hash = hash.to_owned();
         Box::pin(async move {
-            let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
-                .bind(&key)
-                .fetch_optional(self.pool.raw())
-                .await
-                .map_err(|_| unavailable())?;
-            match &row {
-                Some(row) => {
-                    let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-                    let raw: Option<String> =
-                        row.try_get("result_json").map_err(|_| unavailable())?;
-                    Ok(Some(prior_result(&stored, raw, &hash)?))
-                }
-                None => Ok(None),
-            }
+            let scope = ReceiptScope {
+                operation: OP_SETTINGS,
+                actor_id: &actor.user_id,
+                company_id: &actor.company_id,
+                record_id: &record_id,
+            };
+            replay_row(&self.pool, &key, &hash, &scope).await
         })
     }
 
     fn replay_rehire<'a>(
         &'a self,
+        actor: &'a LifecycleActor,
+        record_id: &'a str,
         key: &'a str,
         hash: &str,
     ) -> LifecycleFuture<'a, Option<RehireResult>> {
+        let actor = actor.clone();
+        let record_id = record_id.to_owned();
         let key = key.to_owned();
         let hash = hash.to_owned();
         Box::pin(async move {
-            let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
-                .bind(&key)
-                .fetch_optional(self.pool.raw())
-                .await
-                .map_err(|_| unavailable())?;
-            match &row {
-                Some(row) => {
-                    let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-                    let raw: Option<String> =
-                        row.try_get("result_json").map_err(|_| unavailable())?;
-                    Ok(Some(prior_result(&stored, raw, &hash)?))
-                }
-                None => Ok(None),
-            }
+            let scope = ReceiptScope {
+                operation: OP_REHIRE,
+                actor_id: &actor.user_id,
+                company_id: &actor.company_id,
+                record_id: &record_id,
+            };
+            replay_row(&self.pool, &key, &hash, &scope).await
         })
     }
 
     fn replay_cancel<'a>(
         &'a self,
+        actor: &'a LifecycleActor,
+        record_id: &'a str,
         key: &'a str,
         hash: &str,
     ) -> LifecycleFuture<'a, Option<CancelResult>> {
+        let actor = actor.clone();
+        let record_id = record_id.to_owned();
         let key = key.to_owned();
         let hash = hash.to_owned();
         Box::pin(async move {
-            let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
-                .bind(&key)
-                .fetch_optional(self.pool.raw())
-                .await
-                .map_err(|_| unavailable())?;
-            match &row {
-                Some(row) => {
-                    let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-                    let raw: Option<String> =
-                        row.try_get("result_json").map_err(|_| unavailable())?;
-                    Ok(Some(prior_result(&stored, raw, &hash)?))
-                }
-                None => Ok(None),
-            }
+            let scope = ReceiptScope {
+                operation: OP_CANCEL,
+                actor_id: &actor.user_id,
+                company_id: &actor.company_id,
+                record_id: &record_id,
+            };
+            replay_row(&self.pool, &key, &hash, &scope).await
         })
     }
 
@@ -446,8 +496,15 @@ impl LifecycleUnit for PgLifecycleWrites {
                 let result = result.clone();
                 let company = company.clone();
                 Box::pin(async move {
+                    let scope = ReceiptScope {
+                        operation: OP_SETTINGS,
+                        actor_id: &actor.user_id,
+                        company_id: &actor.company_id,
+                        record_id: &company,
+                    };
                     if let Some(prior) =
-                        replay_in_tx::<SettingsResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<SettingsResult>(&mut *connection, &key, &hash, &scope)
+                            .await?
                     {
                         return Ok(prior);
                     }
@@ -542,8 +599,14 @@ impl LifecycleUnit for PgLifecycleWrites {
                 let hash = hash.clone();
                 let company = company.clone();
                 Box::pin(async move {
+                    let scope = ReceiptScope {
+                        operation: OP_REHIRE,
+                        actor_id: &actor.user_id,
+                        company_id: &actor.company_id,
+                        record_id: &plan.result.id,
+                    };
                     if let Some(prior) =
-                        replay_in_tx::<RehireResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<RehireResult>(&mut *connection, &key, &hash, &scope).await?
                     {
                         return Ok(prior);
                     }
@@ -664,8 +727,14 @@ impl LifecycleUnit for PgLifecycleWrites {
                 let result = result.clone();
                 let company = company.clone();
                 Box::pin(async move {
+                    let scope = ReceiptScope {
+                        operation: OP_CANCEL,
+                        actor_id: &actor.user_id,
+                        company_id: &actor.company_id,
+                        record_id: &case_id,
+                    };
                     if let Some(prior) =
-                        replay_in_tx::<CancelResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<CancelResult>(&mut *connection, &key, &hash, &scope).await?
                     {
                         return Ok(prior);
                     }
@@ -865,13 +934,143 @@ mod tests {
         );
     }
 
+    fn stored(op: &str, actor: &str, record: &str, company: Option<&str>) -> StoredReceipt {
+        StoredReceipt {
+            hash: "h".to_owned(),
+            operation: op.to_owned(),
+            actor_id: actor.to_owned(),
+            record_id: record.to_owned(),
+            company_id: company.map(ToOwned::to_owned),
+        }
+    }
+
+    fn full_scope<'a>(actor: &'a LifecycleActor, record: &'a str, op: &'a str) -> ReceiptScope<'a> {
+        ReceiptScope {
+            operation: op,
+            actor_id: &actor.user_id,
+            company_id: &actor.company_id,
+            record_id: record,
+        }
+    }
+
     #[test]
     fn replay_result_round_trips() {
         let raw = serde_json::to_string(&SettingsResult { version: 3 }).unwrap();
-        let back: SettingsResult = prior_result("h", Some(raw.clone()), "h").unwrap();
+        let actor = LifecycleActor {
+            company_id: "acme-co".to_owned(),
+            user_id: "user-1".to_owned(),
+            assignment_id: "asg-1".to_owned(),
+            ..LifecycleActor::default()
+        };
+        let mine = stored(OP_SETTINGS, "user-1", "acme-co", Some("acme-co"));
+        let scope = full_scope(&actor, "acme-co", OP_SETTINGS);
+        let back: SettingsResult =
+            prior_result(&mine, Some(raw.clone()), "h", &scope).unwrap();
         assert_eq!(back.version, 3);
+        let mut other_hash = stored(OP_SETTINGS, "user-1", "acme-co", Some("acme-co"));
+        other_hash.hash = "x".to_owned();
         assert_eq!(
-            prior_result::<SettingsResult>("x", Some(raw), "h")
+            prior_result::<SettingsResult>(&other_hash, Some(raw), "h", &scope)
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn replay_context_mismatch_conflicts_even_when_hash_matches() {
+        let raw = serde_json::to_string(&SettingsResult { version: 3 }).unwrap();
+        let actor = LifecycleActor {
+            company_id: "acme-co".to_owned(),
+            user_id: "user-1".to_owned(),
+            assignment_id: "asg-1".to_owned(),
+            ..LifecycleActor::default()
+        };
+        let scope = full_scope(&actor, "acme-co", OP_SETTINGS);
+        for prior in [
+            stored(OP_SETTINGS, "user-2", "acme-co", Some("acme-co")),
+            stored(OP_SETTINGS, "user-1", "acme-co", Some("other-co")),
+            stored(OP_SETTINGS, "user-1", "other-rec", Some("acme-co")),
+            stored(OP_CANCEL, "user-1", "acme-co", Some("acme-co")),
+            stored(OP_SETTINGS, "user-1", "acme-co", None),
+        ] {
+            assert_eq!(
+                prior_result::<SettingsResult>(&prior, Some(raw.clone()), "h", &scope)
+                    .unwrap_err()
+                    .code,
+                "IDEMPOTENCY_CONFLICT"
+            );
+        }
+        assert_eq!(
+            receipt_company(Some("{\"companyId\":\"acme-co\"}")).as_deref(),
+            Some("acme-co")
+        );
+        assert_eq!(receipt_company(Some("not-json")), None);
+        assert_eq!(receipt_company(None), None);
+    }
+
+    #[test]
+    fn scoped_replay_exact_retry_and_wrong_or_missing_scope() {
+        let actor = LifecycleActor {
+            company_id: "acme-co".to_owned(),
+            user_id: "user-1".to_owned(),
+            assignment_id: "asg-1".to_owned(),
+            ..LifecycleActor::default()
+        };
+        let cancel_raw = serde_json::to_string(&CancelResult {
+            id: "case-1".to_owned(),
+            status: "cancelled".to_owned(),
+        })
+        .unwrap();
+        let cancel = stored(OP_CANCEL, "user-1", "case-1", Some("acme-co"));
+        let cancel_scope = full_scope(&actor, "case-1", OP_CANCEL);
+        assert_eq!(
+            prior_result::<CancelResult>(&cancel, Some(cancel_raw.clone()), "h", &cancel_scope)
+                .unwrap()
+                .id,
+            "case-1"
+        );
+        let wrong_record = full_scope(&actor, "case-2", OP_CANCEL);
+        assert_eq!(
+            prior_result::<CancelResult>(&cancel, Some(cancel_raw), "h", &wrong_record)
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let rehire_raw = serde_json::to_string(&RehireResult {
+            id: "eng-rehire-k1".to_owned(),
+            person_id: "person-1".to_owned(),
+            status: "onboarding".to_owned(),
+        })
+        .unwrap();
+        let rehire = stored(OP_REHIRE, "user-1", "eng-rehire-k1", Some("acme-co"));
+        let rehire_scope = full_scope(&actor, "eng-rehire-k1", OP_REHIRE);
+        assert_eq!(
+            prior_result::<RehireResult>(&rehire, Some(rehire_raw.clone()), "h", &rehire_scope)
+                .unwrap()
+                .id,
+            "eng-rehire-k1"
+        );
+        let missing_company = stored(OP_REHIRE, "user-1", "eng-rehire-k1", None);
+        assert_eq!(
+            prior_result::<RehireResult>(&missing_company, Some(rehire_raw), "h", &rehire_scope)
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let wrong_actor = LifecycleActor {
+            user_id: "user-2".to_owned(),
+            ..actor.clone()
+        };
+        let wrong_scope = full_scope(&wrong_actor, "eng-rehire-k1", OP_REHIRE);
+        let rehire_retry = serde_json::to_string(&RehireResult {
+            id: "eng-rehire-k1".to_owned(),
+            person_id: "person-1".to_owned(),
+            status: "onboarding".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(
+            prior_result::<RehireResult>(&rehire, Some(rehire_retry), "h", &wrong_scope)
                 .unwrap_err()
                 .code,
             "IDEMPOTENCY_CONFLICT"

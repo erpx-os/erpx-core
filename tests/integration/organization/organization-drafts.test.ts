@@ -4,7 +4,14 @@ import { expenseFixture, expenseDb as db, key } from "../../support/helpers/expe
 import {positionSchema,decideOrganizationNodeChange} from '@erpx/organization-server/public/organization';
 import {savePosition} from '../../support/helpers/organization-positions';
 import {installStaffLevels} from '../../support/helpers/organization-levels';
-import { openOrganizationDraft, saveOrganizationDraft, getOrganizationDraft, previewOrganizationDraft, submitOrganizationDraft, drainOrganizationDrafts } from "@erpx/organization-server/public/organization-drafts";
+import { organizationDraftApi, previewOrganizationDraft, drainOrganizationDrafts } from "@erpx/organization-server/public/organization-drafts";
+import { z } from "zod";
+const draftResult=z.object({draft:z.object({id:z.string(),version:z.number(),state:z.string(),definition:draftDefinitionSchema}).nullable(),requests:z.array(z.object({id:z.string(),state:z.string(),change_id:z.string().nullable(),item_keys:z.array(z.string())}))});
+const submitResult=z.object({id:z.string(),version:z.number(),state:z.string()});
+const openOrganizationDraft=async(db:Parameters<typeof organizationDraftApi>[0],actor:Parameters<typeof organizationDraftApi>[1])=>draftResult.parse(await organizationDraftApi(db,actor,[],{}));
+const getOrganizationDraft=async(db:Parameters<typeof organizationDraftApi>[0],actor:Parameters<typeof organizationDraftApi>[1],id:string)=>draftResult.parse(await organizationDraftApi(db,actor,[id]));
+const saveOrganizationDraft=async(db:Parameters<typeof organizationDraftApi>[0],actor:Parameters<typeof organizationDraftApi>[1],id:string,version:number,definition:z.infer<typeof draftDefinitionSchema>,discard=false,rebase=false)=>draftResult.parse(await organizationDraftApi(db,actor,[id,discard?'discard':rebase?'rebase':'save'],{expectedVersion:version,definition}));
+const submitOrganizationDraft=async(db:Parameters<typeof organizationDraftApi>[0],actor:Parameters<typeof organizationDraftApi>[1],id:string,version:number,token:string,key:string)=>submitResult.parse(await organizationDraftApi(db,actor,[id,'submit'],{expectedVersion:version,previewToken:token},key));
 import { emptyDraft, draftDefinitionSchema, type DraftItem } from "@erpx/organization-ui/lib/organization-draft";
 import { lifecycleInput } from "@erpx/people-payroll-ui/lib/people-lifecycle";
 import { saveLifecycle, previewLifecycle,cancelLifecycle } from "@erpx/people-payroll-server/public/people-lifecycle";

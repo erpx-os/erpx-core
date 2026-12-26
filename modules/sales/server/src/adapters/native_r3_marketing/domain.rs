@@ -65,7 +65,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 
 pub fn parse_query(query: Option<&str>) -> Result<MarketingQuery, BusinessError> {
     let raw = query.unwrap_or("");
-    if raw.len() > 4096 {
+    if raw.chars().count() > 4096 {
         return Err(request_invalid());
     }
     let mut candidate_id: Option<String> = None;
@@ -83,7 +83,7 @@ pub fn parse_query(query: Option<&str>) -> Result<MarketingQuery, BusinessError>
                 if value.is_empty() {
                     // Record presence so a duplicate id still fails closed.
                     candidate_id = Some(String::new());
-                } else if value.len() <= 200 && !value.chars().any(char::is_control) {
+                } else if value.chars().count() <= 200 && !value.chars().any(char::is_control) {
                     candidate_id = Some(value);
                 } else {
                     return Err(request_invalid());
@@ -114,7 +114,7 @@ fn ref_string(
 ) -> Result<Option<String>, BusinessError> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 180 => {
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 180 => {
             Ok(Some(value.clone()))
         }
         _ => Err(presentation_invalid()),

@@ -51,22 +51,55 @@ type Started = { baseUrl: string; stop: () => Promise<void> };
 let starting: Promise<Started> | undefined;
 let proxy: Server | undefined;
 
+const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+
+function reservedPort(port: number): boolean {
+  return RESERVED_PORTS.has(port) || (port >= 3200 && port <= 3299);
+}
+
 function manifest(): Manifest {
   const path = process.env.ERPX_DATABASE_MANIFEST;
   if (!path) throw new Error('NATIVE_ACCOUNT_TEST_MANIFEST_REQUIRED');
-  return JSON.parse(readFileSync(path, 'utf8')) as Manifest;
+  const value = JSON.parse(readFileSync(path, 'utf8')) as Manifest;
+  const prefixes = new Set<string>();
+  for (const raw of Object.values(value.databases ?? {})) {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new Error('NATIVE_ACCOUNT_TEST_MANIFEST_INVALID');
+    }
+    const match = /^erpx_test_([a-f0-9]{10})_(?:control|h00[1-3])(?:_read)?_db$/.exec(url.pathname.slice(1));
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hostname !== '127.0.0.1' || !['5432', '49152'].includes(url.port) ||
+      url.username !== 'erpx_test_admin' || url.search || url.hash || !match) {
+      throw new Error('NATIVE_ACCOUNT_TEST_MANIFEST_INVALID');
+    }
+    prefixes.add(match[1]);
+  }
+  if (prefixes.size !== 1) throw new Error('NATIVE_ACCOUNT_TEST_MANIFEST_INVALID');
+  for (const slot of value.slots ?? []) {
+    if (!HOLDING_HOSTS[slot.id] || slot.write !== `${slot.id.toUpperCase()}_DB` || slot.read !== `${slot.id.toUpperCase()}_READ_DB` ||
+      slot.files !== `${slot.id.toUpperCase()}_FILES` || !value.databases[slot.write] || !value.databases[slot.read]) {
+      throw new Error('NATIVE_ACCOUNT_TEST_MANIFEST_INVALID');
+    }
+  }
+  return value;
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolvePort, reject) => {
-    const listener = createServer();
-    listener.once('error', reject);
-    listener.listen(0, '127.0.0.1', () => {
-      const address = listener.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      listener.close(error => (error ? reject(error) : resolvePort(port)));
+async function freePort(): Promise<number> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const port = await new Promise<number>((resolvePort, reject) => {
+      const listener = createServer();
+      listener.once('error', reject);
+      listener.listen(0, '127.0.0.1', () => {
+        const address = listener.address();
+        const assigned = typeof address === 'object' && address ? address.port : 0;
+        listener.close(error => (error ? reject(error) : resolvePort(assigned)));
+      });
     });
-  });
+    if (port && !reservedPort(port)) return port;
+  }
+  throw new Error('NATIVE_ACCOUNT_TEST_PORT_UNAVAILABLE');
 }
 
 async function waitForHealth(baseUrl: string, child: ChildProcess, stderr: () => string) {
@@ -122,6 +155,16 @@ async function seedBindings(controlUrl: string, holdings: Manifest['slots']) {
   }
 }
 
+function attachmentOnlySelection(): boolean {
+  try {
+    const parsed = JSON.parse(process.env.ERPX_SELECTED_TEST_FILES ?? '[]') as unknown;
+    const files = Array.isArray(parsed) ? parsed.filter((file): file is string => typeof file === 'string') : [];
+    return files.length > 0 && files.every(file => file === 'tests/integration/shared.attachments/file-orphan-preservation.test.ts' || file === 'tests/integration/shared.attachments/attachments-v2.test.ts');
+  } catch {
+    return false;
+  }
+}
+
 async function start(): Promise<Started> {
   const current = manifest();
   const holdings = current.slots.filter(slot => HOLDING_HOSTS[slot.id]);
@@ -133,6 +176,9 @@ async function start(): Promise<Started> {
   const temporaryRoot = process.env.ERPX_DATA_DIR ?? process.cwd();
   const path = join(temporaryRoot, `native-account-sso-${process.pid}-${port}.json`);
   const firstHolding = holdings[0].id;
+  const attachmentOnly = attachmentOnlySelection();
+  const preregisteredCompanies = Array.from({ length: attachmentOnly ? 0 : 256 }, () => `expense-${crypto.randomUUID()}`);
+  process.env.ERPX_TEST_PREREGISTERED_COMPANIES = preregisteredCompanies.join(',');
   const configuration = {
     version: 1,
     mode: 'test',
@@ -169,7 +215,7 @@ async function start(): Promise<Started> {
     // finance journal read, so register the disposable Holding's fixture
     // company here; the command body/headers still carry the real company.
     financeJournalReads: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
-    operationsCompanies: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
+    operationsCompanies: holdings.flatMap(slot => [{ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' }, ...(slot.id === 'h001' ? preregisteredCompanies.map(companyId => ({ holdingId: 'h001', companyId })) : [])]),
     // Mounts the Maintenance router (incl. command-plan) on this instance;
     // without a registered company the router never mounts and every
     // Maintenance plan read 404s before reaching plan_read.
@@ -282,6 +328,10 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
         const native = await ensureServer();
         const target = new URL(incoming.url ?? '/', native.baseUrl);
         const headers = { ...incoming.headers };
+        if (target.pathname.includes('/workflow/wave3-command') || target.pathname.includes('/workflow/wave3-execute')) {
+          headers['x-erpx-context-user'] ??= process.env.ERPX_TEST_CONTEXT_USER ?? 'user-1';
+          headers['x-erpx-context-assignment'] ??= process.env.ERPX_TEST_CONTEXT_ASSIGNMENT ?? 'assignment-1';
+        }
         // Node fetch cannot set Host, so a Holding route identifies its target
         // through Origin. Rewrite the implicit proxy host to that registered
         // host; a Host-less system/worker call keeps the loopback listener.
@@ -338,6 +388,7 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     proxy!.listen(port, '127.0.0.1', () => resolveListen());
   });
   const proxyBaseUrl = `http://127.0.0.1:${port}`;
+  if (reservedPort(port)) throw new Error('NATIVE_ACCOUNT_TEST_RESERVED_PORT');
   const holdings = manifest().slots.filter(slot => HOLDING_HOSTS[slot.id]);
   const holdingOrigins = [
     ...holdings.map(slot => `https://${HOLDING_HOSTS[slot.id]}`),
@@ -520,7 +571,9 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       holdingId: slot.id,
       holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
       origin: `https://${HOLDING_HOSTS[slot.id]}`,
-      companyId: 'acme-co',
+      companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
+      systemUserId: 'system:attachment-reconciliation',
+      systemAssignmentId: 'system:attachment-reconciliation',
     })),
   });
   // The Position GPO transport (native-position-gpo) reads

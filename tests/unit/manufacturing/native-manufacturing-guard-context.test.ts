@@ -329,7 +329,7 @@ describe('manufacturingLockStatement lazy owner planning', () => {
     const descriptor = manufacturingLockStatement('manufacturing_lock_order', ['order-1'], asDb(db));
     expect(db.prepared).toEqual([]);
     expect(bodies).toEqual([]);
-    const resolved = await planLockEffects([db.prepare('LOCK TABLE pragma'), descriptor]);
+    const resolved = await planLockEffects([asDb(db).prepare('LOCK TABLE pragma'), descriptor]);
     await asDb(db).batch(resolved);
     expect(db.batched).toEqual(['LOCK TABLE pragma', LOCK_SQL]);
     expect(bodies).toEqual([{ kind: 'manufacturing_lock_order', values: ['order-1'] }]);

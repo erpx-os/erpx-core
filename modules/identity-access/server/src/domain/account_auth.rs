@@ -33,10 +33,12 @@ pub const SESSION_UPDATE_AGE_MS: i64 = 30 * 60 * 1000;
 pub enum SessionRenewalMode {
     #[default]
     Renew,
+    #[cfg(test)]
     Defer,
 }
 
 /// BA derivation: `deferSessionRefresh && ctx.method !== "POST"`.
+#[cfg(test)]
 pub fn session_renewal_mode(defer_enabled: bool, is_post: bool) -> SessionRenewalMode {
     if defer_enabled && !is_post {
         SessionRenewalMode::Defer

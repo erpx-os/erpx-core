@@ -356,6 +356,13 @@ async fn document_citation_returns_full_source_and_audits_each_read() {
         let outsider = actor("outsider", "legal_manager", &["legal.read"]);
         assert_eq!(code(read(&pool, outsider.clone(), citation("doc-secret")).await.unwrap_err()), "LEGAL_NOT_FOUND");
         assert_eq!(code(read(&pool, outsider, citation("missing-document")).await.unwrap_err()), "LEGAL_NOT_FOUND");
+        let mut foreign = manager();
+        foreign.company_id = CompanyId::new("company-b").unwrap();
+        let foreign_before: (i64, i64) = sqlx::query_as("SELECT version::bigint,(SELECT count(*) FROM legal_access_events WHERE document_id='doc-review' AND action='document.citation.read' AND actor_id='user-one') FROM legal_items WHERE id='matter-open'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(code(read(&pool, foreign.clone(), citation("document:chunk-review")).await.unwrap_err()), "LEGAL_CITATION_UNAVAILABLE");
+        assert_eq!(code(read(&pool, foreign, citation("doc-review")).await.unwrap_err()), "LEGAL_NOT_FOUND");
+        let foreign_after: (i64, i64) = sqlx::query_as("SELECT version::bigint,(SELECT count(*) FROM legal_access_events WHERE document_id='doc-review' AND action='document.citation.read' AND actor_id='user-one') FROM legal_items WHERE id='matter-open'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(foreign_after, foreign_before, "cross-Company citation denial changes no state");
         sqlx::raw_sql("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,actual_bytes,checksum_sha256,staging_key,final_key,status,created_by,expires_at,created_at,updated_at) VALUES('citation-upload','legal','matter-open','legal_document','revoked.pdf','application/pdf',10,10,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','citation-stage','citation-object','ready','user-one',9999999999999,0,0); INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at,revoked_at) VALUES('citation-source','citation-upload','legal','matter-open','legal_document','citation-object',1,'revoked.pdf','application/pdf',10,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','user-one',0,'company-a','application/pdf','available',0,0,1); INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,state,created_by,created_at,updated_at,bound_at,bound_command_id) VALUES('citation-set','company-a','legal_item','matter-open','record','legal_document',1,1,'internal','{}','bound','user-one',0,0,0,'citation-binding'); INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at,bound_at,binding_type,binding_id) VALUES('citation-link','citation-set','citation-source','bound','user-one',0,9999999999999,0,'legal_document','citation-revoked'); INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,object_key,locked,created_by,created_at,attachment_link_id,attachment_source_id) VALUES('citation-revoked','matter-open',4,'revoked.pdf','application/pdf','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',10,'','citation-object',false,'user-one',0,'citation-link','citation-source')").execute(pool.raw()).await.unwrap();
         assert_eq!(code(read(&pool, manager(), citation("citation-revoked")).await.unwrap_err()), "LEGAL_CITATION_UNAVAILABLE");
         sqlx::raw_sql("INSERT INTO legal_destructions(id,item_id,policy_id,policy_version,requested_by,state,reason,manifest,created_at) VALUES('citation-disposal','matter-archive','policy',1,'user-one','requested','fixture','{}',0); INSERT INTO legal_disposals(document_id,destruction_id,checksum,disposed_at) VALUES('doc-archive','citation-disposal','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1)").execute(pool.raw()).await.unwrap();
@@ -942,6 +949,54 @@ async fn retention_commands_retain_independence_replay_and_audit_effects() {
         .await
         .unwrap();
         assert_eq!(replay, assigned);
+        let retry_before: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),(SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events),(SELECT count(*) FROM legal_events WHERE item_id='matter-archive'),(SELECT version::bigint FROM legal_items WHERE id='matter-archive')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let changed_actor = execute_retention(
+            &pool,
+            &reviewer(),
+            &key("retention-assign-one"),
+            &hash(&assign),
+            &assign,
+            1_005,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(changed_actor), "IDEMPOTENCY_CONFLICT");
+        let mut foreign = manager();
+        foreign.company_id = CompanyId::new("company-b").unwrap();
+        let cross_company = execute_retention(
+            &pool,
+            &foreign,
+            &key("retention-policy-one"),
+            &hash(&create),
+            &create,
+            1_005,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(cross_company), "IDEMPOTENCY_CONFLICT");
+        let invisible = execute_retention(
+            &pool,
+            &foreign,
+            &key("retention-assign-one"),
+            &hash(&assign),
+            &assign,
+            1_005,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(invisible), "NOT_FOUND");
+        let retry_after: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),(SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events),(SELECT count(*) FROM legal_events WHERE item_id='matter-archive'),(SELECT version::bigint FROM legal_items WHERE id='matter-archive')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(retry_after, retry_before);
 
         let request = json!({"action":"retention.request","id":"matter-archive","expectedVersion":2,"reason":"Retention elapsed"});
         let requested = execute_retention(
@@ -1254,6 +1309,7 @@ mod destruction {
         CurrentDestructionSource, DestructionLedgerEntry, LegalDestructionExecution,
         LegalDestructionJournal, LegalDestructionManifest, LegalQueuedIdentity, LegalRetentionUnit,
         LockedDestructionSource, PgLegalDestructionBridge, PgLegalDestructionManifestBridge,
+        RetirementRecord,
         execute_legal_destruction, execute_with_sources, journal_legal_destruction,
         prepare_legal_destruction_manifest, read_legal_queued_authority,
     };
@@ -1375,13 +1431,16 @@ mod destruction {
         async fn record_retirement(
             &mut self,
             c: &mut PgConnection,
-            company: &str,
-            source: &str,
-            action: &str,
-            event_id: &str,
-            details: &str,
-            now: i64,
+            req: RetirementRecord<'_>,
         ) -> Result<(), Error> {
+            let RetirementRecord {
+                company,
+                source,
+                action,
+                event_id,
+                details,
+                now,
+            } = req;
             sqlx::query(
                 "INSERT INTO attachment_events(id,company_id,attachment_id,actor_id,action,details_json,created_at) VALUES($1,$2,$3,'system:legal',$4,$5::jsonb,$6) ON CONFLICT(id) DO NOTHING",
             )
@@ -1415,13 +1474,18 @@ mod destruction {
                 for action in ["source.destroyed", "source.bytes_deleted"] {
                     self.record_retirement(
                         c,
-                        company,
-                        &source.id,
-                        action,
-                        &format!("legal-destruction-{destruction}-{}-{action}", source.id),
-                        &serde_json::json!({"destructionId": destruction, "checksum": source.checksum})
-                            .to_string(),
-                        now,
+                        RetirementRecord {
+                            company,
+                            source: &source.id,
+                            action,
+                            event_id: &format!(
+                                "legal-destruction-{destruction}-{}-{action}",
+                                source.id
+                            ),
+                            details: &serde_json::json!({"destructionId": destruction, "checksum": source.checksum})
+                                .to_string(),
+                            now,
+                        },
                     )
                     .await?;
                 }

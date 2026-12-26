@@ -9,7 +9,6 @@ use erpx_support_server::public::sla_alert_work::{
     SlaAlertWorkScope,
 };
 use std::future::Future;
-use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 fn block_on<F: Future>(future: F) -> F::Output {

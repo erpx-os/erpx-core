@@ -1,4 +1,5 @@
 //! Real RFQ target/Identity binding, not a command or purchase grant.
+#![cfg(test)]
 use erpx_identity_access_server::public::{
     effective_authority::AuthorizedWorkContext,
     rfq_target_authority::{RfqScopePermission, require_rfq_target_permissions},

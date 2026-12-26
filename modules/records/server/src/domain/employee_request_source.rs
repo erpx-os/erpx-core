@@ -39,7 +39,6 @@
 //! as hints that the row exists.
 //!
 //! The `id` bound mirrors the existing Records source-record precedent
-//! (`validate_reference`): non-empty, no NUL, UTF-16 code-unit count at
 //! most 180. JSON facts are validated by parsing; malformed retained
 //! JSON fails closed with `REQUEST_SOURCE_INVALID` rather than with a
 //! panic. No size cap is imposed beyond parsing: the RFQ guards compare
@@ -82,7 +81,7 @@ fn purchase_required() -> BusinessError {
 }
 
 pub fn validate_id(id: &str) -> Result<(), BusinessError> {
-    if id.is_empty() || id.encode_utf16().count() > 180 || id.contains('\0') {
+    if id.is_empty() || id.chars().count() > 180 || id.contains('\0') {
         return Err(BusinessError::invalid(
             "REQUEST_SOURCE_INVALID",
             "Provide a valid request source.",
@@ -353,6 +352,14 @@ mod tests {
         assert!(scope.permits_scope("company", Some("branch"), Some("dept")));
         assert!(scope.permits_scope("company", None, None));
         assert!(!scope.permits_scope("foreign", None, None));
+    }
+
+    #[test]
+    fn id_bound_counts_unicode_scalars() {
+        assert!(validate_id(&"ก".repeat(180)).is_ok());
+        assert!(validate_id(&"😀".repeat(180)).is_ok());
+        assert!(validate_id(&"😀".repeat(181)).is_err());
+        assert!(validate_id("").is_err());
     }
 
     #[test]

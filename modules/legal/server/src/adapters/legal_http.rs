@@ -141,7 +141,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -164,6 +164,70 @@ fn unique_header(
                 .map_err(|_| malformed("Use a valid request header."))
         })
         .transpose()
+}
+
+fn changed_work_context() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
+struct ContextStamps {
+    company: String,
+    assignment: String,
+    revision: i64,
+    assignment_version: i64,
+}
+
+fn stamp_header<'a>(
+    headers: &'a HeaderMap,
+    name: HeaderName,
+) -> Result<Option<&'a str>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(changed_work_context());
+    }
+    match first {
+        None => Ok(None),
+        Some(value) => value
+            .to_str()
+            .ok()
+            .filter(|value| !value.is_empty() && value.chars().count() <= 256)
+            .map(Some)
+            .ok_or_else(changed_work_context),
+    }
+}
+
+fn stamp_int(raw: &str, minimum: i64) -> Result<i64, BusinessError> {
+    let value: i64 = raw.parse().map_err(|_| changed_work_context())?;
+    if !(minimum..=9_007_199_254_740_991).contains(&value) || value.to_string() != raw {
+        return Err(changed_work_context());
+    }
+    Ok(value)
+}
+
+fn context_stamps(headers: &HeaderMap) -> Result<ContextStamps, BusinessError> {
+    let required = |name: &'static str| {
+        stamp_header(headers, HeaderName::from_static(name))?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(changed_work_context)
+    };
+    Ok(ContextStamps {
+        company: required("x-erpx-context-company")?.to_owned(),
+        assignment: required("x-erpx-context-assignment")?.to_owned(),
+        revision: stamp_int(required("x-erpx-context-revision")?, 0)?,
+        assignment_version: stamp_int(required("x-erpx-context-assignment-version")?, 1)?,
+    })
+}
+
+fn stamps_match_context(stamps: &ContextStamps, context: &LegalRenderedContext) -> bool {
+    stamps.company == context.company_id
+        && stamps.assignment == context.assignment_id
+        && stamps.revision == context.revision
+        && stamps.assignment_version == context.assignment_version
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -243,6 +307,10 @@ impl LegalHttpService {
             Ok(target) => target,
             Err(error) => return error_response(error),
         };
+        let stamps = match context_stamps(headers) {
+            Ok(stamps) => stamps,
+            Err(error) => return error_response(error),
+        };
         match target
             .backend
             .read(LegalHttpReadRequest {
@@ -253,10 +321,15 @@ impl LegalHttpService {
             })
             .await
         {
-            Ok(LegalHttpReadReply::Register(reply)) => bounded(&serde_json::json!({
-                "data": reply.data,
-                "context": reply.context,
-            })),
+            Ok(LegalHttpReadReply::Register(reply)) => {
+                if !stamps_match_context(&stamps, &reply.context) {
+                    return error_response(changed_work_context());
+                }
+                bounded(&serde_json::json!({
+                    "data": reply.data,
+                    "context": reply.context,
+                }))
+            }
             Ok(_) => error_response(BusinessError::new(
                 FailureKind::Unavailable,
                 "LEGAL_REPLY_INVALID",
@@ -277,6 +350,10 @@ impl LegalHttpService {
             Ok(target) => target,
             Err(error) => return error_response(error),
         };
+        let stamps = match context_stamps(headers) {
+            Ok(stamps) => stamps,
+            Err(error) => return error_response(error),
+        };
         match target
             .backend
             .read(LegalHttpReadRequest {
@@ -287,10 +364,15 @@ impl LegalHttpService {
             })
             .await
         {
-            Ok(LegalHttpReadReply::Detail(reply)) => bounded(&serde_json::json!({
-                "data": reply.data,
-                "context": reply.context,
-            })),
+            Ok(LegalHttpReadReply::Detail(reply)) => {
+                if !stamps_match_context(&stamps, &reply.context) {
+                    return error_response(changed_work_context());
+                }
+                bounded(&serde_json::json!({
+                    "data": reply.data,
+                    "context": reply.context,
+                }))
+            }
             Ok(_) => error_response(BusinessError::new(
                 FailureKind::Unavailable,
                 "LEGAL_REPLY_INVALID",
@@ -354,6 +436,10 @@ impl LegalHttpService {
                 ));
             }
         };
+        let stamps = match context_stamps(headers) {
+            Ok(stamps) => stamps,
+            Err(error) => return error_response(error),
+        };
         match target
             .backend
             .command(LegalHttpCommandRequest {
@@ -366,10 +452,15 @@ impl LegalHttpService {
             })
             .await
         {
-            Ok(reply) => bounded(&serde_json::json!({
-                "data": reply.data,
-                "context": reply.context,
-            })),
+            Ok(reply) => {
+                if !stamps_match_context(&stamps, &reply.context) {
+                    return error_response(changed_work_context());
+                }
+                bounded(&serde_json::json!({
+                    "data": reply.data,
+                    "context": reply.context,
+                }))
+            }
             Err(error) => error_response(error),
         }
     }
@@ -643,9 +734,34 @@ mod tests {
         }
     }
 
+    fn stamp_names() -> [HeaderName; 4] {
+        [
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderName::from_static("x-erpx-context-assignment"),
+            HeaderName::from_static("x-erpx-context-revision"),
+            HeaderName::from_static("x-erpx-context-assignment-version"),
+        ]
+    }
+
     fn headers(origin: Option<&str>, key: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "acme.example.test".parse().unwrap());
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            "company".parse().unwrap(),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-assignment"),
+            "assignment".parse().unwrap(),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-revision"),
+            "4".parse().unwrap(),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-assignment-version"),
+            "2".parse().unwrap(),
+        );
         if let Some(origin) = origin {
             headers.insert(header::ORIGIN, origin.parse().unwrap());
         }
@@ -789,6 +905,117 @@ mod tests {
             response_body(response)["error"]["code"],
             serde_json::json!("LEGAL_VERSION_CONFLICT")
         );
+    }
+
+    #[test]
+    fn register_and_detail_reject_absent_partial_and_mismatched_stamps() {
+        let backend = Arc::new(Backend::default());
+        let service = LegalHttpService::new(vec![target(backend.clone())]).unwrap();
+        let query = || LegalRegisterQuery::parse(None, "", "", 1, false).unwrap();
+
+        let mut absent = headers(None, None);
+        for name in stamp_names() {
+            absent.remove(name);
+        }
+        let response = block_on(service.register("acme.example.test", "acme", &absent, query()));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_body(response)["error"]["code"],
+            serde_json::json!("WORK_CONTEXT_CHANGED")
+        );
+        assert!(backend.reads.lock().unwrap().is_empty());
+
+        let mut partial = headers(None, None);
+        for name in stamp_names().into_iter().skip(1) {
+            partial.remove(name);
+        }
+        let response = block_on(service.detail("acme.example.test", "acme", &partial, "item"));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(backend.reads.lock().unwrap().is_empty());
+
+        let mut forged = headers(None, None);
+        forged.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            "other-company".parse().unwrap(),
+        );
+        let response = block_on(service.register("acme.example.test", "acme", &forged, query()));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let forged_body = response_body(response);
+        assert_eq!(
+            forged_body["error"]["code"],
+            serde_json::json!("WORK_CONTEXT_CHANGED")
+        );
+        assert!(forged_body.get("data").is_none());
+
+        let mut stale = headers(None, None);
+        stale.insert(
+            HeaderName::from_static("x-erpx-context-revision"),
+            "9".parse().unwrap(),
+        );
+        let response = block_on(service.detail("acme.example.test", "acme", &stale, "item"));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(response_body(response).get("data").is_none());
+
+        let reads_before = backend.reads.lock().unwrap().len();
+        let mut malformed = headers(None, None);
+        malformed.insert(
+            HeaderName::from_static("x-erpx-context-revision"),
+            "007".parse().unwrap(),
+        );
+        let response = block_on(service.register("acme.example.test", "acme", &malformed, query()));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(backend.reads.lock().unwrap().len(), reads_before);
+
+        let mut duplicate = headers(None, None);
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-assignment"),
+            "assignment".parse().unwrap(),
+        );
+        let response = block_on(service.register("acme.example.test", "acme", &duplicate, query()));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(backend.reads.lock().unwrap().len(), reads_before);
+    }
+
+    #[test]
+    fn command_rejects_absent_or_mismatched_stamps_without_returning_data() {
+        let backend = Arc::new(Backend::default());
+        let service = LegalHttpService::new(vec![target(backend.clone())]).unwrap();
+        let raw = serde_json::json!({"action":"document","id":"item","expectedVersion":1,"name":"Agreement","body":"text"});
+        let bytes = body(&raw);
+
+        let mut absent = headers(
+            Some("https://acme.example.test"),
+            Some("legal-command-key-0001"),
+        );
+        for name in stamp_names() {
+            absent.remove(name);
+        }
+        let response =
+            block_on(service.command("acme.example.test", "acme", &absent, bytes.as_bytes()));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_body(response)["error"]["code"],
+            serde_json::json!("WORK_CONTEXT_CHANGED")
+        );
+        assert!(backend.reads.lock().unwrap().is_empty());
+
+        let mut forged = headers(
+            Some("https://acme.example.test"),
+            Some("legal-command-key-0001"),
+        );
+        forged.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            "other-company".parse().unwrap(),
+        );
+        let response =
+            block_on(service.command("acme.example.test", "acme", &forged, bytes.as_bytes()));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let forged_body = response_body(response);
+        assert_eq!(
+            forged_body["error"]["code"],
+            serde_json::json!("WORK_CONTEXT_CHANGED")
+        );
+        assert!(forged_body.get("data").is_none());
     }
 
     #[test]

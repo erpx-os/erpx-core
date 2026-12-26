@@ -163,29 +163,31 @@ impl ExecutiveEvidenceActorResolver for FailClosedEvidenceActorResolver {
 /// authority rechecks) and return the inner payload plus the audit write the
 /// backend appends in the same transaction. Metrics without a native port
 /// must fail closed with `EXECUTIVE_EVIDENCE_UNAVAILABLE`, never TS SQL.
+pub struct DispatchSearch<'a> {
+    pub connection: &'a mut PgConnection,
+    pub actor: &'a ExecutiveEvidenceReadActor,
+    pub report_id: &'a str,
+    pub metric: &'a str,
+    pub filters: &'a EvidenceFilters,
+    pub query: &'a str,
+    pub cursor: Option<&'a str>,
+    pub limit: u32,
+    pub now: i64,
+}
+
+pub struct DispatchRead<'a> {
+    pub connection: &'a mut PgConnection,
+    pub actor: &'a ExecutiveEvidenceReadActor,
+    pub report_id: &'a str,
+    pub metric: &'a str,
+    pub record_id: &'a str,
+    pub filters: &'a EvidenceFilters,
+    pub now: i64,
+}
+
 pub trait ExecutiveEvidenceDispatch: Send + Sync {
-    fn search<'a>(
-        &'a self,
-        connection: &'a mut PgConnection,
-        actor: &'a ExecutiveEvidenceReadActor,
-        report_id: &'a str,
-        metric: &'a str,
-        filters: &'a EvidenceFilters,
-        query: &'a str,
-        cursor: Option<&'a str>,
-        limit: u32,
-        now: i64,
-    ) -> ExecutiveEvidenceDispatchFuture<'a>;
-    fn read<'a>(
-        &'a self,
-        connection: &'a mut PgConnection,
-        actor: &'a ExecutiveEvidenceReadActor,
-        report_id: &'a str,
-        metric: &'a str,
-        record_id: &'a str,
-        filters: &'a EvidenceFilters,
-        now: i64,
-    ) -> ExecutiveEvidenceDispatchFuture<'a>;
+    fn search<'a>(&'a self, request: DispatchSearch<'a>) -> ExecutiveEvidenceDispatchFuture<'a>;
+    fn read<'a>(&'a self, request: DispatchRead<'a>) -> ExecutiveEvidenceDispatchFuture<'a>;
 }
 
 /// Fail-closed dispatch: every metric is unavailable until composition
@@ -193,31 +195,11 @@ pub trait ExecutiveEvidenceDispatch: Send + Sync {
 pub struct FailClosedEvidenceDispatch;
 
 impl ExecutiveEvidenceDispatch for FailClosedEvidenceDispatch {
-    fn search<'a>(
-        &'a self,
-        _connection: &'a mut PgConnection,
-        _actor: &'a ExecutiveEvidenceReadActor,
-        _report_id: &'a str,
-        _metric: &'a str,
-        _filters: &'a EvidenceFilters,
-        _query: &'a str,
-        _cursor: Option<&'a str>,
-        _limit: u32,
-        _now: i64,
-    ) -> ExecutiveEvidenceDispatchFuture<'a> {
+    fn search<'a>(&'a self, _request: DispatchSearch<'a>) -> ExecutiveEvidenceDispatchFuture<'a> {
         Box::pin(async { Err(unavailable()) })
     }
 
-    fn read<'a>(
-        &'a self,
-        _connection: &'a mut PgConnection,
-        _actor: &'a ExecutiveEvidenceReadActor,
-        _report_id: &'a str,
-        _metric: &'a str,
-        _record_id: &'a str,
-        _filters: &'a EvidenceFilters,
-        _now: i64,
-    ) -> ExecutiveEvidenceDispatchFuture<'a> {
+    fn read<'a>(&'a self, _request: DispatchRead<'a>) -> ExecutiveEvidenceDispatchFuture<'a> {
         Box::pin(async { Err(unavailable()) })
     }
 }
@@ -422,17 +404,17 @@ impl ExecutiveEvidenceReadBackend for PgExecutiveEvidenceReadBackend {
                             .await?;
                         report_gate(&mut *connection, &actor, &report_id, now).await?;
                         let (payload, audit) = dispatch
-                            .search(
-                                &mut *connection,
-                                &actor,
-                                &report_id,
-                                &metric,
-                                &filters,
-                                &query,
-                                cursor.as_deref(),
+                            .search(DispatchSearch {
+                                connection: &mut *connection,
+                                actor: &actor,
+                                report_id: &report_id,
+                                metric: &metric,
+                                filters: &filters,
+                                query: &query,
+                                cursor: cursor.as_deref(),
                                 limit,
                                 now,
-                            )
+                            })
                             .await?;
                         resolver
                             .current_authority(&mut *connection, &actor, now)
@@ -485,15 +467,15 @@ impl ExecutiveEvidenceReadBackend for PgExecutiveEvidenceReadBackend {
                             .await?;
                         report_gate(&mut *connection, &actor, &report_id, now).await?;
                         let (payload, audit) = dispatch
-                            .read(
-                                &mut *connection,
-                                &actor,
-                                &report_id,
-                                &metric,
-                                &record_id,
-                                &filters,
+                            .read(DispatchRead {
+                                connection: &mut *connection,
+                                actor: &actor,
+                                report_id: &report_id,
+                                metric: &metric,
+                                record_id: &record_id,
+                                filters: &filters,
                                 now,
-                            )
+                            })
                             .await?;
                         resolver
                             .current_authority(&mut *connection, &actor, now)

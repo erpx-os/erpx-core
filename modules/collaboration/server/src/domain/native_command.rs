@@ -11,7 +11,7 @@ use serde_json::Value;
 /// Maximum positional values admitted on one command or follow-up.
 pub const MAX_VALUES: usize = 64;
 /// Maximum serialized size of a single bound value.
-pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+pub const MAX_VALUE_SCALARS: usize = 16 * 1024;
 /// Maximum follow-up statements carried by one fixed command family.
 pub const MAX_STATEMENTS: usize = 64;
 /// Maximum length of an owner statement kind.
@@ -108,7 +108,7 @@ impl NativeCommand {
         }
         let request_hash = envelope_string(raw, "requestHash", 128)?;
         if let Some(value) = request_hash.as_deref()
-            && (value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()))
+            && (value.chars().count() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err(invalid());
         }
@@ -135,7 +135,7 @@ impl NativeCommand {
 
 fn kind_value(kind: &str) -> Result<(), BusinessError> {
     if kind.is_empty()
-        || kind.len() > MAX_KIND
+        || kind.chars().count() > MAX_KIND
         || !kind
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -153,7 +153,7 @@ fn values_array(value: Option<&Value>, allow_empty: bool) -> Result<Vec<Value>, 
         return Err(invalid());
     }
     for value in values {
-        if serialized_len(value) > MAX_VALUE_BYTES {
+        if serialized_len(value) > MAX_VALUE_SCALARS {
             return Err(invalid());
         }
     }
@@ -165,7 +165,7 @@ fn bounded_selector(value: Option<&Value>) -> Result<Option<String>, BusinessErr
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text))
             if !text.is_empty()
-                && text.len() <= 40
+                && text.chars().count() <= 40
                 && text
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
@@ -181,7 +181,7 @@ fn bounded_fragment(value: Option<&Value>) -> Result<Option<String>, BusinessErr
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text))
             if !text.is_empty()
-                && text.len() <= 4_000
+                && text.chars().count() <= 4_000
                 && !text.contains(';')
                 && !text.contains("--")
                 && !text.contains("/*")
@@ -200,7 +200,7 @@ fn envelope_string(
 ) -> Result<Option<String>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.len() <= max => Ok(Some(value.clone())),
+        Some(Value::String(value)) if value.chars().count() <= max => Ok(Some(value.clone())),
         Some(_) => Err(invalid()),
     }
 }
@@ -212,16 +212,16 @@ fn envelope_value(
 ) -> Result<Option<Value>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) if value.to_string().len() <= max => Ok(Some(value.clone())),
+        Some(value) if value.to_string().chars().count() <= max => Ok(Some(value.clone())),
         Some(_) => Err(invalid()),
     }
 }
 
 fn serialized_len(value: &Value) -> usize {
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -313,6 +313,29 @@ mod tests {
             "kind":"x","values":[1],"statements":many
         }))
         .is_err());
+    }
+
+    #[test]
+    fn value_and_envelope_bounds_count_unicode_scalars() {
+        let wide = NativeCommand::parse(&json!({"kind":"x","values":["é".repeat(16_382)],"now":42}));
+        assert!(wide.is_ok());
+        let over = NativeCommand::parse(&json!({"kind":"x","values":["é".repeat(16_383)],"now":42}));
+        assert!(over.is_err());
+        let wide_auth = NativeCommand::parse(&json!({
+            "kind":"x","values":[1],
+            "authority":{"companyId":"é".repeat(16_368)}
+        }));
+        assert!(wide_auth.is_ok());
+        let over_auth = NativeCommand::parse(&json!({
+            "kind":"x","values":[1],
+            "authority":{"companyId":"é".repeat(16_369)}
+        }));
+        assert!(over_auth.is_err());
+        let wide_result = NativeCommand::parse(&json!({
+            "kind":"x","values":[1],
+            "result":{"note":"é".repeat(65_525)}
+        }));
+        assert!(wide_result.is_ok());
     }
 
     #[test]

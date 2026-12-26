@@ -233,6 +233,12 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+const ROLE_SQL: &str =
+    "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)";
+
+const HOLDING_SQL: &str =
+    "SELECT g.id FROM assignments g WHERE g.id=$1 AND g.company_id=$2 AND g.scope_kind='holding'";
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -240,9 +246,7 @@ async fn role_allows(
     assignment_id: &str,
     permission: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1), $2, $3)",
-    )
+    sqlx::query_scalar(ROLE_SQL)
     .bind(assignment_id)
     .bind(company_id)
     .bind(permission)
@@ -263,6 +267,7 @@ async fn review_target(
         "SELECT 1 FROM iam_access_review_campaigns c \
           JOIN assignments a ON a.company_id=c.company_id AND a.user_id=$1 \
           WHERE c.id=$2 AND c.company_id=$3 \
+            AND ($5::text IS NULL OR a.id=$5) \
             AND a.scope_kind='holding' \
             AND a.revoked_at IS NULL \
             AND iam_assignment_active(a.id,$4) \
@@ -273,6 +278,7 @@ async fn review_target(
     .bind(source_id)
     .bind(gate.company.as_str())
     .bind(gate.now)
+    .bind(gate.assignment_id.as_deref())
     .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())?;
@@ -308,13 +314,12 @@ async fn organization_change_target(
     if !role_allows(c, gate.company.as_str(), &assignment_id, "organization.manage").await? {
         return Ok(None);
     }
-    let holding_assignment: Option<String> = sqlx::query_scalar(
-        "SELECT g.id FROM assignments g WHERE g.id=$1 AND g.scope_kind='holding'",
-    )
-    .bind(assignment_id.as_str())
-    .fetch_optional(&mut *c)
-    .await
-    .map_err(|_| storage())?;
+    let holding_assignment: Option<String> = sqlx::query_scalar(HOLDING_SQL)
+        .bind(assignment_id.as_str())
+        .bind(gate.company.as_str())
+        .fetch_optional(&mut *c)
+        .await
+        .map_err(|_| storage())?;
     if holding_assignment.is_none() || !gate.holding_frame() {
         return Ok(None);
     }
@@ -589,6 +594,18 @@ mod tests {
         );
         assert_eq!(governance_required_permission("organization"), None);
         assert_eq!(governance_required_permission(""), None);
+    }
+
+    #[test]
+    fn cross_company_proofs_stay_scoped() {
+        assert_eq!(
+            ROLE_SQL,
+            "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)"
+        );
+        assert_eq!(
+            HOLDING_SQL,
+            "SELECT g.id FROM assignments g WHERE g.id=$1 AND g.company_id=$2 AND g.scope_kind='holding'"
+        );
     }
 
     #[test]

@@ -14,9 +14,10 @@ pub use application::{PosRoomChargeReader, RoomChargeFuture, filter_stage, read}
 pub use domain::{
     ActorDecision, PackageDecision, ROOM_CHARGE_CAPABILITIES, ROW_KEYS, RoomChargeDecisionInput,
     RoomChargePurpose, RoomChargeQuery, RoomChargeRow, derive_actor_decision,
-    derive_package_decision, forbidden, room_charge_decisions, valid_row, validate,
+    derive_package_decision, room_charge_decisions, valid_row, validate,
 };
 pub use http::{
-    RoomChargeTarget, router, router_for_holdings, router_with_reader, router_with_readers,
+    RoomChargeTarget, router, router_for_holdings, router_for_holdings_with_actor, router_with_actor,
+    router_with_reader, router_with_reader_and_actor, router_with_readers, router_with_readers_and_actor,
 };
 pub use postgres::{PgRoomChargeReader, ROOM_CHARGE_SQL, render};

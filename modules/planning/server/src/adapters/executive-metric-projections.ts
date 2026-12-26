@@ -1,7 +1,6 @@
 import {requireManufacturingPurchasedRead} from "@erpx/manufacturing-server/public/purchases";
-import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativeMetricSources } from '@erpx/platform-runtime-server/public/executive/native-reads';
-import { executeNativeAll } from '@erpx/platform-runtime-server/public/native-plan';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import "server-only";
 import { type Breakdown, type Filters, type MetricId } from "@erpx/platform-shared-ui/lib/executive/canvas";
@@ -37,6 +36,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
     if (!kind) throw new ApiError(422, 'PLANNING_READ_PLAN_INVALID', 'Review the Planning owner read plan.');
     const values: unknown[] = [...(enforced ? [a.departmentId, a.assignmentId, a.userId, a.role] : []), a.companyId, a.branchId, a.branchId, f.from, f.to];
     const plan = await nativePlanningPlan(kind, values);
-    const raw = (await executeNativeAll<RawMetricRow>(sourceDb, plan)).results;
+    if (!plan.rows) throw new ApiError(502, 'NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 'The native Planning plan response was invalid.');
+    const raw = plan.rows as unknown as RawMetricRow[];
     return { raw, referenceAtOverride: null, source: async (group, reported) => {await requireManufacturingPurchasedRead(sourceDb,a,{module:"planning",capabilities:["planning.basic"]});return nativeMetricSources(a, { metric: id, owner: "planning", kind: kind, values: [...plan.values], selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported });}, watermarks: async () => [] };
 }

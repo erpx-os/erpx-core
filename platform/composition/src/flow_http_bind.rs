@@ -12,18 +12,16 @@
 use erpx_collaboration_server::public::notification_statement::{
     NotificationStatementInput, plan_notification_statement,
 };
-use erpx_identity_access_server::public::control_read_plan::{
-    SQL_STAFF_COMPANY_AUTHORITY_GUARD, SQL_WORKFLOW_ASSIGNMENT_GUARD,
-};
+use erpx_identity_access_server::public::control_read_plan::SQL_STAFF_COMPANY_AUTHORITY_GUARD;
 use erpx_identity_access_server::public::iam_mutation_guards::{
     IamGuardActor, IamGuardFacts, iam_mutation_guards,
 };
 use erpx_operations_server::public::guided_intake::stage_statement;
 use erpx_people_payroll_server::public::assistant_quota_sql::expense_authority_snapshot;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
-use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, UserId,
+    AssignmentId, BusinessError, CompanyId, FailureKind, UserId,
 };
 use erpx_pms_server::public::feature_availability::{
     assert_production_module_enabled_pg, execute_production_feature_guard,
@@ -31,13 +29,35 @@ use erpx_pms_server::public::feature_availability::{
 use erpx_workflow_server::public::command_guards::work_context_guards;
 use erpx_workflow_server::public::commands::{CommandActor, CommandField, WorkAuthority};
 use erpx_workflow_server::public::flow_assign::{FlowAssignPorts, FlowAssignScope};
+#[cfg(feature = "private-field-api")]
+use erpx_platform_shared_server::public::TimestampMillis;
+#[cfg(feature = "private-field-api")]
+use erpx_workflow_server::public::flow_resolution::{
+    CommerceFlowPurchaseGuard, ExpenseFlowGuard, InventoryFlowPurchaseGuard, InvoiceFlowGuard,
+    JournalFlowGuard, WorkforceFlowPurchaseGuard,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_workflow_server::public::routing_attention_ports::RoutingFlowAccessPort;
+#[cfg(feature = "private-field-api")]
+use erpx_operations_server::public::staff_tasks::{
+    PgStaffTaskSources, PgStaffTasks, StaffTaskActor, task_detail,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_records_server::public::employee_request_source::EmployeeRequestScope;
+#[cfg(feature = "private-field-api")]
+use erpx_records_server::public::request_access::{
+    EmployeeRequestAccessActor, read_employee_request_access,
+};
+#[cfg(feature = "private-field-api")]
+use sqlx::Row;
+#[cfg(feature = "private-field-api")]
 use erpx_workflow_server::public::flow_http_impl::{FlowGuards, FlowHttpPortImpl};
 use erpx_workflow_server::public::flow_http_postgres::{FlowHttpActorOf, FlowHttpContext};
 use erpx_workflow_server::public::flow_resolution::FlowResolutionActor;
 use erpx_workflow_server::public::native_command::NativeStatement;
 use erpx_workflow_server::public::routing_attention::FlowKind;
 use erpx_workflow_server::public::workflow_wave3::{
-    WF_NATIVE_COMMAND_ASSERTIONS_3, WF_NATIVE_FLOW_NOTIFICATION,
+    WF_NATIVE_COMMAND_ASSERTIONS_3, WF_NATIVE_FLOW_NOTIFICATION, assertion_statement,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -172,14 +192,14 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
                     actor.branch_id.as_deref().map_or(Value::Null, text),
                     actor.department_id.as_deref().map_or(Value::Null, text),
                 ],
-                SQL_WORKFLOW_ASSIGNMENT_GUARD,
+                "identity.workflow_assignment_guard",
             )])
         })
     }
 
     fn authority_guard<'a>(
         &'a self,
-        _connection: &'a mut PgConnection,
+        connection: &'a mut PgConnection,
         actor: &'a FlowResolutionActor,
         key: &'a str,
         now: i64,
@@ -187,9 +207,10 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
         Box::pin(async move {
             // Retained `authorityGuard(key, actor)` with the default
             // roles argument: the string permission passes through.
-            Ok(vec![assertion(
+            let statement = assertion_statement(
                 key,
                 "company-authority",
+                SQL_STAFF_COMPANY_AUTHORITY_GUARD,
                 vec![
                     text(&actor.assignment_id),
                     text(&actor.company_id),
@@ -197,8 +218,9 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
                     Value::Number(now.into()),
                     Value::Number(now.into()),
                 ],
-                SQL_STAFF_COMPANY_AUTHORITY_GUARD,
-            )])
+            )?;
+            stage_statement(&mut *connection, &statement.sql, &statement.values).await?;
+            Ok(Vec::new())
         })
     }
 
@@ -212,12 +234,9 @@ impl FlowAssignPorts for FlowAssignPortsImpl {
             let snapshot = expense_authority_snapshot(connection, company_id).await?;
             let mut args: Vec<Value> = snapshot.args.iter().map(|arg| text(arg)).collect();
             args.push(text(&snapshot.snapshot));
-            Ok(vec![assertion(
-                key,
-                "flow-authority",
-                args,
-                &snapshot.condition,
-            )])
+            let statement = assertion_statement(key, "flow-authority", &snapshot.condition, args)?;
+            stage_statement(&mut *connection, &statement.sql, &statement.values).await?;
+            Ok(Vec::new())
         })
     }
 
@@ -285,7 +304,15 @@ fn unauthenticated() -> BusinessError {
     )
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
+    bounded_header(headers, name, 200)
+}
+
+fn bounded_header(
+    headers: &HeaderMap,
+    name: HeaderName,
+    max: usize,
+) -> Result<&str, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -293,7 +320,7 @@ fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, Busin
     }
     first
         .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.len() <= max)
         .ok_or_else(unauthenticated)
 }
 
@@ -316,7 +343,7 @@ fn optional_id(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, 
 /// permission facts come from the gateway-evaluated permission list.
 pub fn flow_actor_of() -> FlowHttpActorOf {
     Arc::new(|headers: &HeaderMap| {
-        let permissions: Vec<String> = header(headers, CONTEXT_PERMISSIONS)?
+        let permissions: Vec<String> = bounded_header(headers, CONTEXT_PERMISSIONS, 8192)?
             .split(',')
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
@@ -353,11 +380,182 @@ pub fn flow_actor_of() -> FlowHttpActorOf {
     })
 }
 
+#[cfg(feature = "private-field-api")]
+fn flow_access_reader_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ROUTING_FLOW_ACCESS_PORT_UNAVAILABLE",
+        "The routing flow-access port is not bound.",
+    )
+}
+
+#[cfg(feature = "private-field-api")]
+struct RoutingFlowAccessPortImpl {
+    inventory: crate::work_probe::OtherFlowInventoryGuard,
+    authority: crate::work_probe::OtherFlowMarkedAuthority,
+    workforce: crate::work_probe::OtherFlowWorkforceGuard,
+    journal: crate::work_probe::OtherFlowJournalGuard,
+    order: crate::work_probe::OrderFlowGuard,
+    invoice: crate::work_probe::OtherFlowInvoiceGuard,
+    expense: crate::expenses_flow::PgExpenseFlowGuardAdapter,
+}
+
+#[cfg(feature = "private-field-api")]
+fn request_actor(
+    actor: &FlowResolutionActor,
+    person_user_ids: Vec<String>,
+) -> EmployeeRequestAccessActor {
+    EmployeeRequestAccessActor {
+        user_id: actor.user_id.clone(),
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        person_user_ids,
+        role: actor.role.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        permissions: actor.permissions.clone().unwrap_or_default(),
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+fn holding_scope(actor: &FlowResolutionActor) -> EmployeeRequestScope {
+    EmployeeRequestScope {
+        company_id: actor.company_id.clone(),
+        branch_id: None,
+        department_id: None,
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+fn staff_actor(actor: &FlowResolutionActor, modules: Vec<String>) -> StaffTaskActor {
+    StaffTaskActor {
+        user_id: actor.user_id.clone(),
+        assignment_id: actor.assignment_id.clone(),
+        company_id: actor.company_id.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        permissions: actor.permissions.clone().unwrap_or_default(),
+        modules,
+        expires_at: 9_007_199_254_740_991,
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+async fn staff_modules(
+    connection: &mut PgConnection,
+    actor: &FlowResolutionActor,
+    now: i64,
+) -> Result<Vec<String>, PgTransactionError<BusinessError>> {
+    let unavailable = || PgTransactionError::Business(flow_access_reader_unavailable());
+    let version = actor.assignment_version.ok_or_else(unavailable)?;
+    let row = sqlx::query(
+        "SELECT a.modules_json::text AS modules_json,a.version::bigint AS version \
+         FROM assignments a WHERE a.id=$1 AND a.user_id=$2 AND a.company_id=$3 \
+         AND a.revoked_at IS NULL AND iam_assignment_active(a.id,$4)",
+    )
+    .bind(&actor.assignment_id)
+    .bind(&actor.user_id)
+    .bind(&actor.company_id)
+    .bind(now)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?
+    .ok_or_else(unavailable)?;
+    let stored: i64 = row.try_get("version").map_err(|_| unavailable())?;
+    if stored != version {
+        return Err(unavailable());
+    }
+    let text: String = row.try_get("modules_json").map_err(|_| unavailable())?;
+    Ok(crate::attachment_dispatcher_ports::string_list(&text)?)
+}
+
+#[cfg(feature = "private-field-api")]
+impl RoutingFlowAccessPort for RoutingFlowAccessPortImpl {
+    fn require_flow_access<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a FlowResolutionActor,
+        kind: FlowKind,
+        id: &'a str,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            match kind {
+                FlowKind::Expense => {
+                    self.expense.expense_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Leave => {
+                    self.workforce.leave_access(connection, actor, id, now).await?;
+                }
+                FlowKind::StockCount => {
+                    self.inventory
+                        .count_access(connection, actor, id, &self.authority, now)
+                        .await?;
+                }
+                FlowKind::Transfer => {
+                    self.inventory.transfer_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Order => {
+                    self.order.order_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Invoice => {
+                    self.invoice.invoice_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Journal => {
+                    self.journal.journal_guard(connection, actor, id, now).await?;
+                }
+                FlowKind::Payroll => {
+                    self.workforce.payroll_access(connection, actor, id, now).await?;
+                }
+                FlowKind::Request => {
+                    let person_user_ids =
+                        crate::attachment_dispatcher_ports::person_user_ids(
+                            connection,
+                            &actor.company_id,
+                            &actor.user_id,
+                        )
+                        .await?;
+                    let access_actor = request_actor(actor, person_user_ids);
+                    read_employee_request_access(
+                        connection,
+                        &holding_scope(actor),
+                        &access_actor,
+                        id,
+                        false,
+                        now.get(),
+                    )
+                    .await?;
+                }
+                FlowKind::StaffTask => {
+                    let modules = staff_modules(connection, actor, now.get()).await?;
+                    let owner_actor = staff_actor(actor, modules);
+                    let mut repository = PgStaffTasks::new(connection);
+                    let mut sources = PgStaffTaskSources::new(crate::operations::StaffWorkFactDelegates {
+                        now: now.get(),
+                        actor_user_id: actor.user_id.clone(),
+                        actor_company_id: actor.company_id.clone(),
+                        actor_assignment_id: actor.assignment_id.clone(),
+                        actor_role: actor.role.clone(),
+                    });
+                    task_detail(&owner_actor, &mut repository, &mut sources, id, now.get()).await?;
+                }
+                FlowKind::Record => {
+                    return Err(PgTransactionError::Business(
+                        flow_access_reader_unavailable(),
+                    ));
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Owner-local generic flow port over the work-probe guard instances
 /// plus [`FlowAssignPortsImpl`]. `production` is the composition
 /// environment verdict (`environment == "production"`).
-pub fn flow_port_impl(
-    holding: HoldingId,
+#[cfg(feature = "private-field-api")]
+pub(crate) fn flow_port_impl(
+    holding: erpx_platform_shared_server::public::HoldingId,
     production: bool,
 ) -> FlowHttpPortImpl<
     crate::work_probe::OtherFlowInventoryGuard,
@@ -373,6 +571,19 @@ pub fn flow_port_impl(
     crate::work_probe::OtherFlowMarkedAuthority,
     FlowAssignPortsImpl,
 > {
+    let access = Arc::new(RoutingFlowAccessPortImpl {
+        inventory: crate::work_probe::OtherFlowInventoryGuard {
+            holding: holding.clone(),
+        },
+        authority: crate::work_probe::OtherFlowMarkedAuthority,
+        workforce: crate::work_probe::OtherFlowWorkforceGuard,
+        journal: crate::work_probe::OtherFlowJournalGuard,
+        order: crate::work_probe::OrderFlowGuard {
+            holding: holding.clone(),
+        },
+        invoice: crate::work_probe::OtherFlowInvoiceGuard,
+        expense: crate::expenses_flow::PgExpenseFlowGuardAdapter,
+    });
     FlowHttpPortImpl::new(
         FlowGuards {
             inventory: crate::work_probe::OtherFlowInventoryGuard {
@@ -392,4 +603,122 @@ pub fn flow_port_impl(
         FlowAssignPortsImpl,
         production,
     )
+    .with_flow_access(access)
+}
+
+#[cfg(all(test, feature = "private-field-api"))]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::HeaderValue;
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        map
+    }
+
+    fn stamped(permissions: &str) -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "3"),
+            ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-role", "role-1"),
+            ("x-erpx-context-permissions", permissions),
+            ("x-erpx-context-branch-id", "branch-1"),
+            ("x-erpx-context-department-id", "-"),
+            ("x-erpx-context-session", "session-1"),
+        ])
+    }
+
+    fn fixture() -> FlowResolutionActor {
+        FlowResolutionActor {
+            user_id: "user-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            role: "role-1".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: Some("department-1".to_owned()),
+            has_inventory_read: false,
+            has_commerce_read: false,
+            has_leave_evidence_read: false,
+            has_authority_context: true,
+            session_id: Some("session-1".to_owned()),
+            authority_revision: Some(7),
+            assignment_version: Some(3),
+            role_revision: None,
+            identity_version: None,
+            emergency_until: None,
+            hr_appointment_version: None,
+            permissions: None,
+            display_name: None,
+        }
+    }
+
+    #[test]
+    fn staff_actor_projection_carries_modules_and_empty_permissions() {
+        let actor = fixture();
+        let projected = staff_actor(&actor, vec!["operations".to_owned()]);
+        assert_eq!(projected.user_id, "user-1");
+        assert_eq!(projected.company_id, "company-1");
+        assert_eq!(projected.assignment_id, "assignment-1");
+        assert_eq!(projected.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(projected.department_id.as_deref(), Some("department-1"));
+        assert_eq!(projected.modules, vec!["operations".to_owned()]);
+        assert!(projected.permissions.is_empty());
+        assert_eq!(projected.expires_at, 9_007_199_254_740_991);
+    }
+
+    #[test]
+    fn request_actor_and_holding_scope_projection() {
+        let mut actor = fixture();
+        actor.permissions = Some(vec!["records.read".to_owned()]);
+        let projected = request_actor(&actor, vec!["user-1".to_owned(), "alias-1".to_owned()]);
+        assert_eq!(projected.user_id, "user-1");
+        assert_eq!(projected.company_id, "company-1");
+        assert_eq!(projected.assignment_id, "assignment-1");
+        assert_eq!(projected.role, "role-1");
+        assert_eq!(projected.person_user_ids.len(), 2);
+        assert_eq!(projected.permissions, vec!["records.read".to_owned()]);
+        assert!(request_actor(&fixture(), Vec::new()).permissions.is_empty());
+        let scope = holding_scope(&actor);
+        assert_eq!(scope.company_id, "company-1");
+        assert!(scope.branch_id.is_none());
+        assert!(scope.department_id.is_none());
+    }
+
+    #[test]
+    fn long_permissions_header_is_accepted() {
+        let mut joined = String::from("inventory.read,commerce.read");
+        for i in 0..40 {
+            joined.push_str(&format!(",perm{i:02}.read.write"));
+        }
+        assert!(joined.len() > 200);
+        let context = flow_actor_of()(&stamped(&joined)).unwrap();
+        let permissions = context.actor.permissions.unwrap();
+        assert_eq!(permissions.len(), 42);
+        assert!(context.actor.has_inventory_read);
+        assert!(context.actor.has_commerce_read);
+    }
+
+    #[test]
+    fn oversized_permissions_header_stays_unauthenticated() {
+        let joined = "perm.read,".repeat(900);
+        assert!(joined.len() > 8192);
+        let error = flow_actor_of()(&stamped(&joined)).unwrap_err();
+        assert_eq!(error.code, "WORKFLOW_FLOW_UNAUTHENTICATED");
+    }
+
+    #[test]
+    fn record_gate_stays_fail_closed() {
+        let error = flow_access_reader_unavailable();
+        assert_eq!(error.code, "ROUTING_FLOW_ACCESS_PORT_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
 }

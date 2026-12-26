@@ -10,11 +10,14 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey};
 use erpx_pms_server::public::night_audit::{
-    MAX_STAYS, PgPmsNightAuditRepository, PmsBoardFuture, PmsNightAuditActor, PmsNightAuditCommand,
-    PmsNightAuditGuardPort, PmsNightAuditOperation, PmsNightAuditRepository, PmsNightAuditResult,
-    PmsNightAuditSettlement, PmsNightControlScope, PmsNightDayControlFacts, PmsNightSetupFacts,
-    PmsNightSetupScope, lock_night_audit_sources, night_audit_request_hash, pms_night_audit,
-    pms_night_audit_step, read_night_audit_jobs, run_night_audit_job,
+    MAX_NIGHT_JOBS, MAX_STAYS, PgPmsNightAuditRepository, PmsBoardFuture, PmsNightAuditActor,
+    PmsNightAuditCommand, PmsNightAuditGuardPort, PmsNightAuditJob, PmsNightAuditOperation,
+    PmsNightAuditRepository,
+    PmsNightAuditResult, PmsNightAuditSettlement, PmsNightControlScope, PmsNightDayControlFacts,
+    PmsNightSetupFacts, PmsNightSetupScope, lock_night_audit_sources,
+    mark_night_audit_job_blocked_for_company, night_audit_request_hash, pms_night_audit,
+    pms_night_audit_step, read_night_audit_jobs, read_night_audit_jobs_for_company,
+    run_night_audit_job,
 };
 use erpx_pms_server::public::room_board::PmsBoardActor;
 use serde_json::{Value, json};
@@ -168,6 +171,39 @@ async fn seed(pool: &DatabasePool) {
     seed_ready(pool, "property-1").await;
     seed_ready(pool, "property-closing").await;
     seed_ready(pool, "property-setup").await;
+}
+
+async fn seed_job(
+    pool: &DatabasePool,
+    id: &str,
+    property_id: &str,
+    company: &str,
+    business_date: &str,
+    updated_at: i64,
+) {
+    record(
+        pool,
+        property_id,
+        id,
+        "night",
+        json!({
+            "date": business_date, "state": "pending", "initiatedBy": "night-auditor",
+            "message": ""
+        }),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO pms_jobs(id,property_id,business_date,state,actor_json,updated_at) \
+         VALUES($1,$2,$3,'pending',$4,$5)",
+    )
+    .bind(id)
+    .bind(property_id)
+    .bind(business_date)
+    .bind(json!({"companyId": company, "userId": "night-auditor"}).to_string())
+    .bind(updated_at)
+    .execute(pool.raw())
+    .await
+    .unwrap();
 }
 
 fn actor_with(company: &str, branch: &str, permissions: &[&str]) -> PmsNightAuditActor {
@@ -1234,6 +1270,1368 @@ async fn non_serializable_units_and_unlocked_replays_fail_closed() {
         drop(connection);
 
         let _ = TransactionOptions::default();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn read_night_audit_jobs_for_company_scopes_before_limit() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        for n in 1..=MAX_NIGHT_JOBS {
+            let date = format!("2026-11-0{n}");
+            seed_job(
+                &holding,
+                &format!("foreign-night-{n}"),
+                "property-foreign",
+                "other",
+                &date,
+                n,
+            )
+            .await;
+        }
+        for n in 1..=MAX_NIGHT_JOBS + 1 {
+            let date = format!("2026-11-0{n}");
+            seed_job(
+                &holding,
+                &format!("own-night-{n}"),
+                "property-1",
+                "company",
+                &date,
+                MAX_NIGHT_JOBS + n,
+            )
+            .await;
+        }
+        let mut read = holding.raw().acquire().await.unwrap();
+        let own = read_night_audit_jobs_for_company(&mut read, "company", None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            own.iter().map(|job| job.id.clone()).collect::<Vec<_>>(),
+            (1..=MAX_NIGHT_JOBS)
+                .map(|n| format!("own-night-{n}"))
+                .collect::<Vec<_>>()
+        );
+        assert!(own.iter().all(|job| job.property_id == "property-1"));
+        let foreign = read_night_audit_jobs_for_company(&mut read, "other", None, None)
+            .await
+            .unwrap();
+        assert_eq!(foreign.len(), MAX_NIGHT_JOBS as usize);
+        assert!(foreign
+            .iter()
+            .all(|job| job.property_id == "property-foreign"));
+        assert!(
+            read_night_audit_jobs_for_company(
+                &mut read,
+                "company",
+                Some("property-foreign"),
+                None,
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            read_night_audit_jobs_for_company(
+                &mut read,
+                "company",
+                None,
+                Some("foreign-night-1"),
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        let own_job = read_night_audit_jobs_for_company(
+            &mut read,
+            "company",
+            Some("property-1"),
+            Some("own-night-1"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(own_job.len(), 1);
+        assert_eq!(own_job[0].id, "own-night-1");
+        assert_eq!(own_job[0].property_id, "property-1");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mark_night_audit_job_blocked_for_company_rejects_foreign_tenant() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(&holding, "night-own", "property-1", "company", "2026-11-04", 1).await;
+        seed_job(&holding, "night-foreign", "property-foreign", "other", "2026-11-04", 2)
+            .await;
+        let mut connection = holding.raw().acquire().await.unwrap();
+        assert!(
+            !mark_night_audit_job_blocked_for_company(
+                &mut connection,
+                "other",
+                "night-own",
+                "PMS_FOREIGN_BLOCK",
+                7_000,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !mark_night_audit_job_blocked_for_company(
+                &mut connection,
+                "company",
+                "night-foreign",
+                "PMS_FOREIGN_BLOCK",
+                7_000,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !mark_night_audit_job_blocked_for_company(
+                &mut connection,
+                "company",
+                "night-missing",
+                "PMS_FOREIGN_BLOCK",
+                7_000,
+            )
+            .await
+            .unwrap()
+        );
+        drop(connection);
+        let mut tx = serializable(&holding).await;
+        for id in ["night-own", "night-foreign"] {
+            let (state, _, error) = job_row(&mut tx, id).await.unwrap();
+            assert_eq!(state, "pending", "{id}");
+            assert_eq!(error, "", "{id}");
+            let night = json_value(&mut tx, id).await;
+            assert_eq!(night["state"], "pending", "{id}");
+            assert_eq!(night["message"], "", "{id}");
+            let version: i64 = sqlx::query_scalar("SELECT version FROM pms_records WHERE id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(version, 1, "{id}");
+        }
+        tx.rollback().await.unwrap();
+        let mut connection = holding.raw().acquire().await.unwrap();
+        assert!(
+            mark_night_audit_job_blocked_for_company(
+                &mut connection,
+                "company",
+                "night-own",
+                "PMS_NIGHT_POSTING_PORT_REQUIRED",
+                7_001,
+            )
+            .await
+            .unwrap()
+        );
+        drop(connection);
+        let mut tx = serializable(&holding).await;
+        let (state, _, error) = job_row(&mut tx, "night-own").await.unwrap();
+        assert_eq!(state, "blocked");
+        assert_eq!(error, "PMS_NIGHT_POSTING_PORT_REQUIRED");
+        let night = json_value(&mut tx, "night-own").await;
+        assert_eq!(night["state"], "blocked");
+        assert_eq!(night["message"], "PMS_NIGHT_POSTING_PORT_REQUIRED");
+        let version: i64 = sqlx::query_scalar("SELECT version FROM pms_records WHERE id=$1")
+            .bind("night-own")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(version, 2);
+        let (state, _, error) = job_row(&mut tx, "night-foreign").await.unwrap();
+        assert_eq!(state, "pending");
+        assert_eq!(error, "");
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+async fn priced_stay(
+    pool: &DatabasePool,
+    property_id: &str,
+    stay_id: &str,
+    account_id: &str,
+) {
+    record(
+        pool,
+        property_id,
+        stay_id,
+        "stay",
+        json!({
+            "reservationId": "reservation-1", "guestId": "guest-1",
+            "typeId": format!("{property_id}-type-1"), "rateId": format!("{property_id}-rate-1"),
+            "roomId": format!("{property_id}-room-a"), "arrival": "2026-11-03",
+            "departure": "2026-11-06", "adults": 2, "state": "in_house",
+            "guestAccountId": account_id,
+            "prices": [{"date": "2026-11-04", "net": 200, "service": 20, "tax": 14, "total": 234}],
+            "segments": []
+        }),
+    )
+    .await;
+}
+
+async fn catchup_stay(
+    pool: &DatabasePool,
+    property_id: &str,
+    stay_id: &str,
+    account_id: &str,
+) {
+    record(
+        pool,
+        property_id,
+        stay_id,
+        "stay",
+        json!({
+            "reservationId": "reservation-1", "guestId": "guest-1",
+            "typeId": format!("{property_id}-type-1"), "rateId": format!("{property_id}-rate-1"),
+            "roomId": format!("{property_id}-room-a"), "arrival": "2026-11-02",
+            "departure": "2026-11-06", "adults": 2, "state": "in_house",
+            "guestAccountId": account_id,
+            "prices": [
+                {"date": "2026-11-02", "net": 100, "service": 10, "tax": 7, "total": 117},
+                {"date": "2026-11-03", "net": 150, "service": 15, "tax": 11, "total": 176},
+                {"date": "2026-11-04", "net": 200, "service": 20, "tax": 14, "total": 234},
+                {"date": "2026-11-05", "net": 300, "service": 30, "tax": 21, "total": 351}
+            ],
+            "segments": []
+        }),
+    )
+    .await;
+}
+
+async fn guest_account(
+    pool: &DatabasePool,
+    property_id: &str,
+    account_id: &str,
+    due: i64,
+    advance: i64,
+) {
+    record(
+        pool,
+        property_id,
+        account_id,
+        "guest_account",
+        json!({
+            "name": "Guest One", "guestId": "guest-1", "reservationId": "reservation-1",
+            "state": "open", "due": due, "advance": advance, "deposit": 0
+        }),
+    )
+    .await;
+}
+
+async fn pending_job(
+    pool: &DatabasePool,
+    property_id: &str,
+    night_id: &str,
+) -> PmsNightAuditJob {
+    let mut read = pool.raw().acquire().await.unwrap();
+    let jobs = read_night_audit_jobs(&mut read, Some(property_id), Some(night_id))
+        .await
+        .unwrap();
+    drop(read);
+    assert_eq!(jobs.len(), 1);
+    jobs[0].clone()
+}
+
+async fn account_row(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    id: &str,
+) -> (Value, i64, i64) {
+    let data = json_value(tx, id).await;
+    let row = sqlx::query("SELECT version,updated_at FROM pms_records WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap();
+    (data, row.get("version"), row.get("updated_at"))
+}
+
+async fn source_rows(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    property_id: &str,
+    source_key: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pms_records WHERE property_id=$1 AND kind='entry' \
+         AND data_json::jsonb->>'sourceKey'=$2",
+    )
+    .bind(property_id)
+    .bind(source_key)
+    .fetch_one(&mut **tx)
+    .await
+    .unwrap()
+}
+
+async fn source_links(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    property_id: &str,
+    source_key: &str,
+) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pms_sources WHERE property_id=$1 AND source_key=$2",
+    )
+    .bind(property_id)
+    .bind(source_key)
+    .fetch_one(&mut **tx)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn night_job_posts_priced_stay_once_with_correct_guest_balance() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(
+            &holding,
+            "night-priced",
+            "property-closing",
+            "company",
+            "2026-11-04",
+            1,
+        )
+        .await;
+        priced_stay(
+            &holding,
+            "property-closing",
+            "stay-priced",
+            "account-priced",
+        )
+        .await;
+        guest_account(&holding, "property-closing", "account-priced", 50, 0).await;
+        let job = pending_job(&holding, "property-closing", "night-priced").await;
+        let unit = PgUnitOfWork::new(holding.clone());
+        let key = CommandKey::new("night-job-priced-001").unwrap();
+        let settlement = run_night_audit_job(&unit, &job, &company_actor(), &key, 5_000)
+            .await
+            .unwrap();
+        let result = match settlement {
+            PmsNightAuditSettlement::Completed(result) => result,
+            other => panic!("unexpected settlement: {other:?}"),
+        };
+        assert_eq!(result.id, "night-priced");
+        assert_eq!(result.property_id, "property-closing");
+        assert_eq!(result.version, 2);
+
+        let mut tx = serializable(&holding).await;
+        let entry = sqlx::query(
+            "SELECT id,version,data_json FROM pms_records \
+             WHERE property_id='property-closing' AND kind='entry' \
+             AND data_json::jsonb->>'sourceKey'='night:stay-priced:2026-11-04'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let entry_id: String = entry.get("id");
+        assert!(entry_id.starts_with("pms-entry-"));
+        assert_eq!(entry.get::<i64, _>("version"), 1);
+        let data: Value = serde_json::from_str(&entry.get::<String, _>("data_json")).unwrap();
+        assert_eq!(data["guestAccountId"], "account-priced");
+        assert_eq!(data["stayId"], "stay-priced");
+        assert_eq!(data["date"], "2026-11-04");
+        assert_eq!(data["kind"], "charge");
+        assert_eq!(data["description"], "Room charge 2026-11-04");
+        assert_eq!(data["net"], 200);
+        assert_eq!(data["service"], 20);
+        assert_eq!(data["tax"], 14);
+        assert_eq!(data["total"], 234);
+        assert_eq!(data["method"], "");
+        assert_eq!(data["reference"], "");
+        assert_eq!(data["sourceKey"], "night:stay-priced:2026-11-04");
+        assert_eq!(data["originalId"], "");
+        assert_eq!(data["shiftId"], "");
+        assert_eq!(data["actorId"], "night-auditor");
+        assert_eq!(data["at"], 5_000);
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        let linked: String = sqlx::query_scalar(
+            "SELECT record_id FROM pms_sources \
+             WHERE property_id='property-closing' AND source_key='night:stay-priced:2026-11-04'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(linked, entry_id);
+        let (account, version, updated_at) = account_row(&mut tx, "account-priced").await;
+        assert_eq!(account["due"], 284);
+        assert_eq!(account["advance"], 0);
+        assert_eq!(account["state"], "open");
+        assert_eq!(version, 2);
+        assert_eq!(updated_at, 5_000);
+        let night = json_value(&mut tx, "night-priced").await;
+        assert_eq!(night["state"], "completed");
+        assert_eq!(night["completedAt"], 5_000);
+        assert_eq!(night["roomMetrics"]["capacity"], 1);
+        assert_eq!(night["roomMetrics"]["sold"], 1);
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("open".to_owned(), "2026-11-05".to_owned(), 2)
+        );
+        let (state, _, _) = job_row(&mut tx, "night-priced").await.unwrap();
+        assert_eq!(state, "completed");
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, key.as_str()).await, 1, "{sql}");
+        }
+        tx.rollback().await.unwrap();
+
+        let replay = run_night_audit_job(&unit, &job, &company_actor(), &key, 9_000)
+            .await
+            .unwrap();
+        match replay {
+            PmsNightAuditSettlement::Completed(replayed) => assert_eq!(replayed, result),
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+        let mut tx = serializable(&holding).await;
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        let (account, version, updated_at) = account_row(&mut tx, "account-priced").await;
+        assert_eq!(account["due"], 284);
+        assert_eq!(version, 2);
+        assert_eq!(updated_at, 5_000);
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, key.as_str()).await, 1, "{sql}");
+        }
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn night_job_does_not_repost_a_duplicate_source_key() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(
+            &holding,
+            "night-dup",
+            "property-closing",
+            "company",
+            "2026-11-04",
+            1,
+        )
+        .await;
+        priced_stay(&holding, "property-closing", "stay-priced", "account-priced").await;
+        guest_account(&holding, "property-closing", "account-priced", 50, 0).await;
+        record(
+            &holding,
+            "property-closing",
+            "entry-preposted",
+            "entry",
+            json!({
+                "guestAccountId": "account-priced", "stayId": "stay-priced",
+                "date": "2026-11-04", "kind": "charge",
+                "description": "Room charge 2026-11-04", "net": 200, "service": 20,
+                "tax": 14, "total": 234, "method": "", "reference": "",
+                "sourceKey": "night:stay-priced:2026-11-04", "originalId": "",
+                "shiftId": "", "actorId": "night-auditor", "at": 1
+            }),
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO pms_sources(property_id,source_key,record_id) \
+             VALUES('property-closing','night:stay-priced:2026-11-04','entry-preposted')",
+        )
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        let job = pending_job(&holding, "property-closing", "night-dup").await;
+        let unit = PgUnitOfWork::new(holding.clone());
+        let settlement = run_night_audit_job(
+            &unit,
+            &job,
+            &company_actor(),
+            &CommandKey::new("night-job-dup-001").unwrap(),
+            5_000,
+        )
+        .await
+        .unwrap();
+        match settlement {
+            PmsNightAuditSettlement::Completed(result) => {
+                assert_eq!(result.id, "night-dup");
+                assert_eq!(result.version, 2);
+            }
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+        let mut tx = serializable(&holding).await;
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        let retained: String = sqlx::query_scalar(
+            "SELECT id FROM pms_records WHERE property_id='property-closing' AND kind='entry' \
+             AND data_json::jsonb->>'sourceKey'='night:stay-priced:2026-11-04'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(retained, "entry-preposted");
+        let (account, version, updated_at) = account_row(&mut tx, "account-priced").await;
+        assert_eq!(account["due"], 50);
+        assert_eq!(account["advance"], 0);
+        assert_eq!(version, 1);
+        assert_eq!(updated_at, 1);
+        let night = json_value(&mut tx, "night-dup").await;
+        assert_eq!(night["state"], "completed");
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("open".to_owned(), "2026-11-05".to_owned(), 2)
+        );
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn night_job_catchup_posts_missed_night_on_business_date_without_reposting_older() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(
+            &holding,
+            "night-catchup",
+            "property-closing",
+            "company",
+            "2026-11-04",
+            1,
+        )
+        .await;
+        catchup_stay(
+            &holding,
+            "property-closing",
+            "stay-catchup",
+            "account-catchup",
+        )
+        .await;
+        guest_account(&holding, "property-closing", "account-catchup", 50, 0).await;
+        record(
+            &holding,
+            "property-closing",
+            "entry-catchup-old",
+            "entry",
+            json!({
+                "guestAccountId": "account-catchup", "stayId": "stay-catchup",
+                "date": "2026-11-04", "kind": "charge",
+                "description": "Room charge 2026-11-02", "net": 100, "service": 10,
+                "tax": 7, "total": 117, "method": "", "reference": "",
+                "sourceKey": "night:stay-catchup:2026-11-02", "originalId": "",
+                "shiftId": "", "actorId": "night-auditor", "at": 1
+            }),
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO pms_sources(property_id,source_key,record_id) \
+             VALUES('property-closing','night:stay-catchup:2026-11-02','entry-catchup-old')",
+        )
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        let job = pending_job(&holding, "property-closing", "night-catchup").await;
+        let unit = PgUnitOfWork::new(holding.clone());
+        let key = CommandKey::new("night-job-catchup-001").unwrap();
+        let settlement = run_night_audit_job(&unit, &job, &company_actor(), &key, 5_000)
+            .await
+            .unwrap();
+        let result = match settlement {
+            PmsNightAuditSettlement::Completed(result) => result,
+            other => panic!("unexpected settlement: {other:?}"),
+        };
+        assert_eq!(result.id, "night-catchup");
+        assert_eq!(result.property_id, "property-closing");
+        assert_eq!(result.version, 2);
+
+        let mut tx = serializable(&holding).await;
+        let entry = sqlx::query(
+            "SELECT id,version,data_json FROM pms_records \
+             WHERE property_id='property-closing' AND kind='entry' \
+             AND data_json::jsonb->>'sourceKey'='night:stay-catchup:2026-11-03'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let entry_id: String = entry.get("id");
+        assert!(entry_id.starts_with("pms-entry-"));
+        assert_eq!(entry.get::<i64, _>("version"), 1);
+        let data: Value = serde_json::from_str(&entry.get::<String, _>("data_json")).unwrap();
+        assert_eq!(data["guestAccountId"], "account-catchup");
+        assert_eq!(data["stayId"], "stay-catchup");
+        assert_eq!(data["date"], "2026-11-04");
+        assert_eq!(data["kind"], "charge");
+        assert_eq!(data["description"], "Room charge 2026-11-03");
+        assert_eq!(data["net"], 150);
+        assert_eq!(data["service"], 15);
+        assert_eq!(data["tax"], 11);
+        assert_eq!(data["total"], 176);
+        assert_eq!(data["method"], "");
+        assert_eq!(data["reference"], "");
+        assert_eq!(data["sourceKey"], "night:stay-catchup:2026-11-03");
+        assert_eq!(data["originalId"], "");
+        assert_eq!(data["shiftId"], "");
+        assert_eq!(data["actorId"], "night-auditor");
+        assert_eq!(data["at"], 5_000);
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-catchup:2026-11-03").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-catchup:2026-11-03").await,
+            1
+        );
+        let linked: String = sqlx::query_scalar(
+            "SELECT record_id FROM pms_sources \
+             WHERE property_id='property-closing' AND source_key='night:stay-catchup:2026-11-03'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(linked, entry_id);
+        let today_raw: String = sqlx::query_scalar(
+            "SELECT data_json FROM pms_records \
+             WHERE property_id='property-closing' AND kind='entry' \
+             AND data_json::jsonb->>'sourceKey'='night:stay-catchup:2026-11-04'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let today: Value = serde_json::from_str(&today_raw).unwrap();
+        assert_eq!(today["date"], "2026-11-04");
+        assert_eq!(today["description"], "Room charge 2026-11-04");
+        assert_eq!(today["sourceKey"], "night:stay-catchup:2026-11-04");
+        assert_eq!(today["net"], 200);
+        assert_eq!(today["service"], 20);
+        assert_eq!(today["tax"], 14);
+        assert_eq!(today["total"], 234);
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-catchup:2026-11-02").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-catchup:2026-11-02").await,
+            1
+        );
+        let retained: String = sqlx::query_scalar(
+            "SELECT id FROM pms_records WHERE property_id='property-closing' AND kind='entry' \
+             AND data_json::jsonb->>'sourceKey'='night:stay-catchup:2026-11-02'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(retained, "entry-catchup-old");
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-catchup:2026-11-05").await,
+            0
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-catchup:2026-11-05").await,
+            0
+        );
+        assert_eq!(
+            count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE property_id='property-closing' \
+                 AND kind='entry' AND data_json::jsonb->>'stayId'=$1",
+                "stay-catchup",
+            )
+            .await,
+            3
+        );
+        let (account, version, updated_at) = account_row(&mut tx, "account-catchup").await;
+        assert_eq!(account["due"], 460);
+        assert_eq!(account["advance"], 0);
+        assert_eq!(account["state"], "open");
+        assert_eq!(version, 2);
+        assert_eq!(updated_at, 5_000);
+        let night = json_value(&mut tx, "night-catchup").await;
+        assert_eq!(night["state"], "completed");
+        assert_eq!(night["completedAt"], 5_000);
+        assert_eq!(night["roomMetrics"]["capacity"], 1);
+        assert_eq!(night["roomMetrics"]["sold"], 1);
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("open".to_owned(), "2026-11-05".to_owned(), 2)
+        );
+        let (state, _, _) = job_row(&mut tx, "night-catchup").await.unwrap();
+        assert_eq!(state, "completed");
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, key.as_str()).await, 1, "{sql}");
+        }
+        tx.rollback().await.unwrap();
+
+        let replay = run_night_audit_job(&unit, &job, &company_actor(), &key, 9_000)
+            .await
+            .unwrap();
+        match replay {
+            PmsNightAuditSettlement::Completed(replayed) => assert_eq!(replayed, result),
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+        let mut tx = serializable(&holding).await;
+        for source_key in [
+            "night:stay-catchup:2026-11-02",
+            "night:stay-catchup:2026-11-03",
+            "night:stay-catchup:2026-11-04",
+        ] {
+            assert_eq!(
+                source_rows(&mut tx, "property-closing", source_key).await,
+                1,
+                "{source_key}"
+            );
+            assert_eq!(
+                source_links(&mut tx, "property-closing", source_key).await,
+                1,
+                "{source_key}"
+            );
+        }
+        let (account, version, updated_at) = account_row(&mut tx, "account-catchup").await;
+        assert_eq!(account["due"], 460);
+        assert_eq!(version, 2);
+        assert_eq!(updated_at, 5_000);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn night_job_failure_is_atomic_and_never_bypasses_chart_or_authority() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(
+            &holding,
+            "night-atomic",
+            "property-closing",
+            "company",
+            "2026-11-04",
+            1,
+        )
+        .await;
+        priced_stay(&holding, "property-closing", "stay-aaa", "account-aaa").await;
+        priced_stay(&holding, "property-closing", "stay-bbb", "account-bbb").await;
+        guest_account(&holding, "property-closing", "account-aaa", 50, 0).await;
+        guest_account(&holding, "property-closing", "account-bbb", 0, 100).await;
+
+        let mut chart: Value = serde_json::from_str(&config()).unwrap();
+        chart["approvedBy"] = json!("");
+        sqlx::query(
+            "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) \
+             VALUES('property-nochart','company','nochart','Hotel property-nochart','2026-11-04','closing',$1,1,'maker',1)",
+        )
+        .bind(chart.to_string())
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        seed_ready(&holding, "property-nochart").await;
+        seed_job(
+            &holding,
+            "night-nochart",
+            "property-nochart",
+            "company",
+            "2026-11-04",
+            2,
+        )
+        .await;
+        priced_stay(&holding, "property-nochart", "stay-nochart", "account-nochart").await;
+        guest_account(&holding, "property-nochart", "account-nochart", 50, 0).await;
+
+        property(&holding, "property-auth", "company", "authplace", "closing").await;
+        seed_ready(&holding, "property-auth").await;
+        seed_job(
+            &holding,
+            "night-auth",
+            "property-auth",
+            "company",
+            "2026-11-04",
+            3,
+        )
+        .await;
+        priced_stay(&holding, "property-auth", "stay-auth", "account-auth").await;
+        guest_account(&holding, "property-auth", "account-auth", 50, 0).await;
+
+        let unit = PgUnitOfWork::new(holding.clone());
+        let atomic = pending_job(&holding, "property-closing", "night-atomic").await;
+        let key = CommandKey::new("night-job-atomic-001").unwrap();
+        let settlement = run_night_audit_job(&unit, &atomic, &company_actor(), &key, 5_000)
+            .await
+            .unwrap();
+        match settlement {
+            PmsNightAuditSettlement::Blocked { code } => {
+                assert_eq!(code, "PMS_GUEST_PAYMENT_PORT_REQUIRED");
+            }
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+
+        let nochart = pending_job(&holding, "property-nochart", "night-nochart").await;
+        let settlement = run_night_audit_job(
+            &unit,
+            &nochart,
+            &company_actor(),
+            &CommandKey::new("night-job-nochart-001").unwrap(),
+            5_001,
+        )
+        .await
+        .unwrap();
+        match settlement {
+            PmsNightAuditSettlement::Blocked { code } => {
+                assert_eq!(code, "PMS_SETUP_REQUIRED");
+            }
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+
+        let auth = pending_job(&holding, "property-auth", "night-auth").await;
+        for (actor, key) in [
+            (
+                actor_with("other", "north", &["pms.read", "pms.audit"]),
+                CommandKey::new("night-job-foreign-001").unwrap(),
+            ),
+            (
+                actor_with("company", "north", &["pms.read", "pms.audit"]),
+                CommandKey::new("night-job-branch-001").unwrap(),
+            ),
+        ] {
+            let settlement = run_night_audit_job(&unit, &auth, &actor, &key, 5_002)
+                .await
+                .unwrap();
+            match settlement {
+                PmsNightAuditSettlement::Blocked { code } => {
+                    assert_eq!(code, "PMS_NOT_FOUND");
+                }
+                other => panic!("unexpected settlement: {other:?}"),
+            }
+        }
+
+        let mut tx = serializable(&holding).await;
+        for (property_id, stay_id, account_id, due, advance) in [
+            ("property-closing", "stay-aaa", "account-aaa", 50, 0),
+            ("property-closing", "stay-bbb", "account-bbb", 0, 100),
+            ("property-nochart", "stay-nochart", "account-nochart", 50, 0),
+            ("property-auth", "stay-auth", "account-auth", 50, 0),
+        ] {
+            let source_key = format!("night:{stay_id}:2026-11-04");
+            assert_eq!(
+                source_rows(&mut tx, property_id, &source_key).await,
+                0,
+                "{source_key}"
+            );
+            assert_eq!(
+                source_links(&mut tx, property_id, &source_key).await,
+                0,
+                "{source_key}"
+            );
+            let (account, version, updated_at) = account_row(&mut tx, account_id).await;
+            assert_eq!(account["due"], due, "{account_id}");
+            assert_eq!(account["advance"], advance, "{account_id}");
+            assert_eq!(version, 1, "{account_id}");
+            assert_eq!(updated_at, 1, "{account_id}");
+            assert_eq!(
+                property_row(&mut tx, property_id).await,
+                ("closing".to_owned(), "2026-11-04".to_owned(), 1),
+                "{property_id}"
+            );
+        }
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, key.as_str()).await, 0, "{sql}");
+        }
+        let (state, _, error) = job_row(&mut tx, "night-atomic").await.unwrap();
+        assert_eq!(state, "blocked");
+        assert_eq!(error, "PMS_GUEST_PAYMENT_PORT_REQUIRED");
+        let night = json_value(&mut tx, "night-atomic").await;
+        assert_eq!(night["state"], "blocked");
+        assert_eq!(night["message"], "PMS_GUEST_PAYMENT_PORT_REQUIRED");
+        let (state, _, error) = job_row(&mut tx, "night-nochart").await.unwrap();
+        assert_eq!(state, "blocked");
+        assert_eq!(error, "PMS_SETUP_REQUIRED");
+        let night = json_value(&mut tx, "night-nochart").await;
+        assert_eq!(night["state"], "blocked");
+        assert_eq!(night["message"], "PMS_SETUP_REQUIRED");
+        let (state, _, error) = job_row(&mut tx, "night-auth").await.unwrap();
+        assert_eq!(state, "pending");
+        assert_eq!(error, "");
+        let night = json_value(&mut tx, "night-auth").await;
+        assert_eq!(night["state"], "pending");
+        assert_eq!(night["message"], "");
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sequential_two_night_close_posts_each_night_once() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(
+            &holding,
+            "night-seq-1",
+            "property-closing",
+            "company",
+            "2026-11-04",
+            1,
+        )
+        .await;
+        record(
+            &holding,
+            "property-closing",
+            "stay-seq",
+            "stay",
+            json!({
+                "reservationId": "reservation-1", "guestId": "guest-1",
+                "typeId": "property-closing-type-1", "rateId": "property-closing-rate-1",
+                "roomId": "property-closing-room-a", "arrival": "2026-11-04",
+                "departure": "2026-11-06", "adults": 2, "state": "in_house",
+                "guestAccountId": "account-seq",
+                "prices": [
+                    {"date": "2026-11-04", "net": 200, "service": 20, "tax": 14, "total": 234},
+                    {"date": "2026-11-05", "net": 300, "service": 30, "tax": 21, "total": 351}
+                ],
+                "segments": []
+            }),
+        )
+        .await;
+        guest_account(&holding, "property-closing", "account-seq", 50, 0).await;
+        let unit = PgUnitOfWork::new(holding.clone());
+        let first_job = pending_job(&holding, "property-closing", "night-seq-1").await;
+        let first_key = CommandKey::new("night-seq-job-001").unwrap();
+        let first = match run_night_audit_job(
+            &unit,
+            &first_job,
+            &company_actor(),
+            &first_key,
+            5_000,
+        )
+        .await
+        .unwrap()
+        {
+            PmsNightAuditSettlement::Completed(result) => result,
+            other => panic!("unexpected settlement: {other:?}"),
+        };
+        assert_eq!(first.id, "night-seq-1");
+        assert_eq!(first.property_id, "property-closing");
+        assert_eq!(first.version, 2);
+
+        let mut tx = serializable(&holding).await;
+        let first_entry = sqlx::query(
+            "SELECT id,version,data_json FROM pms_records \
+             WHERE property_id='property-closing' AND kind='entry' \
+             AND data_json::jsonb->>'sourceKey'='night:stay-seq:2026-11-04'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let first_entry_id: String = first_entry.get("id");
+        assert!(first_entry_id.starts_with("pms-entry-"));
+        assert_eq!(first_entry.get::<i64, _>("version"), 1);
+        let first_data: Value =
+            serde_json::from_str(&first_entry.get::<String, _>("data_json")).unwrap();
+        assert_eq!(first_data["guestAccountId"], "account-seq");
+        assert_eq!(first_data["stayId"], "stay-seq");
+        assert_eq!(first_data["date"], "2026-11-04");
+        assert_eq!(first_data["kind"], "charge");
+        assert_eq!(first_data["description"], "Room charge 2026-11-04");
+        assert_eq!(first_data["net"], 200);
+        assert_eq!(first_data["service"], 20);
+        assert_eq!(first_data["tax"], 14);
+        assert_eq!(first_data["total"], 234);
+        assert_eq!(first_data["method"], "");
+        assert_eq!(first_data["reference"], "");
+        assert_eq!(first_data["sourceKey"], "night:stay-seq:2026-11-04");
+        assert_eq!(first_data["originalId"], "");
+        assert_eq!(first_data["shiftId"], "");
+        assert_eq!(first_data["actorId"], "night-auditor");
+        assert_eq!(first_data["at"], 5_000);
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-seq:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-seq:2026-11-04").await,
+            1
+        );
+        let linked: String = sqlx::query_scalar(
+            "SELECT record_id FROM pms_sources \
+             WHERE property_id='property-closing' AND source_key='night:stay-seq:2026-11-04'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(linked, first_entry_id);
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-seq:2026-11-05").await,
+            0
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-seq:2026-11-05").await,
+            0
+        );
+        assert_eq!(
+            count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE property_id='property-closing' \
+                 AND kind='entry' AND data_json::jsonb->>'stayId'=$1",
+                "stay-seq",
+            )
+            .await,
+            1
+        );
+        let (account, version, updated_at) = account_row(&mut tx, "account-seq").await;
+        assert_eq!(account["due"], 284);
+        assert_eq!(account["advance"], 0);
+        assert_eq!(account["state"], "open");
+        assert_eq!(version, 2);
+        assert_eq!(updated_at, 5_000);
+        let night = json_value(&mut tx, "night-seq-1").await;
+        assert_eq!(night["state"], "completed");
+        assert_eq!(night["completedAt"], 5_000);
+        assert_eq!(night["roomMetrics"]["capacity"], 1);
+        assert_eq!(night["roomMetrics"]["sold"], 1);
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("open".to_owned(), "2026-11-05".to_owned(), 2)
+        );
+        let (state, _, _) = job_row(&mut tx, "night-seq-1").await.unwrap();
+        assert_eq!(state, "completed");
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, first_key.as_str()).await, 1, "{sql}");
+        }
+        tx.rollback().await.unwrap();
+
+        let mut tx = serializable(&holding).await;
+        lock_night_audit_sources(&mut tx).await.unwrap();
+        let started = execute_company(
+            &mut tx,
+            &CommandKey::new("night-seq-start-002").unwrap(),
+            &start("property-closing", 2),
+            6_000,
+            &mut Guard::clear(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started.property_id, "property-closing");
+        assert_eq!(started.version, 3);
+        assert!(started.id.starts_with("pms-night-"));
+        let night = json_value(&mut tx, &started.id).await;
+        assert_eq!(night["date"], "2026-11-05");
+        assert_eq!(night["state"], "pending");
+        assert_eq!(night["initiatedBy"], "night-auditor");
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("closing".to_owned(), "2026-11-05".to_owned(), 3)
+        );
+        let (state, business_date, error) = job_row(&mut tx, &started.id).await.unwrap();
+        assert_eq!(state, "pending");
+        assert_eq!(business_date, "2026-11-05");
+        assert_eq!(error, "");
+        tx.commit().await.unwrap();
+
+        let second_job = pending_job(&holding, "property-closing", &started.id).await;
+        let second_key = CommandKey::new("night-seq-job-002").unwrap();
+        let second = match run_night_audit_job(
+            &unit,
+            &second_job,
+            &company_actor(),
+            &second_key,
+            7_000,
+        )
+        .await
+        .unwrap()
+        {
+            PmsNightAuditSettlement::Completed(result) => result,
+            other => panic!("unexpected settlement: {other:?}"),
+        };
+        assert_eq!(second.id, started.id);
+        assert_eq!(second.property_id, "property-closing");
+        assert_eq!(second.version, 4);
+
+        let mut tx = serializable(&holding).await;
+        let retained_raw: String = sqlx::query_scalar(
+            "SELECT data_json FROM pms_records WHERE id=$1",
+        )
+        .bind(&first_entry_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let retained: Value = serde_json::from_str(&retained_raw).unwrap();
+        assert_eq!(retained["date"], "2026-11-04");
+        assert_eq!(retained["description"], "Room charge 2026-11-04");
+        assert_eq!(retained["sourceKey"], "night:stay-seq:2026-11-04");
+        assert_eq!(retained["net"], 200);
+        assert_eq!(retained["service"], 20);
+        assert_eq!(retained["tax"], 14);
+        assert_eq!(retained["total"], 234);
+        assert_eq!(retained["at"], 5_000);
+        let retained_version: i64 = sqlx::query_scalar(
+            "SELECT version FROM pms_records WHERE id=$1",
+        )
+        .bind(&first_entry_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(retained_version, 1);
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-seq:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-seq:2026-11-04").await,
+            1
+        );
+        let linked: String = sqlx::query_scalar(
+            "SELECT record_id FROM pms_sources \
+             WHERE property_id='property-closing' AND source_key='night:stay-seq:2026-11-04'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(linked, first_entry_id);
+        let second_entry = sqlx::query(
+            "SELECT id,version,data_json FROM pms_records \
+             WHERE property_id='property-closing' AND kind='entry' \
+             AND data_json::jsonb->>'sourceKey'='night:stay-seq:2026-11-05'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let second_entry_id: String = second_entry.get("id");
+        assert!(second_entry_id.starts_with("pms-entry-"));
+        assert_ne!(second_entry_id, first_entry_id);
+        assert_eq!(second_entry.get::<i64, _>("version"), 1);
+        let second_data: Value =
+            serde_json::from_str(&second_entry.get::<String, _>("data_json")).unwrap();
+        assert_eq!(second_data["guestAccountId"], "account-seq");
+        assert_eq!(second_data["stayId"], "stay-seq");
+        assert_eq!(second_data["date"], "2026-11-05");
+        assert_eq!(second_data["kind"], "charge");
+        assert_eq!(second_data["description"], "Room charge 2026-11-05");
+        assert_eq!(second_data["net"], 300);
+        assert_eq!(second_data["service"], 30);
+        assert_eq!(second_data["tax"], 21);
+        assert_eq!(second_data["total"], 351);
+        assert_eq!(second_data["method"], "");
+        assert_eq!(second_data["reference"], "");
+        assert_eq!(second_data["sourceKey"], "night:stay-seq:2026-11-05");
+        assert_eq!(second_data["originalId"], "");
+        assert_eq!(second_data["shiftId"], "");
+        assert_eq!(second_data["actorId"], "night-auditor");
+        assert_eq!(second_data["at"], 7_000);
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-seq:2026-11-05").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-seq:2026-11-05").await,
+            1
+        );
+        let linked: String = sqlx::query_scalar(
+            "SELECT record_id FROM pms_sources \
+             WHERE property_id='property-closing' AND source_key='night:stay-seq:2026-11-05'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(linked, second_entry_id);
+        assert_eq!(
+            count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE property_id='property-closing' \
+                 AND kind='entry' AND data_json::jsonb->>'stayId'=$1",
+                "stay-seq",
+            )
+            .await,
+            2
+        );
+        let (account, version, updated_at) = account_row(&mut tx, "account-seq").await;
+        assert_eq!(account["due"], 635);
+        assert_eq!(account["advance"], 0);
+        assert_eq!(account["state"], "open");
+        assert_eq!(version, 3);
+        assert_eq!(updated_at, 7_000);
+        let night = json_value(&mut tx, "night-seq-1").await;
+        assert_eq!(night["state"], "completed");
+        assert_eq!(night["completedAt"], 5_000);
+        let night = json_value(&mut tx, &started.id).await;
+        assert_eq!(night["date"], "2026-11-05");
+        assert_eq!(night["state"], "completed");
+        assert_eq!(night["completedAt"], 7_000);
+        assert_eq!(night["roomMetrics"]["capacity"], 1);
+        assert_eq!(night["roomMetrics"]["sold"], 1);
+        let night_version: i64 = sqlx::query_scalar(
+            "SELECT version FROM pms_records WHERE id=$1",
+        )
+        .bind(&started.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(night_version, 2);
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("open".to_owned(), "2026-11-06".to_owned(), 4)
+        );
+        let (state, _, _) = job_row(&mut tx, "night-seq-1").await.unwrap();
+        assert_eq!(state, "completed");
+        let (state, business_date, _) = job_row(&mut tx, &started.id).await.unwrap();
+        assert_eq!(state, "completed");
+        assert_eq!(business_date, "2026-11-05");
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, first_key.as_str()).await, 1, "{sql}");
+            assert_eq!(count(&mut tx, sql, second_key.as_str()).await, 1, "{sql}");
+        }
+        tx.rollback().await.unwrap();
+
+        let replay = run_night_audit_job(
+            &unit,
+            &second_job,
+            &company_actor(),
+            &second_key,
+            9_000,
+        )
+        .await
+        .unwrap();
+        match replay {
+            PmsNightAuditSettlement::Completed(replayed) => assert_eq!(replayed, second),
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+        let mut tx = serializable(&holding).await;
+        for source_key in [
+            "night:stay-seq:2026-11-04",
+            "night:stay-seq:2026-11-05",
+        ] {
+            assert_eq!(
+                source_rows(&mut tx, "property-closing", source_key).await,
+                1,
+                "{source_key}"
+            );
+            assert_eq!(
+                source_links(&mut tx, "property-closing", source_key).await,
+                1,
+                "{source_key}"
+            );
+        }
+        let (account, version, updated_at) = account_row(&mut tx, "account-seq").await;
+        assert_eq!(account["due"], 635);
+        assert_eq!(version, 3);
+        assert_eq!(updated_at, 7_000);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn night_job_retry_after_commit_does_not_close_the_next_business_day() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        seed_job(
+            &holding,
+            "night-retry",
+            "property-closing",
+            "company",
+            "2026-11-04",
+            1,
+        )
+        .await;
+        priced_stay(&holding, "property-closing", "stay-priced", "account-priced").await;
+        guest_account(&holding, "property-closing", "account-priced", 50, 0).await;
+        let job = pending_job(&holding, "property-closing", "night-retry").await;
+        let unit = PgUnitOfWork::new(holding.clone());
+        let key = CommandKey::new("night-job-retry-001").unwrap();
+        let settlement = run_night_audit_job(&unit, &job, &company_actor(), &key, 5_000)
+            .await
+            .unwrap();
+        match settlement {
+            PmsNightAuditSettlement::Completed(result) => {
+                assert_eq!(result.id, "night-retry");
+                assert_eq!(result.property_id, "property-closing");
+                assert_eq!(result.version, 2);
+            }
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+
+        let retry_key = CommandKey::new("night-job-retry-002").unwrap();
+        let retry = run_night_audit_job(&unit, &job, &company_actor(), &retry_key, 9_000)
+            .await
+            .unwrap();
+        match retry {
+            PmsNightAuditSettlement::Blocked { code } => {
+                assert_eq!(code, "PMS_NIGHT_CLOSED")
+            }
+            other => panic!("unexpected settlement: {other:?}"),
+        }
+        let mut tx = serializable(&holding).await;
+        assert_eq!(
+            property_row(&mut tx, "property-closing").await,
+            ("open".to_owned(), "2026-11-05".to_owned(), 2)
+        );
+        let night = json_value(&mut tx, "night-retry").await;
+        assert_eq!(night["state"], "completed");
+        assert_eq!(night["completedAt"], 5_000);
+        let (state, _, error) = job_row(&mut tx, "night-retry").await.unwrap();
+        assert_eq!(state, "completed");
+        assert_eq!(error, "");
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-priced:2026-11-04").await,
+            1
+        );
+        assert_eq!(
+            source_rows(&mut tx, "property-closing", "night:stay-priced:2026-11-05").await,
+            0
+        );
+        assert_eq!(
+            source_links(&mut tx, "property-closing", "night:stay-priced:2026-11-05").await,
+            0
+        );
+        let (account, version, updated_at) = account_row(&mut tx, "account-priced").await;
+        assert_eq!(account["due"], 284);
+        assert_eq!(account["advance"], 0);
+        assert_eq!(account["state"], "open");
+        assert_eq!(version, 2);
+        assert_eq!(updated_at, 5_000);
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        ] {
+            assert_eq!(count(&mut tx, sql, key.as_str()).await, 1, "{sql}");
+            assert_eq!(count(&mut tx, sql, retry_key.as_str()).await, 0, "{sql}");
+        }
+        tx.rollback().await.unwrap();
     })
     .await;
 }

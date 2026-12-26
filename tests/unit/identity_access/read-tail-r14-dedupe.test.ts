@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
-const sqlSrc = read('adapters/iam-probe-sql.ts');
+const sqlSrc = existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts')) ? read('adapters/iam-probe-sql.ts') : '';
 const seatSrc = read('adapters/commercial-seat-facts.ts');
 
 const ws = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -85,7 +85,16 @@ describe('Identity access read-tail r14 byte-identical/parameterized families', 
   test('r13 active-recipient family is retired with lane 142', () => {
     expect((sqlSrc.match(/export const activeRecipientsSql =/g) ?? []).length).toBe(0);
     expect(sqlSrc).not.toContain('AND iam_assignment_active(id,?) AND iam_principal_active(user_id,company_id,?)');
-    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
+    const recordSrc14 = read('adapters/record-source-authority.ts');
+    expect(recordSrc14).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect((recordSrc14.match(/\brevokedSessionProbeSql\b/g) ?? []).length).toBe(0);
+    const port14 = read('adapters/control_read_plan.rs');
+    expect(port14).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port14).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(port14).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id="');
+    expect(port14).toContain('28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914');
   });
 });
 

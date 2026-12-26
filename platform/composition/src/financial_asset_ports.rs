@@ -26,7 +26,8 @@ use erpx_assets_server::public::asset_accounting_http::{
     ASSETS_ACCOUNTING_UNAVAILABLE_CODE, ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
 };
 use erpx_finance_server::public::asset_accounting::{
-    AssetAccountingActor, AssetAuthorizationPort, AssetDecisionPort, AssetJournalPort,
+    AssetAccountingActor, AssetAuthorizationPort, AssetDecisionPort, AssetDecisionRecord,
+    AssetJournalPort,
     AssetMoneyPort, AssetPermission, AssetPolicyDisposal, AssetPolicyDisposalInput,
     AssetPolicyDisposalPort, AssetPortFuture, AssetPostingPrerequisitePort, AssetPostingSetupKind,
     AssetPostingSetupRequest, JournalPreparationInput, MoneySnapshotInput as AssetMoneyInput,
@@ -47,7 +48,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -406,14 +407,17 @@ impl AssetDecisionPort for FinancialAssetPorts {
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a AssetAccountingActor,
-        decision_id: &'a str,
-        key: &'a str,
-        record_id: &'a str,
-        action: &'a str,
-        reviewed_version: i64,
-        decision_hash: &'a str,
-        now: i64,
+        record: AssetDecisionRecord<'a>,
     ) -> AssetPortFuture<'a, ()> {
+        let AssetDecisionRecord {
+            decision_id,
+            key,
+            record_id,
+            action,
+            reviewed_version,
+            decision_hash,
+            now,
+        } = record;
         Box::pin(async move {
             let assignment = resolve_assignment(
                 connection,
@@ -996,7 +1000,7 @@ async fn setup_replay(
     operation: &str,
     wrapper: &Value,
 ) -> Result<Option<Value>, BusinessError> {
-    let row: Option<(String, String, String, Value)> = sqlx::query_as(
+    let row: Option<(String, String, String, Option<Value>)> = sqlx::query_as(
         "SELECT operation,request_hash,record_id,result_json FROM command_receipts \
          WHERE command_id=$1 FOR UPDATE",
     )
@@ -1016,23 +1020,37 @@ async fn setup_replay(
         ));
     }
     match result {
-        Value::String(text) => serde_json::from_str(&text)
+        Some(Value::String(text)) => serde_json::from_str(&text)
             .map(Some)
             .map_err(|_| unavailable()),
-        other => Ok(Some(other)),
+        Some(other) => Ok(Some(other)),
+        None => Err(unavailable()),
     }
+}
+
+struct Receipt<'a> {
+    key: &'a str,
+    operation: &'a str,
+    actor: &'a AssetAccountingActor,
+    hash: &'a str,
+    record_id: &'a str,
+    result: &'a Value,
+    now: i64,
 }
 
 async fn write_receipt(
     connection: &mut PgConnection,
-    key: &str,
-    operation: &str,
-    actor: &AssetAccountingActor,
-    hash: &str,
-    record_id: &str,
-    result: &Value,
-    now: i64,
+    receipt: Receipt<'_>,
 ) -> Result<(), BusinessError> {
+    let Receipt {
+        key,
+        operation,
+        actor,
+        hash,
+        record_id,
+        result,
+        now,
+    } = receipt;
     let authority = json!({
         "companyId": actor.company_id,
         "userId": actor.user_id,
@@ -1056,6 +1074,8 @@ async fn write_receipt(
     Ok(())
 }
 
+const SETUP_BEGIN: &str = "BEGIN ISOLATION LEVEL SERIALIZABLE";
+
 impl AssetPostingPrerequisitePort for FinancialAssetPorts {
     fn confirm<'a>(
         &'a self,
@@ -1073,13 +1093,13 @@ impl AssetPostingPrerequisitePort for FinancialAssetPorts {
             });
             let now = self.clock.now().get();
             let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
-            sqlx::query("BEGIN ISOLATION LEVEL SERIALIZABLE")
-                .execute(&mut *connection)
+            let mut tx = connection
+                .begin_with(SETUP_BEGIN)
                 .await
                 .map_err(|_| unavailable())?;
             let outcome = self
                 .confirm_in_tx(
-                    &mut connection,
+                    &mut *tx,
                     actor,
                     request,
                     key,
@@ -1091,14 +1111,11 @@ impl AssetPostingPrerequisitePort for FinancialAssetPorts {
                 .await;
             match outcome {
                 Ok(result) => {
-                    sqlx::query("COMMIT")
-                        .execute(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable())?;
+                    tx.commit().await.map_err(|_| unavailable())?;
                     Ok(result)
                 }
                 Err(error) => {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                    let _ = tx.rollback().await;
                     Err(error)
                 }
             }
@@ -1328,7 +1345,16 @@ impl FinancialAssetPorts {
         };
         let hash = receipt_hash(key, operation, &record_id, wrapper);
         write_receipt(
-            connection, key, operation, actor, &hash, &record_id, &result, now,
+            connection,
+            Receipt {
+                key,
+                operation,
+                actor,
+                hash: &hash,
+                record_id: &record_id,
+                result: &result,
+                now,
+            },
         )
         .await?;
         Ok(result)
@@ -1337,7 +1363,12 @@ impl FinancialAssetPorts {
 
 #[cfg(test)]
 mod tests {
-    use super::{decimal2_minor, minor_decimal};
+    use super::{SETUP_BEGIN, decimal2_minor, minor_decimal};
+
+    #[test]
+    fn setup_begin_is_serializable() {
+        assert_eq!(SETUP_BEGIN, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+    }
 
     #[test]
     fn decimal2_minor_parses_scale_two_amounts() {

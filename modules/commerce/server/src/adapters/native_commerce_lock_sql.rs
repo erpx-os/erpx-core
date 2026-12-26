@@ -50,7 +50,7 @@ mod tests {
         assert_eq!(plans.len(), 48);
         for (kind, sql) in plans {
             assert!(kind.starts_with("commerce_lock_"), "{kind}");
-            assert!(kind.len() <= 113, "{kind}");
+            assert!(kind.chars().count() <= 113, "{kind}");
             assert!(
                 kind.bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),

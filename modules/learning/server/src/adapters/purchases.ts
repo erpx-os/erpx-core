@@ -8,7 +8,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 
 import type {LearningCapability,LearningPurchaseControls} from "@erpx/learning-server/domain/purchase-controls";
 export type {LearningCapability,LearningPurchaseControls} from "@erpx/learning-server/domain/purchase-controls";

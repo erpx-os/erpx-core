@@ -70,10 +70,12 @@ export function setNativeProjectReadTransportForTest(next: Send): void {
   send = next;
 }
 
+export type NativeProjectActor = Readonly<{ companyId?: string; userId?: string; assignmentId?: string; role?: string }>;
+
 /** Ask the owner to plan one statement; only the typed kind and positional
  * values cross the wire. The reply is validated to carry exactly one owner
  * statement. */
-async function plan(kind: string, values: readonly unknown[]): Promise<Planned> {
+async function plan(kind: string, values: readonly unknown[], actor?: NativeProjectActor): Promise<Planned> {
   const config = configuration();
   const holding = config.holdings[0]!;
   const key = 'projects-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex').slice(0, 32);
@@ -89,6 +91,10 @@ async function plan(kind: string, values: readonly unknown[]): Promise<Planned> 
         accept: 'application/json',
         'cache-control': 'no-cache',
         'idempotency-key': key,
+        ...(actor?.companyId ? { 'x-erpx-context-company': actor.companyId } : {}),
+        ...(actor?.userId ? { 'x-erpx-context-user': actor.userId } : {}),
+        ...(actor?.assignmentId ? { 'x-erpx-context-assignment': actor.assignmentId } : {}),
+        ...(actor?.role ? { 'x-erpx-context-role': actor.role } : {}),
       },
       body: JSON.stringify({ kind, values, now: Date.now() }),
     }, config.timeoutMs);
@@ -116,8 +122,9 @@ export async function nativeProjectReadAll<T>(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
+  actor?: NativeProjectActor,
 ): Promise<SqlResult<T>> {
-  return executeNativeAll<T>(db, await plan(kind, values));
+  return executeNativeAll<T>(db, await plan(kind, values, actor));
 }
 
 /** Run a single-row owner read and return its first row (or null). The retired
@@ -127,8 +134,9 @@ export async function nativeProjectReadFirst<T>(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
+  actor?: NativeProjectActor,
 ): Promise<T | null> {
-  return executeNativeFirst<T>(db, await plan(kind, values));
+  return executeNativeFirst<T>(db, await plan(kind, values, actor));
 }
 
 /** Plan a fixed caller-unit lock in Rust and prepare it on the caller's open
@@ -138,9 +146,10 @@ export async function nativeProjectLock(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
+  actor?: NativeProjectActor,
 ): Promise<SqlStatement> {
   if (!/^projects_lock_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
-  return nativeStatement(db, await plan(kind, values));
+  return nativeStatement(db, await plan(kind, values, actor));
 }
 
 /**
@@ -155,26 +164,36 @@ export function nativeProjectGuard(
   values: readonly unknown[],
   db: SqlDatabase,
   companyId: string,
+  actor?: NativeProjectActor,
 ): SqlStatement {
   const bound = [...values];
-  const context: { companyId?: string; now?: number } = {};
+  const context: { companyId?: string; now?: number; actor?: NativeProjectActor; db?: SqlDatabase; userId?: string; assignmentId?: string } = {};
+  const guardActor = (): NativeProjectActor | undefined =>
+    context.actor ?? actor ?? (context.userId ? { companyId: context.companyId ?? companyId, userId: context.userId, assignmentId: context.assignmentId } : undefined);
   const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
-    const planned = await plan(kind, bound);
+    const planned = await plan(kind, bound, guardActor());
     const condition = planned.sql;
     const effect = assertion(db, key, step, condition, planned.values as (string | number | null)[]);
     return effect
-      .withContext({ db, companyId: context.companyId ?? companyId, key, now: context.now ?? Date.now() })
+      .withContext({ db: context.db ?? db, companyId: context.companyId ?? companyId, userId: context.userId ?? context.actor?.userId, assignmentId: context.assignmentId ?? context.actor?.assignmentId, key, now: context.now ?? Date.now() })
       .run();
   };
   const descriptor = {
     __nativeWrite: true as const,
-    withContext(next: { companyId?: string; now?: number }) {
+    withContext(next: { companyId?: string; now?: number; actor?: NativeProjectActor; db?: SqlDatabase; userId?: string; assignmentId?: string }) {
       Object.assign(context, next);
       return descriptor;
     },
     bind(...extra: unknown[]) {
       bound.push(...extra);
       return descriptor;
+    },
+    async planStatement() {
+      const planned = await plan(kind, bound, guardActor());
+      const effect = assertion(db, key, step, planned.sql, planned.values as (string | number | null)[]);
+      return effect
+        .withContext({ db: context.db ?? db, companyId: context.companyId ?? companyId, userId: context.userId ?? context.actor?.userId, assignmentId: context.assignmentId ?? context.actor?.assignmentId, key, now: context.now ?? Date.now() })
+        .planStatement();
     },
     async run() { return run(); },
     async first<T = Record<string, unknown>>(): Promise<T | null> { await run(); return null; },
@@ -190,8 +209,8 @@ export function nativeProjectGuard(
 /** Plan one owner read and return its exact statement for callers that also
  * hand the statement to a derived-source reader (the executive metric
  * sources contract); the caller executes it on its own open unit. */
-export async function nativeProjectReadPlan(kind: string, values: readonly unknown[]): Promise<Planned> {
-  return plan(kind, values);
+export async function nativeProjectReadPlan(kind: string, values: readonly unknown[], actor?: NativeProjectActor): Promise<Planned> {
+  return plan(kind, values, actor);
 }
 
 const fragmentCache = new Map<string, Promise<string>>();
@@ -199,11 +218,11 @@ const fragmentCache = new Map<string, Promise<string>>();
 /** Fetch the exact text of one allow-listed zero-bind fragment kind for a
  * trusted caller to compose into its own statement. Unknown kinds fail
  * closed; no SQL is sent to the owner and no TypeScript fallback remains. */
-export function nativeProjectFragment(kind: string): Promise<string> {
+export function nativeProjectFragment(kind: string, actor?: NativeProjectActor): Promise<string> {
   if (!/^projects_rd_[a-z0-9_]{1,120}$/.test(kind)) return Promise.reject(unavailableError());
   let text = fragmentCache.get(kind);
   if (!text) {
-    text = plan(kind, []).then((planned) => planned.sql);
+    text = plan(kind, [], actor).then((planned) => planned.sql);
     text.catch(() => fragmentCache.delete(kind));
     fragmentCache.set(kind, text);
   }
@@ -224,18 +243,19 @@ export function nativeProjectWriteStatement(
   db: SqlDatabase,
   kind: string,
   values: readonly unknown[],
+  actor?: NativeProjectActor,
 ): SqlStatement {
   if (!/^projects_write_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
-  let context: { db?: SqlDatabase; key?: string; companyId?: string; now?: number } | undefined;
+  let context: { db?: SqlDatabase; key?: string; companyId?: string; now?: number; actor?: NativeProjectActor } | undefined;
   const bound = [...values];
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
-    const planned = await plan(kind, bound);
+    const planned = await plan(kind, bound, context?.actor ?? actor);
     return executeNativeRun<Record<string, unknown>>(context?.db ?? db, planned);
   };
   const descriptor = {
     __nativeWrite: true as const,
     kind,
-    withContext(next: { db?: SqlDatabase; key?: string; companyId?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
+    withContext(next: { db?: SqlDatabase; key?: string; companyId?: string; now?: number; actor?: NativeProjectActor }) { context = { ...context, ...next }; return descriptor; },
     bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
     run() { return execute(); },
     async first<T = Record<string, unknown>>(): Promise<T | null> {

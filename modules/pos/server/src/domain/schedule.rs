@@ -69,14 +69,14 @@ fn invalid() -> BusinessError {
 }
 fn profile_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 80
+        && value.chars().count() <= 80
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 fn minute(value: &str) -> Result<u16, BusinessError> {
     let b = value.as_bytes();
-    if b.len() != 5 || b[2] != b':' || ![b[0], b[1], b[3], b[4]].iter().all(u8::is_ascii_digit) {
+    if value.chars().count() != 5 || b[2] != b':' || ![b[0], b[1], b[3], b[4]].iter().all(u8::is_ascii_digit) {
         return Err(invalid());
     }
     let hour = u16::from(b[0] - b'0') * 10 + u16::from(b[1] - b'0');
@@ -88,7 +88,7 @@ fn minute(value: &str) -> Result<u16, BusinessError> {
 }
 impl PosMenuSchedule {
     pub fn parse(value: &str) -> Result<Self, BusinessError> {
-        if value.len() > 8192 {
+        if value.chars().count() > 8192 {
             return Err(invalid());
         }
         let raw: serde_json::Value = serde_json::from_str(value).map_err(|_| invalid())?;
@@ -120,16 +120,15 @@ impl PosMenuSchedule {
         {
             return Err(invalid());
         }
-        if let Some(days) = &self.days_of_week {
-            if days.is_empty()
+        if let Some(days) = &self.days_of_week
+            && (days.is_empty()
                 || days.len() > 7
-                || days.iter().collect::<BTreeSet<_>>().len() != days.len()
-            {
-                return Err(invalid());
-            }
+                || days.iter().collect::<BTreeSet<_>>().len() != days.len())
+        {
+            return Err(invalid());
         }
         if self.provenance.as_deref().is_some_and(|text| {
-            text.trim().is_empty() || text.len() > 500 || text.chars().any(char::is_control)
+            text.trim().is_empty() || text.chars().count() > 500 || text.chars().any(char::is_control)
         }) || self.demo_default && self.provenance.is_none()
         {
             return Err(invalid());
@@ -226,10 +225,10 @@ impl PosMenuSchedule {
                 profile.validate(false)?;
                 result.reason = result.reason.or(profile.own_reason(local)?);
                 result.demo_default |= profile.demo_default;
-                if let Some(source) = &profile.provenance {
-                    if !result.provenance.contains(source) {
-                        result.provenance.push(source.clone());
-                    }
+                if let Some(source) = &profile.provenance
+                    && !result.provenance.contains(source)
+                {
+                    result.provenance.push(source.clone());
                 }
             } else {
                 result.reason = Some("Menu schedule needs configuration");
@@ -240,7 +239,7 @@ impl PosMenuSchedule {
     }
 }
 pub fn parse_menu_schedule_profiles(value: &str) -> Result<PosMenuScheduleProfiles, BusinessError> {
-    if value.len() > 32768 {
+    if value.chars().count() > 32768 {
         return Err(invalid());
     }
     let raw: serde_json::Value = serde_json::from_str(value).map_err(|_| invalid())?;

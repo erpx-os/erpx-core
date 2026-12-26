@@ -232,3 +232,66 @@ async fn binds_once_steps_the_project_and_replays_the_retained_receipt() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn cross_company_same_id_bind_is_denied_and_leaves_state_unchanged() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        let mut foreign = actor("owner");
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        let denied = bind_project_attachment_with_current_facts(
+            &mut tx,
+            &foreign,
+            &command(3, "link-1"),
+            TimestampMillis::new(NOW),
+        )
+        .await;
+        assert_eq!(
+            business(denied.unwrap_err()).code,
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+        assert!(
+            project_attachment_set_facts(&mut tx, "other-company", "set-1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            project_attachment_link_ids(&mut tx, "other-company", "set-1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            project_attachment_bound_manifest(&mut tx, "other-company", "set-1", "project-1")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let state: (i64, String, String, Option<String>, i64) = sqlx::query_as(
+            "SELECT p.version,s.state,l.state,l.binding_id,\
+             (SELECT count(*) FROM attachment_events e WHERE e.set_id=s.id) \
+             FROM staff_projects p JOIN attachment_sets s ON s.id='set-1' \
+             JOIN attachment_links l ON l.set_id=s.id AND l.id='link-1' \
+             WHERE p.id='project-1'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(state, (3, "draft".into(), "draft".into(), None, 0));
+        tx.rollback().await.unwrap();
+        let after: (i64, String, String, Option<String>) = sqlx::query_as(
+            "SELECT p.version,s.state,l.state,l.binding_id \
+             FROM staff_projects p JOIN attachment_sets s ON s.id='set-1' \
+             JOIN attachment_links l ON l.set_id=s.id AND l.id='link-1' \
+             WHERE p.id='project-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after, (3, "draft".into(), "draft".into(), None));
+    })
+    .await;
+}

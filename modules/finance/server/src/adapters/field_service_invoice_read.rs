@@ -149,6 +149,16 @@ fn safe_json(value: &serde_json::Value) -> bool {
 fn text<'a>(r: &'a FinanceInvoiceRow, k: &str) -> Result<&'a str, Error> {
     r.get(k).and_then(|v| v.as_str()).ok_or_else(denied)
 }
+fn require_listed_accounts<'a>(
+    refs: impl Iterator<Item = &'a str>,
+    listed: &std::collections::BTreeSet<String>,
+) -> Result<(), Error> {
+    if refs.into_iter().all(|r| listed.contains(r)) {
+        Ok(())
+    } else {
+        Err(denied())
+    }
+}
 fn invoice_key(id: &str) -> Result<String, Error> {
     let key = id
         .strip_prefix("field-invoice-")
@@ -193,7 +203,7 @@ async fn read(
     let source = FinanceServiceInvoiceSource {
         release_id: get("release_id")?,
         order_id: get("order_id")?,
-        command_key: key.into(),
+        command_key: key,
         actor_id: get("actor_id")?,
         currency: get("currency")?,
         amount_units: get("amount_units")?,
@@ -210,11 +220,15 @@ async fn read(
     let accounts=rows(c,"SELECT to_jsonb(a)::text FROM finance_accounts a WHERE a.company_id=$1 AND a.chart_id=$2 ORDER BY a.code,a.id LIMIT 10001 FOR SHARE OF a",company,chart_id,&mut budget).await?;
     let periods=rows(c,"SELECT to_jsonb(p)::text FROM finance_periods p WHERE p.company_id=$1 AND $2::text IS NOT NULL ORDER BY p.start_date DESC,p.id LIMIT 10001 FOR SHARE OF p",company,id,&mut budget).await?;
     let parties=rows(c,"SELECT to_jsonb(p)::text FROM finance_parties p JOIN finance_invoices i ON i.party_id=p.id AND i.company_id=p.company_id WHERE i.company_id=$1 AND i.id=$2 ORDER BY p.name,p.id FOR SHARE OF p,i",company,id,&mut budget).await?;
-    let allocations=rows(c,"SELECT jsonb_build_object('id',a.id,'payment_id',a.payment_id,'amount_minor',a.amount_minor,'created_at',a.created_at,'payment_number',p.payment_number,'status',p.status,'payment_slip_id',p.payment_slip_id)::text FROM finance_allocations a JOIN finance_payments p ON p.id=a.payment_id WHERE a.company_id=$1 AND a.invoice_id=$2 ORDER BY a.created_at LIMIT 10001 FOR SHARE OF a,p",company,id,&mut budget).await?;
+    let allocations=rows(c,"SELECT jsonb_build_object('id',a.id,'payment_id',a.payment_id,'amount_minor',a.amount_minor,'created_at',a.created_at,'payment_number',p.payment_number,'status',p.status,'payment_slip_id',p.payment_slip_id)::text FROM finance_allocations a JOIN finance_payments p ON p.id=a.payment_id AND p.company_id=a.company_id WHERE a.company_id=$1 AND a.invoice_id=$2 ORDER BY a.created_at LIMIT 10001 FOR SHARE OF a,p",company,id,&mut budget).await?;
     let lines=rows(c,"SELECT to_jsonb(l)::text FROM finance_invoice_line_versions l JOIN finance_invoices i ON i.id=l.invoice_id AND i.company_id=l.company_id AND i.line_revision=l.source_version WHERE l.company_id=$1 AND l.invoice_id=$2 ORDER BY l.ordinal LIMIT 10001 FOR SHARE OF l,i",company,id,&mut budget).await?;
     let line_history=rows(c,"SELECT jsonb_build_object('source_version',l.source_version,'origin_kind',l.origin_kind,'line_count',count(*),'subtotal_minor',sum(l.subtotal_minor),'tax_minor',sum(l.tax_minor),'created_at',min(l.created_at))::text FROM finance_invoice_line_versions l WHERE l.company_id=$1 AND l.invoice_id=$2 GROUP BY l.source_version,l.origin_kind ORDER BY l.source_version LIMIT 10001",company,id,&mut budget).await?;
     let thai_documents=rows(c,"SELECT jsonb_build_object('id',d.id,'document_number',d.document_number,'document_kind',d.document_kind,'edition',d.edition,'issue_date',d.issue_date)::text FROM finance_issued_thai_documents d WHERE d.company_id=$1 AND d.invoice_id=$2 ORDER BY d.edition LIMIT 10001 FOR SHARE OF d",company,id,&mut budget).await?;
     let customer_receipts=rows(c,"SELECT jsonb_build_object('id',r.id,'document_number',r.document_number,'currency',r.currency,'amount_minor',a.amount_minor,'payment_status',p.status)::text FROM finance_customer_receipts r JOIN finance_payments p ON p.id=r.payment_id AND p.company_id=r.company_id JOIN finance_allocations a ON a.payment_id=p.id AND a.company_id=p.company_id JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=a.company_id WHERE i.id=$2 AND i.company_id=$1 ORDER BY r.issued_at,r.id FOR SHARE OF r,p,a,i",company,id,&mut budget).await?;
+    let listed: std::collections::BTreeSet<String> = accounts
+        .iter()
+        .filter_map(|a| a.get("id").and_then(|v| v.as_str()).map(str::to_owned))
+        .collect();
     let posting_preview = match terminal_posting_preview(
         invoice.get("status").and_then(|v| v.as_str()),
     ) {
@@ -250,6 +264,14 @@ async fn read(
                     })
                     .collect()
             };
+            require_listed_accounts(
+                preview_lines
+                    .iter()
+                    .map(|line| text(line, "id"))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter(),
+                &listed,
+            )?;
             let sum = |key: &str| {
                 preview_lines
                     .iter()
@@ -261,7 +283,7 @@ async fn read(
             serde_json::json!({"state":"ready","posted":posted.is_some(),"accounts":accounts,"lines":preview_lines,"debit":sum("debit")?,"credit":sum("credit")?})
         }
     };
-    let full_digest:String=sqlx::query_scalar("SELECT encode(sha256(convert_to(jsonb_build_array(to_jsonb(i),to_jsonb(p),to_jsonb(a),to_jsonb(ch),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_accounts x WHERE x.company_id=i.company_id AND x.chart_id=ch.id),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_periods x WHERE x.company_id=i.company_id),(SELECT coalesce(jsonb_agg(jsonb_build_array(to_jsonb(x),to_jsonb(pay)) ORDER BY x.id),'[]'::jsonb) FROM finance_allocations x JOIN finance_payments pay ON pay.id=x.payment_id WHERE x.company_id=i.company_id AND x.invoice_id=i.id),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_invoice_line_versions x WHERE x.company_id=i.company_id AND x.invoice_id=i.id),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_issued_thai_documents x WHERE x.company_id=i.company_id AND x.invoice_id=i.id),to_jsonb(m),to_jsonb(copy))::text,'UTF8')),'hex') FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id AND p.company_id=i.company_id JOIN finance_accounts a ON a.id=i.debit_account_id AND a.company_id=i.company_id JOIN finance_charts ch ON ch.id=a.chart_id AND ch.company_id=a.company_id JOIN money_transaction_snapshots m ON m.company_id=i.company_id AND m.source_type='field_service_billing_release' AND m.source_id=$3 AND m.amount_kind='invoice_total' LEFT JOIN money_transaction_snapshots copy ON copy.company_id=i.company_id AND copy.source_type='finance_invoice' AND copy.source_id=i.id AND copy.amount_kind='draft:v1' WHERE i.company_id=$1 AND i.id=$2").bind(company).bind(id).bind(&source.release_id).fetch_one(&mut *c).await?;
+    let full_digest:String=sqlx::query_scalar("SELECT encode(sha256(convert_to(jsonb_build_array(to_jsonb(i),to_jsonb(p),to_jsonb(a),to_jsonb(ch),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_accounts x WHERE x.company_id=i.company_id AND x.chart_id=ch.id),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_periods x WHERE x.company_id=i.company_id),(SELECT coalesce(jsonb_agg(jsonb_build_array(to_jsonb(x),to_jsonb(pay)) ORDER BY x.id),'[]'::jsonb) FROM finance_allocations x JOIN finance_payments pay ON pay.id=x.payment_id AND pay.company_id=x.company_id WHERE x.company_id=i.company_id AND x.invoice_id=i.id),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_invoice_line_versions x WHERE x.company_id=i.company_id AND x.invoice_id=i.id),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]'::jsonb) FROM finance_issued_thai_documents x WHERE x.company_id=i.company_id AND x.invoice_id=i.id),to_jsonb(m),to_jsonb(copy))::text,'UTF8')),'hex') FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id AND p.company_id=i.company_id JOIN finance_accounts a ON a.id=i.debit_account_id AND a.company_id=i.company_id JOIN finance_charts ch ON ch.id=a.chart_id AND ch.company_id=a.company_id JOIN money_transaction_snapshots m ON m.company_id=i.company_id AND m.source_type='field_service_billing_release' AND m.source_id=$3 AND m.amount_kind='invoice_total' LEFT JOIN money_transaction_snapshots copy ON copy.company_id=i.company_id AND copy.source_type='finance_invoice' AND copy.source_id=i.id AND copy.amount_kind='draft:v1' WHERE i.company_id=$1 AND i.id=$2").bind(company).bind(id).bind(&source.release_id).fetch_one(&mut *c).await?;
     Ok((
         FinanceServiceInvoiceWorkspace {
             posting_preview,
@@ -521,5 +543,33 @@ mod tests {
         assert_eq!(error.message, "Payment slips belong to supplier bills.");
         assert!(workspace("payable").require_payment_evidence().is_ok());
         assert!(workspace("Receivable").require_payment_evidence().is_err());
+    }
+
+    #[test]
+    fn field_service_invoice_preview_accounts_must_be_listed_in_chart() {
+        let listed: std::collections::BTreeSet<String> = ["acct-debit", "acct-credit"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(require_listed_accounts(
+            ["acct-debit", "acct-credit", "acct-debit"].into_iter(),
+            &listed
+        )
+        .is_ok());
+        assert!(require_listed_accounts(
+            std::iter::empty::<&str>(),
+            &listed
+        )
+        .is_ok());
+        for refs in [
+            vec!["acct-debit", "acct-foreign"],
+            vec!["acct-cross-chart"],
+            vec!["acct-credit", ""],
+        ] {
+            let error = business(
+                require_listed_accounts(refs.iter().copied(), &listed).unwrap_err(),
+            );
+            assert_eq!(error.code, "INVOICE_NOT_FOUND", "{refs:?}");
+        }
     }
 }

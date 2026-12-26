@@ -210,6 +210,11 @@ pub const RD_METRIC_AUTHORITY_SQL: &str = r#"SELECT EXISTS(SELECT 1 FROM assignm
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'records.review')
     AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=talent_metric_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=talent_metric_scope.department_id)) allowed FROM (SELECT $7::text company_id,$8::text branch_id,$9::text department_id) talent_metric_scope"#;
+pub const EVIDENCE_ACTOR_AUTHORITY_SQL: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=$1 AND g.user_id=$2 AND g.role=$3 AND g.company_id=$4
+    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
+    AND iam_role_allows(g.role,g.company_id,'records.read')
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=$5::text OR g.scope_kind='department' AND g.scope_node_id=$6::text)) allowed"#;
 pub const RD_METRIC_HISTORY_SQL: &str = r#"SELECT EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=talent_metric_history_scope.company_id AND starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND state<>'inactive'
     UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=talent_metric_history_scope.company_id AND retained_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint
     AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='recruit' AND purchase.package_version=1) positions_history, EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=talent_metric_history_scope.company_id AND starts_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND state<>'inactive'
@@ -444,7 +449,6 @@ pub const RD_EXEC_EVIDENCE_APPLICATION_STAGE_COUNTS_ENFORCED_QUERY_CURSOR_SQL: &
         OR position(lower($16) in to_char(to_timestamp(a.updated_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD'))>0) AND (a.updated_at<$17 OR (a.updated_at=$18 AND a.id<$19))
       ORDER BY a.updated_at DESC,a.id DESC LIMIT $20"#;
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,11 +519,27 @@ mod tests {
         assert_eq!(ALL_SQL.len(), 32);
         for sql in ALL_SQL {
             assert!(sql.starts_with("SELECT "), "exec read must be SELECT-only");
-            for forbidden in ["INSERT", "UPDATE ", "DELETE", "RETURNING", ";", "FOR UPDATE"] {
-                assert!(!sql.contains(forbidden), "exec read must not mutate: {forbidden}");
+            for forbidden in [
+                "INSERT",
+                "UPDATE ",
+                "DELETE",
+                "RETURNING",
+                ";",
+                "FOR UPDATE",
+            ] {
+                assert!(
+                    !sql.contains(forbidden),
+                    "exec read must not mutate: {forbidden}"
+                );
             }
-            assert!(sql.contains("talent_"), "exec read must stay on owner tables");
-            assert!(!sql.contains('?'), "bind markers must be Postgres positional");
+            assert!(
+                sql.contains("talent_"),
+                "exec read must stay on owner tables"
+            );
+            assert!(
+                !sql.contains('?'),
+                "bind markers must be Postgres positional"
+            );
             let numbers = bind_numbers(sql);
             let max = *numbers.iter().max().expect("at least one bind");
             assert_eq!(numbers.len(), max, "binds must be sequential $1..=${max}");
@@ -532,7 +552,10 @@ mod tests {
     #[test]
     fn variant_selection_covers_every_registered_kind() {
         let mut evidence = BTreeSet::new();
-        for metric in [EvidenceMetric::OpenRequisitions, EvidenceMetric::ApplicationStageCounts] {
+        for metric in [
+            EvidenceMetric::OpenRequisitions,
+            EvidenceMetric::ApplicationStageCounts,
+        ] {
             for enforced in [false, true] {
                 for query in [false, true] {
                     for cursor in [false, true] {
@@ -574,7 +597,10 @@ mod tests {
                 MetricBreakdown::Default,
             )
         );
-        assert_eq!(MetricBreakdown::parse("branch").unwrap(), MetricBreakdown::Branch);
+        assert_eq!(
+            MetricBreakdown::parse("branch").unwrap(),
+            MetricBreakdown::Branch
+        );
         assert!(MetricBreakdown::parse("other").is_err());
     }
 }

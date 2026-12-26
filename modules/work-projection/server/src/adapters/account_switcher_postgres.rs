@@ -29,14 +29,19 @@
 //! ports composition passes in (this crate adds no dependency for them);
 //! `new`/`fail_closed` keep every leg fail-closed for tests.
 //!
-//! Exact blockers (fail-closed, never fabricated):
-//! - Product (Work-kind) role choices/selection: identity product
-//!   shell/page-allow policy has no Rust port, and the domain
-//!   `product_workspace_target` requires that policy callback. Admin-kind
-//!   targets validate through the pure domain `admin_workspace_target`;
-//!   Work-kind reads/selections return
-//!   `ACCOUNT_SWITCHER_PRODUCT_POLICY_UNAVAILABLE` after the basic target
-//!   shape checks, until the identity product-access port lands.
+//! Work-kind targets validate through the domain
+//! `product_workspace_target` with shell/page policy from the retained
+//! owner products port (`SwitcherLauncherProductsPort`): office products
+//! require the destination to be owned by the product, Front products
+//! require the backoffice page rule, and a missing/empty products port
+//! denies every Work target (`INVALID_WORKSPACE`). Work role choices are
+//! gated through the launcher landing authority (visible purchase or
+//! deferred admission, presentation-module readiness, entry-capability
+//! purpose, plus startup source-record fallbacks); no authorized choice
+//! is `PRODUCT_PACKAGE_REQUIRED` without purchase or retained entry,
+//! otherwise `PRODUCT_ROLE_REQUIRED` (denied).
+//! Admin-kind targets validate through the pure domain
+//! `admin_workspace_target`.
 use crate::adapters::account_switcher_backend::{
     FrontRoleFacts, RawWorkRoles, SwitcherFrontRolePort, SwitcherLauncherPort, SwitcherOriginPort,
     SwitcherProviderPort, SwitcherSessionPort, SwitcherWorkRolePort,
@@ -45,8 +50,11 @@ use crate::adapters::account_switcher_http::{
     AccountSwitcherFuture, FrontRoleScope, SwitcherWorkspace, SwitcherWorkspaceKind,
 };
 use crate::adapters::account_switcher_launcher::{
-    SwitcherAdminAvailabilityPort, SwitcherLauncherProductsPort, SwitcherModuleAccessPort,
-    SwitcherPurchaseFactsPort, SwitcherReadinessPort, SwitcherStartupEntriesPort,
+    LauncherAccessFacts, LauncherAssignmentFacts, LauncherAssignmentRef, LauncherLandingContext,
+    LauncherProductDefinition, LauncherPurchaseFacts, LauncherStartupScope,
+    STARTUP_ENTRY_KINDS, StartupEntryKind, SwitcherAdminAvailabilityPort,
+    SwitcherLauncherProductsPort, SwitcherModuleAccessPort, SwitcherPurchaseFactsPort,
+    SwitcherReadinessPort, SwitcherStartupEntriesPort, choose_landing,
 };
 use crate::adapters::identity_selection_preferences::{
     lock_work_role_preferences, read_work_role_preference,
@@ -55,7 +63,7 @@ use crate::application::account_switcher::{FrontRoleSelection, FrontSelection};
 use crate::domain::account_switcher::{
     AdminLaunchChoice, FrontRoleOption, HoldingWorkspaceScope, ProductLaunchChoice, SessionActor,
     WorkRoleOption, admin_workspace_target, invalid_workspace, parse_holding_workspace,
-    safe_return_path,
+    percent_decode_strict, product_workspace_target,
 };
 use crate::domain::work_role_store::WorkRoleReference;
 use erpx_identity_access_server::public::account_holding_bindings::ConfiguredHoldingRegistry;
@@ -137,7 +145,8 @@ pub fn launcher_unavailable() -> BusinessError {
     )
 }
 
-/// Exact blocker for the missing identity product page-allow port.
+/// Retained for API compatibility; Work targets now validate through
+/// the owner products-port policy and deny as `INVALID_WORKSPACE`.
 pub fn product_policy_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -226,12 +235,15 @@ pub(crate) enum ResolvedWorkTarget {
         holding_slug: String,
         request: HoldingWorkspaceRequest,
     },
-    ProductBlocked,
+    Product {
+        holding_slug: String,
+        request: HoldingWorkspaceRequest,
+    },
 }
 
 /// Validate a Work/Admin workspace target before any database is touched.
-/// Admin targets go through the pure domain rule; Work targets fail closed
-/// on the missing identity product page-allow port (module docs).
+/// Admin targets go through the pure domain rule; Work targets go through
+/// the domain product rule with the owner products-port policy below.
 fn front_options(facts: &CurrentAccountWorkRoles) -> Vec<FrontRoleOption> {
     facts
         .choices()
@@ -378,7 +390,7 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get("cookie")?.to_str().ok()?;
     raw.split(';').find_map(|part| {
         let (key, value) = part.trim().split_once('=')?;
-        (key == name && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
+        (key == name && !value.is_empty() && value.chars().count() <= 128).then(|| value.to_owned())
     })
 }
 
@@ -407,6 +419,11 @@ pub struct PgAccountSwitcherPorts {
     clock: Arc<dyn Clock + Send + Sync>,
     holdings: BTreeMap<String, Arc<HoldingWorkContextInspector>>,
     launcher: Arc<crate::adapters::account_switcher_launcher::PgSwitcherLauncher>,
+    products: Arc<dyn SwitcherLauncherProductsPort>,
+    purchase: Arc<dyn SwitcherPurchaseFactsPort>,
+    module_access: Arc<dyn SwitcherModuleAccessPort>,
+    readiness: Arc<dyn SwitcherReadinessPort>,
+    startup: Arc<dyn SwitcherStartupEntriesPort>,
 }
 
 impl PgAccountSwitcherPorts {
@@ -451,6 +468,11 @@ impl PgAccountSwitcherPorts {
                 ));
             }
         }
+        let products = launcher.products.clone();
+        let purchase = launcher.purchase.clone();
+        let module_access = launcher.module_access.clone();
+        let readiness = launcher.readiness.clone();
+        let startup = launcher.startup.clone();
         let launcher = Arc::new(
             crate::adapters::account_switcher_launcher::PgSwitcherLauncher::new(
                 policy.clone(),
@@ -467,6 +489,11 @@ impl PgAccountSwitcherPorts {
             clock,
             holdings: by_slug,
             launcher,
+            products,
+            purchase,
+            module_access,
+            readiness,
+            startup,
         })
     }
 
@@ -531,6 +558,17 @@ impl PgAccountSwitcherPorts {
             .cloned()
             .ok_or_else(holding_unavailable)
     }
+
+    fn product_definition(
+        &self,
+        product_id: &str,
+    ) -> Result<LauncherProductDefinition, BusinessError> {
+        self.products
+            .products()
+            .into_iter()
+            .find(|definition| definition.id == product_id)
+            .ok_or_else(invalid_workspace)
+    }
 }
 
 /// `for_composition` slug-set equality: inspectors and Holding pools
@@ -540,32 +578,591 @@ fn holding_slug_sets_match(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
     a == b
 }
 
-fn resolve_work_target(workspace: &SwitcherWorkspace) -> Result<ResolvedWorkTarget, BusinessError> {
+fn scope_slugs(scope: &HoldingWorkspaceScope) -> (Option<String>, Option<String>) {
+    match scope {
+        HoldingWorkspaceScope::Holding { .. } => (None, None),
+        HoldingWorkspaceScope::Branch { branch_slug, .. } => (Some(branch_slug.clone()), None),
+        HoldingWorkspaceScope::Department {
+            branch_slug,
+            department_slug,
+            ..
+        } => (branch_slug.clone(), Some(department_slug.clone())),
+    }
+}
+
+/// TS `productFrontBackofficeAllowed` page branch for `/holdings/` paths:
+/// only the pos/pms Front hosts, and only their own destination subtree.
+fn front_backoffice_page_allowed(host: &str, pathname: &str) -> bool {
+    if host != "pos" && host != "pms" {
+        return false;
+    }
+    let Some(rest) = pathname.strip_prefix("/holdings/") else {
+        return false;
+    };
+    let mut parts = rest.split('/').filter(|part| !part.is_empty());
+    if parts.next().is_none() {
+        return false;
+    }
+    let mut destination: Vec<&str> = parts.collect();
+    if destination.first() == Some(&"branches") {
+        destination = destination.into_iter().skip(2).collect();
+    }
+    if destination.first() == Some(&"departments") {
+        destination = destination.into_iter().skip(2).collect();
+    }
+    let destination = destination.join("/");
+    destination == host || destination.starts_with(&format!("{host}/"))
+}
+
+/// Owner path below the Holding workspace base (TS `productPageAllowed`
+/// destination), after branch/department prefix removal.
+fn holding_destination(pathname: &str) -> Option<String> {
+    let parts: Vec<&str> = pathname.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.first().copied() != Some("holdings") || parts.len() < 2 {
+        return None;
+    }
+    let mut destination: Vec<&str> = parts[2..].to_vec();
+    if destination.first() == Some(&"branches") {
+        destination = destination.into_iter().skip(2).collect();
+    }
+    if destination.first() == Some(&"departments") {
+        destination = destination.into_iter().skip(2).collect();
+    }
+    Some(destination.join("/"))
+}
+
+/// Identity `productWorkspaceTarget` policy from the owner products port:
+/// `(shell_allows, page_allowed)`. An unknown product allows neither.
+fn product_page_policy<'a>(
+    products: &'a dyn SwitcherLauncherProductsPort,
+) -> impl Fn(&str, &str) -> (bool, bool) + 'a {
+    move |audience, pathname| {
+        let definitions = products.products();
+        let Some(definition) = definitions.iter().find(|entry| entry.id == audience) else {
+            return (false, false);
+        };
+        let backoffice = front_backoffice_page_allowed(audience, pathname);
+        let shell_allows = !definition.shell_front || backoffice;
+        let page_allowed = if definition.shell_front {
+            backoffice
+        } else {
+            holding_destination(pathname).is_some_and(|destination| {
+                products.entry_capability(audience, &destination).is_some()
+            })
+        };
+        (shell_allows, page_allowed)
+    }
+}
+
+const NAMED_READY_MODULES: &[&str] = &[
+    "operations",
+    "people_payroll",
+    "finance",
+    "learning",
+    "projects",
+    "assets",
+    "pos",
+    "inventory",
+    "manufacturing",
+    "sales",
+];
+
+fn probe_permissions(products: &[LauncherProductDefinition]) -> Vec<String> {
+    let mut set: Vec<String> = vec![
+        "inventory.read".into(),
+        "inventory.prepare".into(),
+        "finance.read".into(),
+        "finance.write".into(),
+        "finance.approve".into(),
+        "records.read".into(),
+    ];
+    for definition in products {
+        set.push(format!("{}.read", definition.id));
+    }
+    set.sort();
+    set.dedup();
+    set
+}
+
+fn launcher_assignment_ref(
+    assignment: &erpx_identity_access_server::public::work_context::WorkAssignmentFact,
+) -> LauncherAssignmentRef {
+    LauncherAssignmentRef {
+        id: assignment.id.as_str().to_owned(),
+        role: assignment.role.clone(),
+        version: assignment.version,
+        modules: assignment.modules.clone(),
+        scope_kind: match assignment.scope_kind {
+            erpx_identity_access_server::public::work_context::WorkScopeKind::Holding => "holding",
+            erpx_identity_access_server::public::work_context::WorkScopeKind::Branch => "branch",
+            erpx_identity_access_server::public::work_context::WorkScopeKind::Department => {
+                "department"
+            }
+        }
+        .to_owned(),
+    }
+}
+
+fn workspace_destination(target: &str) -> Option<String> {
+    let pathname = target.split(['?', '#']).next()?;
+    let raw = holding_destination(pathname)?;
+    raw.split('/')
+        .map(percent_decode_strict)
+        .collect::<Option<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+}
+
+fn retained_segment(rest: &str) -> bool {
+    !rest.is_empty()
+        && rest.chars().count() <= 180
+        && !rest.contains(['\\', '/', '?', '#', '%'])
+        && !rest.chars().any(char::is_control)
+        && ![".", "..", "new"].contains(&rest)
+}
+
+fn worker_destination(destination: &str, landing: &str) -> bool {
+    destination == landing
+        || destination
+            .strip_prefix(&format!("{landing}/"))
+            .is_some_and(retained_segment)
+}
+
+fn stock_destination(destination: &str, landing: &str) -> bool {
+    if destination == landing {
+        return true;
+    }
+    let Some(rest) = destination.strip_prefix(&format!("{landing}/")) else {
+        return false;
+    };
+    if rest.contains(['\\', '/']) || rest.chars().any(char::is_control) {
+        return false;
+    }
+    let Some(id) = rest.strip_prefix("count-") else {
+        return false;
+    };
+    let count = id.chars().count();
+    (1..=191).contains(&count)
+        && id.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && id.chars()
+            .skip(1)
+            .all(|ch| ch.is_ascii_alphanumeric() || "._:-".contains(ch))
+}
+
+fn assets_destination(destination: &str, landing: &str) -> bool {
+    destination == landing
+        || destination
+            .strip_prefix(&format!("{landing}/"))
+            .is_some_and(|rest| {
+                !rest.is_empty()
+                    && !rest.contains(['\\', '/', '%', '?', '#'])
+                    && !rest.chars().any(char::is_control)
+                    && ![".", ".."].contains(&rest)
+            })
+}
+
+fn financial_destination(destination: &str, expense: bool) -> bool {
+    let (exact, prefix) = if expense {
+        (
+            "finance/documents/expenses",
+            "finance/documents/expenses/",
+        )
+    } else {
+        (
+            "people-organization/people/payroll/dashboard",
+            "people-organization/people/payroll/runs/",
+        )
+    };
+    if destination == exact {
+        return true;
+    }
+    let Some(rest) = destination.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let Some(id) = parts.next() else {
+        return false;
+    };
+    let tail_ok = match parts.next() {
+        None => true,
+        Some("overview") => parts.next().is_none(),
+        Some(_) => false,
+    };
+    tail_ok && financial_segment(id)
+}
+
+fn financial_segment(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains(['\\', '/', '%', '?', '#'])
+        && !id.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}')
+        && ![".", "..", "new", "settings"].contains(&id)
+}
+
+fn retained_destination(
+    definition_id: &str,
+    destination: &str,
+    purchase: &LauncherPurchaseFacts,
+    products: &dyn SwitcherLauncherProductsPort,
+) -> bool {
+    let landing = |kind: StartupEntryKind| products.startup_landing(kind);
+    match definition_id {
+        "finance" => {
+            destination
+                .eq(landing(StartupEntryKind::ExpensePostingPrerequisites).as_deref().unwrap_or(""))
+                && landing(StartupEntryKind::ExpensePostingPrerequisites).is_some()
+                || (financial_destination(destination, true)
+                    && purchase.purpose("people.expenses").is_some())
+        }
+        "people" => {
+            (landing(StartupEntryKind::PayrollPostingPrerequisites).is_some()
+                && destination
+                    == landing(StartupEntryKind::PayrollPostingPrerequisites)
+                        .as_deref()
+                        .unwrap_or(""))
+                || (financial_destination(destination, false)
+                    && purchase.purpose("people.payroll").is_some())
+        }
+        "learn" => landing(StartupEntryKind::LearningWorkerStartup)
+            .is_some_and(|path| worker_destination(destination, &path)),
+        "projects" => landing(StartupEntryKind::ProjectWorkerStartup)
+            .is_some_and(|path| worker_destination(destination, &path)),
+        "assets" => landing(StartupEntryKind::AssetsFinancial)
+            .is_some_and(|path| assets_destination(destination, &path)),
+        "pos" => {
+            destination == "pos/settings" || {
+                landing(StartupEntryKind::PosStartup)
+                    .is_some_and(|path| destination == path)
+            }
+        }
+        "manufacturing" => {
+            (landing(StartupEntryKind::ManufacturingPostingSetup).is_some_and(|path| {
+                destination == path
+            })) || landing(StartupEntryKind::ManufacturingInitialPhysicalStockCount)
+                .is_some_and(|path| stock_destination(destination, &path))
+        }
+        "sales" => landing(StartupEntryKind::InitialPhysicalStockCount)
+            .is_some_and(|path| stock_destination(destination, &path)),
+        _ => false,
+    }
+}
+
+fn retained_destination_for_kind(
+    kind: StartupEntryKind,
+    destination: &str,
+    purchase: &LauncherPurchaseFacts,
+    products: &dyn SwitcherLauncherProductsPort,
+) -> bool {
+    let landing = |expected: StartupEntryKind| products.startup_landing(expected);
+    match kind {
+        StartupEntryKind::ExpensePostingPrerequisites
+        | StartupEntryKind::PayrollPostingPrerequisites
+        | StartupEntryKind::ManufacturingPostingSetup => {
+            landing(kind).is_some_and(|path| destination == path)
+        }
+        StartupEntryKind::PeopleFinancialExpense => {
+            financial_destination(destination, true)
+                && purchase.purpose("people.expenses").is_some()
+        }
+        StartupEntryKind::PeopleFinancialPayroll => {
+            financial_destination(destination, false)
+                && purchase.purpose("people.payroll").is_some()
+        }
+        StartupEntryKind::AssetsFinancial => {
+            landing(kind).is_some_and(|path| assets_destination(destination, &path))
+        }
+        StartupEntryKind::LearningWorkerStartup | StartupEntryKind::ProjectWorkerStartup => {
+            landing(kind).is_some_and(|path| worker_destination(destination, &path))
+        }
+        StartupEntryKind::PosStartup => {
+            destination == "pos/settings"
+                || landing(kind).is_some_and(|path| destination == path)
+        }
+        StartupEntryKind::ManufacturingInitialPhysicalStockCount
+        | StartupEntryKind::InitialPhysicalStockCount => {
+            landing(kind).is_some_and(|path| stock_destination(destination, &path))
+        }
+    }
+}
+
+fn retained_pattern(
+    definition_id: &str,
+    destination: &str,
+    products: &dyn SwitcherLauncherProductsPort,
+) -> bool {
+    let landing = |kind: StartupEntryKind| products.startup_landing(kind);
+    match definition_id {
+        "finance" => {
+            landing(StartupEntryKind::ExpensePostingPrerequisites)
+                .is_some_and(|path| destination == path)
+                || financial_destination(destination, true)
+        }
+        "people" => {
+            landing(StartupEntryKind::PayrollPostingPrerequisites)
+                .is_some_and(|path| destination == path)
+                || financial_destination(destination, false)
+        }
+        "learn" => landing(StartupEntryKind::LearningWorkerStartup)
+            .is_some_and(|path| worker_destination(destination, &path)),
+        "projects" => landing(StartupEntryKind::ProjectWorkerStartup)
+            .is_some_and(|path| worker_destination(destination, &path)),
+        "assets" => landing(StartupEntryKind::AssetsFinancial)
+            .is_some_and(|path| assets_destination(destination, &path)),
+        "pos" => {
+            destination == "pos/settings"
+                || landing(StartupEntryKind::PosStartup)
+                    .is_some_and(|path| destination == path)
+        }
+        "manufacturing" => {
+            landing(StartupEntryKind::ManufacturingPostingSetup)
+                .is_some_and(|path| destination == path)
+                || landing(StartupEntryKind::ManufacturingInitialPhysicalStockCount)
+                    .is_some_and(|path| stock_destination(destination, &path))
+        }
+        "sales" => landing(StartupEntryKind::InitialPhysicalStockCount)
+            .is_some_and(|path| stock_destination(destination, &path)),
+        _ => false,
+    }
+}
+
+fn product_role_allowed_at(
+    definition: &LauncherProductDefinition,
+    assignment: &LauncherAssignmentFacts,
+    access: &LauncherAccessFacts,
+    purchase: &LauncherPurchaseFacts,
+    products: &dyn SwitcherLauncherProductsPort,
+    destination: Option<&str>,
+) -> bool {
+    if !assignment.version.is_some_and(|version| version >= 1) {
+        return false;
+    }
+    let Some(decision) = choose_landing(definition, assignment, access, purchase, products)
+    else {
+        return false;
+    };
+    let Some(destination) = destination else {
+        return false;
+    };
+    if decision.source_record {
+        let Some(kind) = STARTUP_ENTRY_KINDS.iter().copied().find(|kind| {
+            assignment.startup.contains_key(kind)
+                && products.startup_landing(*kind).as_deref() == Some(decision.landing.as_str())
+        }) else {
+            return false;
+        };
+        let fallback_allowed = matches!(
+            definition.id.as_str(),
+            "learn" | "projects" | "assets" | "manufacturing" | "sales"
+        );
+        let at = if fallback_allowed && definition.landing.as_deref() == Some(destination) {
+            decision.landing.as_str()
+        } else {
+            destination
+        };
+        return retained_destination_for_kind(kind, at, purchase, products);
+    }
+    if retained_pattern(&definition.id, destination, products) {
+        return false;
+    }
+    if definition.landing.as_deref() == Some(destination) {
+        return true;
+    }
+    let Some(capability) = products.entry_capability(&definition.id, destination) else {
+        return false;
+    };
+    products.deferred(&definition.id) || purchase.purpose(&capability).is_some()
+}
+
+fn allowed_selection(
+    selected: &Option<String>,
+    version: Option<i64>,
+    live: bool,
+    allowed: &[(String, i64)],
+) -> Option<String> {
+    let id = selected.as_ref()?;
+    let version = version?;
+    let matched = live
+        && allowed
+            .iter()
+            .any(|(candidate, candidate_version)| candidate == id && *candidate_version == version);
+    matched.then(|| id.clone())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_product_access(
+    c: &mut PgConnection,
+    scope: &HoldingAccountWorkScope,
+    facts: &CurrentAccountWorkRoles,
+    purchase_port: &dyn SwitcherPurchaseFactsPort,
+    module_access_port: &dyn SwitcherModuleAccessPort,
+    readiness_port: &dyn SwitcherReadinessPort,
+    startup_port: &dyn SwitcherStartupEntriesPort,
+    products: &dyn SwitcherLauncherProductsPort,
+    now: i64,
+) -> Result<(LauncherAccessFacts, LauncherPurchaseFacts), PgTransactionError<BusinessError>> {
+    let holding_id = scope.request().holding_id.as_str().to_owned();
+    let company_key = scope.request().company_id.as_str().to_owned();
+    let purchase = purchase_port
+        .purchase_facts(c, &holding_id, &company_key, now)
+        .await?;
+    let workspace = facts.workspace();
+    let scope_kind = if workspace.department_id.is_some() {
+        "department"
+    } else if workspace.branch_id.is_some() {
+        "branch"
+    } else {
+        "holding"
+    }
+    .to_owned();
+    let catalogue_products = products.products();
+    let probe_set = probe_permissions(&catalogue_products);
+    let probe_refs: Vec<&str> = probe_set.iter().map(String::as_str).collect();
+    let session_user = scope.request().user_id.as_str().to_owned();
+    let session_id = scope.request().session_id.as_str().to_owned();
+    let mut ready_cache: std::collections::HashMap<(String, String, String), bool> =
+        std::collections::HashMap::new();
+    let mut ready_modules: BTreeSet<String> = BTreeSet::new();
+    let mut assignments = Vec::new();
+    for choice in facts.eligible() {
+        let assignment = choice.assignment();
+        let reference = launcher_assignment_ref(assignment);
+        let module_access = module_access_port
+            .module_access(
+                c,
+                &holding_id,
+                &company_key,
+                &reference,
+                &session_user,
+                Some(&session_id),
+                now,
+            )
+            .await?;
+        let (presentation_modules, permissions, beta) = match &module_access {
+            Some(access) => {
+                let Some(permissions) = &access.permissions else {
+                    continue;
+                };
+                (
+                    access.presentation_modules.clone(),
+                    permissions.clone(),
+                    access.beta,
+                )
+            }
+            None => {
+                let probed = facts
+                    .eligible_role_permissions(c, &assignment.id, assignment.version, &probe_refs)
+                    .await?;
+                let Some(flags) = probed else {
+                    continue;
+                };
+                let permissions = probe_set
+                    .iter()
+                    .zip(flags.iter())
+                    .filter(|(_, allowed)| **allowed)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                (Vec::new(), permissions, false)
+            }
+        };
+        let mut modules_to_probe: Vec<String> = presentation_modules.clone();
+        modules_to_probe.extend(NAMED_READY_MODULES.iter().map(|module| module.to_string()));
+        for module in &modules_to_probe {
+            let key = (holding_id.clone(), company_key.clone(), module.clone());
+            let is_ready = match ready_cache.get(&key) {
+                Some(value) => *value,
+                None => {
+                    let value = readiness_port
+                        .module_ready(c, &holding_id, &company_key, module, now)
+                        .await?;
+                    ready_cache.insert(key, value);
+                    value
+                }
+            };
+            if is_ready {
+                ready_modules.insert(module.clone());
+            }
+        }
+        let startup_scope = LauncherStartupScope {
+            scope_kind: scope_kind.clone(),
+            branch_id: workspace
+                .branch_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+            department_id: workspace
+                .department_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+            user_id: session_user.clone(),
+            session_id: Some(session_id.clone()),
+        };
+        let mut startup = BTreeMap::new();
+        for kind in STARTUP_ENTRY_KINDS {
+            if let Some(fact) = startup_port
+                .startup_entry(
+                    c,
+                    &holding_id,
+                    &company_key,
+                    kind,
+                    &reference,
+                    &startup_scope,
+                    now,
+                )
+                .await?
+            {
+                startup.insert(kind, fact);
+            }
+        }
+        assignments.push(LauncherAssignmentFacts {
+            id: reference.id.clone(),
+            role: reference.role.clone(),
+            version: Some(reference.version),
+            modules: reference.modules.clone(),
+            presentation_modules,
+            permissions,
+            beta,
+            startup,
+        });
+    }
+    Ok((
+        LauncherAccessFacts {
+            holding_id,
+            scope_kind,
+            assignments,
+            ready_modules,
+        },
+        purchase,
+    ))
+}
+
+fn resolve_work_target(
+    products: &dyn SwitcherLauncherProductsPort,
+    workspace: &SwitcherWorkspace,
+) -> Result<ResolvedWorkTarget, BusinessError> {
     match workspace.kind {
         SwitcherWorkspaceKind::Front => Err(invalid_workspace()),
         SwitcherWorkspaceKind::Work => {
-            if company_id(&workspace.company_id).is_err()
-                || safe_return_path(Some(&workspace.target)).is_none()
-            {
-                return Err(invalid_workspace());
-            }
-            Ok(ResolvedWorkTarget::ProductBlocked)
+            let target = product_workspace_target(
+                &workspace.product_id,
+                Some(&workspace.company_id),
+                Some(&workspace.target),
+                &product_page_policy(products),
+            )
+            .ok_or_else(invalid_workspace)?;
+            let (branch_slug, department_slug) = scope_slugs(&target.scope);
+            Ok(ResolvedWorkTarget::Product {
+                holding_slug: target.scope.holding_slug().to_owned(),
+                request: HoldingWorkspaceRequest {
+                    company_id: company_id(&target.company_id)?,
+                    branch_slug,
+                    department_slug,
+                    expected: None,
+                    mutation: false,
+                },
+            })
         }
         SwitcherWorkspaceKind::Admin => {
             let target =
                 admin_workspace_target(Some(&workspace.company_id), Some(&workspace.target))
                     .ok_or_else(invalid_workspace)?;
-            let (branch_slug, department_slug) = match &target.scope {
-                HoldingWorkspaceScope::Holding { .. } => (None, None),
-                HoldingWorkspaceScope::Branch { branch_slug, .. } => {
-                    (Some(branch_slug.clone()), None)
-                }
-                HoldingWorkspaceScope::Department {
-                    branch_slug,
-                    department_slug,
-                    ..
-                } => (branch_slug.clone(), Some(department_slug.clone())),
-            };
+            let (branch_slug, department_slug) = scope_slugs(&target.scope);
             Ok(ResolvedWorkTarget::Admin {
                 holding_slug: target.scope.holding_slug().to_owned(),
                 request: HoldingWorkspaceRequest {
@@ -861,13 +1458,21 @@ impl SwitcherWorkRolePort for PgAccountSwitcherPorts {
         workspace: &'a SwitcherWorkspace,
     ) -> AccountSwitcherFuture<'a, RawWorkRoles> {
         Box::pin(async move {
-            let (slug, request) = match resolve_work_target(workspace)? {
-                ResolvedWorkTarget::Admin {
-                    holding_slug,
-                    request,
-                } => (holding_slug, request),
-                ResolvedWorkTarget::ProductBlocked => return Err(product_policy_unavailable()),
-            };
+            let (slug, request, definition) =
+                match resolve_work_target(self.products.as_ref(), workspace)? {
+                    ResolvedWorkTarget::Admin {
+                        holding_slug,
+                        request,
+                    } => (holding_slug, request, None),
+                    ResolvedWorkTarget::Product {
+                        holding_slug,
+                        request,
+                    } => (
+                        holding_slug,
+                        request,
+                        Some(self.product_definition(&workspace.product_id)?),
+                    ),
+                };
             let inspector = self.inspector(&slug)?;
             let inbound = parse_inbound_account_request(&self.policy, headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -876,6 +1481,12 @@ impl SwitcherWorkRolePort for PgAccountSwitcherPorts {
             let host = inbound.host().to_owned();
             let proof = inbound.into_proof();
             let clock = self.clock.clone();
+            let purchase_port = self.purchase.clone();
+            let module_access_port = self.module_access.clone();
+            let readiness_port = self.readiness.clone();
+            let startup_port = self.startup.clone();
+            let products = self.products.clone();
+            let destination = workspace_destination(&workspace.target);
             inspector
                 .with_account_work(
                     &host,
@@ -884,17 +1495,119 @@ impl SwitcherWorkRolePort for PgAccountSwitcherPorts {
                     SwitcherRoleSources,
                     move |c, scope| {
                         let clock = clock.clone();
+                        let definition = definition.clone();
+                        let purchase_port = purchase_port.clone();
+                        let module_access_port = module_access_port.clone();
+                        let readiness_port = readiness_port.clone();
+                        let startup_port = startup_port.clone();
+                        let products = products.clone();
+                        let destination = destination.clone();
                         Box::pin(async move {
                             let now = clock.now().get();
                             let facts = read_account_work_roles(c, scope, now, true).await?;
                             facts.require_current(c, scope, now).await?;
-                            Ok(RawWorkRoles {
-                                options: work_options(&facts),
-                                selected_id: facts
-                                    .selection()
-                                    .and_then(|row| row.assignment_id.clone()),
-                                revision: facts.selection().map_or(0, |row| row.revision),
-                            })
+                            let revision = facts.selection().map_or(0, |row| row.revision);
+                            let selected = facts
+                                .selection()
+                                .and_then(|row| row.assignment_id.clone());
+                            let selected_version = facts
+                                .selection()
+                                .and_then(|row| row.assignment_version);
+                            let selected_live = facts
+                                .selection()
+                                .is_some_and(|row| row.expires_at > now);
+                            match &definition {
+                                None => Ok(RawWorkRoles {
+                                    options: work_options(&facts),
+                                    selected_id: selected,
+                                    revision,
+                                }),
+                                Some(definition) => {
+                                    let (access, purchase) = resolve_product_access(
+                                        c,
+                                        scope,
+                                        &facts,
+                                        purchase_port.as_ref(),
+                                        module_access_port.as_ref(),
+                                        readiness_port.as_ref(),
+                                        startup_port.as_ref(),
+                                        products.as_ref(),
+                                        now,
+                                    )
+                                    .await?;
+                                    let visible = products.deferred(&definition.id)
+                                        || purchase
+                                            .visible_products
+                                            .iter()
+                                            .any(|id| id == &definition.id);
+                                    let retained = retained_destination(
+                                        &definition.id,
+                                        destination.as_deref().unwrap_or_default(),
+                                        &purchase,
+                                        products.as_ref(),
+                                    );
+                                    let mut options = Vec::new();
+                                    let mut allowed: Vec<(String, i64)> = Vec::new();
+                                    for choice in facts.choices() {
+                                        let assignment = choice.assignment();
+                                        let gate = access
+                                            .assignments
+                                            .iter()
+                                            .find(|candidate| {
+                                                candidate.id == assignment.id.as_str()
+                                            });
+                                        if let Some(gate) = gate
+                                            && product_role_allowed_at(
+                                                definition,
+                                                gate,
+                                                &access,
+                                                &purchase,
+                                                products.as_ref(),
+                                                destination.as_deref(),
+                                            )
+                                        {
+                                            allowed.push((
+                                                assignment.id.as_str().to_owned(),
+                                                assignment.version,
+                                            ));
+                                            options.push(WorkRoleOption {
+                                                assignment_id: assignment.id.as_str().to_owned(),
+                                                label: choice.label().to_owned(),
+                                                assignment_version: assignment.version,
+                                            });
+                                        }
+                                    }
+                                    if options.is_empty() {
+                                        let (code, message) = if !visible && !retained {
+                                            (
+                                                "PRODUCT_PACKAGE_REQUIRED",
+                                                "This Company has no available purchase or retained history for this product.",
+                                            )
+                                        } else {
+                                            (
+                                                "PRODUCT_ROLE_REQUIRED",
+                                                "None of your current roles can open this product page in this workspace.",
+                                            )
+                                        };
+                                        return Err(BusinessError::new(
+                                            FailureKind::Forbidden,
+                                            code,
+                                            message,
+                                        )
+                                        .into());
+                                    }
+                                    Ok(RawWorkRoles {
+                                        options,
+                                        selected_id: allowed_selection(
+                                            &selected,
+                                            selected_version,
+                                            selected_live,
+                                            &allowed,
+                                        ),
+                                        revision,
+                                    })
+                                }
+                            }
                         })
                     },
                 )
@@ -912,13 +1625,14 @@ impl SwitcherWorkRolePort for PgAccountSwitcherPorts {
         version: i64,
     ) -> AccountSwitcherFuture<'a, ()> {
         Box::pin(async move {
-            let (slug, request) = match resolve_work_target(workspace)? {
-                ResolvedWorkTarget::Admin {
-                    holding_slug,
-                    request,
-                } => (holding_slug, request),
-                ResolvedWorkTarget::ProductBlocked => return Err(product_policy_unavailable()),
-            };
+            let (slug, request) =
+                match resolve_work_target(self.products.as_ref(), workspace)? {
+                    ResolvedWorkTarget::Admin {
+                        holding_slug,
+                        request,
+                    } => (holding_slug, request),
+                    ResolvedWorkTarget::Product { .. } => return Err(invalid_workspace()),
+                };
             let inspector = self.inspector(&slug)?;
             let inbound = parse_inbound_account_request(&self.policy, headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -957,19 +1671,104 @@ impl SwitcherWorkRolePort for PgAccountSwitcherPorts {
 
     fn select_product_role<'a>(
         &'a self,
-        _headers: &'a HeaderMap,
+        headers: &'a HeaderMap,
         workspace: &'a SwitcherWorkspace,
-        _assignment_id: &'a str,
-        _revision: i64,
-        _version: i64,
+        assignment_id: &'a str,
+        revision: i64,
+        version: i64,
     ) -> AccountSwitcherFuture<'a, ()> {
         Box::pin(async move {
-            // Validate target shape first; the product page-allow port is
-            // the exact blocker for the selection itself (module docs).
-            match resolve_work_target(workspace)? {
-                ResolvedWorkTarget::Admin { .. } => Err(invalid_workspace()),
-                ResolvedWorkTarget::ProductBlocked => Err(product_policy_unavailable()),
+            let (slug, request) =
+                match resolve_work_target(self.products.as_ref(), workspace)? {
+                    ResolvedWorkTarget::Product {
+                        holding_slug,
+                        request,
+                    } => (holding_slug, request),
+                    ResolvedWorkTarget::Admin { .. } => return Err(invalid_workspace()),
+                };
+            let definition = self.product_definition(&workspace.product_id)?;
+            let inspector = self.inspector(&slug)?;
+            let inbound = parse_inbound_account_request(&self.policy, headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(invalid_workspace());
             }
+            let host = inbound.host().to_owned();
+            let proof = inbound.into_proof();
+            let clock = self.clock.clone();
+            let assignment_id = assignment_id.to_owned();
+            let purchase_port = self.purchase.clone();
+            let module_access_port = self.module_access.clone();
+            let readiness_port = self.readiness.clone();
+            let startup_port = self.startup.clone();
+            let products = self.products.clone();
+            let destination = workspace_destination(&workspace.target);
+            inspector
+                .with_account_work(
+                    &host,
+                    proof,
+                    request,
+                    SwitcherRoleSources,
+                    move |c, scope| {
+                        let clock = clock.clone();
+                        let assignment_id = assignment_id.clone();
+                        let definition = definition.clone();
+                        let purchase_port = purchase_port.clone();
+                        let module_access_port = module_access_port.clone();
+                        let readiness_port = readiness_port.clone();
+                        let startup_port = startup_port.clone();
+                        let products = products.clone();
+                        let destination = destination.clone();
+                        Box::pin(async move {
+                            let now = clock.now().get();
+                            let facts = read_account_work_roles(c, scope, now, false).await?;
+                            let (access, purchase) = resolve_product_access(
+                                c,
+                                scope,
+                                &facts,
+                                purchase_port.as_ref(),
+                                module_access_port.as_ref(),
+                                readiness_port.as_ref(),
+                                startup_port.as_ref(),
+                                products.as_ref(),
+                                now,
+                            )
+                            .await?;
+                            let allowed = access
+                                .assignments
+                                .iter()
+                                .find(|candidate| candidate.id == assignment_id)
+                                .is_some_and(|candidate| {
+                                    product_role_allowed_at(
+                                        &definition,
+                                        candidate,
+                                        &access,
+                                        &purchase,
+                                        products.as_ref(),
+                                        destination.as_deref(),
+                                    )
+                                });
+                            if !allowed {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "ASSIGNMENT_UNAVAILABLE",
+                                    "Choose one of your active assignments.",
+                                )
+                                .into());
+                            }
+                            select_work_role_unit(
+                                c,
+                                scope,
+                                &assignment_id,
+                                version,
+                                revision,
+                                clock.as_ref(),
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await
+                .map_err(transaction)
         })
     }
 }
@@ -1091,15 +1890,102 @@ mod tests {
         assert_eq!(front_request(&bad).unwrap_err().code, "INVALID_WORKSPACE");
     }
 
+    struct FakeProducts;
+
+    fn fake_definition(
+        id: &str,
+        shell_front: bool,
+        modules: &[&str],
+    ) -> LauncherProductDefinition {
+        LauncherProductDefinition {
+            id: id.into(),
+            label: id.into(),
+            shell_front,
+            landing: None,
+            modules: modules.iter().map(|module| (*module).to_owned()).collect(),
+        }
+    }
+
+    impl SwitcherLauncherProductsPort for FakeProducts {
+        fn products(&self) -> Vec<LauncherProductDefinition> {
+            vec![
+                fake_definition("sales", false, &["sales", "crm"]),
+                fake_definition("finance", false, &["finance"]),
+                fake_definition("pos", true, &["pos"]),
+            ]
+        }
+
+        fn entry_capability(&self, product_id: &str, landing: &str) -> Option<String> {
+            let owned =
+                |prefix: &str| landing == prefix || landing.starts_with(&format!("{prefix}/"));
+            match product_id {
+                "sales" if owned("customers-sales/sales") => Some("sales.orders".into()),
+                "finance" if owned("finance/reports") => Some("finance.advanced".into()),
+                "finance" if owned("finance") => Some("finance.accounting".into()),
+                _ => None,
+            }
+        }
+
+        fn office_landing(
+            &self,
+            definition: &LauncherProductDefinition,
+            context: &LauncherLandingContext,
+        ) -> Option<String> {
+            if definition.id == "sales" && context.ready_modules.iter().any(|m| m == "sales") {
+                return Some("customers-sales/sales/orders".into());
+            }
+            if definition.id == "finance"
+                && context.ready_modules.iter().any(|m| m == "finance")
+            {
+                return Some("finance/documents".into());
+            }
+            None
+        }
+
+        fn startup_landing(&self, kind: StartupEntryKind) -> Option<String> {
+            match kind {
+                StartupEntryKind::PeopleFinancialExpense => {
+                    Some("finance/people-expenses".into())
+                }
+                StartupEntryKind::ExpensePostingPrerequisites => {
+                    Some("finance/setup/expenses".into())
+                }
+                StartupEntryKind::ManufacturingPostingSetup => {
+                    Some("production/manufacturing/settings/posting".into())
+                }
+                StartupEntryKind::ManufacturingInitialPhysicalStockCount => {
+                    Some("production/manufacturing/settings/initial-stock".into())
+                }
+                StartupEntryKind::InitialPhysicalStockCount => {
+                    Some("customers-sales/sales/settings/initial-stock".into())
+                }
+                _ => None,
+            }
+        }
+    }
+
+    fn resolve(
+        products: &dyn SwitcherLauncherProductsPort,
+        target: &SwitcherWorkspace,
+    ) -> Result<ResolvedWorkTarget, BusinessError> {
+        resolve_work_target(products, target)
+    }
+
+    fn work_target(product_id: &str, target: &str) -> SwitcherWorkspace {
+        workspace(SwitcherWorkspaceKind::Work, product_id, "c1", target)
+    }
+
     #[test]
     fn admin_target_resolution_rules() {
+        let empty =
+            crate::adapters::account_switcher_launcher::EmptySwitcherLauncherProductsPort;
         let admin = workspace(
             SwitcherWorkspaceKind::Admin,
             "admin",
             "c1",
             "/holdings/acme/administration",
         );
-        match resolve_work_target(&admin).unwrap() {
+        match resolve(&empty, &admin).unwrap() {
             ResolvedWorkTarget::Admin {
                 holding_slug,
                 request,
@@ -1107,7 +1993,7 @@ mod tests {
                 assert_eq!(holding_slug, "acme");
                 assert_eq!(request.company_id.as_str(), "c1");
             }
-            ResolvedWorkTarget::ProductBlocked => panic!("admin target must resolve"),
+            ResolvedWorkTarget::Product { .. } => panic!("admin target must resolve"),
         }
 
         let management = workspace(
@@ -1117,7 +2003,7 @@ mod tests {
             "/holdings/erpx/erpx-management/tenants",
         );
         assert!(matches!(
-            resolve_work_target(&management).unwrap(),
+            resolve(&empty, &management).unwrap(),
             ResolvedWorkTarget::Admin { .. }
         ));
 
@@ -1141,37 +2027,63 @@ mod tests {
                 "/holdings/acme/administration",
             ),
         ] {
-            assert_eq!(
-                resolve_work_target(&bad).unwrap_err().code,
-                "INVALID_WORKSPACE"
-            );
+            assert_eq!(resolve(&empty, &bad).unwrap_err().code, "INVALID_WORKSPACE");
         }
     }
 
     #[test]
-    fn product_target_fails_closed_after_shape_checks() {
-        let work = workspace(
-            SwitcherWorkspaceKind::Work,
-            "sales",
-            "c1",
-            "/holdings/acme/sales/orders",
-        );
-        assert!(matches!(
-            resolve_work_target(&work).unwrap(),
-            ResolvedWorkTarget::ProductBlocked
-        ));
-        let blocked = product_policy_unavailable();
-        assert_eq!(blocked.kind, FailureKind::Unavailable);
-        assert_eq!(blocked.code, "ACCOUNT_SWITCHER_PRODUCT_POLICY_UNAVAILABLE");
+    fn product_target_allowed_and_denied_by_owner_policy() {
+        let allowed = work_target("sales", "/holdings/acme/customers-sales/sales/orders");
+        match resolve(&FakeProducts, &allowed).unwrap() {
+            ResolvedWorkTarget::Product {
+                holding_slug,
+                request,
+            } => {
+                assert_eq!(holding_slug, "acme");
+                assert_eq!(request.company_id.as_str(), "c1");
+                assert_eq!(request.branch_slug, None);
+            }
+            ResolvedWorkTarget::Admin { .. } => panic!("work target must resolve as product"),
+        }
 
-        let unsafe_target = workspace(
-            SwitcherWorkspaceKind::Work,
-            "sales",
-            "c1",
-            "/holdings/acme/sales/%2fetc",
-        );
+        let branched =
+            work_target("sales", "/holdings/acme/branches/main/customers-sales/sales/orders");
+        match resolve(&FakeProducts, &branched).unwrap() {
+            ResolvedWorkTarget::Product { request, .. } => {
+                assert_eq!(request.branch_slug.as_deref(), Some("main"));
+            }
+            ResolvedWorkTarget::Admin { .. } => panic!("work target must resolve as product"),
+        }
+
+        let front_allowed = work_target("pos", "/holdings/acme/pos/sale");
+        assert!(matches!(
+            resolve(&FakeProducts, &front_allowed).unwrap(),
+            ResolvedWorkTarget::Product { .. }
+        ));
+
+        for denied in [
+            work_target("sales", "/holdings/acme/finance/documents"),
+            work_target("sales", "/holdings/acme/production/orders"),
+            work_target("ghost", "/holdings/acme/customers-sales/sales/orders"),
+            work_target("pos", "/holdings/acme/customers-sales/sales/orders"),
+            work_target("pos", "/holdings/acme/finance/documents"),
+        ] {
+            assert_eq!(
+                resolve(&FakeProducts, &denied).unwrap_err().code,
+                "INVALID_WORKSPACE"
+            );
+        }
+
+        let empty =
+            crate::adapters::account_switcher_launcher::EmptySwitcherLauncherProductsPort;
         assert_eq!(
-            resolve_work_target(&unsafe_target).unwrap_err().code,
+            resolve(&empty, &allowed).unwrap_err().code,
+            "INVALID_WORKSPACE"
+        );
+
+        let unsafe_target = work_target("sales", "/holdings/acme/customers-sales/sales/%2fetc");
+        assert_eq!(
+            resolve(&FakeProducts, &unsafe_target).unwrap_err().code,
             "INVALID_WORKSPACE"
         );
 
@@ -1182,9 +2094,372 @@ mod tests {
             "/acme/acme-co/holding/",
         );
         assert_eq!(
-            resolve_work_target(&front).unwrap_err().code,
+            resolve(&FakeProducts, &front).unwrap_err().code,
             "INVALID_WORKSPACE"
         );
+
+        let blocked = product_policy_unavailable();
+        assert_eq!(blocked.code, "ACCOUNT_SWITCHER_PRODUCT_POLICY_UNAVAILABLE");
+    }
+
+    fn gate_assignment(
+        version: i64,
+        modules: &[&str],
+        presentation: &[&str],
+    ) -> LauncherAssignmentFacts {
+        LauncherAssignmentFacts {
+            id: "a1".into(),
+            role: "seller".into(),
+            version: Some(version),
+            modules: modules.iter().map(|module| (*module).to_owned()).collect(),
+            presentation_modules: presentation
+                .iter()
+                .map(|module| (*module).to_owned())
+                .collect(),
+            permissions: vec!["sales.read".into(), "finance.read".into()],
+            beta: false,
+            startup: BTreeMap::new(),
+        }
+    }
+
+    fn gate_access(
+        assignment: LauncherAssignmentFacts,
+        ready: &[&str],
+    ) -> LauncherAccessFacts {
+        LauncherAccessFacts {
+            holding_id: "h1".into(),
+            scope_kind: "holding".into(),
+            assignments: vec![assignment],
+            ready_modules: ready.iter().map(|module| (*module).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn product_role_gate_requires_purchase_readiness_and_live_version() {
+        let sales = fake_definition("sales", false, &["sales", "crm"]);
+        let visible = LauncherPurchaseFacts {
+            visible_products: vec!["sales".into()],
+            capability_purposes: BTreeMap::from([("sales.orders".to_owned(), "new-work".to_owned())]),
+        };
+        let admitted = gate_assignment(1, &["sales"], &["sales"]);
+        let access = gate_access(admitted.clone(), &["sales"]);
+        assert!(product_role_allowed_at(
+            &sales,
+            &admitted,
+            &access,
+            &visible,
+            &FakeProducts,
+            Some("customers-sales/sales/orders")
+        ));
+
+        let unpurchased = LauncherPurchaseFacts::default();
+        assert!(!product_role_allowed_at(
+            &sales,
+            &admitted,
+            &access,
+            &unpurchased,
+            &FakeProducts,
+            Some("customers-sales/sales/orders")
+        ));
+
+        let not_ready_access = gate_access(admitted.clone(), &[]);
+        assert!(!product_role_allowed_at(
+            &sales,
+            &admitted,
+            &not_ready_access,
+            &visible,
+            &FakeProducts,
+            Some("customers-sales/sales/orders")
+        ));
+
+        let stale = gate_assignment(0, &["sales"], &["sales"]);
+        let stale_access = gate_access(stale.clone(), &["sales"]);
+        assert!(!product_role_allowed_at(
+            &sales,
+            &stale,
+            &stale_access,
+            &visible,
+            &FakeProducts,
+            Some("customers-sales/sales/orders")
+        ));
+
+        let finance = fake_definition("finance", false, &["finance"]);
+        let mut retained = gate_assignment(1, &["finance"], &["finance"]);
+        retained.startup.insert(
+            StartupEntryKind::PeopleFinancialExpense,
+            crate::adapters::account_switcher_launcher::LauncherStartupFact {
+                purchase_purpose: "history".into(),
+            },
+        );
+        let retained_access = gate_access(retained.clone(), &["people_payroll", "finance"]);
+        let retained_purchase = LauncherPurchaseFacts {
+            visible_products: Vec::new(),
+            capability_purposes: BTreeMap::from([(
+                "people.expenses".to_owned(),
+                "history".to_owned(),
+            )]),
+        };
+        assert!(product_role_allowed_at(
+            &finance,
+            &retained,
+            &retained_access,
+            &retained_purchase,
+            &FakeProducts,
+            Some("finance/documents/expenses")
+        ));
+        assert!(!product_role_allowed_at(
+            &finance,
+            &retained,
+            &retained_access,
+            &retained_purchase,
+            &FakeProducts,
+            Some("finance/documents")
+        ));
+        assert!(!product_role_allowed_at(
+            &finance,
+            &retained,
+            &retained_access,
+            &retained_purchase,
+            &FakeProducts,
+            Some("finance/reports/group")
+        ));
+        assert!(!product_role_allowed_at(
+            &finance,
+            &retained,
+            &retained_access,
+            &retained_purchase,
+            &FakeProducts,
+            None
+        ));
+        assert!(retained_destination(
+            "finance",
+            "finance/documents/expenses/e1/overview",
+            &retained_purchase,
+            &FakeProducts
+        ));
+        assert!(!retained_destination(
+            "sales",
+            "finance/documents/expenses",
+            &retained_purchase,
+            &FakeProducts
+        ));
+        assert!(!retained_destination(
+            "finance",
+            "finance/documents/expenses",
+            &LauncherPurchaseFacts::default(),
+            &FakeProducts
+        ));
+
+        let bought = gate_assignment(1, &["finance"], &["finance"]);
+        let bought_access = gate_access(bought.clone(), &["finance"]);
+        let accounting_only = LauncherPurchaseFacts {
+            visible_products: vec!["finance".into()],
+            capability_purposes: BTreeMap::from([(
+                "finance.accounting".to_owned(),
+                "new-work".to_owned(),
+            )]),
+        };
+        assert!(product_role_allowed_at(
+            &finance,
+            &bought,
+            &bought_access,
+            &accounting_only,
+            &FakeProducts,
+            Some("finance/documents")
+        ));
+        assert!(!product_role_allowed_at(
+            &finance,
+            &bought,
+            &bought_access,
+            &accounting_only,
+            &FakeProducts,
+            Some("finance/reports/group")
+        ));
+
+        let allowed = vec![("a1".to_owned(), 2)];
+        assert_eq!(
+            allowed_selection(&Some("a1".into()), Some(2), true, &allowed).as_deref(),
+            Some("a1")
+        );
+        assert_eq!(allowed_selection(&Some("a1".into()), Some(1), true, &allowed), None);
+        assert_eq!(allowed_selection(&Some("a1".into()), Some(2), false, &allowed), None);
+        assert_eq!(allowed_selection(&Some("a1".into()), None, true, &allowed), None);
+    }
+
+    #[test]
+    fn product_role_gate_binds_source_kind_and_denies_purchased_retained() {
+        let mut finance = fake_definition("finance", false, &["finance"]);
+        finance.landing = Some("finance/documents".into());
+        let mut retained = gate_assignment(1, &["finance"], &["finance"]);
+        retained.startup.insert(
+            StartupEntryKind::PeopleFinancialExpense,
+            crate::adapters::account_switcher_launcher::LauncherStartupFact {
+                purchase_purpose: "history".into(),
+            },
+        );
+        let retained_access = gate_access(retained.clone(), &["people_payroll", "finance"]);
+        let retained_purchase = LauncherPurchaseFacts {
+            visible_products: Vec::new(),
+            capability_purposes: BTreeMap::from([(
+                "people.expenses".to_owned(),
+                "history".to_owned(),
+            )]),
+        };
+        assert!(product_role_allowed_at(
+            &finance,
+            &retained,
+            &retained_access,
+            &retained_purchase,
+            &FakeProducts,
+            Some("finance/documents/expenses")
+        ));
+        assert!(!product_role_allowed_at(
+            &finance,
+            &retained,
+            &retained_access,
+            &retained_purchase,
+            &FakeProducts,
+            Some("finance/documents")
+        ));
+        assert!(!product_role_allowed_at(
+            &finance,
+            &retained,
+            &retained_access,
+            &retained_purchase,
+            &FakeProducts,
+            Some("finance/setup/expenses")
+        ));
+
+        let manufacturing = fake_definition("manufacturing", false, &["manufacturing"]);
+        let mut stock = gate_assignment(1, &["manufacturing"], &["manufacturing"]);
+        stock.permissions.push("inventory.read".into());
+        stock.permissions.push("inventory.prepare".into());
+        stock.startup.insert(
+            StartupEntryKind::ManufacturingInitialPhysicalStockCount,
+            crate::adapters::account_switcher_launcher::LauncherStartupFact {
+                purchase_purpose: "history".into(),
+            },
+        );
+        let stock_access =
+            gate_access(stock.clone(), &["manufacturing", "inventory", "finance"]);
+        let empty = LauncherPurchaseFacts::default();
+        assert!(product_role_allowed_at(
+            &manufacturing,
+            &stock,
+            &stock_access,
+            &empty,
+            &FakeProducts,
+            Some("production/manufacturing/settings/initial-stock/count-abc1")
+        ));
+        assert!(!product_role_allowed_at(
+            &manufacturing,
+            &stock,
+            &stock_access,
+            &empty,
+            &FakeProducts,
+            Some("production/manufacturing/settings/posting")
+        ));
+        assert!(!product_role_allowed_at(
+            &manufacturing,
+            &stock,
+            &stock_access,
+            &empty,
+            &FakeProducts,
+            Some("production/manufacturing/settings/initial-stock/count-")
+        ));
+        assert!(!product_role_allowed_at(
+            &manufacturing,
+            &stock,
+            &stock_access,
+            &empty,
+            &FakeProducts,
+            Some("production/manufacturing/settings/initial-stock/count-.x")
+        ));
+        assert!(!product_role_allowed_at(
+            &manufacturing,
+            &stock,
+            &stock_access,
+            &empty,
+            &FakeProducts,
+            Some("production/manufacturing/settings/initial-stock/count--x")
+        ));
+        let max_stock = format!(
+            "production/manufacturing/settings/initial-stock/count-{}",
+            "a".repeat(191)
+        );
+        assert!(product_role_allowed_at(
+            &manufacturing,
+            &stock,
+            &stock_access,
+            &empty,
+            &FakeProducts,
+            Some(max_stock.as_str())
+        ));
+        let over_stock = format!(
+            "production/manufacturing/settings/initial-stock/count-{}",
+            "a".repeat(192)
+        );
+        assert!(!product_role_allowed_at(
+            &manufacturing,
+            &stock,
+            &stock_access,
+            &empty,
+            &FakeProducts,
+            Some(over_stock.as_str())
+        ));
+
+        let long_expense = format!("finance/documents/expenses/{}", "e".repeat(200));
+        assert!(retained_destination(
+            "finance",
+            &long_expense,
+            &retained_purchase,
+            &FakeProducts
+        ));
+
+        let bought = gate_assignment(1, &["finance"], &["finance"]);
+        let bought_access = gate_access(bought.clone(), &["finance"]);
+        let accounting_only = LauncherPurchaseFacts {
+            visible_products: vec!["finance".into()],
+            capability_purposes: BTreeMap::from([(
+                "finance.accounting".to_owned(),
+                "new-work".to_owned(),
+            )]),
+        };
+        assert!(!product_role_allowed_at(
+            &finance,
+            &bought,
+            &bought_access,
+            &accounting_only,
+            &FakeProducts,
+            Some("finance/documents/expenses/e1")
+        ));
+
+        let sales = fake_definition("sales", false, &["sales", "crm"]);
+        let seller = gate_assignment(1, &["sales"], &["sales"]);
+        let seller_access = gate_access(seller.clone(), &["sales"]);
+        let sales_purchase = LauncherPurchaseFacts {
+            visible_products: vec!["sales".into()],
+            capability_purposes: BTreeMap::from([(
+                "sales.orders".to_owned(),
+                "new-work".to_owned(),
+            )]),
+        };
+        assert!(!product_role_allowed_at(
+            &sales,
+            &seller,
+            &seller_access,
+            &sales_purchase,
+            &FakeProducts,
+            Some("customers-sales/sales/settings/initial-stock/count-abc1")
+        ));
+        assert!(product_role_allowed_at(
+            &sales,
+            &seller,
+            &seller_access,
+            &sales_purchase,
+            &FakeProducts,
+            Some("customers-sales/sales/orders")
+        ));
     }
 
     #[test]

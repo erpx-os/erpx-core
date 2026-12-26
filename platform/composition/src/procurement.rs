@@ -20,14 +20,15 @@ use erpx_collaboration_server::public::notification_statement::{
     NotificationStatementInput, finance_supplier_bill_draft_void_statement,
     supplier_bill_notification_statement,
 };
-use erpx_commerce_server::public::owner_write::{PgOwnerWrite, execute_owner_write};
+use erpx_commerce_server::public::owner_write::{OwnerWriteActor, PgOwnerWrite, execute_owner_write};
 use erpx_operations_server::public::staff_tasks::notify_staff_record;
 use erpx_procurement_server::public::supplier_bill_command::{
     BillHead, CaptureAttributes, CaptureLineFact, CaptureOrderFact, CapturePostingFact,
     CapturePreparedLine, CaptureReceiptFact, PgSupplierBillCommand, PolicyHead, PostingConfig,
     StoredSupplierBillReceipt, SupplierBillCapturePlan, SupplierBillCommandActor,
     SupplierBillCommandFuture, SupplierBillCommandRepository, SupplierBillCommandStaging,
-    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillPolicyPlan, SupplierBillReadback,
+    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillInsertReceipt, SupplierBillPolicyPlan,
+    SupplierBillReadback,
     SupplierBillRecordReceipt, capture_supplier_bill, decide_supplier_bill, save_supplier_bill_policy,
 };
 use erpx_procurement_server::public::supplier_bill_command_http::{
@@ -57,7 +58,7 @@ use erpx_procurement_server::public::supplier_promise_history_http::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, RecordId,
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     TimestampMillis,
 };
 use serde_json::Value;
@@ -912,9 +913,6 @@ impl<C: Clock + Send + Sync + 'static> ProcurementService<C> {
             .await
     }
 
-    /// Native supplier-bill decision: retained `finance.read` + `finance.write`
-    /// + `finance.approve` permissions with settle-existing admission. A
-    /// return of a draft invoice voids it and clears its links in-unit.
     pub async fn decide_bill(
         &self,
         host: &str,
@@ -1511,8 +1509,14 @@ impl<'c> SupplierBillCommandRepository for BillCommandUnit<'c> {
     fn posting_config<'a>(
         &'a mut self,
         actor: &'a SupplierBillCommandActor,
+        journal_chart_id: &'a str,
+        currency: &'a str,
     ) -> SupplierBillCommandFuture<'a, Option<PostingConfig>, Self::Error> {
-        Box::pin(async move { self.repository.posting_config(actor).await })
+        Box::pin(async move {
+            self.repository
+                .posting_config(actor, journal_chart_id, currency)
+                .await
+        })
     }
 
     fn receipt_postings<'a>(
@@ -1690,29 +1694,9 @@ impl<'c> SupplierBillCommandRepository for BillCommandUnit<'c> {
 
     fn insert_receipt<'a>(
         &'a mut self,
-        key: &'a str,
-        operation: &'a str,
-        actor: &'a SupplierBillCommandActor,
-        request_fingerprint: &'a str,
-        record_id: &'a str,
-        result_json: &'a str,
-        authority_json: &'a str,
-        now: TimestampMillis,
+        receipt: &'a SupplierBillInsertReceipt<'a>,
     ) -> SupplierBillCommandFuture<'a, bool, Self::Error> {
-        Box::pin(async move {
-            self.repository
-                .insert_receipt(
-                    key,
-                    operation,
-                    actor,
-                    request_fingerprint,
-                    record_id,
-                    result_json,
-                    authority_json,
-                    now,
-                )
-                .await
-        })
+        Box::pin(async move { self.repository.insert_receipt(receipt).await })
     }
 
     fn audit<'a>(
@@ -1849,6 +1833,7 @@ impl<'c> BillCommandUnit<'c> {
     /// transaction, after the application use case returns.
     async fn settle(&mut self, actor: &SupplierBillCommandActor, now: TimestampMillis) -> Result<(), Error> {
         let company = actor.company_id.clone();
+        let owner_actor = OwnerWriteActor::new("system", company.as_str(), true);
         for intent in std::mem::take(&mut self.intents) {
             match intent {
                 BillStagingIntent::OwnerWrite {
@@ -1860,8 +1845,8 @@ impl<'c> BillCommandUnit<'c> {
                     let raw = serde_json::json!({"kind": kind, "values": values, "recordId": record_id});
                     let key = CommandKey::new(key).map_err(Error::from)?;
                     let mut owner =
-                        PgOwnerWrite::new(self.connection(), company.as_str());
-                    execute_owner_write("system", &raw, Some(&key), &mut owner, now)
+                        PgOwnerWrite::new(self.connection(), &owner_actor)?;
+                    execute_owner_write(&owner_actor, &raw, Some(&key), &mut owner, now)
                         .await
                         .map_err(|error| match error {
                             PgTransactionError::Business(error) => {
@@ -1897,8 +1882,8 @@ impl<'c> BillCommandUnit<'c> {
                     let key = CommandKey::new(format!("supplier:fulfillment-links:{match_id}"))
                         .map_err(Error::from)?;
                     let mut owner =
-                        PgOwnerWrite::new(self.connection(), company.as_str());
-                    execute_owner_write("system", &raw, Some(&key), &mut owner, now)
+                        PgOwnerWrite::new(self.connection(), &owner_actor)?;
+                    execute_owner_write(&owner_actor, &raw, Some(&key), &mut owner, now)
                         .await
                         .map_err(|error| match error {
                             PgTransactionError::Business(error) => {
@@ -1965,8 +1950,7 @@ impl<'c> BillCommandUnit<'c> {
                                 ),
                             },
                         )
-                        .await
-                        .map_err(Error::from)?;
+                        .await?;
                         execute_notification_statement(
                             self.connection(),
                             &statement.sql,
@@ -1982,8 +1966,7 @@ impl<'c> BillCommandUnit<'c> {
                         &match_id,
                         &key,
                     )
-                    .await
-                    .map_err(Error::from)?;
+                    .await?;
                     execute_notification_statement(
                         self.connection(),
                         &statement.sql,

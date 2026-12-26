@@ -818,3 +818,102 @@ async fn reads_refuse_missing_and_read_committed_transactions() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn inaccessible_reservation_never_renders_in_scoped_front_desk() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding).await;
+        guest(&holding, "property-2", "guest-south", "South Guest").await;
+        guest(&holding, "property-x", "guest-foreign", "Foreign Guest").await;
+        reservation(
+            &holding,
+            "property-2",
+            "reservation-south",
+            "R-SOUTH",
+            "guest-south",
+        )
+        .await;
+        reservation(
+            &holding,
+            "property-x",
+            "reservation-foreign",
+            "R-FOREIGN",
+            "guest-foreign",
+        )
+        .await;
+        stay(
+            &holding,
+            "property-1",
+            "stay-cross-south",
+            "guest-1",
+            "reservation-south",
+            "account-1",
+            "room-1",
+            "2026-11-04",
+            "2026-11-05",
+            "reserved",
+        )
+        .await;
+        stay(
+            &holding,
+            "property-1",
+            "stay-cross-foreign",
+            "guest-1",
+            "reservation-foreign",
+            "account-1",
+            "room-1",
+            "2026-11-04",
+            "2026-11-05",
+            "reserved",
+        )
+        .await;
+        let mut tx = serializable(&holding).await;
+        lock_front_desk_sources(&mut tx).await.unwrap();
+        let mut repo = PgPmsFrontDeskRead::new(&mut tx);
+        let mut packages = Packages::allowed();
+
+        let workspace = pms_front_desk(
+            &actor(&["pms.read", "pms.frontdesk", "pms.cashier"]),
+            &selection("arrivals"),
+            &mut repo,
+            &mut packages,
+            1_000,
+        )
+        .await
+        .unwrap();
+        let snapshot = workspace.snapshot.as_ref().unwrap();
+        assert_eq!(
+            snapshot.list_meta.as_ref().unwrap().ids,
+            ["stay-arrival", "stay-cross-foreign", "stay-cross-south"]
+        );
+        let reservations: Vec<&str> = snapshot
+            .records
+            .iter()
+            .filter(|row| row.kind == "reservation")
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(reservations, ["reservation-1"]);
+
+        let mut selected = selection("arrivals");
+        selected.selected_id = Some("reservation-south".into());
+        let workspace = pms_front_desk(
+            &actor(&["pms.read", "pms.frontdesk", "pms.cashier"]),
+            &selected,
+            &mut repo,
+            &mut packages,
+            1_000,
+        )
+        .await
+        .unwrap();
+        let snapshot = workspace.snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.list_meta.as_ref().unwrap().selected_id, None);
+        assert!(
+            !snapshot
+                .records
+                .iter()
+                .any(|row| row.id == "reservation-south" || row.id == "reservation-foreign")
+        );
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}

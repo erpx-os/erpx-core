@@ -187,7 +187,7 @@ fn valid_dimension_code(code: &str) -> bool {
         return false;
     };
     first.is_ascii_lowercase()
-        && code.len() <= 40
+        && code.chars().count() <= 40
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }
 
@@ -416,20 +416,31 @@ async fn fresh_id(c: &mut PgConnection) -> Result<String, Error> {
 
 /// Commit one admitted owner write with its workflow receipt
 /// envelope on the caller's unit.
-async fn commit<T>(
-    c: &mut PgConnection,
-    actor: &FinanceDimensionCreateActor,
+struct Commit<'a, T> {
+    actor: &'a FinanceDimensionCreateActor,
     values: Vec<Value>,
-    key: &CommandKey,
+    key: &'a CommandKey,
     now: i64,
-    record_id: &str,
-    request_hash: &str,
+    record_id: &'a str,
+    request_hash: &'a str,
     expected_rows: u64,
-    result: &T,
-) -> Result<T, Error>
+    result: &'a T,
+}
+
+async fn commit<T>(c: &mut PgConnection, commit: Commit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Commit {
+        actor,
+        values,
+        key,
+        now,
+        record_id,
+        request_hash,
+        expected_rows,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -525,14 +536,16 @@ pub async fn create_dimension(
     let expected_rows = 1 + i64::try_from(prepared.values.len()).map_err(|_| unavailable())? as u64;
     commit(
         c,
-        actor,
-        dimension_values(&prepared, actor, &id, &value_ids, now),
-        command,
-        now,
-        &id,
-        &request_hash,
-        expected_rows,
-        &result,
+        Commit {
+            actor,
+            values: dimension_values(&prepared, actor, &id, &value_ids, now),
+            key: command,
+            now,
+            record_id: &id,
+            request_hash: &request_hash,
+            expected_rows,
+            result: &result,
+        },
     )
     .await
 }

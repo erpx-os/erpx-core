@@ -40,9 +40,41 @@ pub struct NativeCommandHttpTarget {
     pub origin: String,
     pub backend: Arc<dyn NativeCommandHttpBackend>,
 }
+pub type CrmPlanExecuteFuture<'a> = Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+pub struct CrmPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+}
+pub trait CrmPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(&'a self, request: CrmPlanExecuteRequest<'a>) -> CrmPlanExecuteFuture<'a>;
+}
 struct AppState {
     targets: BTreeMap<(String, String), NativeCommandHttpTarget>,
     companies: BTreeMap<String, Arc<dyn NativeCommandHttpBackend>>,
+    plan_executor: Option<Arc<dyn CrmPlanExecutePort>>,
+}
+fn with_executed(mut data: Value, executed: Value) -> Result<Value, BusinessError> {
+    let Value::Object(values) = executed else {
+        return Err(crate::adapters::crm_plan_execute::unavailable());
+    };
+    if let Some(rows) = values.get("rows") {
+        let valid = rows.as_array().is_some_and(|items| items.len() <= crate::adapters::crm_plan_execute::MAX_ROWS && items.iter().all(Value::is_object));
+        if !valid {
+            return Err(crate::adapters::crm_plan_execute::unavailable());
+        }
+    }
+    if let Some(affected) = values.get("affected") {
+        if !affected.is_number() {
+            return Err(crate::adapters::crm_plan_execute::unavailable());
+        }
+    }
+    if let Value::Object(object) = &mut data {
+        object.extend(values);
+    }
+    Ok(data)
 }
 
 fn invalid() -> BusinessError {
@@ -105,7 +137,7 @@ fn valid_origin(s: &str) -> bool {
 }
 fn valid_slug(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 128
+        && s.chars().count() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
@@ -130,12 +162,20 @@ fn target<'a>(
     }
     Ok(t)
 }
+fn values_bounded(values: &[Value]) -> bool {
+    values.iter().all(|value| match value {
+        Value::String(text) => text.chars().count() + 2 <= crate::domain::native_command::MAX_VALUE_SCALARS,
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        other => other.to_string().chars().count() <= crate::domain::native_command::MAX_VALUE_SCALARS,
+    })
+}
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
     if c.kind.is_empty()
-        || c.kind.len() > 120
+        || c.kind.chars().count() > 120
         || c.values.is_empty()
         || c.values.len() > 64
+        || !values_bounded(&c.values)
         || !crate::adapters::native_command_sql::supported(&c.kind)
     {
         return Err(invalid());
@@ -220,16 +260,17 @@ async fn company_write(
 /// read registry, never the write statement registry, and carry no ledger key.
 fn read_command(value: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(value).map_err(|_| invalid())?;
-    if c.kind.is_empty() || c.kind.len() > 120 || c.values.is_empty() || c.values.len() > 64 {
+    if c.kind.is_empty()
+        || c.kind.chars().count() > 120
+        || c.values.is_empty()
+        || c.values.len() > 64
+        || !values_bounded(&c.values)
+    {
         return Err(invalid());
     }
     Ok(c)
 }
 
-/// Browser-facing caller-unit read plan. The kind is resolved against the
-/// owner's native read and guard registries; the exact SQL is returned for the
-/// caller to prepare and run on its own already-open unit. No SQL is accepted
-/// from the wire, no write ledger is touched and nothing is executed here.
 async fn plan_read(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -237,7 +278,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let t = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -247,9 +288,29 @@ async fn plan_read(
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let command = read_command(value)?;
         let (sql, values) = planned_read(&command.kind, &command.values).ok_or_else(invalid)?;
-        Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": values }]
-        }))
+        if !crate::adapters::crm_plan_execute::executes_plan(&command.kind) {
+            return Err(invalid());
+        }
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::crm_plan_execute::unavailable)?;
+        let executed = executor
+            .execute_plan(CrmPlanExecuteRequest {
+                host: &t.host,
+                holding_slug: &t.holding_slug,
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        let data = with_executed(
+            serde_json::json!({
+                "statements": [{ "sql": sql, "values": values }]
+            }),
+            executed,
+        )?;
+        Ok(data)
     }
     .await;
     match result {
@@ -258,9 +319,6 @@ async fn plan_read(
     }
 }
 
-/// Plan a fixed caller-unit lock. The owner returns the registered statement
-/// and the caller executes it on its already-open unit, preserving the caller's
-/// transaction and lock order.
 async fn plan_lock(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -268,7 +326,7 @@ async fn plan_lock(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let t = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -277,8 +335,9 @@ async fn plan_lock(
             .map_err(|_| invalid())?;
         let command: NativeCommand = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         if !command.kind.starts_with("crm_lock_")
-            || command.kind.len() > 120
+            || command.kind.chars().count() > 120
             || command.values.len() > 64
+            || !values_bounded(&command.values)
         {
             return Err(invalid());
         }
@@ -287,9 +346,26 @@ async fn plan_lock(
         if command.values.len() != lock.bind_count {
             return Err(invalid());
         }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": lock.sql, "values": command.values }]
-        }))
+        let executor = state
+            .plan_executor
+            .as_ref()
+            .ok_or_else(crate::adapters::crm_plan_execute::unavailable)?;
+        let executed = executor
+            .execute_plan(CrmPlanExecuteRequest {
+                host: &t.host,
+                holding_slug: &t.holding_slug,
+                headers: &headers,
+                kind: &command.kind,
+                values: &command.values,
+            })
+            .await?;
+        let data = with_executed(
+            serde_json::json!({
+                "statements": [{ "sql": lock.sql, "values": command.values }]
+            }),
+            executed,
+        )?;
+        Ok(data)
     }
     .await;
     match result {
@@ -357,11 +433,19 @@ pub fn native_company_command_router(
         .with_state(Arc::new(AppState {
             targets: BTreeMap::new(),
             companies: pairs,
+            plan_executor: None,
         })))
 }
 
 pub fn native_command_router(
     targets: Vec<NativeCommandHttpTarget>,
+) -> Result<Router, BusinessError> {
+    native_command_router_with_plan_executor(targets, None)
+}
+
+pub fn native_command_router_with_plan_executor(
+    targets: Vec<NativeCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn CrmPlanExecutePort>>,
 ) -> Result<Router, BusinessError> {
     let mut cfg = BTreeMap::new();
     for t in targets {
@@ -400,6 +484,7 @@ pub fn native_command_router(
         .with_state(Arc::new(AppState {
             targets: cfg,
             companies: BTreeMap::new(),
+            plan_executor,
         })))
 }
 
@@ -506,5 +591,239 @@ mod tests {
         assert_eq!(sql, registered_sql("crm_rd_lead_records_filtered"));
         assert_eq!(planned, filtered_values);
         assert!(planned_read("crm_rd_not_registered", &values).is_none());
+    }
+
+    struct ProbeBackend {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl NativeCommandHttpBackend for ProbeBackend {
+        fn execute<'a>(&'a self, request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(request.command.kind.clone());
+                Ok(json!({}))
+            })
+        }
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        result: Value,
+        deny: bool,
+    }
+
+    impl CrmPlanExecutePort for ProbeExecutor {
+        fn execute_plan<'a>(&'a self, request: CrmPlanExecuteRequest<'a>) -> CrmPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!("{}|{}|{}|{}", request.host, request.holding_slug, request.kind, serde_json::to_string(request.values).unwrap_or_default()));
+                if self.deny {
+                    return Err(BusinessError::new(FailureKind::Forbidden, "PLAN_DENIED", "Denied."));
+                }
+                Ok(self.result.clone())
+            })
+        }
+    }
+
+    fn plan_state(plan_executor: Option<Arc<dyn CrmPlanExecutePort>>) -> (Arc<AppState>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let backend_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            ("acme.example.test".to_owned(), "acme".to_owned()),
+            NativeCommandHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend: Arc::new(ProbeBackend { seen: backend_seen.clone() }),
+            },
+        );
+        (Arc::new(AppState { targets, companies: BTreeMap::new(), plan_executor }), backend_seen)
+    }
+
+    fn make_executor(result: Value, deny: bool) -> (Arc<dyn CrmPlanExecutePort>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (Arc::new(ProbeExecutor { seen: seen.clone(), result, deny }), seen)
+    }
+
+    fn post_plan(host: &str, origin: Option<&str>, body: &str) -> Request {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        let mut builder = Request::builder().method("POST").uri("/api/v1/holdings/acme/crm/command-plan").header(header::HOST, host).header(header::CONTENT_TYPE, "application/json");
+        if let Some(origin) = origin {
+            builder = builder.header("origin", origin);
+        }
+        builder.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    async fn planned_with(state: Arc<AppState>, slug: &str, request: Request) -> (u16, Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn locked_with(state: Arc<AppState>, slug: &str, request: Request) -> (u16, Value) {
+        let response = plan_lock(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn executed_read_returns_rows_with_full_payload() {
+        let (executor, seen) = make_executor(json!({"rows": [{"lead_id": "lead-1"}]}), false);
+        let (state, backend_seen) = plan_state(Some(executor));
+        let body = r#"{"kind":"crm_rd_collab_notification_lead","values":["activity-1","company-1"]}"#;
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["lead_id"], "lead-1");
+        assert_eq!(payload["data"]["statements"][0]["sql"], "SELECT lead_id FROM crm_lead_activities WHERE id=? AND company_id=?");
+        assert_eq!(payload["data"]["statements"][0]["values"], json!(["activity-1", "company-1"]));
+        assert_eq!(seen.lock().unwrap().as_slice(), ["acme.example.test|acme|crm_rd_collab_notification_lead|[\"activity-1\",\"company-1\"]"]);
+        assert!(backend_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executed_guard_write_and_mode_execute_with_raw_values() {
+        let (executor, seen) = make_executor(json!({"rows": [{"allowed": true}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let guard_body = r#"{"kind":"crm_guard_workflow_context","values":["s","c","u","a",1,1]}"#;
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), guard_body)).await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["allowed"], true);
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+        let (executor, seen_write) = make_executor(json!({"affected": 1}), false);
+        let (state, _) = plan_state(Some(executor));
+        let write_body = r#"{"kind":"crm_write_command_assertion_clear","values":["cmd-1"]}"#;
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), write_body)).await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["affected"], 1);
+        assert_eq!(payload["data"]["statements"][0]["values"], json!(["cmd-1"]));
+        assert_eq!(seen_write.lock().unwrap().len(), 1);
+        let (executor, seen_mode) = make_executor(json!({"rows": []}), false);
+        let (state, _) = plan_state(Some(executor));
+        let mut mode_values = vec![json!("disabled")];
+        mode_values.extend(binds(7));
+        let mode_body = serde_json::json!({"kind": "crm_rd_lead_records", "values": mode_values}).to_string();
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), &mode_body)).await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"], json!([]));
+        assert_eq!(payload["data"]["statements"][0]["values"], json!(binds(7)));
+        let recorded = seen_mode.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].contains("\"disabled\""), "{}", recorded[0]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn executed_lock_returns_rows_and_affected_with_full_payload() {
+        let (executor, seen) = make_executor(json!({"rows": [{"session_id": "s1"}]}), false);
+        let (state, backend_seen) = plan_state(Some(executor));
+        let body = r#"{"kind":"crm_lock_workflow_active_context","values":["s1","c1"]}"#;
+        let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["session_id"], "s1");
+        assert_eq!(payload["data"]["statements"][0]["sql"], "SELECT session_id FROM active_work_contexts WHERE session_id=? AND company_id=? FOR UPDATE");
+        assert_eq!(payload["data"]["statements"][0]["values"], json!(["s1", "c1"]));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(backend_seen.lock().unwrap().is_empty());
+        let (executor, seen_table) = make_executor(json!({"affected": 0}), false);
+        let (state, _) = plan_state(Some(executor));
+        let table_body = r#"{"kind":"crm_lock_purchase_sources","values":[]}"#;
+        let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), table_body)).await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["affected"], 0);
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+        assert_eq!(seen_table.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fragments_unknown_kinds_and_wrong_arity_never_execute() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        for body in [
+            r#"{"kind":"crm_rd_source_scope_records","values":[]}"#,
+            r#"{"kind":"crm_rd_source_scope_records","values":["x"]}"#,
+            r#"{"kind":"crm_rd_select_body_head","values":[]}"#,
+            r#"{"kind":"crm_rd_not_registered","values":["x"]}"#,
+            r#"{"kind":"crm_rd_collab_notification_lead","values":["only"]}"#,
+            r#"{"kind":"SELECT * FROM crm_leads","values":["x"]}"#,
+        ] {
+            let (status, _) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+            assert_eq!(status, 422, "{body}");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn authorization_gates_precede_execution() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let body = r#"{"kind":"crm_rd_collab_notification_lead","values":["a","c"]}"#;
+        let (status, _) = planned_with(state.clone(), "acme", post_plan("other.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 404);
+        let (status, _) = planned_with(state.clone(), "unknown", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 404);
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://evil.example.test"), body)).await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_denial_and_invalid_rows_fail_closed() {
+        let body = r#"{"kind":"crm_rd_collab_notification_lead","values":["a","c"]}"#;
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), true);
+        let (state, _) = plan_state(Some(executor));
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload["data"].get("rows").is_none());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (executor, _) = make_executor(json!({"rows": [1, 2]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        let oversized = Value::Array(vec![json!({"id": 1}); crate::adapters::crm_plan_execute::MAX_ROWS + 1]);
+        let (executor, _) = make_executor(json!({"rows": oversized}), false);
+        let (state, _) = plan_state(Some(executor));
+        let (status, _) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 503);
+    }
+
+    #[tokio::test]
+    async fn without_executor_plan_routes_fail_closed() {
+        let (state, _) = plan_state(None);
+        let body = r#"{"kind":"crm_rd_collab_notification_lead","values":["a","c"]}"#;
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(payload.get("data").is_none(), "{payload}");
+        let lock_body = r#"{"kind":"crm_lock_purchase_sources","values":[]}"#;
+        let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), lock_body)).await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(payload.get("data").is_none(), "{payload}");
+    }
+
+    #[tokio::test]
+    async fn oversized_text_values_rejected_in_scalars_before_execution() {
+        let (executor, seen) = make_executor(json!({"rows": []}), false);
+        let (state, _) = plan_state(Some(executor));
+        let limit = crate::domain::native_command::MAX_VALUE_SCALARS;
+        let at_limit = serde_json::json!({"kind": "crm_rd_collab_notification_lead", "values": ["\u{1f600}".repeat(limit - 2), "company-1"]}).to_string();
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), &at_limit)).await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let over_limit = serde_json::json!({"kind": "crm_rd_collab_notification_lead", "values": ["\u{00e9}".repeat(limit - 1), "company-1"]}).to_string();
+        let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), &over_limit)).await;
+        assert_eq!(status, 422, "{payload}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn slug_bound_counts_unicode_scalars_before_ascii_shape() {
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(!valid_slug(&"\u{00e9}".repeat(128)));
     }
 }

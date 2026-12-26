@@ -58,10 +58,7 @@ impl ThreadsQuery {
         {
             return Err(invalid());
         }
-        Ok(Self {
-            email,
-            ..self
-        })
+        Ok(Self { email, ..self })
     }
 }
 

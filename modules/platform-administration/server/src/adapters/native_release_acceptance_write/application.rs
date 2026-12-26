@@ -73,6 +73,16 @@ pub fn input_blockers(row: &ReleaseRow, inputs: &ReleaseInputs) -> Vec<&'static 
     blockers
 }
 
+pub struct CommitEvidence<'a> {
+    pub actor: &'a ReleaseAcceptanceActor,
+    pub key: &'a str,
+    pub release_id: &'a str,
+    pub raw: &'a Value,
+    pub version: i64,
+    pub manifest: Value,
+    pub now: i64,
+}
+
 /// One owner transaction's ports. `&mut self` keeps the replay lookup, reads,
 /// lock and writes on the same connection/unit, as in the retained
 /// transaction. Each write port also stores the command receipt the retained
@@ -165,13 +175,7 @@ pub trait ReleaseAcceptanceWritePorts {
 
     fn commit_evidence<'a>(
         &'a mut self,
-        actor: &'a ReleaseAcceptanceActor,
-        key: &'a str,
-        release_id: &'a str,
-        raw: &'a Value,
-        version: i64,
-        manifest: Value,
-        now: i64,
+        request: CommitEvidence<'a>,
     ) -> ReleaseAcceptanceWriteFuture<'a, Value>;
 }
 
@@ -371,7 +375,15 @@ pub async fn bind_release_evidence<P: ReleaseAcceptanceWritePorts + ?Sized>(
         .prepare_evidence(actor, key, release_id, &input, version)
         .await?;
     ports
-        .commit_evidence(actor, key, release_id, raw, version, manifest, now)
+        .commit_evidence(CommitEvidence {
+            actor,
+            key,
+            release_id,
+            raw,
+            version,
+            manifest,
+            now,
+        })
         .await
 }
 
@@ -498,7 +510,7 @@ pub async fn release_acceptance_status<P: ReleaseAcceptanceStatusPorts + ?Sized>
     let scope = parse_scope(
         result["inputs"]["scopeVersion"]
             .as_str()
-            .ok_or_else(|| inputs_changed())?,
+            .ok_or_else(inputs_changed)?,
     )?;
     let mut permissions: Vec<&str> = Vec::new();
     for criterion in scope.criterion_details() {

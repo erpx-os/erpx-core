@@ -8,6 +8,7 @@ pub mod enrollment_command;
 pub mod evidence_scan;
 pub mod evidence_transfer;
 pub mod invoice;
+pub(crate) mod jobs;
 pub mod payment_command;
 pub mod workspace;
 

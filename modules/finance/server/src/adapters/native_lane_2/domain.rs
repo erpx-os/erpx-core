@@ -71,7 +71,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// Company ids are opaque but bounded identifiers used as a SQL bind only.
 pub fn valid_company_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -79,7 +79,7 @@ pub fn valid_company_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -129,7 +129,7 @@ pub struct InvoicePageWire {
 fn bounded_optional(value: &Option<String>, max: usize) -> bool {
     value
         .as_deref()
-        .is_none_or(|value| !value.is_empty() && value.len() <= max)
+        .is_none_or(|value| !value.is_empty() && value.chars().count() <= max)
 }
 
 /// Reject unbounded or malformed invoice filters before any SQL is executed.
@@ -144,16 +144,16 @@ pub fn validate_page_request(request: &InvoicePageRequest) -> Result<(), Busines
     let queue = request.queue.as_deref().unwrap_or("");
     if !matches!(kind, "" | "receivable" | "payable")
         || !matches!(queue, "" | "open")
-        || request.q.as_deref().is_some_and(|value| value.len() > 200)
+        || request.q.as_deref().is_some_and(|value| value.chars().count() > 200)
         || request
             .status
             .as_deref()
-            .is_some_and(|value| value.len() > 40)
+            .is_some_and(|value| value.chars().count() > 40)
         || !bounded_optional(&request.chart_id, 200)
         || request
             .cursor
             .as_deref()
-            .is_some_and(|value| value.is_empty() || value.len() > 4096)
+            .is_some_and(|value| value.is_empty() || value.chars().count() > 4096)
     {
         return Err(invalid());
     }
@@ -161,7 +161,7 @@ pub fn validate_page_request(request: &InvoicePageRequest) -> Result<(), Busines
 }
 
 pub fn valid_calendar_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value

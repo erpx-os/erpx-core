@@ -2,12 +2,12 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 
 type NativeOwnerWrite = (kind: string, values: readonly unknown[], recordId: string, actorId: string, key: string, companyId?: string) => Promise<{ id: string; kind: string }>;
 
-async function nativeGoodsCarrying(facts: any, key: string, nativeOwnerWrite: NativeOwnerWrite) {
+async function nativeGoodsCarrying(facts: Parameters<CommerceGoodsUnit<unknown>["prepareCommerceInvoiceGoodsCarrying1"]>[0], key: string, nativeOwnerWrite: NativeOwnerWrite) {
   const values = [facts.id, facts.companyId, facts.chartId, facts.currency, facts.debit_account_id,
     facts.fxRateMicros, facts.fact6, facts.fact7, facts.fact8, facts.fact9, facts.fact10, facts.sourceJson,
     facts.receiptBase, facts.invoiceBase, facts.difference, facts.fact15, facts.fact16, facts.fact17,
     facts.userId, facts.fact19];
-  try { return await nativeOwnerWrite('goods-carrying', values, facts.id, facts.userId, key, facts.companyId); }
+  try { return await nativeOwnerWrite('goods-carrying', values, String(facts.id), facts.userId, key, facts.companyId); }
   catch (error) { const e = error as { code?: unknown; message?: unknown }; if (typeof e?.code === 'string' && typeof e?.message === 'string') throw new Error(e.code + ': ' + e.message); throw error; }
 }
 import type { Clock } from "@erpx/platform-shared-server/application/ports";

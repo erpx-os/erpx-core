@@ -12,7 +12,7 @@ pub mod postgres;
 
 pub use application::{Lane40ReadFuture, Lane40Reader, read};
 pub use domain::{
-    AttributionRow, KINDS, Lane40ReadInput, Lane40ReadResult, Lane40Request,
+    AttributionRow, KINDS, Lane40Actor, Lane40ReadInput, Lane40ReadResult, Lane40Request,
     RD_ACTIVE_FORM_SOURCE, RD_CAMPAIGN_SUMMARY, RD_CANDIDATE_DETAIL, RD_CANDIDATE_HISTORY,
     RD_CANDIDATE_LIST, RD_FORM_CONTENT_ROW, RD_PUBLIC_RECEIPT,
 };

@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { createChannelApplication } from "@erpx/ecommerce-server/application/channel";
 import { createEcommerceApplication, type EcommerceRepository } from "@erpx/ecommerce-server/application/commerce";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import type { ChannelCommand } from "@erpx/ecommerce-server/domain/channel";
 // Local mirror of the retired domain publicTimelineItems projection
 // (lane 255): the native CustomerTimelineItem owns the mapping; only
 // public fields survive.
@@ -72,7 +73,7 @@ it("the deleted TypeScript timeline application stays absent", () => {
 });
 it("E-commerce channel replay retains the command identity without another clock or write", async () => {
   let receipt: Record<string, unknown> | null = null, writes = 0, ticks = 0;
-  const repository = { replay: async () => receipt, create: async (command, at) => { expect(command).toMatchObject({ operation: "ecommerce.channel.create", id: "ecommerce-channel-key", input: { name: "Shop" } }); expect(at).toBe(50); writes++; return receipt = { id: command.id, version: 1, status: "draft" }; } };
+  const repository = { replay: async () => receipt, create: async (command: ChannelCommand, at: number) => { expect(command).toMatchObject({ operation: "ecommerce.channel.create", id: "ecommerce-channel-key", input: { name: "Shop" } }); expect(at).toBe(50); writes++; return receipt = { id: command.id, version: 1, status: "draft" }; } };
   const create = createChannelApplication({ authorize: () => {}, repository: async () => repository, clock: { now: () => { ticks++; return 50; } } });
   const input = { name: " Shop ", channelType: "web", configuration: {} }, first = await create(input, "key");
   expect(await create(input, "key")).toEqual(first); expect([writes, ticks]).toEqual([1, 1]);

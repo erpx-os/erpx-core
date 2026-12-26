@@ -2,7 +2,7 @@
 //! with the selected coordinator; owner ports supply the bounded workspace,
 //! detail, preventive plans and cancellation facts.
 use crate::business_http::BusinessScopeSlugs;
-use crate::maintenance_create::{MaintenanceCreationPreparation, execute_maintenance_create};
+use crate::maintenance_create::{Create, MaintenanceCreationPreparation, execute_maintenance_create};
 use crate::maintenance_parts::{MaintenancePartsSourcePreparation, execute_maintenance_issue_part};
 use crate::maintenance_transitions::{
     MaintenanceTransitionsSourcePreparation, execute_maintenance_transition,
@@ -531,13 +531,15 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
                         let mut identifiers = MaintenanceIds;
                         let outcome = execute_maintenance_create(
                             connection,
-                            current,
-                            &key,
-                            &input,
-                            PackageEnforcementMode::Enforced,
-                            clock.as_ref(),
-                            clock.as_ref(),
-                            &mut identifiers,
+                            Create {
+                                current,
+                                key: &key,
+                                input: &input,
+                                mode: PackageEnforcementMode::Enforced,
+                                write_clock: clock.as_ref(),
+                                guard_clock: clock.as_ref(),
+                                identifiers: &mut identifiers,
+                            },
                         )
                         .await?;
                         let data = serde_json::from_str(outcome.result.as_str()).map_err(|_| {
@@ -967,7 +969,7 @@ impl<C: Clock + Sync + Send + Sync> erpx_workflow_server::public::commands::PgCo
             )));
         }
         use erpx_commercial_server::public::purchases::{
-            CapabilityPurpose, PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest,
+            CapabilityPurpose, PgCompanyPurchaseReader, PurchaseRequest,
         };
         let mut purchases = PgCompanyPurchaseReader::new(
             self.current.holding_id().clone(),
@@ -995,7 +997,7 @@ impl<C: Clock + Sync + Send + Sync> erpx_workflow_server::public::commands::PgCo
                         &PurchaseRequest {
                             capabilities: vec!["assets.maintenance".into()],
                             purpose,
-                            mode: PackageEnforcementMode::Enforced,
+                            mode: self.mode,
                         },
                         self.clock.now(),
                     )

@@ -3,9 +3,6 @@
 //!
 //! The Records owner executes the `(id, company_id)` statement on its Holding
 //! pool and returns the typed row plus `canOverride`. No SQL is planned for,
-//! or returned to, TypeScript. The staff verdict for a supplied actor stays
-//! behind the `StaffOverrideCheck` port for composition to bind; without an
-//! actor the boolean is the row-level department-step eligibility.
 
 mod application;
 mod domain;
@@ -24,4 +21,4 @@ pub use domain::{
 pub use http::{
     EmployeeRequestOverrideTarget, router, router_for_holdings, router_with_reader,
 };
-pub use postgres::PgEmployeeRequestOverrideRead;
+pub use postgres::{PgEmployeeRequestOverrideRead, PgStaffOverrideCheck};

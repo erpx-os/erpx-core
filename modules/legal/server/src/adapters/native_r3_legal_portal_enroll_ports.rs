@@ -178,7 +178,7 @@ pub fn verify_enroll_token(
     token: &str,
     now_ms: i64,
 ) -> Result<PortalEnrollClaims, BusinessError> {
-    if token.len() > ENROLL_TOKEN_MAX_LEN {
+    if token.chars().count() > ENROLL_TOKEN_MAX_LEN {
         return Err(token_invalid());
     }
     let mut parts = token.split('.');
@@ -215,13 +215,13 @@ pub fn verify_enroll_token(
     let slug = payload
         .get("slug")
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 128)
         .ok_or_else(token_invalid)?
         .to_owned();
     let share_id = payload
         .get("shareId")
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(token_invalid)?
         .to_owned();
     Ok(PortalEnrollClaims { slug, share_id })
@@ -504,7 +504,7 @@ where
                 Ok(claims) => claims,
                 Err(error) => return Ok(legal_enroll_rejected(&error)),
             };
-            if !continuation.starts_with("/legal-portal/continue?") || continuation.len() > 4096 {
+            if !continuation.starts_with("/legal-portal/continue?") || continuation.chars().count() > 4096 {
                 return Ok(legal_enroll_rejected(&continuation_invalid()));
             }
             let Some(pool) = self.pool_for_slug(&claims.slug) else {

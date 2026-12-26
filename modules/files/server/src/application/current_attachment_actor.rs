@@ -35,6 +35,14 @@ pub trait CurrentAssignmentFactsPort: Sync {
     ) -> PgWorkFuture<'a, Option<CurrentAssignmentFacts>, BusinessError>;
 }
 
+pub struct CurrentActor<'a> {
+    pub target_type: &'a str,
+    pub target_id: &'a str,
+    pub now: i64,
+    pub catalogue: &'a [&'a str],
+    pub role_modules: &'a [String],
+}
+
 /// Assemble the effective attachment actor, mirroring retained
 /// `currentAttachmentActor`: the synthetic external-customer
 /// exception short-circuits before the assignment read; otherwise
@@ -47,15 +55,18 @@ pub async fn current_attachment_actor<F>(
     c: &mut PgConnection,
     facts: &F,
     actor: &AttachmentActorView,
-    target_type: &str,
-    target_id: &str,
-    now: i64,
-    catalogue: &[&str],
-    role_modules: &[String],
+    call: CurrentActor<'_>,
 ) -> Result<AttachmentActorView, PgTransactionError<BusinessError>>
 where
     F: CurrentAssignmentFactsPort,
 {
+    let CurrentActor {
+        target_type,
+        target_id,
+        now,
+        catalogue,
+        role_modules,
+    } = call;
     if is_synthetic_customer_actor(actor, target_type, target_id) {
         return Ok(actor.clone());
     }

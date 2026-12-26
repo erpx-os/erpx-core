@@ -10,10 +10,13 @@ mod fixture;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::CompanyId;
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use erpx_pms_server::public::pms_import::{
-    PgPmsImportCommand, PmsImportActor, PmsImportCommandRepository, applied,
+    PartyWrite, PaymentWrite, PgPmsImportCommand, PmsImportActor, PmsImportCommandFuture,
+    PmsImportCommandRepository, PmsImportFinanceOpeningError, PmsImportFinanceOpeningPort, applied,
 };
+use sqlx::PgConnection;
+use std::sync::{Arc, Mutex};
 use erpx_pms_server::public::property_cutover::*;
 
 async fn migrate(pool: &DatabasePool) {
@@ -463,6 +466,435 @@ async fn import_applied_persists_the_simulated_delta_and_opening_rows() {
         .unwrap();
         assert_eq!(batch, "applied:3");
         tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+fn apply_definition() -> serde_json::Value {
+    serde_json::json!({
+        "propertyId": "property-1", "expectedVersion": 3, "cutoverDate": "2026-11-01",
+        "source": "legacy", "currency": "THB",
+        "roomTypes": [{"key": "std", "name": "Standard", "capacity": 2}],
+        "rooms": [{"key": "r1", "number": "101", "typeKey": "std"}],
+        "rates": [{"key": "base", "name": "Base", "typeKey": "std",
+                   "from": "2026-11-01", "to": "2026-12-31", "priceMinor": 100000}],
+        "guests": [{"key": "g1", "name": "Guest One"}],
+        "reservations": [{"key": "res1", "guestKey": "g1", "typeKey": "std", "rateKey": "base",
+                          "roomKey": "r1", "arrival": "2026-11-02", "departure": "2026-11-05",
+                          "adults": 1, "state": "reserved",
+                          "opening": {"due": 0, "advance": 500, "advanceTax": 0, "deposit": 0}}]
+    })
+}
+
+async fn seed_apply_batch(pool: &DatabasePool, batch_id: &str) {
+    sqlx::query(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','acme','Acme',NULL,'company',NULL,'active')",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    property(pool, "property-1", "company", "north", config(Some("reviewer"))).await;
+    sqlx::query(
+        "INSERT INTO pms_import_batches(id,company_id,property_id,cutover_date,property_version,definition_json,report_json,state,created_by,approved_by,version,created_at,updated_at) VALUES($1,'company','property-1','2026-11-01',3,$2,'{}','approved','maker','reviewer',2,1,1)",
+    )
+    .bind(batch_id)
+    .bind(apply_definition().to_string())
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn tx_count(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, sql: &'static str) -> i64 {
+    sqlx::query_scalar::<_, i64>(sql)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
+async fn pool_count(pool: &DatabasePool, sql: &'static str) -> i64 {
+    sqlx::query_scalar::<_, i64>(sql)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+struct RecordingOpening {
+    calls: Arc<Mutex<Vec<String>>>,
+    fail_payment: bool,
+}
+
+impl PmsImportFinanceOpeningPort for RecordingOpening {
+    fn ensure_opening_party<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PartyWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), PmsImportFinanceOpeningError> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(format!(
+                "party:{}:{}:{}:{}",
+                command.party_id, command.company_id, command.code, command.name
+            ));
+            sqlx::query(
+                "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES($1,$2,'customer',$3,$4,'THB','active',$5,$6) ON CONFLICT(id) DO NOTHING",
+            )
+            .bind(command.party_id)
+            .bind(command.company_id)
+            .bind(command.code)
+            .bind(command.name)
+            .bind(command.now)
+            .bind(command.now2)
+            .execute(&mut *connection)
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn create_opening_payment<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PaymentWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), PmsImportFinanceOpeningError> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(format!(
+                "payment:{}:{}:{}:{}:{}:{}:{}",
+                command.payment_id,
+                command.company_id,
+                command.party_id,
+                command.payment_number,
+                command.cutover_date,
+                command.total,
+                command.journal_id.unwrap_or("<none>")
+            ));
+            if self.fail_payment {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "TEST_OPENING_PAYMENT_FAILED",
+                    "Opening payment port failed.",
+                )
+                .into());
+            }
+            sqlx::query(
+                "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES($1,$2,$3,'receipt',$4,$5,'THB',$6,0,'settled',$7,$8,$9,$10,$11)",
+            )
+            .bind(command.payment_id)
+            .bind(command.company_id)
+            .bind(command.party_id)
+            .bind(command.payment_number)
+            .bind(command.cutover_date)
+            .bind(command.total)
+            .bind(command.journal_id)
+            .bind(command.created_by)
+            .bind(command.approved_by)
+            .bind(command.now)
+            .bind(command.now2)
+            .execute(&mut *connection)
+            .await?;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn import_finance_opening_port_delegation_persists_on_command_connection() {
+    fixture::with_database(2, |holding| async move {
+        migrate(&holding).await;
+        seed_apply_batch(&holding, "batch-port-ok").await;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut tx = holding.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let actor = PmsImportActor::new("user", "assignment", "company", "{}");
+        let result = {
+            let mut repo = PgPmsImportCommand::new_with_finance_opening_port(
+                &mut tx,
+                &actor,
+                RecordingOpening {
+                    calls: Arc::clone(&calls),
+                    fail_payment: false,
+                },
+            );
+            applied(
+                &actor,
+                &serde_json::json!({"now": 1, "id": "batch-port-ok", "expectedVersion": 2}),
+                "apply-port-ok",
+                &mut repo,
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            result,
+            serde_json::json!({"id": "batch-port-ok", "state": "applied", "version": 3, "propertyId": "property-1", "propertyVersion": 4})
+        );
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[0].starts_with("party:"));
+        assert!(recorded[0].contains(":company:PMS-"));
+        assert!(recorded[0].ends_with(":Guest One"));
+        assert!(recorded[1].starts_with("payment:"));
+        assert!(recorded[1].contains(":company:"));
+        assert!(recorded[1].contains(":OPENING-"));
+        assert!(recorded[1].contains(":2026-11-01:500:"));
+        assert!(recorded[1].ends_with(":<none>"));
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM finance_parties WHERE company_id='company' AND code LIKE 'PMS-%'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM finance_payments WHERE company_id='company'"
+            )
+            .await,
+            1
+        );
+        let party_id = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM finance_parties WHERE company_id='company' AND code LIKE 'PMS-%'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let payment_party_id = sqlx::query_scalar::<_, String>(
+            "SELECT party_id FROM finance_payments WHERE company_id='company'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(party_id, payment_party_id);
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE property_id='property-1' AND kind='entry'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM pms_import_balances WHERE batch_id='batch-port-ok'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM pms_documents WHERE property_id='property-1' AND kind='opening'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT version::bigint FROM pms_properties WHERE id='property-1'"
+            )
+            .await,
+            4
+        );
+        let batch = sqlx::query_scalar::<_, String>(
+            "SELECT state||':'||version::text FROM pms_import_batches WHERE id='batch-port-ok'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(batch, "applied:3");
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn import_finance_opening_port_failure_rolls_back_the_apply() {
+    fixture::with_database(2, |holding| async move {
+        migrate(&holding).await;
+        seed_apply_batch(&holding, "batch-port-fail").await;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut tx = holding.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let actor = PmsImportActor::new("user", "assignment", "company", "{}");
+        let result = {
+            let mut repo = PgPmsImportCommand::new_with_finance_opening_port(
+                &mut tx,
+                &actor,
+                RecordingOpening {
+                    calls: Arc::clone(&calls),
+                    fail_payment: true,
+                },
+            );
+            applied(
+                &actor,
+                &serde_json::json!({"now": 1, "id": "batch-port-fail", "expectedVersion": 2}),
+                "apply-port-fail",
+                &mut repo,
+            )
+            .await
+        };
+        match result.unwrap_err() {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "TEST_OPENING_PAYMENT_FAILED")
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[0].starts_with("party:"));
+        assert!(recorded[1].starts_with("payment:"));
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM finance_parties WHERE company_id='company' AND code LIKE 'PMS-%'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM finance_payments WHERE company_id='company'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            tx_count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE property_id='property-1' AND kind='entry'"
+            )
+            .await,
+            1
+        );
+        tx.rollback().await.unwrap();
+        assert_eq!(
+            pool_count(
+                &holding,
+                "SELECT count(*) FROM finance_parties WHERE company_id='company' AND code LIKE 'PMS-%'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            pool_count(
+                &holding,
+                "SELECT count(*) FROM finance_payments WHERE company_id='company'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            pool_count(
+                &holding,
+                "SELECT count(*) FROM pms_records WHERE property_id='property-1' AND kind='entry'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            pool_count(
+                &holding,
+                "SELECT count(*) FROM pms_import_balances WHERE batch_id='batch-port-fail'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            pool_count(
+                &holding,
+                "SELECT count(*) FROM pms_documents WHERE property_id='property-1' AND kind='opening'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            pool_count(
+                &holding,
+                "SELECT version::bigint FROM pms_properties WHERE id='property-1'"
+            )
+            .await,
+            3
+        );
+        let batch = sqlx::query_scalar::<_, String>(
+            "SELECT state||':'||version::text FROM pms_import_batches WHERE id='batch-port-fail'",
+        )
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(batch, "approved:2");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stale_property_binding_cannot_serve_data_after_reassignment() {
+    fixture::with_database(2, |holding| async move {
+        migrate(&holding).await;
+        property(
+            &holding,
+            "property-1",
+            "company",
+            "north",
+            config(Some("reviewer")),
+        )
+        .await;
+        let mut tx = holding.raw().begin().await.unwrap();
+        let before = {
+            let mut repo = PgPmsPropertyCutover::new(&mut tx);
+            check_property_cutover("company", "property-1", 3, "2026-11-01", &mut repo)
+                .await
+                .unwrap()
+        };
+        assert_eq!(before.branch_id, "north");
+        assert_eq!(before.property_version, 3);
+        let updated = sqlx::query(
+            "UPDATE pms_properties SET company_id='other-company' WHERE id='property-1'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        let reassigned = {
+            let mut repo = PgPmsPropertyCutover::new(&mut tx);
+            assert!(
+                property_cutover_facts("company", "property-1", &mut repo)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "the stale company binding must not serve facts after reassignment"
+            );
+            match check_property_cutover("company", "property-1", 3, "2026-11-01", &mut repo)
+                .await
+                .unwrap_err()
+            {
+                PgTransactionError::Business(error) => assert_eq!(error.code, "PMS_NOT_FOUND"),
+                other => panic!("unexpected error: {other:?}"),
+            }
+            property_cutover_facts("other-company", "property-1", &mut repo)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(reassigned.branch_id, "north");
+        assert_eq!(reassigned.property_version, 3);
+        let actor = PmsImportActor::new("maker", "assignment", "company", "{}");
+        let mut commands = PgPmsImportCommand::new(&mut tx, &actor);
+        match commands
+            .check_property_cutover("company", "property-1", 3, "2026-11-01")
+            .await
+            .unwrap_err()
+        {
+            PgTransactionError::Business(error) => assert_eq!(error.code, "PMS_NOT_FOUND"),
+            other => panic!("unexpected error: {other:?}"),
+        }
     })
     .await;
 }

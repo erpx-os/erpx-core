@@ -712,15 +712,12 @@ async fn money_source_scale(
 
 fn default_currency(rows: &ExpenseReferences) -> String {
     for row in &rows.money {
-        if opt_text(row, "kind").as_deref() == Some("settings") {
-            if let Some(source) = opt_text(row, "source") {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&source) {
-                    if let Some(code) = opt_text(&parsed, "default_currency") {
+        if opt_text(row, "kind").as_deref() == Some("settings")
+            && let Some(source) = opt_text(row, "source")
+                && let Ok(parsed) = serde_json::from_str::<Value>(&source)
+                    && let Some(code) = opt_text(&parsed, "default_currency") {
                         return code;
                     }
-                }
-            }
-        }
     }
     "USD".to_owned()
 }
@@ -735,18 +732,16 @@ async fn view_currencies(
         candidates.push(currency.clone());
     }
     for chart in &rows.chart {
-        if opt_text(chart, "status").as_deref() == Some("active") {
-            if let Some(code) = opt_text(chart, "base_currency") {
+        if opt_text(chart, "status").as_deref() == Some("active")
+            && let Some(code) = opt_text(chart, "base_currency") {
                 candidates.push(code);
             }
-        }
     }
     for account in &rows.account {
-        if opt_text(account, "status").as_deref() == Some("active") {
-            if let Some(code) = opt_text(account, "currency") {
+        if opt_text(account, "status").as_deref() == Some("active")
+            && let Some(code) = opt_text(account, "currency") {
                 candidates.push(code);
             }
-        }
     }
     let mut seen = std::collections::BTreeSet::new();
     let mut result = Vec::new();
@@ -794,7 +789,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -820,7 +815,7 @@ pub fn validate_manual_rate(input: &ManualRateInput) -> Result<ManualRateInput, 
     let rate_ok = (1..=20).contains(&utf16_len(whole))
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=18).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=18).contains(&fraction.chars().count()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         });
     if utf16_len(&input.currency) != 3
         || currency == "USD"
@@ -871,9 +866,9 @@ async fn leases(
     port: &dyn ExpenseSourcePort,
     kind: Option<ExpenseSetupKind>,
 ) -> Result<(), Error> {
-    if kind.is_some() {
+    if let Some(kind) = kind {
         exec_lock0(c, FINANCE_LOCK_COMMAND_RECEIPTS_SRE).await?;
-        exec_lock0(c, kind.unwrap().writer_lock()).await?;
+        exec_lock0(c, kind.writer_lock()).await?;
     }
     port.source_locks(c, &actor.company_id).await?;
     exec_lock0(c, FINANCE_LOCK_CHARTS_SETTINGS_SHARE).await?;
@@ -1008,7 +1003,7 @@ fn decimal_equal(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
-fn rows_of<'a>(rows: &'a ExpenseReferences, kind: ExpenseSetupKind) -> &'a [Value] {
+fn rows_of(rows: &ExpenseReferences, kind: ExpenseSetupKind) -> &[Value] {
     match kind {
         ExpenseSetupKind::Chart => &rows.chart,
         ExpenseSetupKind::Account => &rows.account,
@@ -1400,17 +1395,27 @@ async fn run_delegate(
     }
 }
 
+pub struct ExpenseCreate<'a> {
+    pub command: &'a CommandKey,
+    pub context_key_hex: &'a str,
+    pub input: &'a ExpenseSetupCreateInput,
+    pub now: i64,
+}
+
 /// One prerequisite create behind its context-key gate.
 pub async fn create_expense_prerequisite(
     c: &mut PgConnection,
     actor: &ExpenseSetupActor,
     facts: &ExpenseSetupFacts,
-    command: &CommandKey,
-    context_key_hex: &str,
-    input: &ExpenseSetupCreateInput,
-    now: i64,
+    arg: ExpenseCreate<'_>,
     port: &dyn ExpenseSourcePort,
 ) -> Result<Value, Error> {
+    let ExpenseCreate {
+        command,
+        context_key_hex,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if actor.company_id.is_empty() || actor.user_id.is_empty() || actor.assignment_id.is_empty() {
         return Err(unavailable());
@@ -1477,6 +1482,9 @@ pub async fn create_expense_prerequisite(
         if kind == ExpenseSetupKind::Rate {
             let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
             let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+            repository
+                .set_actor(&actor.user_id, &actor.assignment_id)
+                .map_err(Error::from)?;
             {
                 let envelope_row = repository.envelope_mut();
                 envelope_row.operation = Some(operation.to_owned());
@@ -1501,7 +1509,6 @@ pub async fn create_expense_prerequisite(
                     json!("command"),
                     json!("receipt"),
                     json!(command.as_str()),
-                    json!(""),
                 ],
                 command.as_str(),
                 now,
@@ -1528,9 +1535,9 @@ pub async fn create_expense_prerequisite(
     let expected_rows = json_rows(c, RD_FINANCE_RECEIPT_IMAGE, &[json!(command.as_str())]).await?;
     let expected_image = expected_rows
         .first()
-        .and_then(|row| match row {
-            Value::String(text) => Some(text.clone()),
-            other => Some(other.to_string()),
+        .map(|row| match row {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
         })
         .or_else(|| {
             expected_rows
@@ -1545,11 +1552,10 @@ pub async fn create_expense_prerequisite(
     else {
         return Err(changed());
     };
-    if let Some(receipt_row) = &receipt {
-        if opt_text(receipt_row, "image") != Some(expected_image.clone()) {
+    if let Some(receipt_row) = &receipt
+        && opt_text(receipt_row, "image") != Some(expected_image.clone()) {
             return Err(changed());
         }
-    }
     if references_image(&created) != references_image(&expense_references(c, actor, port).await?) {
         return Err(changed());
     }
@@ -1564,18 +1570,29 @@ pub async fn create_expense_prerequisite(
     Ok(result)
 }
 
+pub struct ExpenseConfirm<'a> {
+    pub command: &'a CommandKey,
+    pub kind: ExpenseSetupKind,
+    pub context_key_hex: &'a str,
+    pub input: &'a ExpenseSetupCreateInput,
+    pub now: i64,
+}
+
 /// Confirmation read for one completed prerequisite command.
 pub async fn confirm_expense_prerequisite(
     c: &mut PgConnection,
     actor: &ExpenseSetupActor,
     facts: &ExpenseSetupFacts,
-    command: &CommandKey,
-    kind: ExpenseSetupKind,
-    context_key_hex: &str,
-    input: &ExpenseSetupCreateInput,
-    now: i64,
+    arg: ExpenseConfirm<'_>,
     port: &dyn ExpenseSourcePort,
 ) -> Result<ExpenseSetupConfirmationResult, Error> {
+    let ExpenseConfirm {
+        command,
+        kind,
+        context_key_hex,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if actor.company_id.is_empty() || actor.user_id.is_empty() || actor.assignment_id.is_empty() {
         return Err(unavailable());
@@ -1668,9 +1685,9 @@ pub async fn confirm_expense_prerequisite(
     let expected_rows = json_rows(c, RD_FINANCE_RECEIPT_IMAGE, &[json!(command.as_str())]).await?;
     let expected_image = expected_rows
         .first()
-        .and_then(|row| match row {
-            Value::String(text) => Some(text.clone()),
-            other => Some(other.to_string()),
+        .map(|row| match row {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
         })
         .or_else(|| {
             expected_rows

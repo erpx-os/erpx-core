@@ -7,8 +7,8 @@ pub use crate::adapters::beta_task_creator::{
     BetaTaskSourceFactory, PgBetaTaskCreator, beta_task_command,
 };
 pub use crate::adapters::staff_tasks::{
-    PgStaffTasks, StaffTaskRecordOrigin, lock_staff_task_sources, notify_staff_record,
-    notify_staff_task_approval, read_staff_task, read_staff_task_record_origin,
+    NotifyStaffTaskApproval, PgStaffTasks, StaffTaskRecordOrigin, lock_staff_task_sources,
+    notify_staff_record, notify_staff_task_approval, read_staff_task, read_staff_task_record_origin,
 };
 pub use crate::application::staff_tasks::{
     AlertPlan, DelegateTaskPlan, DelegationFact, PostFact, ProjectFact, RevokeDelegationPlan,

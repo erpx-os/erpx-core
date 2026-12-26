@@ -49,9 +49,14 @@ fn owner_eligible(row: &sqlx::postgres::PgRow) -> Result<bool, sqlx::Error> {
 
 fn map_row(row: sqlx::postgres::PgRow) -> Result<TalentWorkRow, Error> {
     let mapped = (|| -> Result<TalentWorkRow, sqlx::Error> {
+        let candidate_status: String = row.try_get("candidate_status")?;
+        let candidate_name: String = row.try_get("candidate_name")?;
         Ok(TalentWorkRow {
             id: row.try_get("id")?,
-            candidate_name: row.try_get("candidate_name")?,
+            candidate_name: crate::domain::candidate::redacted_name(
+                &candidate_status,
+                &candidate_name,
+            ),
             job_title: row.try_get("job_title")?,
             status: row.try_get("status")?,
             owner_id: row.try_get("owner_id")?,
@@ -142,6 +147,10 @@ mod tests {
         );
         assert!(statement.sql.contains("owner_eligible"));
         assert!(statement.sql.contains("candidate_name"));
+        assert!(statement.sql.contains("c.status candidate_status"));
+        assert!(statement
+            .sql
+            .contains("JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id"));
         assert!(statement.sql.contains("ORDER BY a.updated_at DESC"));
         for forbidden in [
             "INSERT",

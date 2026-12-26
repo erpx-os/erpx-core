@@ -45,8 +45,10 @@ pub struct DirectoryTarget {
     pub origin: String,
 }
 
+type Configured = BTreeMap<(String, String), (DirectoryTarget, Arc<DirectoryPorts>)>;
+
 struct DirectoryState {
-    targets: BTreeMap<(String, String), (DirectoryTarget, Arc<DirectoryPorts>)>,
+    targets: Configured,
 }
 
 fn missing() -> BusinessError {
@@ -142,7 +144,7 @@ fn actor(headers: &HeaderMap) -> Result<DirectoryActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (DirectoryTarget, Arc<DirectoryPorts>)>,
-) -> Result<BTreeMap<(String, String), (DirectoryTarget, Arc<DirectoryPorts>)>, BusinessError> {
+) -> Result<Configured, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -453,9 +455,9 @@ async fn revoke_invitation_h(
 mod tests {
     use super::super::application::{
         DirectoryFuture, DirectoryReads, DirectoryStore, FreshMfaPort, GrantPort, HmacTokenPort,
-        ProposePort, RevokePort,
+        Invitation, ProposePort, RevokePort,
     };
-    use super::super::domain::{GrantInput, GrantRequest, PersonFact};
+    use super::super::domain::{GrantRequest, PersonFact};
     use super::*;
     use serde_json::json;
 
@@ -520,12 +522,7 @@ mod tests {
         fn store_invitation<'a>(
             &'a self,
             _actor: &'a DirectoryActor,
-            _person: &'a PersonFact,
-            _input: &'a GrantInput,
-            _invitation_id: &'a str,
-            _token_hash: &'a str,
-            _expiry: i64,
-            _now_ms: i64,
+            _invitation: &'a Invitation<'a>,
         ) -> DirectoryFuture<'a, ()> {
             Box::pin(async move { Ok(()) })
         }

@@ -94,13 +94,7 @@ impl<C: Clock + Send + Sync + 'static> ExecutiveEvidenceHttpBackend
                 user_id,
                 company_id,
                 assignment_id,
-            } = request.kind
-            else {
-                return Err(BusinessError::invalid(
-                    "EXECUTIVE_EVIDENCE_REQUEST_INVALID",
-                    "Use one bounded Executive evidence-access command.",
-                ));
-            };
+            } = request.kind;
             if Self::caller(request.headers)? != user_id {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,

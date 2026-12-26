@@ -3,12 +3,13 @@ import { execFileSync } from 'node:child_process';
 import{firstRouteCompile,firstRouteEnsure}from '../../../scripts/performance/route-compile-metrics';
 import{runtimeOwnerCycles}from '../../../scripts/architecture/owner-cycles';
 import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runtimeSourceFingerprint } from '../../../scripts/local/source-fingerprint';
+import { copyWorkspaceSnapshot, workspaceCopyInput } from '../../../scripts/local/workspace-copy-input';
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkspaceGraph, loadWorkspaceGraph, loadRevisionWorkspaceGraph, changedWorkspaceFiles, selectWorkspaceSuites, selectCandidateSuites, appRuntimeFingerprint, workspaceFingerprint } from '../../../scripts/testing/workspace-graph';
+import { createWorkspaceGraph, loadWorkspaceGraph, loadRevisionWorkspaceGraph, changedWorkspaceFiles, selectWorkspaceSuites, selectCandidateSuites, appRuntimeFingerprint, workspaceFingerprint, brokenBaseFallback } from '../../../scripts/testing/workspace-graph';
 import type { Suite } from '../../../scripts/testing/catalogue';
 import { workspaceStyleSheet } from '../../../scripts/assets/workspace-styles';
 import { Scanner } from '@tailwindcss/oxide';
@@ -240,6 +241,77 @@ describe('workspace impact boundaries',()=>{
  });
 });
 
+it('returns the all-apps all-suites superset only with a recorded allowlisted fallback for a null base',()=>{
+ const head=createWorkspaceGraph(sources());
+ const fallback={base:'ancestor',errorCode:'WORKSPACE_EXPORT_UNRESOLVED',file:'apps/finance/src/app/page.tsx',specifier:'@erpx/platform-contracts/missing'};
+ const all=[...suites,{...suite('provider-one','finance','tests/unit/shared.testing/finance.test.ts'),lane:'provider' as const},{...suite('uat-one','finance','tests/unit/shared.testing/finance.test.ts'),lane:'uat' as const},{...suite('e2e-one','people','tests/unit/shared.testing/people.test.ts'),lane:'e2e' as const}];
+ const selected=selectCandidateSuites(head,null,all,['platform/contracts/src/money.ts','platform/contracts/src/old.ts','audits/.gitkeep','src/unmapped.ts'],[],fallback);
+ expect(selected.apps).toEqual([...head.apps.keys()]);
+ expect(selected.suites.map(item=>item.id)).toEqual(['finance','people','e2e-one']);
+ expect(selected.scope).toBe('development');expect(selected.acceptance).toBe(false);expect(selected.fallback).toEqual(fallback);
+ expect(selected.removed).toEqual(expect.arrayContaining(['platform/contracts/src/old.ts','audits/.gitkeep','src/unmapped.ts']));
+ expect(selected.removed).not.toContain('platform/contracts/src/money.ts');
+ expect(()=>selectCandidateSuites(head,null,all,[])).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+ expect(()=>selectCandidateSuites(head,null,all,[],[],{...fallback,errorCode:'WORKSPACE_APP_IMPORT_FORBIDDEN'})).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+ expect(()=>selectCandidateSuites(head,null,all,[],[],{...fallback,file:''})).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+ expect(()=>selectCandidateSuites(head,null,all,[],[],{...fallback,specifier:''})).toThrow('WORKSPACE_BASE_GRAPH_REQUIRED');
+});
+it('allows the fallback only for allowlisted errors from a distinct strict-ancestor base and keeps head graphs strict',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'erpx-broken-base-'));
+ const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
+ const thrown=(files:Map<string,string>)=>{try{createWorkspaceGraph(files);}catch(error){return error;}throw new Error('EXPECTED_GRAPH_FAILURE');};
+ try{
+  git('init','--quiet');await writeFile(join(root,'a.txt'),'a');git('add','--','a.txt');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','ancestor');
+  const ancestor=git('rev-parse','HEAD');
+  await writeFile(join(root,'b.txt'),'b');git('add','--','b.txt');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','head');
+  const headSha=git('rev-parse','HEAD');
+  const tree=execFileSync('git',['mktree'],{cwd:root,input:'',encoding:'utf8'}).trim();
+  const unrelated=execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit-tree',tree],{cwd:root,input:'unrelated\n',encoding:'utf8'}).trim();
+  const variants:Map<string,string>[]=[sources(),sources(),sources(),sources()];
+  variants[0].set('apps/finance/src/app/page.tsx','import "@erpx/platform-contracts/missing";');
+  variants[1].set('platform/contracts/package.json',JSON.stringify({name:'@erpx/platform-contracts',exports:{'./finance':'./src/finance.ts','./people':'./src/people.ts'}}));
+  variants[1].set('apps/finance/src/app/page.tsx','import "@erpx/platform-contracts/money";');
+  variants[2].set('apps/finance/src/app/page.tsx','import "./missing";');
+  variants[3].set('apps/finance/src/app/page.tsx','import "./globals.css";');variants[3].set('apps/finance/src/app/globals.css','@source "../../../../packages/feature-example/src/removed.tsx";');
+  const codes=['WORKSPACE_EXPORT_UNRESOLVED','WORKSPACE_EXPORT_UNDECLARED','WORKSPACE_IMPORT_UNRESOLVED','WORKSPACE_STYLE_SOURCE_UNRESOLVED'];
+  variants.forEach((files,index)=>{
+   expect(()=>createWorkspaceGraph(files)).toThrow(codes[index]);
+   expect(brokenBaseFallback(thrown(files),ancestor,headSha,root)).toMatchObject({base:ancestor,errorCode:codes[index]});
+  });
+  const unresolved=thrown(variants[0]);
+  expect(brokenBaseFallback(unresolved,headSha,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,unrelated,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,headSha,ancestor,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,'missing-revision',headSha,root)).toBeNull();
+  expect(brokenBaseFallback(unresolved,ancestor,'missing-revision',root)).toBeNull();
+  expect(brokenBaseFallback(new Error('WORKSPACE_EXPORT_UNRESOLVED'),ancestor,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(new Error('WORKSPACE_EXPORT_UNRESOLVED:only-file.ts'),ancestor,headSha,root)).toBeNull();
+  expect(brokenBaseFallback(new Error('UNRELATED_FAILURE:file.ts:specifier'),ancestor,headSha,root)).toBeNull();
+  const forbidden=sources();forbidden.set('apps/finance/src/app/page.tsx','import "../../../people/src/app/page";');
+  expect(()=>createWorkspaceGraph(forbidden)).toThrow('WORKSPACE_APP_IMPORT_FORBIDDEN');
+  expect(brokenBaseFallback(thrown(forbidden),ancestor,headSha,root)).toBeNull();
+  const duplicate=sources();duplicate.set('apps/finance/package.json','{"name":"@erpx/app-finance"}');duplicate.set('apps/duplicate/package.json','{"name":"@erpx/app-finance"}');
+  expect(()=>createWorkspaceGraph(duplicate)).toThrow('WORKSPACE_APP_IDENTITY_DUPLICATE');
+  expect(brokenBaseFallback(thrown(duplicate),ancestor,headSha,root)).toBeNull();
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+it('loads dated docs evidence through the resource path with no edges and selects no suites for an evidence-only change',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'erpx-docs-evidence-'));
+ const file='docs/testing/evidence/2026-10-11-example-domain-proof.ts';
+ try{
+  await mkdir(dirname(join(root,file)),{recursive:true});
+  await writeFile(join(root,file),'import "../../../src/lib/pms-model"; import "../../../src/lib/pms-engine"; export const proof=1;');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:root,encoding:'utf8'}).trim();
+  git('init','--quiet');git('add','--',file);git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','evidence');
+  for(const graph of [loadRevisionWorkspaceGraph('HEAD',root),loadWorkspaceGraph(root)]){
+   expect(graph.files.get(file)).toMatch(/^resource-sha256:[a-f0-9]{64}$/);
+   expect(graph.imports.get(file)?.size).toBe(0);
+  }
+  const graph=loadRevisionWorkspaceGraph('HEAD',root);
+  const selected=selectCandidateSuites(graph,graph,suites,[file]);
+  expect(selected.suites).toEqual([]);expect(selected.apps).toEqual([]);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 it('rejects application internals across application and shared-package boundaries',()=>{
   const files=sources();files.set('apps/finance/src/app/page.tsx','import "../../../people/src/app/page";');
   expect(()=>createWorkspaceGraph(files)).toThrow('WORKSPACE_APP_IMPORT_FORBIDDEN');
@@ -274,6 +346,96 @@ it('keeps generated app outputs and verification edits outside the global runtim
  } finally { await rm(root,{recursive:true,force:true}); }
 });
 
+it('binds top-level security and conduct files into the global runtime identity',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'erpx-runtime-legal-'));
+ try{
+  const files=['bun.lock','package.json','next.config.ts','tsconfig.base.json','postcss.config.mjs','ops/macos/install-attachment-runtime.py','ops/macos/attachment-rollout.md','ops/macos/erpxctl.py','ops/macos/offsite.py','ops/macos/recovery_status.py','SECURITY.md','CODE_OF_CONDUCT.md'];
+  for(const file of files){await mkdir(dirname(join(root,file)),{recursive:true});await writeFile(join(root,file),'initial');}
+  await mkdir(join(root,'ops/macos/clamav'),{recursive:true});
+  const original=await runtimeSourceFingerprint(root,{NODE_ENV:'test'});
+  await writeFile(join(root,'SECURITY.md'),'revised');
+  expect(await runtimeSourceFingerprint(root,{NODE_ENV:'test'})).not.toBe(original);
+  await writeFile(join(root,'SECURITY.md'),'initial');await writeFile(join(root,'CODE_OF_CONDUCT.md'),'revised');
+  expect(await runtimeSourceFingerprint(root,{NODE_ENV:'test'})).not.toBe(original);
+ } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+it('copies every fingerprinted configuration file into the prepared browser app',()=>{
+ const root=join(import.meta.dirname,'../../..');
+ const fingerprint=readFileSync(join(root,'scripts/local/source-fingerprint.ts'),'utf8');
+ const simulation=readFileSync(join(root,'scripts/local/browser-simulation.ts'),'utf8');
+ const names=(text:string)=>[...text.matchAll(/'([^']+)'|"([^"]+)"/g)].map(match=>match[1]??match[2]);
+ const candidates=names(fingerprint.match(/for \(const name of \[([^\]]+)\]\)/)![1]);
+ const mandatory=names(fingerprint.match(/const configuration = \[([^\]]+)\]/)![1]);
+ const copyStart=simulation.indexOf('await mkdir(app');
+ const copyEnd=simulation.indexOf('await assertPreparationSource(root,app,sourceFingerprint)',copyStart);
+ const copied=new Set(names(simulation.slice(copyStart,copyEnd)));
+ expect(copied.has('SECURITY.md')).toBe(true);
+ expect(copied.has('CODE_OF_CONDUCT.md')).toBe(true);
+ expect(copied.has('LICENSING.md')).toBe(true);
+ expect(copied.has('GOVERNANCE.md')).toBe(true);
+ const uncovered=[...mandatory,...candidates].filter(name=>existsSync(join(root,name))&&!copied.has(name)&&![...copied].some(entry=>name.startsWith(`${entry}/`)));
+ expect(uncovered).toEqual([]);
+});
+
+it('copies every fingerprinted input into both release snapshots',()=>{
+ const root=join(import.meta.dirname,'../../..');
+ const fingerprint=readFileSync(join(root,'scripts/local/source-fingerprint.ts'),'utf8');
+ const runtime=fingerprint.slice(fingerprint.indexOf('runtimeSourceFingerprint'),fingerprint.indexOf('runtimeSourceManifest'));
+ const names=(text:string)=>[...text.matchAll(/'([^']+)'|"([^"]+)"/g)].map(match=>match[1]??match[2]);
+ const scanned=names(runtime.match(/for \(const directory of \[([^\]]+)\]/)![1]);
+ const mandatory=names(runtime.match(/const configuration = \[([^\]]+)\]/)![1]);
+ const candidates=names(runtime.match(/for \(const name of \[([^\]]+)\]\)/)![1]);
+ const opsStart=runtime.indexOf('const ops = [');
+ const ops=names(runtime.slice(opsStart,runtime.indexOf('...(await',opsStart)));
+ const required=[...scanned,...mandatory,...candidates,...ops,'ops/macos/clamav'];
+ const uncoveredFor=(file:string,end:string)=>{
+  const text=readFileSync(join(root,file),'utf8');
+  const start=text.indexOf("for(const name of ['src'");
+  const copied=new Set(names(text.slice(start,text.indexOf(end,start))));
+  for(const name of ['SECURITY.md','CODE_OF_CONDUCT.md','LICENSING.md','GOVERNANCE.md','packages','tsconfig.base.json'])expect(copied.has(name),name).toBe(true);
+  return required.filter(name=>existsSync(join(root,name))&&!copied.has(name)&&![...copied].some(entry=>name.startsWith(`${entry}/`)));
+ };
+ expect(uncoveredFor('scripts/local/prepare-workspace-release.ts','RELEASE_SOURCE_CHANGED_DURING_SNAPSHOT')).toEqual([]);
+ expect(uncoveredFor('scripts/local/build-release.ts','RELEASE_SOURCE_CHANGED_DURING_COPY')).toEqual([]);
+});
+
+it('preserves the runtime fingerprint across release snapshot copies',async()=>{
+ const root=join(import.meta.dirname,'../../..');
+ const fingerprint=readFileSync(join(root,'scripts/local/source-fingerprint.ts'),'utf8');
+ const runtime=fingerprint.slice(fingerprint.indexOf('runtimeSourceFingerprint'),fingerprint.indexOf('runtimeSourceManifest'));
+ const names=(text:string)=>[...text.matchAll(/'([^']+)'|"([^"]+)"/g)].map(match=>match[1]??match[2]);
+ const scanned=names(runtime.match(/for \(const directory of \[([^\]]+)\]/)![1]);
+ const mandatory=names(runtime.match(/const configuration = \[([^\]]+)\]/)![1]);
+ const candidates=names(runtime.match(/for \(const name of \[([^\]]+)\]\)/)![1]);
+ const opsStart=runtime.indexOf('const ops = [');
+ const ops=names(runtime.slice(opsStart,runtime.indexOf('...(await',opsStart)));
+ const copyNames=(file:string)=>names(readFileSync(join(root,file),'utf8').match(/for\(const name of \[([^\]]+)\]\)if\(existsSync/)![1]);
+ for(const present of [true,false])for(const file of ['scripts/local/prepare-workspace-release.ts','scripts/local/build-release.ts']){
+  const source=await mkdtemp(join(tmpdir(),'erpx-release-source-')),snapshot=await mkdtemp(join(tmpdir(),'erpx-release-snapshot-'));
+  try{
+   const files=[...mandatory,...ops,'ops/macos/clamav/runtime-versions.json',
+    ...candidates.filter(name=>present||(name!=='LICENSING.md'&&name!=='GOVERNANCE.md')),
+    ...scanned.filter(name=>present||(name!=='src'&&name!=='packages')).map(name=>`${name}/input.txt`)];
+   for(const name of files){await mkdir(dirname(join(source,name)),{recursive:true});await writeFile(join(source,name),'initial');}
+   for(const name of copyNames(file))if(existsSync(join(source,name)))await copyWorkspaceSnapshot(join(source,name),join(snapshot,name),path=>workspaceCopyInput(source,path));
+   expect(await runtimeSourceFingerprint(snapshot,{NODE_ENV:'test'}),file).toBe(await runtimeSourceFingerprint(source,{NODE_ENV:'test'}));
+  } finally { await rm(source,{recursive:true,force:true});await rm(snapshot,{recursive:true,force:true}); }
+ }
+});
+
+it('builds the release from the canonical launcher app directory, not the snapshot root',()=>{
+ const root=join(import.meta.dirname,'../../..'),text=readFileSync(join(root,'scripts/local/build-release.ts'),'utf8');
+ expect(text).toContain("appDefinition('apps').directory");
+ expect(text).toContain("'build',join(work,appDirectory),'--webpack'");
+ expect(text).not.toMatch(/'build','--webpack'/);
+ expect(text).toContain("ERPX_BUILD_DIR:'.build'");
+ expect(text).toContain("ERPX_APP_ID:'apps'");
+ expect(text).toContain('ERPX_REPOSITORY_ROOT:work');
+ expect(text).toContain("'RELEASE_STANDALONE_ARTIFACT_REQUIRED'");
+ expect(text).toContain("join(release,appDirectory,'.build/static')");
+ expect(text).toContain("+appDirectory+\"/server.js'");
+});
 import { recoverGatewayApps, inspectProcessIdentity, assertRetiredLeasePortsAvailable, linuxInitStartTime, type GatewayProcessLease, type ProcessIdentity } from '../../../scripts/local/app-process-leases';
 describe('development process ownership',()=>{
  const root='/owned/erpx',identity:ProcessIdentity={cwd:root,started:'Thu Oct 22 17:00:00 2026',command:`node ${root}/node_modules/next/dist/bin/next dev ${root}/apps/finance --port 3204 --hostname 127.0.0.1 --webpack`};

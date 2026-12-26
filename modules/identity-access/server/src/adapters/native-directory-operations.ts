@@ -1,5 +1,6 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import type { DirectoryAutomationData } from '@erpx/identity-access-ui/lib/directory-operations';
 
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;
 type Configuration = Readonly<{
@@ -193,11 +194,11 @@ function request(
 }
 
 /** Read the Directory automation workspace for a Holding slug. */
-export function nativeDirectoryOperationsRead(
+export async function nativeDirectoryOperationsRead(
   headers: Headers,
   holdingSlug: string,
-): Promise<unknown> {
-  return request(headers, holdingSlug, '', 'GET');
+): Promise<DirectoryAutomationData> {
+  return (await request(headers, holdingSlug, '', 'GET')) as DirectoryAutomationData;
 }
 
 export function nativeDirectoryOperationsRefresh(
@@ -246,11 +247,11 @@ export function nativeDirectoryOperationsCancel(
 }
 
 /** Server-side transport by the selected Holding identity (no browser slug). */
-export function nativeDirectoryOperationsReadForHolding(
+export async function nativeDirectoryOperationsReadForHolding(
   headers: Headers,
   holdingId: string,
-): Promise<unknown> {
-  return requestHolding(headers, holdingById(holdingId, configuration()), '', 'GET');
+): Promise<DirectoryAutomationData> {
+  return (await requestHolding(headers, holdingById(holdingId, configuration()), '', 'GET')) as DirectoryAutomationData;
 }
 
 export function nativeDirectoryOperationsPreviewForHolding(

@@ -6,7 +6,7 @@ import type {TaskWorkState} from '@erpx/operations-server/public/staff-tasks';
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {projectsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {nativeCommercialCapabilityPredicate} from "@erpx/commercial-server/public/purchased-capability-sql";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";

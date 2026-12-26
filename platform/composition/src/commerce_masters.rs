@@ -17,14 +17,16 @@
 //! and settings gates mirror TS order: schema parse, `allowed(...)`,
 //! then the unit.
 use erpx_commerce_server::public::commerce_masters::{
-    parse_party_master, parse_warehouse_master, party_master_probe, product_master_probe,
-    save_party_master, save_product_master, save_warehouse_master,
+    SavePartyMaster, parse_party_master, parse_warehouse_master, party_master_probe,
+    product_master_probe, save_party_master, save_product_master, save_warehouse_master,
 };
 use erpx_commerce_server::public::commerce_masters_http::{
     CommerceMastersHttpBackend, CommerceMastersHttpFuture, CommerceMastersHttpRequest,
     CommerceMastersHttpTarget, commerce_masters_http_router,
 };
-use erpx_finance_server::public::money_snapshot::{MoneySnapshotInput, prepare_money_snapshot};
+use erpx_finance_server::public::money_snapshot::{
+    MoneySnapshotInput, lock_money_snapshot_sources, prepare_money_snapshot,
+};
 use erpx_finance_server::public::native_r3_posting_prereq::PostingPrereqSessionPort;
 use erpx_identity_access_server::public::AccountPolicy;
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
@@ -123,40 +125,45 @@ fn utc_date(ms: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+struct MoneySnapshotRequest<'a> {
+    company_id: &'a str,
+    source_type: &'a str,
+    source_id: &'a str,
+    amount_kind: &'a str,
+    transaction_date: &'a str,
+    currency: &'a str,
+    amount_units: i64,
+    now: i64,
+}
+
 /// TS `commerceMoney`: safe-integer guard, then the Finance
 /// `snapshotMoney` plan (scale 2) persisted in-unit.
 async fn money_snapshot(
     connection: &mut PgConnection,
-    company_id: &str,
-    source_type: &str,
-    source_id: &str,
-    amount_kind: &str,
-    transaction_date: &str,
-    currency: &str,
-    amount_units: i64,
-    now: i64,
+    request: &MoneySnapshotRequest<'_>,
 ) -> PgResult<()> {
-    if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&amount_units) {
+    if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&request.amount_units) {
         return Err(PgTransactionError::Business(BusinessError::invalid(
             "MONEY_OVERFLOW",
             "The commerce amount exceeds supported ledger precision.",
         )));
     }
-    let company = CompanyId::new(company_id.to_owned())
+    let company = CompanyId::new(request.company_id.to_owned())
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    lock_money_snapshot_sources(connection).await?;
     let prepared = prepare_money_snapshot(
         connection,
         &company,
         MoneySnapshotInput {
-            source_type: source_type.to_owned(),
-            source_id: source_id.to_owned(),
-            amount_kind: amount_kind.to_owned(),
-            transaction_date: transaction_date.to_owned(),
-            currency: currency.to_owned(),
+            source_type: request.source_type.to_owned(),
+            source_id: request.source_id.to_owned(),
+            amount_kind: request.amount_kind.to_owned(),
+            transaction_date: request.transaction_date.to_owned(),
+            currency: request.currency.to_owned(),
             currency_scale: Some(2),
-            amount_units,
+            amount_units: request.amount_units,
         },
-        &FixedClock(TimestampMillis::new(now)),
+        &FixedClock(TimestampMillis::new(request.now)),
     )
     .await?;
     prepared.persist(connection).await?;
@@ -230,14 +237,16 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                         }
                         money_snapshot(
                             connection,
-                            &company_id,
-                            "commerce_product_revision",
-                            &format!("{}:{}", probe.record, probe.version),
-                            "unit_price",
-                            &utc_date(now),
-                            &currency,
-                            probe.amount_minor,
-                            now,
+                            &MoneySnapshotRequest {
+                                company_id: &company_id,
+                                source_type: "commerce_product_revision",
+                                source_id: &format!("{}:{}", probe.record, probe.version),
+                                amount_kind: "unit_price",
+                                transaction_date: &utc_date(now),
+                                currency: &currency,
+                                amount_units: probe.amount_minor,
+                                now,
+                            },
                         )
                         .await?;
                         save_product_master(
@@ -308,25 +317,29 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                         }
                         money_snapshot(
                             connection,
-                            &company_id,
-                            "commerce_party_revision",
-                            &format!("{}:{}", probe.record, probe.version),
-                            "credit_limit",
-                            &utc_date(now),
-                            &currency,
-                            probe.amount_minor,
-                            now,
+                            &MoneySnapshotRequest {
+                                company_id: &company_id,
+                                source_type: "commerce_party_revision",
+                                source_id: &format!("{}:{}", probe.record, probe.version),
+                                amount_kind: "credit_limit",
+                                transaction_date: &utc_date(now),
+                                currency: &currency,
+                                amount_units: probe.amount_minor,
+                                now,
+                            },
                         )
                         .await?;
                         save_party_master(
                             connection,
-                            &company_id,
-                            &actor_id,
-                            &currency,
-                            id.as_deref(),
-                            &raw,
-                            &key,
-                            now,
+                            SavePartyMaster {
+                                company_id: &company_id,
+                                actor_id: &actor_id,
+                                currency: &currency,
+                                id: id.as_deref(),
+                                raw: &raw,
+                                key: &key,
+                                now,
+                            },
                         )
                         .await
                     })
@@ -371,15 +384,14 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                         // parse precedes the scope check, and the permission
                         // above precedes both.
                         let input = parse_warehouse_master(&raw)?;
-                        if let Some(branch_id) = &actor_branch_id {
-                            if branch_id != &input.branch_id {
+                        if let Some(branch_id) = &actor_branch_id
+                            && branch_id != &input.branch_id {
                                 return Err(PgTransactionError::Business(BusinessError::new(
                                     FailureKind::Forbidden,
                                     "SCOPE_FORBIDDEN",
                                     "Choose your assigned branch.",
                                 )));
                             }
-                        }
                         // Warehouses have no money snapshot; replay is
                         // handled inside `save_warehouse_master`.
                         save_warehouse_master(

@@ -1,24 +1,48 @@
-import { expect, it, vi } from "vitest";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { expect, it } from "vitest";
 
-const posPost = vi.hoisted(() => vi.fn(async () => new Response(JSON.stringify({ data: { id: "job" } }), { status: 200, headers: { "content-type": "application/json" } })));
-vi.mock("@erpx/pos-ui/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route", () => ({ POST: posPost }));
-import { POST } from "@erpx/product-admin-ui/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route";
+const root = resolve(__dirname, "../../..");
+const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
-const context = (path: string[]) => ({ params: Promise.resolve({ holdingSlug: "ezze", path }) });
-const request = () => new Request("https://ezze-dev.jesadakorn.com/api/v1/holdings/ezze/pos/connection/refresh", { method: "POST" });
-
-it("forwards only the two Company Stripe provider operations", async () => {
-  for (const path of [["connection", "create"], ["connection", "refresh"]]) {
-    const response = await POST(request(), context(path));
-    expect(response.status).toBe(200);
+it("retires the admin and POS TS catch-alls with no app re-exports", () => {
+  for (const file of [
+    "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts",
+    "modules/pos/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts",
+    "apps/admin/src/app/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts",
+    "apps/pos/src/app/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts",
+  ]) {
+    expect(existsSync(resolve(root, file)), file).toBe(false);
   }
-  expect(posPost).toHaveBeenCalledTimes(2);
+  expect(read("products/admin/ui/package.json")).not.toContain("./routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route");
+  expect(read("modules/pos/ui/package.json")).not.toContain("./routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route\": \"./src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts\"");
 });
 
-it("does not expose other POS owner commands through the admin app", async () => {
-  for (const path of [["payment", "retry"], ["sale", "complete"], ["settings", "save"]]) {
-    const response = await POST(request(), context(path));
-    expect(response.status).toBe(404);
-  }
-  expect(posPost).not.toHaveBeenCalled();
+it("serves only the two Company Stripe provider operations as native POS commands", () => {
+  const domain = read("modules/pos/server/src/domain/commands.rs");
+  expect(domain).toContain('"connection.create" => Self::ConnectionCreate');
+  expect(domain).toContain('"connection.refresh" => Self::ConnectionRefresh');
+  expect(domain).toContain('Self::ConnectionCreate => "connection.create"');
+  expect(domain).toContain('Self::ConnectionRefresh => "connection.refresh"');
+  const http = read("modules/pos/server/src/adapters/commands_http.rs");
+  expect(http).toContain('"/api/v1/holdings/{holding_slug}/pos/commands/{operation}"');
+  expect(http).toContain("post(handler)");
+  expect(read("platform/composition/src/private_development_api.rs")).toContain("commands_http::pos_command_router(pos_command_targets)");
+});
+
+it("guards the native commands with origin, command key and company authority", () => {
+  const http = read("modules/pos/server/src/adapters/commands_http.rs");
+  expect(http).toContain('"ORIGIN_FORBIDDEN"');
+  expect(http).toContain('"COMMAND_KEY_REQUIRED"');
+  expect(http).toContain('"x-erpx-context-company"');
+  expect(http).toContain('"idempotency-key"');
+  const composition = read("platform/composition/src/pos.rs");
+  expect(composition).toContain('"connection.create" | "connection.refresh"');
+  expect(composition).toContain('"pos.payments.configure"');
+  expect(composition).toContain('"finance.approve"');
+});
+
+it("does not expose other POS owner commands through the admin app", () => {
+  expect(read("scripts/local/native-api-paths.json")).toContain('"path": "pos/commands/{operation}"');
+  expect(existsSync(resolve(root, "products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/pos/[...path]/route.ts"))).toBe(false);
 });

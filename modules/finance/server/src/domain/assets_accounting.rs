@@ -314,7 +314,7 @@ pub(crate) fn valid_money_schema(value: &str) -> bool {
     match fraction {
         None => true,
         Some(fraction) => {
-            (1..=6).contains(&fraction.len())
+            (1..=6).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }
     }

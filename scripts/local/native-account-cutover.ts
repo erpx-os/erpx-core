@@ -4,6 +4,9 @@ import { nativeApiError } from './native-api-proxy';
 const deviceAccounts = '/api/v1/account/device-accounts';
 const invitationPath = '/api/v1/account-invitations';
 const securityPath = '/api/v1/account/security';
+const signInPath = '/api/auth/sign-in/email';
+const signOutPath = '/api/auth/sign-out';
+const sessionPath = '/api/auth/get-session';
 const deviceActions = new Set(['initialize', 'active', 'sign-in'].map(action => `${deviceAccounts}/${action}`));
 
 export function accountNativeRoute(url: string) {
@@ -12,6 +15,10 @@ export function accountNativeRoute(url: string) {
   if (path === securityPath) return 'security';
   if (path === deviceAccounts) return 'device-read';
   if (path && deviceActions.has(path)) return 'device-write';
+  if (path === signInPath || path === signOutPath) return 'auth-write';
+  if (path === sessionPath) return 'auth-read';
+  if (path === '/account/device-return') return 'device-return';
+  if (path === '/account/launch') return 'account-launch';
   return accountSsoRoute(url);
 }
 
@@ -21,13 +28,24 @@ export function accountSsoRoute(url: string) {
   if (path === '/sso/start' || path === '/sso/callback') return 'sso-client';
 }
 
+export function accountGatewayRoute(url: string, environment: Readonly<NodeJS.ProcessEnv>) {
+  const route = accountNativeRoute(url);
+  if ((route === 'device-return' || route === 'account-launch')
+      && environment?.ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS !== '1') return undefined;
+  return route;
+}
+
 const allowedMethods = {
   invitation: ['GET', 'POST'],
   security: ['GET', 'POST'],
   'device-read': ['GET', 'DELETE', 'OPTIONS'],
   'device-write': ['POST', 'OPTIONS'],
+  'auth-write': ['POST', 'OPTIONS'],
+  'auth-read': ['GET'],
   'sso-authorize': ['GET'],
   'sso-client': ['GET'],
+  'device-return': ['GET', 'HEAD'],
+  'account-launch': ['GET', 'HEAD'],
 } as const;
 
 const requestLimit = 8 * 1024;
@@ -115,6 +133,12 @@ export async function proxyNativeAccount({ base, accountOrigin, allowedOrigins =
   if ((route === 'security' || isSso) && method === 'HEAD') {
     if (!origin || originForbidden) return reject(403, 'NATIVE_ACCOUNT_ORIGIN_FORBIDDEN');
     res.writeHead(405, { allow: 'GET, POST, DELETE, OPTIONS', 'cache-control': 'private, no-store' }).end();
+    return;
+  }
+  const browserReturn = route === 'device-return' || route === 'account-launch';
+  if (browserReturn && method === 'OPTIONS') {
+    if (originForbidden) return reject(403, 'NATIVE_ACCOUNT_ORIGIN_FORBIDDEN');
+    res.writeHead(204, { allow: 'GET, HEAD, OPTIONS', 'cache-control': 'private, no-store' }).end();
     return;
   }
   const methods: readonly string[] = allowedMethods[route];

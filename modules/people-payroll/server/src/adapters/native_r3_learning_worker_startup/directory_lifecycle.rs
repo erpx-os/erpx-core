@@ -293,10 +293,12 @@ const SQL_LEVEL_NUMBER: &str = "SELECT level_number FROM staff_levels WHERE comp
 // Organization save-position read (`lifecycle_read_save_position`).
 const SQL_SAVE_POSITION: &str = "SELECT level_id,branch_id,department_id FROM organization_positions WHERE company_id=$1 AND id=$2";
 // Identity cancel effects (`pc_lifecycle_revoke_case_assignments`,
-// `pc_lifecycle_fail_review_case`; same texts as the landed
-// lifecycle-writes slice).
-const SQL_CANCEL_REVOKE: &str = "UPDATE assignments SET revoked_at=$1,version=version+1 WHERE id IN (SELECT assignment_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$2) AND revoked_at IS NULL";
-const SQL_CANCEL_FAIL_REVIEW: &str = "UPDATE iam_reviews SET status='failed',version=version+1 WHERE id IN (SELECT review_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$1) AND status='pending'";
+const SQL_CANCEL_REVOKE: &str = "UPDATE assignments SET revoked_at=$1,version=version+1 WHERE id IN (SELECT assignment_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$2 AND company_id=$3) AND revoked_at IS NULL";
+const SQL_CANCEL_FAIL_REVIEW: &str = "UPDATE iam_reviews SET status='failed',version=version+1 WHERE id IN (SELECT review_id FROM (SELECT \"id\", \"company_id\", \"case_id\", \"user_id\", \"grant_index\", \"definition\", \"review_id\", \"assignment_id\" FROM people_lifecycle_grants) people_lifecycle_grants WHERE case_id=$1 AND company_id=$2) AND status='pending'";
+const SQL_CANCEL_CASE: &str = "UPDATE people_lifecycle_cases SET status='cancelled',version=version+1,updated_at=$1 WHERE id=$2 AND company_id=$3";
+const SQL_CANCEL_CUTOFFS: &str = "UPDATE people_access_cutoffs SET cancelled_at=$1 WHERE case_id=$2 AND company_id=$3";
+const SQL_CANCEL_TASKS: &str = "UPDATE people_preparation_tasks SET status='cancelled',version=version+1 WHERE case_id=$1 AND company_id=$2 AND status='pending'";
+const SQL_CASE_NOT_FOREIGN: &str = "NOT EXISTS(SELECT 1 FROM people_lifecycle_cases WHERE id=$1 AND company_id<>$2)";
 
 /// One staged ledger step: a boolean guard condition (`?` binds,
 /// renumbered at apply) failing with its named error, or a write
@@ -397,12 +399,22 @@ pub(crate) fn command_actor(identity: &WsUnitIdentity) -> Result<CommandActor, B
         }
         _ => return Err(unavailable()),
     };
-    let scope_kind = if identity.branch_id.is_some() {
-        "branch"
-    } else if identity.department_id.is_some() {
-        "department"
+    let (scope_kind, scope_node_id) = if identity.assignment_scope_kind.is_empty() {
+        if identity.branch_id.is_some() {
+            (
+                "branch".to_owned(),
+                identity.branch_id.clone().or_else(|| identity.department_id.clone()),
+            )
+        } else if identity.department_id.is_some() {
+            ("department".to_owned(), identity.department_id.clone())
+        } else {
+            ("holding".to_owned(), None)
+        }
     } else {
-        "holding"
+        (
+            identity.assignment_scope_kind.clone(),
+            identity.assignment_scope_node_id.clone(),
+        )
     };
     Ok(CommandActor {
         user_id: UserId::new(identity.user_id.clone()).map_err(|_| unavailable())?,
@@ -414,11 +426,8 @@ pub(crate) fn command_actor(identity: &WsUnitIdentity) -> Result<CommandActor, B
         department_id: field(&identity.department_id),
         authority,
         iam: CommandField::Value(CommandJson::from_serializable(&identity.iam)?),
-        assignment_scope_kind: scope_kind.to_owned(),
-        assignment_scope_node_id: identity
-            .branch_id
-            .clone()
-            .or_else(|| identity.department_id.clone()),
+        assignment_scope_kind: scope_kind,
+        assignment_scope_node_id: scope_node_id,
     })
 }
 
@@ -605,7 +614,7 @@ impl PgOwnerCommandEffects for StagedEffects {
                     .await
             }
         };
-        let (steps, output) = prepared.map_err(|error| TxErr::Business(error))?;
+        let (steps, output) = prepared.map_err(TxErr::Business)?;
         self.steps = steps;
         Ok(output)
     }
@@ -637,12 +646,12 @@ impl PgOwnerCommandEffects for StagedEffects {
                 Step::Command { kind, binds } => {
                     exec_command(connection, kind, binds)
                         .await
-                        .map_err(|error| TxErr::Business(error))?;
+                        .map_err(TxErr::Business)?;
                 }
                 Step::Sql { sql, binds } => {
                     exec_sql(connection, sql, binds)
                         .await
-                        .map_err(|error| TxErr::Business(error))?;
+                        .map_err(TxErr::Business)?;
                 }
             }
         }
@@ -780,13 +789,12 @@ fn reporting_issues(
     if position.is_none() {
         issues.push("Assign an active position.");
     }
-    if let Some(position) = position {
-        if position.company_id != person.company_id
+    if let Some(position) = position
+        && (position.company_id != person.company_id
             || (position.branch_id.is_some() && position.branch_id != person.branch_id)
-            || (position.department_id.is_some() && position.department_id != person.department_id)
-        {
-            issues.push("Position does not match staff placement.");
-        }
+            || (position.department_id.is_some() && position.department_id != person.department_id))
+    {
+        issues.push("Position does not match staff placement.");
     }
     if position.is_some_and(|row| row.is_ceo) && level_number != Some(1) {
         issues.push("The CEO must have Level 1.");
@@ -1146,7 +1154,6 @@ struct PreviewFacts {
     blockers: Vec<String>,
     legacy: Option<LegacyCase>,
     engagement: Value,
-    position: Option<Value>,
 }
 
 async fn preview_facts(
@@ -1253,7 +1260,6 @@ async fn preview_facts(
         blockers,
         legacy,
         engagement,
-        position,
         token,
     })
 }
@@ -1480,13 +1486,13 @@ async fn prepare_directory(
         // The control-DB account email read stays with the engine
         // subject check (module doc); the holding-side mismatch
         // check and both guards run here in TS order.
-        if let Some(current_user) = current.as_ref().and_then(|row| text_field(row, "user_id")) {
-            if current_user != *linked {
-                return Err(invalid(
-                    "MEMBER_LINK_INVALID",
-                    "Choose the existing company member and their verified account email.",
-                ));
-            }
+        if let Some(current_user) = current.as_ref().and_then(|row| text_field(row, "user_id"))
+            && current_user != *linked
+        {
+            return Err(invalid(
+                "MEMBER_LINK_INVALID",
+                "Choose the existing company member and their verified account email.",
+            ));
         }
         steps.push(guard_step(
             SQL_COMPANY_AUTHORITY_GUARD,
@@ -1742,22 +1748,22 @@ async fn prepare_directory(
             Bind::Int(now),
         ],
     });
-    if let Some(previous_position) = &current_position {
-        if Some(previous_position) != position_id.as_ref() {
-            let previous = roster_required(connection, identity, previous_position).await?;
-            let next = match &position_id {
-                Some(next_position) => {
-                    Some(roster_required(connection, identity, next_position).await?)
-                }
-                None => None,
-            };
-            if previous == Some(1_i64) && next.flatten() != Some(1_i64) {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "NATIVE_PEOPLE_WORKFORCE_REQUIRED",
-                    "A roster-required position exit must use the native People directory command.",
-                ));
+    if let Some(previous_position) = &current_position
+        && Some(previous_position) != position_id.as_ref()
+    {
+        let previous = roster_required(connection, identity, previous_position).await?;
+        let next = match &position_id {
+            Some(next_position) => {
+                Some(roster_required(connection, identity, next_position).await?)
             }
+            None => None,
+        };
+        if previous == Some(1_i64) && next.flatten() != Some(1_i64) {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "NATIVE_PEOPLE_WORKFORCE_REQUIRED",
+                "A roster-required position exit must use the native People directory command.",
+            ));
         }
     }
     let operation = if person_id.is_some() {
@@ -1943,6 +1949,11 @@ async fn prepare_submit(
         "positionBranch": save_position.as_ref().and_then(|row| text_field(row, "branch_id")),
         "positionDepartment": save_position.as_ref().and_then(|row| text_field(row, "department_id")),
     });
+    steps.push(guard_step(
+        SQL_CASE_NOT_FOREIGN,
+        vec![text_bind(&id), text_bind(&identity.company_id)],
+        source_guard_error(),
+    ));
     steps.push(Step::Command {
         kind: "people_lifecycle_stmt_3",
         binds: vec![
@@ -2091,25 +2102,37 @@ async fn prepare_cancel(
                 "This change has taken effect. Request new access to restore it.",
             ),
         )?,
-        Step::Command {
-            kind: "people_lifecycle_stmt_9",
-            binds: vec![Bind::Int(now), text_bind(case_id)],
+        Step::Sql {
+            sql: SQL_CANCEL_CASE,
+            binds: vec![
+                Bind::Int(now),
+                text_bind(case_id),
+                text_bind(&identity.company_id),
+            ],
         },
-        Step::Command {
-            kind: "people_lifecycle_stmt_10",
-            binds: vec![Bind::Int(now), text_bind(case_id)],
+        Step::Sql {
+            sql: SQL_CANCEL_CUTOFFS,
+            binds: vec![
+                Bind::Int(now),
+                text_bind(case_id),
+                text_bind(&identity.company_id),
+            ],
         },
         Step::Sql {
             sql: SQL_CANCEL_REVOKE,
-            binds: vec![Bind::Int(now), text_bind(case_id)],
+            binds: vec![
+                Bind::Int(now),
+                text_bind(case_id),
+                text_bind(&identity.company_id),
+            ],
         },
         Step::Sql {
             sql: SQL_CANCEL_FAIL_REVIEW,
-            binds: vec![text_bind(case_id)],
+            binds: vec![text_bind(case_id), text_bind(&identity.company_id)],
         },
-        Step::Command {
-            kind: "people_lifecycle_stmt_11",
-            binds: vec![text_bind(case_id)],
+        Step::Sql {
+            sql: SQL_CANCEL_TASKS,
+            binds: vec![text_bind(case_id), text_bind(&identity.company_id)],
         },
     ];
     let result = json!({"id": case_id, "status": "cancelled"});
@@ -2313,6 +2336,8 @@ mod tests {
             role: json!("hr_admin"),
             authority: Value::Null,
             iam: json!({"permissions": ["people.manage", "organization.manage"], "personId": null}),
+            assignment_scope_kind: String::new(),
+            assignment_scope_node_id: None,
         }
     }
 
@@ -2536,12 +2561,37 @@ mod tests {
         assert_eq!(actor.assignment_scope_kind, "holding");
         assert_eq!(actor.branch_id, CommandField::Null);
         assert_eq!(actor.authority, CommandField::Null);
+        actor.validate().expect("derived holding actor validates");
         identity.branch_id = Some("branch-2".to_owned());
         let scoped = command_actor(&identity).expect("mint scoped");
         assert_eq!(scoped.assignment_scope_kind, "branch");
         assert_eq!(scoped.assignment_scope_node_id.as_deref(), Some("branch-2"));
         let again = command_actor(&identity).expect("mint again");
         assert_eq!(scoped, again);
+        let mut sealed = identity.clone();
+        sealed.branch_id = Some("branch-2".to_owned());
+        sealed.authority =
+            json!({"sessionId": "session-9", "revision": 7, "assignmentVersion": 3});
+        sealed.assignment_scope_kind = "holding".to_owned();
+        let minted = command_actor(&sealed).expect("mint sealed");
+        assert_eq!(minted.role, "hr_admin");
+        assert_eq!(minted.assignment_scope_kind, "holding");
+        assert_eq!(minted.assignment_scope_node_id, None);
+        assert_eq!(
+            minted.authority,
+            CommandField::Value(WorkAuthority {
+                session_id: "session-9".to_owned(),
+                revision: 7,
+                assignment_version: 3,
+            })
+        );
+        minted.validate().expect("sealed actor validates");
+        minted.receipt_authority().expect("sealed receipt authority");
+        let mut unsealed = identity.clone();
+        unsealed.role = Value::Null;
+        let rejected = command_actor(&unsealed).expect("mint unsealed");
+        assert_eq!(rejected.role, "");
+        assert_eq!(rejected.validate().unwrap_err().code, "COMMAND_ACTOR_INVALID");
     }
 
     #[test]
@@ -2590,5 +2640,20 @@ mod tests {
     fn numbered_renumbers_in_order() {
         assert_eq!(numbered("a=? AND b=?"), "a=$1 AND b=$2");
         assert_eq!(numbered("no binds"), "no binds");
+    }
+
+    #[test]
+    fn lifecycle_effect_sql_scoped_to_company() {
+        for sql in [
+            SQL_CANCEL_CASE,
+            SQL_CANCEL_CUTOFFS,
+            SQL_CANCEL_TASKS,
+            SQL_CANCEL_REVOKE,
+            SQL_CANCEL_FAIL_REVIEW,
+        ] {
+            assert!(sql.contains("company_id="), "unscoped cancel effect: {sql}");
+        }
+        assert!(SQL_CASE_NOT_FOREIGN.contains("company_id<>"));
+        assert!(SQL_CASE_NOT_FOREIGN.starts_with("NOT EXISTS"));
     }
 }

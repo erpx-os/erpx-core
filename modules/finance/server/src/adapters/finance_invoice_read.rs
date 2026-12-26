@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection};
 
+use super::downstream_reads::ReadFacts;
+
 type Error = PgTransactionError<BusinessError>;
 
 const PAGE_SIZE: usize = 30;
@@ -113,14 +115,14 @@ fn scope_hash(company: &str, query: &InvoicePageQuery) -> Result<String, Error> 
 }
 
 fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
-    if raw.is_empty() || raw.len() > 4096 {
+    if raw.is_empty() || raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
         .map_err(|_| invalid_cursor())?;
     let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
-    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.len() > 200 {
+    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.chars().count() > 200 {
         return Err(invalid_cursor());
     }
     Ok(cursor)
@@ -142,7 +144,7 @@ fn parse(value: String) -> Result<Value, Error> {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -184,12 +186,12 @@ fn validate_page(query: &InvoicePageQuery) -> Result<(), Error> {
         |code: &'static str, message: &'static str| BusinessError::invalid(code, message).into();
     if !matches!(query.kind.as_str(), "" | "receivable" | "payable")
         || !matches!(query.queue.as_str(), "" | "open")
-        || query.q.len() > 200
-        || query.status.len() > 40
+        || query.q.chars().count() > 200
+        || query.status.chars().count() > 40
         || query
             .chart_id
             .as_deref()
-            .is_some_and(|value| value.is_empty() || value.len() > 200)
+            .is_some_and(|value| value.is_empty() || value.chars().count() > 200)
     {
         return Err(invalid(
             "FINANCE_INVOICE_QUERY_INVALID",
@@ -206,7 +208,7 @@ pub async fn read_invoice_page(
 ) -> Result<InvoicePage, Error> {
     serializable(c).await?;
     validate_page(query)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let scope = scope_hash(company, query)?;
@@ -225,8 +227,10 @@ pub async fn read_invoice_page(
         LEFT JOIN money_transaction_snapshots s ON s.company_id=i.company_id \
           AND s.source_type='finance_invoice' AND s.source_id=i.id AND s.amount_kind='total' \
         WHERE i.company_id=$1 \
-          AND ($2::text IS NULL OR EXISTS(SELECT 1 FROM finance_accounts a \
-            WHERE a.id=i.debit_account_id AND a.company_id=i.company_id AND a.chart_id=$2)) \
+          AND ($2::text IS NULL OR (EXISTS(SELECT 1 FROM finance_accounts a \
+            WHERE a.id=i.debit_account_id AND a.company_id=i.company_id AND a.chart_id=$2) \
+            AND EXISTS(SELECT 1 FROM finance_accounts c \
+            WHERE c.id=i.credit_account_id AND c.company_id=i.company_id AND c.chart_id=$2))) \
           AND ($3='' OR i.kind=$3) AND ($4='' OR i.status=$4) \
           AND ($5<>'open' OR (i.status IN ('posted','partially_paid') AND i.outstanding_minor>0)) \
           AND ($6='' OR strpos(lower(i.invoice_number||' '||p.name),lower($6))>0)";
@@ -331,32 +335,33 @@ const INVOICE_HISTORY_CTE: &str = r#"WITH history_cutoff AS (
     JOIN finance_payments p ON p.id=x.payment_id AND p.company_id=i.company_id
     LEFT JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id
     LEFT JOIN finance_payment_reversals pr ON pr.payment_id=p.id
-    LEFT JOIN finance_journals rj ON rj.id=pr.reversal_journal_id AND rj.company_id=i.company_id
+    LEFT JOIN finance_journals rj ON rj.id=pr.reversal_journal_id AND rj.company_id=i.company_id AND rj.chart_id=a.chart_id
     WHERE x.invoice_id=i.id AND COALESCE(pj.entry_date,p.payment_date)<=h.as_of
       AND (pj.status IN ('posted','reversed') OR (pj.id IS NULL AND p.status='settled'))
       AND (rj.id IS NULL OR rj.entry_date>h.as_of)
+      AND (pj.id IS NULL OR pj.chart_id=a.chart_id)
   ) settlements ON true
   LEFT JOIN LATERAL (
     SELECT SUM(r.total_minor) transaction_minor,
       SUM((SELECT COALESCE(SUM(CASE WHEN i.kind='receivable' THEN l.base_credit_minor-l.base_debit_minor ELSE l.base_debit_minor-l.base_credit_minor END),0)
         FROM finance_journal_lines l WHERE (l.journal_id=cj.id OR l.journal_id IN (
-          SELECT fj.id FROM finance_journals fj WHERE fj.id=r.fx_journal_id AND fj.company_id=i.company_id
+          SELECT fj.id FROM finance_journals fj WHERE fj.id=r.fx_journal_id AND fj.company_id=i.company_id AND fj.chart_id=a.chart_id
             AND fj.status IN ('posted','reversed') AND fj.entry_date<=h.as_of)) AND l.account_id=a.id)) base_minor
     FROM (SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns) r
-    JOIN finance_journals cj ON cj.id=r.credit_journal_id AND cj.company_id=i.company_id
+    JOIN finance_journals cj ON cj.id=r.credit_journal_id AND cj.company_id=i.company_id AND cj.chart_id=a.chart_id
     WHERE r.invoice_id=i.id AND cj.status IN ('posted','reversed') AND cj.entry_date<=h.as_of
   ) credits ON true
   LEFT JOIN LATERAL (
     SELECT SUM(c.total_minor) transaction_minor,
       SUM((SELECT COALESCE(SUM(l.base_credit_minor-l.base_debit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=cj.id AND l.account_id=a.id)) base_minor
-    FROM finance_billing_corrections c JOIN finance_journals cj ON cj.id=c.credit_journal_id AND cj.company_id=i.company_id
+    FROM finance_billing_corrections c JOIN finance_journals cj ON cj.id=c.credit_journal_id AND cj.company_id=i.company_id AND cj.chart_id=a.chart_id
     WHERE c.invoice_id=i.id AND c.company_id=i.company_id AND c.status='posted' AND cj.status='posted' AND cj.entry_date<=h.as_of
   ) billing_credits ON true
   LEFT JOIN LATERAL (
     SELECT SUM(CASE WHEN rj.id IS NOT NULL THEN i.total_minor ELSE 0 END) transaction_minor,
       SUM(CASE WHEN rj.id IS NULL THEN 0 WHEN i.base_total_minor=0 AND i.fx_rate_micros=1000000 THEN i.total_minor ELSE i.base_total_minor END) base_minor
     FROM finance_journals rj WHERE rj.company_id=i.company_id AND rj.source_type='reversal'
-      AND rj.source_id=j.id AND rj.status IN ('posted','reversed') AND rj.entry_date<=h.as_of
+      AND rj.source_id=j.id AND rj.chart_id=j.chart_id AND rj.status IN ('posted','reversed') AND rj.entry_date<=h.as_of
       AND i.source_type='opening_import'
   ) opening_reversal ON true
   LEFT JOIN LATERAL (
@@ -365,18 +370,19 @@ const INVOICE_HISTORY_CTE: &str = r#"WITH history_cutoff AS (
         FROM finance_journal_lines l WHERE (l.journal_id=pj.id OR l.journal_id=rfj.id) AND l.account_id=a.id)) base_minor
     FROM finance_refund_obligations o JOIN finance_refund_instructions ri ON ri.obligation_id=o.id
     JOIN finance_payments p ON p.id=ri.payment_id AND p.company_id=i.company_id
-    JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id
-    LEFT JOIN finance_journals rfj ON rfj.id=ri.fx_journal_id AND rfj.company_id=i.company_id AND rfj.status IN ('posted','reversed') AND rfj.entry_date<=h.as_of
+    JOIN finance_journals pj ON pj.id=p.journal_id AND pj.company_id=i.company_id AND pj.chart_id=a.chart_id
+    LEFT JOIN finance_journals rfj ON rfj.id=ri.fx_journal_id AND rfj.company_id=i.company_id AND rfj.chart_id=a.chart_id AND rfj.status IN ('posted','reversed') AND rfj.entry_date<=h.as_of
     WHERE o.invoice_id=i.id AND pj.status IN ('posted','reversed') AND pj.entry_date<=h.as_of
   ) refunds ON true
   LEFT JOIN LATERAL (
     SELECT SUM(l.adjustment_minor) base_minor FROM finance_fx_revaluation_lines l
     JOIN finance_fx_revaluation_runs r ON r.id=l.run_id AND r.company_id=i.company_id
-    JOIN finance_periods rp ON rp.id=r.period_id
+    JOIN finance_periods rp ON rp.id=r.period_id AND rp.company_id=i.company_id
     WHERE l.invoice_id=i.id AND r.status='posted' AND rp.end_date<=h.as_of
   ) revaluation ON true
   WHERE COALESCE(j.entry_date,i.invoice_date)<=h.as_of
     AND (j.status IN ('posted','reversed') OR (j.id IS NULL AND i.status IN ('posted','partially_paid','paid')))
+    AND (j.id IS NULL OR a.chart_id=j.chart_id)
 )"#;
 
 /// Full aging payload. The owner owns every derived field; the request carries
@@ -411,8 +417,8 @@ pub async fn read_invoice_aging(
     if !matches!(kind, "receivable" | "payable")
         || !valid_calendar_date(as_of)
         || company.is_empty()
-        || company.len() > 200
-        || chart_id.is_some_and(|value| value.is_empty() || value.len() > 200)
+        || company.chars().count() > 200
+        || chart_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200)
     {
         return Err(BusinessError::invalid(
             "FINANCE_INVOICE_AGING_QUERY_INVALID",
@@ -431,6 +437,76 @@ pub async fn read_invoice_aging(
         .into_iter()
         .map(parse)
         .collect()
+}
+
+fn not_found() -> Error {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "INVOICE_NOT_FOUND",
+        "Invoice not found in this company.",
+    )
+    .into()
+}
+
+fn valid_invoice_id(invoice_id: &str) -> Result<(), Error> {
+    if invoice_id.is_empty()
+        || invoice_id.encode_utf16().count() > 200
+        || invoice_id.chars().any(char::is_control)
+    {
+        return Err(not_found());
+    }
+    Ok(())
+}
+
+pub fn invoice_by_id_authorized(facts: &ReadFacts) -> Result<(), Error> {
+    if !facts.has_permission {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        )
+        .into());
+    }
+    if !facts.enforcement_disabled && !facts.purchased {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PACKAGE_REQUIRED",
+            "An accounting product or included foundation is required.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+const INVOICE_BY_ID_SELECT: &str = "SELECT (to_jsonb(i) || jsonb_build_object(\
+    'party_code',p.code,'party_name',p.name,\
+    'snapshot_usd_units',s.usd_units::text,\
+    'snapshot_source_units',s.amount_units::text,\
+    'snapshot_rate_id',s.fx_rate_id))::text \
+    FROM finance_invoices i JOIN finance_parties p ON p.id=i.party_id AND p.company_id=i.company_id \
+    LEFT JOIN money_transaction_snapshots s ON s.company_id=i.company_id \
+      AND s.source_type='finance_invoice' AND s.source_id=i.id AND s.amount_kind='total' \
+    WHERE i.company_id=$1 AND i.id=$2 AND i.kind IN ('receivable','payable')";
+
+pub async fn read_invoice_by_id(
+    c: &mut PgConnection,
+    company: &str,
+    invoice_id: &str,
+    facts: &ReadFacts,
+) -> Result<Value, Error> {
+    serializable(c).await?;
+    if company.is_empty() || company.chars().count() > 200 {
+        return Err(unavailable());
+    }
+    valid_invoice_id(invoice_id)?;
+    invoice_by_id_authorized(facts)?;
+    let row = sqlx::query_scalar::<_, String>(INVOICE_BY_ID_SELECT)
+        .bind(company)
+        .bind(invoice_id)
+        .fetch_optional(&mut *c)
+        .await?
+        .ok_or_else(not_found)?;
+    parse(row)
 }
 
 #[cfg(test)]
@@ -488,5 +564,123 @@ mod tests {
             "no caller SQL placeholders"
         );
         assert!(INVOICE_HISTORY_CTE.contains("$1"), "company scope is bound");
+    }
+
+    #[test]
+    fn invoice_page_query_bounds_count_unicode_scalars() {
+        let page_query = |q: String| InvoicePageQuery {
+            q,
+            kind: String::new(),
+            status: String::new(),
+            queue: String::new(),
+            chart_id: None,
+            cursor: None,
+        };
+        assert!(validate_page(&page_query("\u{1F600}".repeat(200))).is_ok());
+        assert!(validate_page(&page_query("\u{1F600}".repeat(201))).is_err());
+    }
+
+    fn code(error: &Error) -> &str {
+        match error {
+            Error::Business(error) => &error.code,
+            Error::Persistence(error) => error.code,
+        }
+    }
+
+    fn granted() -> ReadFacts {
+        ReadFacts {
+            has_permission: true,
+            purchased: true,
+            enforcement_disabled: false,
+        }
+    }
+
+    #[test]
+    fn invoice_by_id_not_found_carries_code_and_message() {
+        let Error::Business(error) = not_found() else {
+            panic!("expected business error");
+        };
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "INVOICE_NOT_FOUND");
+        assert_eq!(error.message, "Invoice not found in this company.");
+    }
+
+    #[test]
+    fn valid_invoice_id_accepts_typical_ids_and_hides_bad_ones() {
+        assert!(valid_invoice_id("invoice-1").is_ok());
+        for id in ["", "invoice\n1", &"x".repeat(201)] {
+            let error = valid_invoice_id(id).unwrap_err();
+            assert_eq!(code(&error), "INVOICE_NOT_FOUND", "{id:?}");
+        }
+    }
+
+    #[test]
+    fn invoice_by_id_authorize_requires_permission_then_purchase() {
+        let denied = invoice_by_id_authorized(&ReadFacts {
+            has_permission: false,
+            ..granted()
+        })
+        .unwrap_err();
+        assert_eq!(code(&denied), "FINANCE_PERMISSION_REQUIRED");
+        let unpurchased = invoice_by_id_authorized(&ReadFacts {
+            purchased: false,
+            ..granted()
+        })
+        .unwrap_err();
+        assert_eq!(code(&unpurchased), "PACKAGE_REQUIRED");
+        assert!(
+            invoice_by_id_authorized(&ReadFacts {
+                purchased: false,
+                enforcement_disabled: true,
+                ..granted()
+            })
+            .is_ok()
+        );
+        assert!(invoice_by_id_authorized(&granted()).is_ok());
+    }
+
+    #[test]
+    fn invoice_by_id_projection_is_company_scoped_and_covers_all_kinds() {
+        for field in [
+            "to_jsonb(i)",
+            "party_code",
+            "party_name",
+            "snapshot_usd_units",
+            "snapshot_source_units",
+            "snapshot_rate_id",
+            "$1",
+            "$2",
+            "i.kind IN ('receivable','payable')",
+            "p.company_id=i.company_id",
+            "s.company_id=i.company_id",
+        ] {
+            assert!(INVOICE_BY_ID_SELECT.contains(field), "missing {field}");
+        }
+        assert!(
+            !INVOICE_BY_ID_SELECT.contains("i.kind='receivable'"),
+            "sales invoices are receivable rows and must not be the only kind"
+        );
+        assert!(
+            !INVOICE_BY_ID_SELECT.contains("source_type='field_service'"),
+            "general read is not limited to field-service invoices"
+        );
+    }
+
+    #[test]
+    fn aging_account_journal_joins_are_chart_fenced() {
+        for field in [
+            "(j.id IS NULL OR a.chart_id=j.chart_id)",
+            "(pj.id IS NULL OR pj.chart_id=a.chart_id)",
+            "rj.chart_id=a.chart_id",
+            "fj.chart_id=a.chart_id",
+            "cj.chart_id=a.chart_id",
+            "rj.chart_id=j.chart_id",
+            "rfj.chart_id=a.chart_id",
+            "rp.company_id=i.company_id",
+        ] {
+            assert!(INVOICE_HISTORY_CTE.contains(field), "missing {field}");
+        }
+        assert_eq!(INVOICE_HISTORY_CTE.matches("cj.chart_id=a.chart_id").count(), 2);
+        assert_eq!(INVOICE_HISTORY_CTE.matches("pj.chart_id=a.chart_id").count(), 2);
     }
 }

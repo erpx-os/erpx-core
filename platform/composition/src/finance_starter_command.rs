@@ -40,11 +40,13 @@ use erpx_identity_access_server::public::{
     selected_command_authority::require_selected_actor_current,
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
+use erpx_organization_server::public::organization_owner_write::{lock_statement, owner_statement};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
+use serde_json::Value;
 use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
@@ -144,35 +146,6 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    now: TimestampMillis,
-) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
-        return Ok((false, None));
-    }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
-    let witness = inspection.require_allowed()?.clone();
-    let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
-    Ok((purchased, Some(witness)))
-}
-
 async fn revalidate_allowed(
     c: &mut PgConnection,
     holding: &HoldingId,
@@ -188,19 +161,6 @@ async fn revalidate_allowed(
     Ok(())
 }
 
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
-    Ok(())
-}
-
 /// Shared-configuration / alternative-capability selection,
 /// generalized from `finance_dimension_command.rs`: in Enforced
 /// mode the selected capability is the first candidate GRANTED at
@@ -208,36 +168,44 @@ async fn revalidate_witnesses(
 /// candidate; its denial at `purpose` then surfaces. Disabled
 /// returns no purchase; other modes report purchased with no
 /// witness (dimension precedent for Shadow).
-async fn inspect_candidates(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct InspectCandidates<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    candidates: &[String],
+    candidates: &'a [String],
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_candidates(
+    c: &mut PgConnection,
+    args: &InspectCandidates<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if args.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    if mode != PackageEnforcementMode::Enforced {
+    if args.mode != PackageEnforcementMode::Enforced {
         return Ok((true, None));
     }
     let mut selected: Option<String> = None;
-    for check_purpose in [purpose, CapabilityPurpose::History] {
-        for capability in candidates {
-            let inspection =
-                PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-                    .inspect(
-                        &PurchaseRequest {
-                            capabilities: vec![capability.clone()],
-                            purpose: check_purpose,
-                            mode: PackageEnforcementMode::Enforced,
-                        },
-                        now,
-                    )
-                    .await?;
+    for check_purpose in [args.purpose, CapabilityPurpose::History] {
+        for capability in args.candidates {
+            let inspection = PgCompanyPurchaseReader::new(
+                args.holding.clone(),
+                args.company.clone(),
+                &mut *c,
+                args.catalogue,
+            )
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec![capability.clone()],
+                    purpose: check_purpose,
+                    mode: PackageEnforcementMode::Enforced,
+                },
+                args.now,
+            )
+            .await?;
             if inspection
                 .access
                 .iter()
@@ -251,18 +219,22 @@ async fn inspect_candidates(
             break;
         }
     }
-    let capability = selected.unwrap_or_else(|| candidates[0].clone());
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability],
-                    purpose,
-                    mode: PackageEnforcementMode::Enforced,
-                },
-                now,
-            )
-            .await?;
+    let capability = selected.unwrap_or_else(|| args.candidates[0].clone());
+    let inspection = PgCompanyPurchaseReader::new(
+        args.holding.clone(),
+        args.company.clone(),
+        &mut *c,
+        args.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![capability],
+            purpose: args.purpose,
+            mode: PackageEnforcementMode::Enforced,
+        },
+        args.now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -280,13 +252,15 @@ async fn inspect_reference(
     let candidates = finance_reference_capabilities(catalogue);
     inspect_candidates(
         c,
-        holding,
-        company,
-        catalogue,
-        mode,
-        &candidates,
-        purpose,
-        now,
+        &InspectCandidates {
+            holding,
+            company,
+            catalogue,
+            mode,
+            candidates: &candidates,
+            purpose,
+            now,
+        },
     )
     .await
 }
@@ -300,9 +274,6 @@ pub struct FinanceStarterCommandBackend {
     pub clock: Arc<dyn Clock + Send + Sync>,
     pub purchase_mode: PackageEnforcementMode,
 
-    /// Organization-owner port (company lock row, branch/department
-    /// nodes). Wired fail-closed (`FailClosedStarterOrganization`)
-    /// until the Organization lock/statement registry bind lands.
     pub organization: Arc<dyn StarterOrganizationPort>,
 }
 
@@ -387,7 +358,7 @@ impl erpx_finance_server::public::finance_starter_command_http::FinanceStarterCo
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_reference(
                                 c,
@@ -400,10 +371,10 @@ impl erpx_finance_server::public::finance_starter_command_http::FinanceStarterCo
                             )
                             .await?;
                             lock_finance_starter_command_sources(c).await?;
-                            let actor = starter_actor(&current);
+                            let actor = starter_actor(current);
                             let facts = StarterCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
-                                company_scoped: holding_scope(&current),
+                                company_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
@@ -438,37 +409,142 @@ impl erpx_finance_server::public::finance_starter_command_http::FinanceStarterCo
     }
 }
 
-/// Fail-closed starter organization port (waiver at the finance stamp):
-/// the real bind implements the Organization lock/statement registry.
-pub struct FailClosedStarterOrganization;
+const STARTER_COMPANY_LOCK: &str = "org_lock_finance_starter_company";
 
-impl StarterOrganizationPort for FailClosedStarterOrganization {
+const STARTER_ORGANIZATION_NODES: &str = "finance_starter_organization_nodes";
+
+fn organization_unavailable() -> Error {
+    PgTransactionError::Business(BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_STARTER_ORGANIZATION_UNAVAILABLE",
+        "The Finance starter organization port is unavailable.",
+    ))
+}
+
+fn renumbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0usize;
+    for character in sql.chars() {
+        if character == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+pub struct PgStarterOrganization;
+
+impl StarterOrganizationPort for PgStarterOrganization {
     fn lock_company<'a>(
         &'a self,
-        _connection: &'a mut PgConnection,
-        _company_id: &'a str,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
         Box::pin(async move {
-            Err(PgTransactionError::Business(BusinessError::new(
-                FailureKind::Unavailable,
-                "FINANCE_STARTER_ORGANIZATION_UNAVAILABLE",
-                "The Finance starter organization port is unavailable.",
-            )))
+            let lock = lock_statement(STARTER_COMPANY_LOCK).ok_or_else(organization_unavailable)?;
+            if lock.bind_count != 1 {
+                return Err(organization_unavailable());
+            }
+            let sql = renumbered(lock.sql);
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(company_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+            Ok(row.is_some())
         })
     }
 
     fn organization_nodes<'a>(
         &'a self,
-        _connection: &'a mut PgConnection,
-        _company_id: &'a str,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<StarterOrganizationNode>, Error>> + Send + 'a>>
     {
         Box::pin(async move {
-            Err(PgTransactionError::Business(BusinessError::new(
-                FailureKind::Unavailable,
-                "FINANCE_STARTER_ORGANIZATION_UNAVAILABLE",
-                "The Finance starter organization port is unavailable.",
-            )))
+            use sqlx::Row as _;
+            let (plan_sql, values) = owner_statement(
+                STARTER_ORGANIZATION_NODES,
+                &[Value::String(company_id.to_owned())],
+            )
+            .map_err(|_| organization_unavailable())?;
+            let mut binds = Vec::with_capacity(values.len());
+            for value in &values {
+                binds.push(
+                    value
+                        .as_str()
+                        .ok_or_else(organization_unavailable)?
+                        .to_owned(),
+                );
+            }
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(renumbered(&plan_sql)));
+            for bind in &binds {
+                query = query.bind(bind.as_str());
+            }
+            let rows = query.fetch_all(&mut *connection).await?;
+            let mut nodes = Vec::with_capacity(rows.len());
+            for row in &rows {
+                nodes.push(StarterOrganizationNode {
+                    id: row
+                        .try_get::<String, _>("id")
+                        .map_err(|_| organization_unavailable())?,
+                    kind: row
+                        .try_get::<String, _>("kind")
+                        .map_err(|_| organization_unavailable())?,
+                    display_name: row
+                        .try_get::<String, _>("display_name")
+                        .map_err(|_| organization_unavailable())?,
+                });
+            }
+            Ok(nodes)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renumbered_uses_positional_binds() {
+        assert_eq!(
+            renumbered("SELECT id FROM t WHERE id=? AND company_id=?"),
+            "SELECT id FROM t WHERE id=$1 AND company_id=$2"
+        );
+        assert_eq!(renumbered("SELECT 1"), "SELECT 1");
+    }
+
+    #[test]
+    fn starter_company_lock_plan_is_bound_for_update() {
+        let lock = lock_statement(STARTER_COMPANY_LOCK).expect("registered lock plan");
+        assert_eq!(lock.bind_count, 1);
+        assert!(lock.sql.contains("FOR UPDATE"));
+        let sql = renumbered(lock.sql);
+        assert!(sql.contains("id=$1"));
+        assert!(!sql.contains('?'));
+    }
+
+    #[test]
+    fn starter_nodes_plan_binds_company_once() {
+        let (sql, values) = owner_statement(STARTER_ORGANIZATION_NODES, &[json!("company")])
+            .expect("registered nodes plan");
+        assert_eq!(values, vec![json!("company")]);
+        let sql = renumbered(&sql);
+        assert!(sql.contains("company_id=$1"));
+        assert!(!sql.contains('?'));
+        assert!(owner_statement(STARTER_ORGANIZATION_NODES, &[]).is_err());
+    }
+
+    #[test]
+    fn starter_kinds_are_the_registry_literals() {
+        assert_eq!(STARTER_COMPANY_LOCK, "org_lock_finance_starter_company");
+        assert_eq!(
+            STARTER_ORGANIZATION_NODES,
+            "finance_starter_organization_nodes"
+        );
     }
 }

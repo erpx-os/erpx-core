@@ -121,7 +121,7 @@ impl FinancePaymentExportStubHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

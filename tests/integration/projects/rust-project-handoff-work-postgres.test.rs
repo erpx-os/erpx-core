@@ -213,3 +213,61 @@ async fn company_scope_and_deny_to_empty_gates_hold_against_the_database() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn cross_company_project_reuse_never_leaks_into_either_queue() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut connection = pool.raw().acquire().await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "INSERT INTO staff_project_handoffs(id,company_id,project_id,source_project_version,recipient_id,status,version,snapshot_json,snapshot_sha256,evidence,prepared_by,prepared_at,decided_by,decided_at,decision_reason) VALUES
+               ('handoff-foreign-on-local','foreign','project-1',1,'head','accepted',1,'{{}}','{}','Evidence','owner',600,'head',700,'Accepted'),
+               ('handoff-local-on-foreign','company','project-foreign',1,'head','accepted',1,'{{}}','{}','Evidence','owner',800,'head',900,'Accepted')",
+            "e".repeat(64),
+            "f".repeat(64),
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_project_handoffs")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(before, 6);
+
+        let head = allowed("head");
+        let mut read = PgProjectHandoffWork::new(&mut connection);
+        let rows = project_handoff_work(&mut read, &head, None).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|row| row.id != "handoff-foreign-on-local"
+                && row.id != "handoff-local-on-foreign")
+        );
+
+        let mut foreign = allowed("head");
+        foreign.company_id = "foreign".into();
+        let mut read = PgProjectHandoffWork::new(&mut connection);
+        let rows = project_handoff_work(&mut read, &foreign, None)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "handoff-foreign");
+        assert!(
+            rows.iter().all(|row| row.id != "handoff-foreign-on-local"
+                && row.id != "handoff-local-on-foreign")
+        );
+
+        let after: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_project_handoffs")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(after, before);
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM staff_project_handoffs WHERE id='handoff-1'")
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(status, "pending");
+    })
+    .await;
+}

@@ -36,7 +36,7 @@ use crate::adapters::approval_open_guards::ApprovalOpenGuardPort;
 use crate::adapters::native_workflow_assertion_conditions::assertion_condition;
 use crate::adapters::staff_approval::StaffApprovalStep;
 use crate::domain::read_fragments::fragment;
-use crate::domain::workflow_wave3::{WF_NATIVE_COMMAND_ASSERTIONS_3, WorkflowWave3Statement, plan};
+use crate::domain::workflow_wave3::{WorkflowWave3Statement, assertion_statement};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -165,19 +165,13 @@ fn optional(value: Option<&str>) -> Value {
     }
 }
 
-/// One `command_assertions` statement through the native planner.
 fn assertion(
     key: &str,
     step: &str,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 3);
-    values.push(text(key));
-    values.push(text(step));
-    values.extend(args);
-    values.push(text(condition));
-    plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, step, condition, args)
 }
 
 /// Retained `roleGuard` permission mapping.
@@ -216,7 +210,7 @@ struct StepSnapshot {
     selector_position_id: Option<String>,
 }
 
-fn step_snapshot(step: &StaffApprovalStep) -> StepSnapshot {
+fn step_snapshot(step: &StaffApprovalStep) -> Result<StepSnapshot, BusinessError> {
     let empty = StepSnapshot {
         policy: false,
         appointed_hr: false,
@@ -225,33 +219,52 @@ fn step_snapshot(step: &StaffApprovalStep) -> StepSnapshot {
         selector_position_id: None,
     };
     let Some(text) = step.snapshot_json.as_deref() else {
-        return empty;
+        return Ok(empty);
     };
-    let Ok(value) = serde_json::from_str::<Value>(text) else {
-        return empty;
-    };
+    if text.trim().is_empty() {
+        return Ok(empty);
+    }
+    let value: Value = serde_json::from_str(text)
+        .map_err(|_| input_invalid("The approval step snapshot is malformed."))?;
+    if value.is_null() {
+        return Ok(empty);
+    }
     let Some(object) = value.as_object() else {
-        return empty;
+        return Err(input_invalid("The approval step snapshot is malformed."));
     };
-    let string_at = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
-    StepSnapshot {
+    let string_at = |key: &str| -> Result<Option<String>, BusinessError> {
+        match object.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.to_owned())),
+            Some(_) => Err(input_invalid("The approval step snapshot is malformed.")),
+        }
+    };
+    let selector_position_id = match object.get("selector") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(selector)) => match selector.get("positionId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.to_owned()),
+            Some(_) => return Err(input_invalid("The approval step snapshot is malformed.")),
+        },
+        Some(_) => return Err(input_invalid("The approval step snapshot is malformed.")),
+    };
+    let appointed_person_id = string_at("appointedPersonId")?;
+    Ok(StepSnapshot {
         policy: step.stage.as_deref() == Some("department_approval")
             && object.contains_key("departmentPolicyVersion"),
-        appointed_hr: step.stage.as_deref() == Some("hr_approval")
-            && string_at("appointedPersonId").is_some(),
-        selected_person_id: string_at("selectedPersonId"),
-        appointed_person_id: string_at("appointedPersonId"),
-        selector_position_id: object
-            .get("selector")
-            .and_then(Value::as_object)
-            .and_then(|selector| selector.get("positionId"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    }
+        appointed_hr: step.stage.as_deref() == Some("hr_approval") && appointed_person_id.is_some(),
+        selected_person_id: string_at("selectedPersonId")?,
+        appointed_person_id,
+        selector_position_id,
+    })
 }
 
 fn pool_present(facts: &ApprovalDecisionGuardFacts<'_>) -> bool {
     facts.step_pool_present
+}
+
+fn pool_text_present(pool_json: Option<&str>) -> bool {
+    pool_json.is_some_and(|value| !value.is_empty())
 }
 
 fn staff_guard(
@@ -309,7 +322,7 @@ pub fn plan_decision_guards(
     organization_snapshot: Option<&str>,
 ) -> Result<Vec<WorkflowWave3Statement>, BusinessError> {
     let step = facts.step;
-    let snapshot = step_snapshot(step);
+    let snapshot = step_snapshot(step)?;
     let pool = pool_present(facts);
     let mut statements = Vec::new();
     if facts.is_override {
@@ -512,6 +525,99 @@ pub async fn stage_decision_guards<P: ApprovalOpenGuardPort, D: ApprovalDecision
     decision_port: &D,
     facts: &ApprovalDecisionGuardFacts<'_>,
 ) -> TxResult<Vec<WorkflowWave3Statement>> {
+    let unavailable = || {
+        BusinessError::new(
+            FailureKind::Unavailable,
+            "APPROVAL_DECISION_GUARD_UNAVAILABLE",
+            "The approval decision guard conditions are unavailable.",
+        )
+    };
+    let current_instance: Option<(
+        String,
+        i64,
+        i64,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT state,current_step,version,requester_user_id,assignee_user_id,\
+         branch_id,department_id FROM approval_instances WHERE id=$1 AND company_id=$2",
+    )
+    .bind(facts.instance_id)
+    .bind(facts.company_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    let current_step: Option<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(
+        "SELECT approver_user_id,authority,approver_pool_json,required_role,stage,\
+             route_snapshot_json,state FROM approval_steps WHERE id=$1 AND instance_id=$2",
+    )
+    .bind(facts.step_id)
+    .bind(facts.instance_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    let (Some(instance), Some(step_row)) = (current_instance, current_step) else {
+        return Err(PgTransactionError::Business(
+            crate::adapters::approval_open_guards::guard_denied(),
+        ));
+    };
+    if instance.0 != "pending"
+        || step_row.6 != "pending"
+        || instance.2 != facts.instance_version
+        || instance.1 != facts.step_ordinal
+    {
+        return Err(PgTransactionError::Business(
+            crate::adapters::approval_open_guards::guard_denied(),
+        ));
+    }
+    let current_step = StaffApprovalStep {
+        user_id: step_row.0,
+        authority: step_row.1,
+        candidate_user_ids: step_row
+            .2
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+            .unwrap_or_default(),
+        required_role: step_row.3,
+        stage: step_row.4,
+        snapshot_json: step_row.5.clone(),
+    };
+    let refreshed = ApprovalDecisionGuardFacts {
+        key: facts.key,
+        company_id: facts.company_id,
+        kind: facts.kind,
+        record_id: facts.record_id,
+        actor_user_id: facts.actor_user_id,
+        actor_assignment_id: facts.actor_assignment_id,
+        actor_role: facts.actor_role,
+        approve: facts.approve,
+        is_override: facts.is_override,
+        instance_id: facts.instance_id,
+        instance_version: facts.instance_version,
+        instance_requester_user_id: &instance.3,
+        instance_assignee_user_id: instance.4.as_deref(),
+        instance_branch_id: instance.5.as_deref(),
+        instance_department_id: instance.6.as_deref(),
+        step: &current_step,
+        step_id: facts.step_id,
+        step_ordinal: facts.step_ordinal,
+        step_pool_present: pool_text_present(step_row.2.as_deref()),
+        record_version: facts.record_version,
+        now: facts.now,
+        authority_snapshot_guard: facts.authority_snapshot_guard.clone(),
+        has_next: facts.has_next,
+        next_recipients: facts.next_recipients,
+    };
     let open_conditions = open_port
         .guard_conditions(connection, facts.company_id)
         .await?;
@@ -528,7 +634,7 @@ pub async fn stage_decision_guards<P: ApprovalOpenGuardPort, D: ApprovalDecision
         None
     };
     Ok(plan_decision_guards(
-        facts,
+        &refreshed,
         &open_conditions,
         &conditions,
         organization_snapshot.as_deref(),
@@ -664,9 +770,7 @@ mod tests {
                 "{} AND ?::bigint IS NOT NULL AND ?::text IS NOT NULL",
                 texts(4)
             ),
-            expense_role: format!(
-                "?::text IS NOT NULL AND ?::text IS NOT NULL AND ?::text IS NOT NULL AND ?::bigint IS NOT NULL AND ?::bigint IS NOT NULL AND (?::text IS NULL OR TRUE) AND (?::text IS NULL OR TRUE)"
-            ),
+            expense_role: "?::text IS NOT NULL AND ?::text IS NOT NULL AND ?::text IS NOT NULL AND ?::bigint IS NOT NULL AND ?::bigint IS NOT NULL AND (?::text IS NULL OR TRUE) AND (?::text IS NULL OR TRUE)".to_string(),
             organization_condition: texts(6),
         }
     }
@@ -908,5 +1012,211 @@ mod tests {
         );
         let error = plan_decision_notifications(&f, &["n-1".into(), "n-2".into()]).unwrap_err();
         assert_eq!(error.code, "APPROVAL_DECISION_GUARD_INPUT_INVALID");
+    }
+
+    #[test]
+    fn pool_less_hr_and_holding_owner_stage_actor_rebound_role_guard() {
+        for authority in ["hr_admin", "holding_owner"] {
+            let step = step(authority, "alice", None);
+            let statements = plan_decision_guards(
+                &facts(&step, false, "leave"),
+                &open_conditions(),
+                &decision_conditions(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                labels(&statements),
+                [
+                    "approval-version",
+                    "active-decision-role",
+                    "decision-staff",
+                    "decision-assignee",
+                    "approval-authority",
+                ]
+            );
+            let role_guard = statements.last().unwrap();
+            assert_eq!(role_guard.values[2], Value::String("actor-1".into()));
+            assert_eq!(role_guard.values[4], Value::String(authority.into()));
+            assert_eq!(role_guard.values[7], Value::String(authority.into()));
+        }
+    }
+
+    #[test]
+    fn appointed_hr_step_uses_appointed_arm_without_role_guard() {
+        let mut step = step(
+            "hr_admin",
+            "alice",
+            Some("{\"appointedPersonId\":\"person-7\"}"),
+        );
+        step.stage = Some("hr_approval".into());
+        let statements = plan_decision_guards(
+            &facts(&step, false, "leave"),
+            &open_conditions(),
+            &decision_conditions(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            labels(&statements),
+            [
+                "approval-version",
+                "appointed-approval-current",
+                "decision-staff",
+                "decision-assignee",
+            ]
+        );
+        let appointed = statements
+            .iter()
+            .find(|s| s.values[1] == "appointed-approval-current")
+            .unwrap();
+        assert_eq!(appointed.values[2], Value::String("company".into()));
+        assert_eq!(appointed.values[3], Value::String("person-7".into()));
+        assert_eq!(appointed.values[4], Value::String("actor-1".into()));
+    }
+
+    #[test]
+    fn retained_empty_snapshots_stage_plain_decision() {
+        for snapshot in [
+            None,
+            Some(""),
+            Some("{}"),
+            Some("null"),
+            Some("{\"spendingPolicy\":1}"),
+        ] {
+            let step = step("department", "alice", snapshot);
+            let statements = plan_decision_guards(
+                &facts(&step, false, "expense"),
+                &open_conditions(),
+                &decision_conditions(),
+                None,
+            )
+            .unwrap();
+            assert!(labels(&statements).contains(&"active-decision-role"));
+            assert!(!labels(&statements).contains(&"appointed-approval-current"));
+        }
+    }
+
+    #[test]
+    fn malformed_snapshots_fail_closed() {
+        for snapshot in ["not-json", "{", "[1,2]", "\"pos\"", "123", "true"] {
+            let step = step("department", "alice", Some(snapshot));
+            let error = plan_decision_guards(
+                &facts(&step, false, "expense"),
+                &open_conditions(),
+                &decision_conditions(),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.code, "APPROVAL_DECISION_GUARD_INPUT_INVALID",
+                "{snapshot}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_snapshot_fields_fail_closed() {
+        for snapshot in [
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\",\"selector\":\"pos-1\"}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\",\"selector\":7}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\",\"selector\":{\"positionId\":7}}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":7}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":{}}",
+        ] {
+            let mut step = step("department", "alice", Some(snapshot));
+            step.stage = Some("department_approval".into());
+            let error = plan_decision_guards(
+                &facts(&step, false, "expense"),
+                &open_conditions(),
+                &decision_conditions(),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.code, "APPROVAL_DECISION_GUARD_INPUT_INVALID",
+                "{snapshot}"
+            );
+        }
+        let mut step = step("hr_admin", "alice", Some("{\"appointedPersonId\":7}"));
+        step.stage = Some("hr_approval".into());
+        let error = plan_decision_guards(
+            &facts(&step, false, "leave"),
+            &open_conditions(),
+            &decision_conditions(),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "APPROVAL_DECISION_GUARD_INPUT_INVALID");
+    }
+
+    #[test]
+    fn absent_or_null_units_keep_their_retained_arms() {
+        for snapshot in [
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":null,\"selector\":null}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\"}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\",\"selector\":null}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\",\"selector\":{}}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\",\"selector\":{\"positionId\":null}}",
+            "{\"departmentPolicyVersion\":2,\"selectedPersonId\":\"person-9\",\"selector\":{\"kind\":\"person\",\"personId\":\"person-9\"}}",
+        ] {
+            let mut step = step("department", "alice", Some(snapshot));
+            step.stage = Some("department_approval".into());
+            let statements = plan_decision_guards(
+                &facts(&step, false, "expense"),
+                &open_conditions(),
+                &decision_conditions(),
+                None,
+            )
+            .unwrap();
+            let appointed = statements
+                .iter()
+                .find(|s| s.values[1] == "appointed-approval-current")
+                .unwrap();
+            assert_eq!(appointed.values[5], Value::Null, "{snapshot}");
+            assert_eq!(appointed.values[6], Value::Null, "{snapshot}");
+        }
+        let mut step = step("hr_admin", "alice", Some("{\"appointedPersonId\":null}"));
+        step.stage = Some("hr_approval".into());
+        let statements = plan_decision_guards(
+            &facts(&step, false, "leave"),
+            &open_conditions(),
+            &decision_conditions(),
+            None,
+        )
+        .unwrap();
+        assert!(labels(&statements).contains(&"active-decision-role"));
+        assert!(labels(&statements).contains(&"approval-authority"));
+        assert!(!labels(&statements).contains(&"appointed-approval-current"));
+    }
+
+    #[test]
+    fn current_pool_text_reevaluates_expense_arms() {
+        assert!(pool_text_present(Some("[]")));
+        assert!(!pool_text_present(Some("")));
+        assert!(!pool_text_present(None));
+        let step = step("hr_admin", "alice", None);
+        let mut pooled_facts = facts(&step, false, "expense");
+        pooled_facts.step_pool_present = pool_text_present(Some("[]"));
+        let statements = plan_decision_guards(
+            &pooled_facts,
+            &open_conditions(),
+            &decision_conditions(),
+            None,
+        )
+        .unwrap();
+        assert!(labels(&statements).contains(&"expense-separation"));
+        assert!(!labels(&statements).contains(&"approval-authority"));
+        let mut bare_facts = facts(&step, false, "expense");
+        bare_facts.step_pool_present = pool_text_present(Some(""));
+        let statements = plan_decision_guards(
+            &bare_facts,
+            &open_conditions(),
+            &decision_conditions(),
+            None,
+        )
+        .unwrap();
+        assert!(labels(&statements).contains(&"approval-authority"));
+        assert!(!labels(&statements).contains(&"expense-separation"));
     }
 }

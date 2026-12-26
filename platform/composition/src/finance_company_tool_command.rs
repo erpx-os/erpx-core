@@ -220,7 +220,7 @@ impl erpx_finance_server::public::company_tool_set_http::FinanceCompanyToolSetHt
                                 (facts, Some(witness))
                             };
                             lock_company_tool_set_sources(c).await?;
-                            let actor = company_tool_set_actor(&current);
+                            let actor = company_tool_set_actor(current);
                             let result = set_company_tool(
                                 c,
                                 &actor,

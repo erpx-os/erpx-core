@@ -26,10 +26,6 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
 }
 
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
 fn integer(value: &Value) -> Option<i64> {
     match value {
         Value::Number(number) => number.as_i64().or_else(|| {
@@ -55,7 +51,7 @@ fn trimmed(
 ) -> Result<String, BusinessError> {
     let value = value.ok_or_else(|| invalid("VALIDATION_FAILED", message))?;
     let value = string(value, message)?.trim();
-    let length = js_len(value);
+    let length = value.chars().count();
     if length < minimum || length > maximum {
         return Err(invalid("VALIDATION_FAILED", message));
     }
@@ -70,7 +66,7 @@ fn optional_text(
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => {
-            if text.is_empty() || js_len(text) > maximum {
+            if text.is_empty() || text.chars().count() > maximum {
                 return Err(invalid("VALIDATION_FAILED", message));
             }
             Ok(Some(text.clone()))
@@ -100,7 +96,7 @@ impl TemplatePosition {
         let key = object
             .get("key")
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && js_len(value) <= 100)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 100)
             .ok_or_else(|| {
                 invalid(
                     "VALIDATION_FAILED",
@@ -339,4 +335,38 @@ pub fn validate_scope(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trimmed_bounds_count_unicode_scalars() {
+        let at_limit = Value::String("😀".repeat(160));
+        assert!(trimmed(Some(&at_limit), 2, 160, "message").is_ok());
+        let over_limit = Value::String("😀".repeat(161));
+        assert!(trimmed(Some(&over_limit), 2, 160, "message").is_err());
+        let thai = Value::String("ก".repeat(120));
+        assert!(trimmed(Some(&thai), 2, 120, "message").is_ok());
+    }
+
+    #[test]
+    fn optional_and_key_bounds_count_unicode_scalars() {
+        let at_limit = Value::String("😀".repeat(4_096));
+        assert!(optional_text(Some(&at_limit), 4_096, "message").is_ok());
+        let over_limit = Value::String("😀".repeat(4_097));
+        assert!(optional_text(Some(&over_limit), 4_096, "message").is_err());
+        let base = |key: String| {
+            serde_json::json!({
+                "key": key,
+                "title": "Node title",
+                "levelNumber": 1,
+                "reportsToKey": Value::Null,
+                "isCeo": false,
+            })
+        };
+        assert!(TemplatePosition::parse(&base("😀".repeat(100))).is_ok());
+        assert!(TemplatePosition::parse(&base("😀".repeat(101))).is_err());
+    }
 }

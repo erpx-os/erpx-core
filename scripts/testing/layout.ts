@@ -1,5 +1,6 @@
 import { workspaceManifests, workspaceSpecifierDirectory } from "../local/workspace-paths";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadCatalogue, repositoryRoot, validateCatalogue, type Suite } from "./catalogue";
 import { appDefinitions } from "@erpx/platform-contracts/apps";
@@ -21,6 +22,13 @@ export function assertTestPlacement(suites: readonly Pick<Suite, "id" | "lane" |
 export function checkRepositoryLayout(root = repositoryRoot): void {
   const temporaryFiles = trackedTemporaryFiles(root);
   if (temporaryFiles.length) throw new Error(`TRACKED_TEMPORARY_FILES:${temporaryFiles.join(",")}`);
+  for (const entry of readdirSync(resolve(root, "."), { withFileTypes: true })) {
+    if (!entry.isFile() || statSync(resolve(root, entry.name)).size !== 0) continue;
+    let tracked = true;
+    try { execFileSync("git", ["ls-files", "--error-unmatch", "--", entry.name], { cwd: root, stdio: "ignore" }); }
+    catch { tracked = false; }
+    if (!tracked) throw new Error(`UNTRACKED_ZERO_BYTE_ROOT_FILE:${entry.name}`);
+  }
   const catalogue = loadCatalogue(root);
   validateCatalogue(catalogue, root);
   assertTestPlacement(catalogue.suites);

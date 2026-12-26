@@ -547,7 +547,7 @@ async fn application_proposal_offer_and_handoff_round_trip() {
                     let application = application.clone();
                     Box::pin(async move {
                         let fail_closed = {
-                            let mut repository = PgTalentOffers::new(connection);
+                            let mut repository = PgTalentOffers::without_money_snapshot(connection);
                             create_offer(
                                 &mut repository,
                                 &recruiter(),

@@ -38,28 +38,32 @@ fn actor() -> OrganizationActor {
     }
 }
 
-fn command_actor() -> OrganizationCommandActor {
-    let actor = actor();
+fn scoped_command_actor(
+    user: &str,
+    assignment: &str,
+    company: &str,
+    session: &str,
+) -> OrganizationCommandActor {
     OrganizationCommandActor {
-        holding_id: actor.holding_id.clone(),
+        holding_id: HoldingId::new("h001").unwrap(),
         command: OrganizationCommand {
-            user_id: actor.user_id.clone(),
-            assignment_id: actor.assignment_id.clone(),
-            role: actor.role.clone(),
-            company_id: actor.company_id.clone(),
+            user_id: UserId::new(user).unwrap(),
+            assignment_id: AssignmentId::new(assignment).unwrap(),
+            role: "custom_organization".into(),
+            company_id: CompanyId::new(company).unwrap(),
             branch_id: None,
             department_id: None,
             authority: Some(OrganizationAuthority {
-                session_id: "session-owner".into(),
+                session_id: session.into(),
                 revision: 7,
                 assignment_version: 1,
             }),
             iam_json: json!({
-                "principalId": "local:owner",
+                "principalId": format!("local:{user}"),
                 "permissions": ["organization.manage", "people.manage"],
                 "grantablePermissions": [],
-                "personId": "owner",
-                "personUserIds": ["owner"],
+                "personId": user,
+                "personUserIds": [user],
                 "freshUntil": null
             })
             .to_string(),
@@ -69,6 +73,10 @@ fn command_actor() -> OrganizationCommandActor {
         modules: vec!["people".into()],
         permissions: vec!["organization.manage".into(), "people.manage".into()],
     }
+}
+
+fn command_actor() -> OrganizationCommandActor {
+    scoped_command_actor("owner", "assignment-owner", "company", "session-owner")
 }
 
 fn input(expected_version: i64) -> PositionMoveInput {
@@ -120,6 +128,22 @@ async fn seed(pool: &DatabasePool) {
          VALUES('*','custom_organization',1,'[\"organization.manage\",\"people.manage\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);\
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
          VALUES('assignment-owner','owner','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding');",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn seed_scoped_actors(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
+         VALUES('company-2','company','beta','Synthetic Beta',NULL,'company-2',NULL,'active');\
+         INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) \
+         VALUES('company','other-user','local:other-user',NULL,'active','local',1), \
+               ('company-2','tenant-user','local:tenant-user',NULL,'active','local',1);\
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
+         VALUES('assignment-other','other-user','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
+               ('assignment-tenant','tenant-user','custom_organization','[\"people\"]','company-2',0,9999999999999,1,'holding');",
     )
     .execute(pool.raw())
     .await
@@ -178,8 +202,9 @@ async fn preview(pool: DatabasePool, version: i64) -> Result<PositionMovePreview
     )
 }
 
-async fn submit(
+async fn submit_as(
     pool: DatabasePool,
+    actor: OrganizationCommandActor,
     version: i64,
     token: String,
     expires_at: i64,
@@ -190,14 +215,7 @@ async fn submit(
             Box::pin(async move {
                 let mut ports = PgPositionMoves::new(connection);
                 ports
-                    .submit(
-                        &command_actor(),
-                        &input(version),
-                        &token,
-                        expires_at,
-                        key,
-                        &TestClock,
-                    )
+                    .submit(&actor, &input(version), &token, expires_at, key, &TestClock)
                     .await
                     .map_err(|error| match error {
                         PgTransactionError::Business(error) => error,
@@ -207,6 +225,16 @@ async fn submit(
         })
         .await,
     )
+}
+
+async fn submit(
+    pool: DatabasePool,
+    version: i64,
+    token: String,
+    expires_at: i64,
+    key: &'static str,
+) -> Result<serde_json::Value, BusinessError> {
+    submit_as(pool, command_actor(), version, token, expires_at, key).await
 }
 
 async fn list(pool: DatabasePool) -> Result<Vec<PositionMoveRecord>, BusinessError> {
@@ -593,6 +621,94 @@ async fn native_apply_marks_needs_review_when_authority_was_revoked() {
             .1
             .as_deref()
             .is_some_and(|error| error.contains("POSITION_MOVE_AUTHORITY_CHANGED")));
+    })
+    .await;
+}
+
+async fn scoped_effect_counts(pool: &DatabasePool) -> (i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM organization_position_moves WHERE id='position-move-position-submit-scoped-0001'), \
+         (SELECT count(*) FROM organization_position_move_members WHERE move_id='position-move-position-submit-scoped-0001'), \
+         (SELECT count(*) FROM command_receipts WHERE command_id='position-submit-scoped-0001'), \
+         (SELECT count(*) FROM audit_events WHERE command_id='position-submit-scoped-0001'), \
+         (SELECT count(*) FROM outbox_events WHERE command_id='position-submit-scoped-0001')",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn scoped_receipt_replay_never_returns_prior_result() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_scoped_actors(&pool).await;
+        let preview = preview(pool.clone(), 3).await.unwrap();
+        let key = "position-submit-scoped-0001";
+        let submitted = submit(
+            pool.clone(),
+            3,
+            preview.preview_token.clone(),
+            preview.expires_at,
+            key,
+        )
+        .await
+        .unwrap();
+        assert_eq!(submitted["status"], "scheduled");
+        assert_eq!(scoped_effect_counts(&pool).await, (1, 1, 1, 1, 1));
+
+        business(
+            submit_as(
+                pool.clone(),
+                scoped_command_actor(
+                    "other-user",
+                    "assignment-other",
+                    "company",
+                    "session-other",
+                ),
+                3,
+                preview.preview_token.clone(),
+                preview.expires_at,
+                key,
+            )
+            .await,
+            "IDEMPOTENCY_CONFLICT",
+        );
+        business(
+            submit_as(
+                pool.clone(),
+                scoped_command_actor(
+                    "tenant-user",
+                    "assignment-tenant",
+                    "company-2",
+                    "session-tenant",
+                ),
+                3,
+                preview.preview_token.clone(),
+                preview.expires_at,
+                key,
+            )
+            .await,
+            "IDEMPOTENCY_CONFLICT",
+        );
+        assert_eq!(scoped_effect_counts(&pool).await, (1, 1, 1, 1, 1));
+
+        let replay = submit(
+            pool.clone(),
+            3,
+            preview.preview_token.clone(),
+            preview.expires_at,
+            key,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, submitted);
+        assert_eq!(scoped_effect_counts(&pool).await, (1, 1, 1, 1, 1));
+
+        let rows = list(pool.clone()).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "position-move-position-submit-scoped-0001");
+        assert_eq!(rows[0].status, "scheduled");
     })
     .await;
 }

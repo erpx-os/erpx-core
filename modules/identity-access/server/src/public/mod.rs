@@ -15,6 +15,15 @@ pub mod native_r3_front_quick_access;
 pub mod native_r3_account_quick_access;
 pub mod native_r3_quick_access_ports;
 pub mod portal_session;
+#[path = "../application/first_admin.rs"]
+pub mod first_admin;
+#[path = "../adapters/first_admin_postgres.rs"]
+pub mod first_admin_postgres;
+pub use first_admin::{
+    CreateFirstAdmin, CreatedFirstAdmin, FirstAdmin, FirstAdminRepository,
+    first_admin_email_exists, first_admin_exists,
+};
+pub use first_admin_postgres::PostgresFirstAdmin;
 pub mod front_authority;
 pub mod private_session_preferences;
 pub mod provider_context;
@@ -41,7 +50,7 @@ pub use crate::domain::account_auth::{
     AccountPolicy, AccountSession, AccountUser, CredentialSnapshot, DeviceAccount, DeviceAccounts,
     EmailAddress, HoldingOrigin, ListedSession, MAXIMUM_SAVED_ACCOUNTS, OpaqueSecret, Password,
     PasswordHash, ProductOrigin, RequestAudience, SESSION_FRESH_AGE_MS, SESSION_LIFETIME_MS,
-    SecretDigest, SecretPurpose, UserProfileUpdate, valid_session_window,
+    SecretDigest, SecretPurpose, UserProfileUpdate, session_is_fresh, valid_session_window,
 };
 
 pub mod work_context;
@@ -79,8 +88,30 @@ pub mod quality_recipients;
 pub mod quality_scrap_approvers;
 pub mod sales_recipient;
 pub mod work_admission;
+pub mod workflow_access;
 
 pub mod effective_authority;
+pub mod field_sharing;
+pub mod pair_inbox_sync;
+pub mod field_sharing_replay {
+    pub use crate::application::field_sharing::{
+        QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, drain_pair_command_queue,
+        reconcile_queued_pair_commands,
+    };
+    pub use crate::domain::field_sharing::{
+        CentralCopyRetention, FieldRevocationTombstone, RevocationScope, field_revoked,
+        pending_tombstones_since, require_field_not_revoked, revocation_tombstone_invalid,
+        validate_revocation_tombstones,
+    };
+}
+pub mod field_sharing_detach {
+    pub use crate::application::field_sharing::{
+        DetachSuccessorProof, DetachWithClearanceOutcome, detach_installation_pair_with_clearance,
+    };
+    pub use crate::domain::field_sharing::{
+        DetachApproval, DetachClearance, DetachWorkDisposition, DetachWorkItem, DetachWorkKind,
+    };
+}
 pub mod release_reviewers;
 
 pub mod account_revocation;
@@ -138,7 +169,9 @@ pub mod account_entry_http;
 pub mod native_r3_account_work_context;
 pub mod directory_runtime;
 pub mod iam_console;
+pub mod iam_console_backend;
 pub mod iam_console_http;
+pub mod iam_my_access_backend;
 pub mod iam_mutation_guards;
 pub mod iam_roles;
 pub mod iam_roles_http;
@@ -254,11 +287,19 @@ pub mod control_read_plan {
         SQL_WORKER_STARTUP_EVIDENCE, SQL_WORKER_STARTUP_LINKAGE,
         SQL_WORKER_STARTUP_MEMBERS, SQL_WORKER_STARTUP_RETAINED, SQL_WORKFLOW_ACTIVE_CONTEXT,
         SQL_WORKFLOW_ASSIGNMENT_GUARD,
-        SQL_WORKSPACE_PREFERENCE, list_employee_request_candidate_ids, plan,
+        SQL_WORKSPACE_PREFERENCE, list_employee_request_candidate_ids, plan, plan_ref,
         queued_assignment_version, require_queued_account_authority,
         require_queued_account_authority_pre_version, require_queued_permission_authority,
         require_queued_permission_authority_pre_version, router_for_holdings,
+        router_for_holdings_with_executor,
     };
+    pub use crate::adapters::control_read_plan_execute::{
+        ControlReadExecuteFuture, ControlReadExecutePort, ControlReadExecuteRequest,
+        PgControlReadExecutor, PlanClass, classify, execute_statement, executes_plan,
+        pg_sql, placeholder_count, resolves_plan, row_to_json,
+    };
+    pub const CONTROL_READ_EXECUTE_MAX_ROWS: usize =
+        crate::adapters::control_read_plan_execute::MAX_ROWS;
 }
 
 /// Queued IAM steps 6–7 port: the `loadIamAuthority` re-read,
@@ -271,8 +312,9 @@ pub mod queued_iam_authority {
     };
     pub use crate::domain::queued_iam_authority::{
         CapturedIamAuthority, CurrentIamAuthority, compare_queued_iam_fields,
-        has_queued_permission, queued_fresh_until, queued_person_user_ids,
-        require_queued_permission,
+        has_queued_permission, has_queued_permission_in_edition, queued_fresh_until,
+        queued_person_user_ids, require_queued_permission,
+        require_queued_permission_in_edition,
     };
 }
 

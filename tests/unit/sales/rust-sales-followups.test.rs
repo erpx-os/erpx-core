@@ -409,7 +409,7 @@ async fn create_replays_and_settles_new_work() {
                 .hash(&mut hasher);
             hasher.finish()
         }),
-        result_json: receipt.wire().to_string(),
+        result_json: Some(receipt.wire().to_string()),
         operation: "customer.followup.create".into(),
         actor_id: "owner".into(),
         record_id: format!("followup-{KEY}"),

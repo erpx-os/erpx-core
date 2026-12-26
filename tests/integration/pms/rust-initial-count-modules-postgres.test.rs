@@ -135,7 +135,10 @@ where
     )
     .unwrap();
     assert_eq!(options.get_host(), "127.0.0.1");
-    assert_eq!(options.get_port(), 5432);
+    assert!(
+        matches!(options.get_port(), 5432 | 49152),
+        "only the shared or ERPX macOS development PostgreSQL port is authorized"
+    );
     assert_eq!(options.get_database(), Some("postgres"));
     assert_eq!(options.get_username(), "erpx_test_admin");
     let mut admin = PgConnection::connect_with(&options).await.unwrap();
@@ -282,4 +285,101 @@ async fn scheduled_inventory_rollout_source_matches_actual_ts_predicate() {
   tx.rollback().await.unwrap();
   let mut saved=p.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *saved).await.unwrap();sqlx::query("SAVEPOINT scheduled_lock").execute(&mut *saved).await.unwrap();lock_scheduled_inventory_rollouts(&mut saved).await.unwrap();let witness=inspect_scheduled_inventory_rollouts(&mut saved).await.unwrap();sqlx::query("ROLLBACK TO SAVEPOINT scheduled_lock").execute(&mut *saved).await.unwrap();assert!(witness.require_current(&mut saved).await.is_err());saved.rollback().await.unwrap();
  }).await;
+}
+#[tokio::test]
+async fn foreign_company_cannot_borrow_company_engineering_context() {
+    assert!(with_browser_database(InjectFailure::None, |p, run| async move {
+        setup(&p).await;
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('foreign','company','foreign','Foreign',NULL,'foreign',NULL,'active'); INSERT INTO company_feature_rollouts(company_id,module_id,rollout_state,reason,changed_by,changed_at) VALUES('foreign','inventory','pilot','fixture','user',1),('foreign','finance','pilot','fixture','user',1),('foreign','field_service','available','fixture','user',1)").execute(p.raw()).await.unwrap();
+        let (_tmp, config, artifact, fingerprint, manifest) = sealed_attestation(&run);
+        let mut tx = p.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        lock_initial_count_module_sources(&mut tx, InitialCountModuleMode::Production)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO engineering_verification_contexts(company_id,run_id,source_fingerprint,software_version,release_manifest_sha256,enabled,expires_at,reason,created_at) VALUES('company',$1,$2,$3,$4,true,floor(extract(epoch FROM clock_timestamp())*1000)::bigint+10000,'synthetic fixture',1)").bind(&run).bind(&fingerprint).bind(&artifact).bind(&manifest).execute(&mut *tx).await.unwrap();
+        let foreign = CompanyId::new("foreign").unwrap();
+        let own = read_initial_count_modules(
+            &mut tx,
+            &company(),
+            InitialCountModuleMode::Production,
+            &artifact,
+            Some(&config),
+        )
+        .await
+        .unwrap();
+        assert!(own.allowed());
+        let borrowed = read_initial_count_modules(
+            &mut tx,
+            &foreign,
+            InitialCountModuleMode::Production,
+            &artifact,
+            Some(&config),
+        )
+        .await
+        .unwrap();
+        assert!(!borrowed.allowed());
+        borrowed.require_current(&mut tx).await.unwrap();
+        sqlx::query("SAVEPOINT foreign_company_mutation")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE engineering_verification_contexts SET enabled=false WHERE company_id='company'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE company_feature_rollouts SET rollout_state='off' WHERE company_id='company' AND module_id='inventory'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        borrowed.require_current(&mut tx).await.unwrap();
+        assert!(
+            !read_initial_count_modules(
+                &mut tx,
+                &foreign,
+                InitialCountModuleMode::Production,
+                &artifact,
+                Some(&config),
+            )
+            .await
+            .unwrap()
+            .allowed()
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT foreign_company_mutation")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SAVEPOINT foreign_rollout_mutation")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE company_feature_rollouts SET rollout_state='off' WHERE company_id='foreign' AND module_id='inventory'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(
+            matches!(borrowed.require_current(&mut tx).await,Err(PgTransactionError::Business(ref e)) if e.code=="INITIAL_COUNT_MODULE_SOURCE_CHANGED")
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT foreign_rollout_mutation")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        borrowed.require_current(&mut tx).await.unwrap();
+        let foreign_rollouts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM company_feature_rollouts WHERE company_id='foreign'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let foreign_contexts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM engineering_verification_contexts WHERE company_id='foreign'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!((foreign_rollouts, foreign_contexts), (3, 0));
+        tx.rollback().await.unwrap();
+    }).await);
 }

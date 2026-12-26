@@ -568,7 +568,7 @@ pub fn work_in_view(items: &[Value], view: &str) -> Vec<Value> {
         .filter(|item| work_matches_view(item, view))
         .cloned()
         .collect();
-    selected.sort_by(|a, b| compare_work(a, b));
+    selected.sort_by(compare_work);
     selected
 }
 

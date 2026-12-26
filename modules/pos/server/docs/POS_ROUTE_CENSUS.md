@@ -24,6 +24,22 @@ Composition mounts are the lead's step and were not touched.
 
 Pinned in crate tests: `modules/pos/server/tests/missing_routes_http.rs` (`pos_missing_routes_http`).
 
+## Hospitality reads (IMPL-POS-SERVER-02)
+
+| Family | Native Rust |
+| --- | --- |
+| `PosHospitalityPort` reads behind `room_charge_reversal.request`, `sale.charge_to_room`, `sale.reverse_room_charge`, refund room-charge gate and hotel-day checks | `hospitality_pg`: `PgPosHospitality` on the caller serializable unit. `hotel_day_open` locks the PMS property day `FOR SHARE` and requires `state='open'` with the exact business date; `room_charge_exists` probes the `pos:{sale}:{sale}` PMS source within the prepared Company; `pms_property` / `pms_source_property` reuse the closed `pms_properties` / `pms_sources` shapes with Company (and Branch) predicates. Guest-account apply/reverse writes stay the PMS-owner composition port (`apply_room_charge` / `reverse_room_charge` defaults fail closed). |
+
+Pinned in crate tests: `hospitality_pg` unit tests (SQL shapes, bind counts, tenant predicates, source-key shape). Composition binding of `PgPosHospitality` is the lead step.
+
+## Finance validation reads (IMPL-POS-SERVER-03)
+
+| Family | Native Rust |
+| --- | --- |
+| `PosFinancePort` validation reads behind `settings.save`/`accounting.prepare`, `settings.service_policy` gratuity account, and provider `payment.create` Stripe clearing account | `settlement_finance`: `PgPosSettlementFinance` now overrides `validate_settings`, `validate_service_policy_account` and `validate_provider_account` on the caller serializable unit (prepared-Company fence, `FOR SHARE` setup reads). Predicates mirror the Finance owner's `validate_pos_setup_accounts` / `validate_pos_service_charge_account` shapes (`finance_rd_pos_account_id_active`, `finance_rd_fin5_chart_currency`) and the Commerce currency read (`commerce_rd_currency_by_company`), all tenant-scoped by `company_id`. Journal/receipt/invoice/money writes stay the composition Finance queue (`source_required` on this source). |
+
+Pinned in crate tests: `settlement_finance` unit tests (SQL shapes, bind counts, tenant predicates, accounts-json parsing). Composition binding of the validation overrides (alongside the existing Finance queue writes) is the lead step.
+
 ## Exception commands (second worker)
 
 | Family | Native Rust |

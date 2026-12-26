@@ -44,7 +44,7 @@ pub enum StaffWorkHttpCommand {
     Save {
         id: Option<String>,
         revision: bool,
-        command: SaveTaskCommand,
+        command: Box<SaveTaskCommand>,
     },
     Transition {
         id: String,
@@ -136,7 +136,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -219,7 +219,7 @@ fn query_project(request: &Request) -> Result<Option<String>, BusinessError> {
     let Some(query) = request.uri().query() else {
         return Ok(None);
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut project = None;
@@ -361,12 +361,12 @@ fn decode_command(
         None => Ok(StaffWorkHttpCommand::Save {
             id,
             revision: false,
-            command: decode(value)?,
+            command: Box::new(decode(value)?),
         }),
         Some("revise") => Ok(StaffWorkHttpCommand::Save {
             id,
             revision: true,
-            command: decode(value)?,
+            command: Box::new(decode(value)?),
         }),
         Some("transition") => Ok(StaffWorkHttpCommand::Transition {
             id: id.ok_or_else(malformed)?,

@@ -1,10 +1,11 @@
-import { describe, expect, test, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 import { hasPermission } from '../../../platform/contracts/src/permissions';
 import { hasModuleAccess } from '../../../platform/catalogue/src/module-access';
 import { currentAssignmentReadScope } from '../../../modules/identity-access/server/src/adapters/record-source-authority';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 import { packageClockSql, purchasedCapabilityPredicate } from '../../../modules/commercial/server/src/adapters/purchased-capability-sql';
 import { benefitAttachmentPeopleSources as people } from '../../../modules/people-payroll/server/src/public/benefits-owner-facts';
 
@@ -51,8 +52,8 @@ const actor = (o: { perm: boolean; rev: boolean; auth: boolean; hr: boolean }) =
   },
 });
 
-function visibleReplica(a: Actor, id: string, company: string, purchased: boolean, electionOnly: boolean) {
-  const current = currentAssignmentReadScope(a as never, 'workforce_actor_scope');
+async function visibleReplica(a: Actor, id: string, company: string, purchased: boolean, electionOnly: boolean) {
+  const current = await currentAssignmentReadScope(a as never, 'workforce_actor_scope');
   const read = hasModuleAccess(a.modules, 'benefits') && hasPermission(a as never, 'records.read');
   const review = hasPermission(a as never, 'benefits.review') ? "iam_role_allows(?,?,'benefits.review')" : 'FALSE';
   const reviewArgs = hasPermission(a as never, 'benefits.review') ? [a.role, a.companyId] : [];
@@ -65,11 +66,11 @@ function visibleReplica(a: Actor, id: string, company: string, purchased: boolea
   };
 }
 
-function scopeReplica(a: Actor, surface: 'records' | 'staff' | 'inbox') {
+async function scopeReplica(a: Actor, surface: 'records' | 'staff' | 'inbox') {
   const id = surface === 'records' ? 'workspace_records.id' : surface === 'staff' ? 'staff_notifications.record_id' : 'e.source_id';
   const company = surface === 'records' ? 'workspace_records.company_id' : surface === 'staff' ? 'staff_notifications.company_id' : 'e.company_id';
   const type = surface === 'staff' ? 'staff_notifications.record_type' : 'e.source_type';
-  const source = visibleReplica(a, id, company, true, surface !== 'records');
+  const source = await visibleReplica(a, id, company, true, surface !== 'records');
   if (surface !== 'records') return { where: `(${type}<>'benefit_election' OR ${source.sql})`, args: source.args };
   return {
     where: `(NOT EXISTS(${actualProbe} benefit_actual.id=${id}) OR ${source.sql}) AND (module_id<>'benefits' OR EXISTS(SELECT 1 FROM${clock}benefit_generic_clock WHERE ${purchasedCapabilityPredicate(company, 'people.benefits', 'history', 'benefit_generic_clock.now_ms')}))`,
@@ -89,6 +90,12 @@ const oldWorkspaceKind = (where: string, argsLength: number) => {
 };
 
 const rust = readFileSync(resolve(__dirname, '../../../modules/benefits/server/src/adapters/native_owner_read_sql.rs'), 'utf8');
+const guardOracle: Record<string, string> = {};
+const controlRust = readFileSync(resolve(__dirname, '../../../modules/identity-access/server/src/adapters/control_read_plan.rs'), 'utf8');
+for (const m of controlRust.matchAll(/pub const SQL_(GUARD|TAIL)_([A-Z0-9_]+): &str =\s*"((?:[^"\\]|\\.)*)";/g))
+  guardOracle[`pc_${m[1]!.toLowerCase()}_${m[2]!.toLowerCase()}`] = m[3]!.replace(/\\"/g, '"');
+beforeAll(() => setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] })));
+afterAll(() => setIdentityControlReadForTest(undefined));
 const kindSql = (kind: string): string => {
   const m = rust.match(new RegExp(`"${kind}"`));
   if (!m) throw new Error(`kind ${kind} not registered`);
@@ -124,8 +131,8 @@ const shapes = [
   { perm: false, rev: false, auth: true, hr: true },
 ] as const;
 
-const suffix = (a: Actor) => {
-  const current = currentAssignmentReadScope(a as never, 'workforce_actor_scope');
+const suffix = async (a: Actor) => {
+  const current = await currentAssignmentReadScope(a as never, 'workforce_actor_scope');
   const perm = hasModuleAccess(a.modules, 'benefits') && hasPermission(a as never, 'records.read');
   const rev = hasPermission(a as never, 'benefits.review');
   const shape = ({ 16: 'noauth_nohr', 20: 'noauth_hr', 22: 'auth_nohr', 26: 'auth_hr' } as Record<number, string>)[current.args.length] ?? '';
@@ -133,12 +140,12 @@ const suffix = (a: Actor) => {
 };
 
 describe('benefits r33 scope-fragment native kinds', () => {
-  test('all 48 read kinds reproduce the retired fragment byte-for-byte', () => {
+  test('all 48 read kinds reproduce the retired fragment byte-for-byte', async () => {
     for (const surface of ['records', 'staff', 'inbox'] as const) {
       for (const shape of shapes) {
         const a = actor(shape);
-        const kind = `benefits_rd_scope_fragment_${surface}_${suffix(a)}`;
-        const expected = scopeReplica(a, surface);
+        const kind = `benefits_rd_scope_fragment_${surface}_${await suffix(a)}`;
+        const expected = await scopeReplica(a, surface);
         expect(kindSql(kind), kind).toBe(expected.where);
         expect(kindBinds(kind), kind).toBe(expected.args.length);
         expect(kindSql(kind).match(/\?/g) ?? [], kind).toHaveLength(expected.args.length);
@@ -146,12 +153,12 @@ describe('benefits r33 scope-fragment native kinds', () => {
     }
   });
 
-  test('eng templates are read kinds with the scheduled segment swapped once', () => {
+  test('eng templates are read kinds with the scheduled segment swapped once', async () => {
     for (const surface of ['records', 'staff', 'inbox'] as const) {
       for (const shape of shapes) {
         const a = actor(shape);
-        const engKind = `benefits_rd_scope_fragment_eng_${surface}_${suffix(a)}`;
-        const readKind = `benefits_rd_scope_fragment_${surface}_${suffix(a)}`;
+        const engKind = `benefits_rd_scope_fragment_eng_${surface}_${await suffix(a)}`;
+        const readKind = `benefits_rd_scope_fragment_${surface}_${await suffix(a)}`;
         const eng = kindSql(engKind);
         expect(eng.match(/__ENG_SCHEDULED__/g) ?? [], engKind).toHaveLength(1);
         expect(eng.replace('__ENG_SCHEDULED__', 'TRUE'), engKind).toBe(kindSql(readKind));
@@ -160,11 +167,11 @@ describe('benefits r33 scope-fragment native kinds', () => {
     }
   });
 
-  test('facts-based dispatch reproduces the retired string classification', () => {
+  test('facts-based dispatch reproduces the retired string classification', async () => {
     for (const shape of shapes) {
       const a = actor(shape);
-      const rendered = visibleReplica(a, 'benefit_input.id', 'benefit_input.company_id', false, false);
-      expect(oldWorkspaceKind(rendered.sql, rendered.args.length)).toBe(`benefits_rd_workspace_record_read_${suffix(a)}`);
+      const rendered = await visibleReplica(a, 'benefit_input.id', 'benefit_input.company_id', false, false);
+      expect(oldWorkspaceKind(rendered.sql, rendered.args.length)).toBe(`benefits_rd_workspace_record_read_${await suffix(a)}`);
     }
   });
 

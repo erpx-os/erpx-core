@@ -482,7 +482,120 @@ async fn insert_money_snapshot_commits_owner_evidence_on_the_caller_unit() {
         .await
         .unwrap();
         assert_eq!(row, ("2".into(), "12500000".into(), "company-old".into()));
-        tx.rollback().await.unwrap();
+        tx.commit().await.unwrap();
+        let denied_code = |result: Result<(), sqlx::Error>, code: &str| match result {
+            Err(error) => assert_eq!(
+                error
+                    .as_database_error()
+                    .and_then(|e| e.code())
+                    .as_deref(),
+                Some(code)
+            ),
+            Ok(()) => panic!("expected database {code}"),
+        };
+        let mut foreign_rate = pool.raw().begin().await.unwrap();
+        denied_code(
+            erpx_finance_server::public::finance_owner_write::insert_money_snapshot(
+                &mut foreign_rate,
+                &[
+                    serde_json::json!("company"),
+                    serde_json::json!("ecommerce_cart_command"),
+                    serde_json::json!("cart-foreign-rate"),
+                    serde_json::json!("added_subtotal"),
+                    serde_json::json!("2026-01-01"),
+                    serde_json::json!("THB"),
+                    serde_json::json!(2),
+                    serde_json::json!("12500000"),
+                    serde_json::json!("416666"),
+                    serde_json::json!("other-rate"),
+                    serde_json::json!(false),
+                    serde_json::json!(NOW),
+                ],
+            )
+            .await,
+            "23503",
+        );
+        foreign_rate.rollback().await.unwrap();
+        let mut duplicate = pool.raw().begin().await.unwrap();
+        denied_code(
+            erpx_finance_server::public::finance_owner_write::insert_money_snapshot(
+                &mut duplicate,
+                &[
+                    serde_json::json!("company"),
+                    serde_json::json!("ecommerce_cart_command"),
+                    serde_json::json!("cart-line-key"),
+                    serde_json::json!("added_subtotal"),
+                    serde_json::json!("2026-01-01"),
+                    serde_json::json!("THB"),
+                    serde_json::json!(2),
+                    serde_json::json!("999"),
+                    serde_json::json!("1"),
+                    serde_json::json!("company-old"),
+                    serde_json::json!(false),
+                    serde_json::json!(NOW),
+                ],
+            )
+            .await,
+            "23505",
+        );
+        duplicate.rollback().await.unwrap();
+        let stored: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT company_id,source_id,amount_units::text,fx_rate_id \
+             FROM money_transaction_snapshots ORDER BY company_id,source_id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            [(
+                "company".into(),
+                "cart-line-key".into(),
+                "12500000".into(),
+                "company-old".into()
+            )]
+        );
+        let mut other = pool.raw().begin().await.unwrap();
+        erpx_finance_server::public::finance_owner_write::insert_money_snapshot(
+            &mut other,
+            &[
+                serde_json::json!("other"),
+                serde_json::json!("ecommerce_cart_command"),
+                serde_json::json!("cart-line-key"),
+                serde_json::json!("added_subtotal"),
+                serde_json::json!("2026-01-01"),
+                serde_json::json!("THB"),
+                serde_json::json!(2),
+                serde_json::json!("12500000"),
+                serde_json::json!("1250000"),
+                serde_json::json!("other-rate"),
+                serde_json::json!(false),
+                serde_json::json!(NOW),
+            ],
+        )
+        .await
+        .unwrap();
+        let pair: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT company_id,amount_units::text,fx_rate_id FROM money_transaction_snapshots \
+             WHERE source_id='cart-line-key' ORDER BY company_id",
+        )
+        .fetch_all(&mut *other)
+        .await
+        .unwrap();
+        assert_eq!(
+            pair,
+            [
+                ("company".into(), "12500000".into(), "company-old".into()),
+                ("other".into(), "12500000".into(), "other-rate".into()),
+            ]
+        );
+        other.rollback().await.unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM money_transaction_snapshots")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(count, 1);
     })
     .await;
 }

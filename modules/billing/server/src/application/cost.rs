@@ -202,6 +202,9 @@ pub async fn execute_cost_command<R: BillingCostCommandRepository>(
     if account.version != command.expected_version() {
         return Err(version_conflict().into());
     }
+    let Some(next_version) = command.expected_version().checked_add(1) else {
+        return Err(readback_invalid().into());
+    };
 
     match &validated {
         ValidatedCostCommand::Record(draft) => {
@@ -274,7 +277,7 @@ pub async fn execute_cost_command<R: BillingCostCommandRepository>(
         .increment_account_version(target, command.expected_version())
         .await?
         .ok_or_else(version_conflict)?;
-    if version != command.expected_version() + 1 {
+    if version != next_version {
         return Err(readback_invalid().into());
     }
     let details = command_details(command);
@@ -351,4 +354,248 @@ fn command_details(command: &BillingCostCommand) -> String {
         }),
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::command::CompleteCostReview;
+    use erpx_platform_shared_server::public::{AssignmentId, CommandKey, RecordId, UserId};
+    use std::future::Future;
+
+    const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        tokio::runtime::Runtime::new().unwrap().block_on(future)
+    }
+
+    struct FakeRepo {
+        calls: Vec<&'static str>,
+        version: i64,
+    }
+
+    impl BillingCostCommandRepository for FakeRepo {
+        type Error = BusinessError;
+
+        fn digest<'a>(&'a mut self, _value: &'a str) -> BillingFuture<'a, String, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("digest");
+                Ok(HASH.into())
+            })
+        }
+
+        fn lock_holding<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.calls.push("lock-holding");
+                Ok(())
+            })
+        }
+
+        fn lock_command<'a>(&'a mut self, _key: &'a str) -> BillingFuture<'a, (), Self::Error> {
+            Box::pin(async move {
+                self.calls.push("lock-command");
+                Ok(())
+            })
+        }
+
+        fn receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("receipt");
+                Ok(None)
+            })
+        }
+
+        fn holding_exists<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("holding-exists");
+                Ok(true)
+            })
+        }
+
+        fn account_for_update<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, Option<AccountSnapshot>, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("account");
+                Ok(Some(AccountSnapshot {
+                    version: self.version,
+                }))
+            })
+        }
+
+        fn period<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, Option<BillingPeriodView>, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("period");
+                Err(source_invalid())
+            })
+        }
+
+        fn available_evidence<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn original_invoice<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+            _period_id: &'a str,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn existing_cost<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+            _period_id: &'a str,
+        ) -> BillingFuture<'a, Option<BillingCostView>, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn insert_cost<'a>(
+            &'a mut self,
+            _cost: &'a ValidatedCostDraft,
+            _holding: &'a HoldingId,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn cost_readback<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+            _period_id: &'a str,
+        ) -> BillingFuture<'a, Option<BillingCostView>, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn delete_unissued_cost<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, Option<String>, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn cost_exists<'a>(
+            &'a mut self,
+            _id: &'a str,
+            _holding: &'a HoldingId,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn mark_costs_incomplete<'a>(
+            &'a mut self,
+            _period_id: &'a str,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn set_costs_complete<'a>(
+            &'a mut self,
+            _period_id: &'a str,
+            _complete: bool,
+        ) -> BillingFuture<'a, (), Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn increment_account_version<'a>(
+            &'a mut self,
+            _holding: &'a HoldingId,
+            expected_version: i64,
+        ) -> BillingFuture<'a, Option<i64>, Self::Error> {
+            Box::pin(async move {
+                self.calls.push("increment-version");
+                Ok(Some(expected_version.wrapping_add(1)))
+            })
+        }
+
+        fn insert_audit<'a>(
+            &'a mut self,
+            _entry: &'a AuditEntry<'a>,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn insert_receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+            _digest: &'a str,
+            _result_json: &'a str,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn serialized_receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+    }
+
+    #[test]
+    fn max_version_is_rejected_before_any_write() {
+        let actor = BillingActor {
+            user_id: UserId::new("u001").unwrap(),
+            assignment_id: AssignmentId::new("a001").unwrap(),
+            holding_id: None,
+            platform: true,
+            role: "platform_admin".into(),
+            expires_at: None,
+        };
+        let target = HoldingId::new("h001").unwrap();
+        let command = BillingCostCommand::Complete(CompleteCostReview {
+            key: CommandKey::new("billing:cost:0001").unwrap(),
+            expected_version: i64::MAX,
+            reason: "Mark costs complete".into(),
+            period_id: RecordId::new("period-10").unwrap(),
+            complete: true,
+        });
+        let mut repo = FakeRepo {
+            calls: Vec::new(),
+            version: i64::MAX,
+        };
+        let result = block_on(execute_cost_command(
+            &actor,
+            &target,
+            &command,
+            &mut repo,
+            TimestampMillis::new(1_800_000_000_000),
+        ));
+        assert_eq!(result.unwrap_err().code, "BILLING_SOURCE_INVALID");
+        assert_eq!(
+            repo.calls,
+            [
+                "digest",
+                "lock-holding",
+                "lock-command",
+                "receipt",
+                "holding-exists",
+                "account"
+            ]
+        );
+    }
 }

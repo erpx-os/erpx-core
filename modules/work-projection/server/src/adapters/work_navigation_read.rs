@@ -28,24 +28,24 @@ type Error = PgTransactionError<BusinessError>;
 /// creation probe but not the routing probe (see
 /// `work_capability_probes::RoutingAttentionProbe`): only cross-owner flow
 /// routing remains an explicit source gap.
-pub const UNAVAILABLE_WORK_OWNER_FACTS_WITH_EXPENSE_PROBE: &'static [&'static str] =
+pub const UNAVAILABLE_WORK_OWNER_FACTS_WITH_EXPENSE_PROBE: &[&str] =
     &["workflowRoutingWork"];
 
 /// The mirror gap list while only the routing probe is bound: the expense
 /// creation fact alone stays an explicit source gap.
-pub const UNAVAILABLE_WORK_OWNER_FACTS_WITH_ROUTING_PROBE: &'static [&'static str] =
+pub const UNAVAILABLE_WORK_OWNER_FACTS_WITH_ROUTING_PROBE: &[&str] =
     &["expenseCreationWork"];
 
 /// Both owner facts while neither probe is bound. Publishing a fabricated
 /// expense admission or routing flag would turn an unavailable owner into
 /// a successful-looking Work count, so both facts stay explicit source
 /// gaps until their probes are bound on the caller's connection.
-pub const UNAVAILABLE_WORK_OWNER_FACTS_WITHOUT_PROBES: &'static [&'static str] =
+pub const UNAVAILABLE_WORK_OWNER_FACTS_WITHOUT_PROBES: &[&str] =
     &["expenseCreationWork", "workflowRoutingWork"];
 
 /// No owner-fact gaps once both probes are bound: a bound probe that
 /// returns `false` is an exact denial, never a missing source.
-pub const UNAVAILABLE_WORK_OWNER_FACTS_WITH_BOTH_PROBES: &'static [&'static str] = &[];
+pub const UNAVAILABLE_WORK_OWNER_FACTS_WITH_BOTH_PROBES: &[&str] = &[];
 
 /// Selects the exact retained gap list for the bound-probe state. A bound
 /// probe that returns `false` drops the `expense` creation kind inside the

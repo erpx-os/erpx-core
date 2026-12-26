@@ -1,4 +1,4 @@
-import {z} from 'zod';import {decimalToMinor} from "@erpx/platform-contracts/money";import type {PlanningContext} from '@erpx/planning-server/domain/capacity';export const reason = z.string().trim().min(3).max(3000),
+import {z} from 'zod';import {decimalToMinor} from "@erpx/platform-contracts/money";import type {PlanningContext} from '@erpx/planning-server/domain/capacity';const scalars = (max: number) => (value: string) => [...value].length <= max;export const reason = z.string().trim().min(3).refine(scalars(3000)),
   version = z.number().int().positive();
 const date = z.string().date(),
   qty = z.string().regex(/^\d+(\.\d{1,3})?$/);

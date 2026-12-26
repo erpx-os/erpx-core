@@ -54,7 +54,7 @@ export function createHoldingUsageApplication(ports:{clock:Clock;hash(value:stri
     // A provider call can succeed and incur ERPX expense even if the business
     // operation fails afterward. Keep that verified expense visible while the
     // rating engine separately excludes the failed business result from charge.
-    const costStatus = funding === "byok" || funding === "simulation" || row.gateway_status === "failed"
+    const costStatus = funding === "byok" || funding === "local" || funding === "simulation" || row.gateway_status === "failed"
       ? "not_applicable"
       : !row.verified_at ? "unavailable" : !row.reconciled_at ? "verified" : "reconciled";
     const costEvidenceKey = row.provider_statement_id
@@ -66,7 +66,7 @@ export function createHoldingUsageApplication(ports:{clock:Clock;hash(value:stri
       branchId: row.branch_id, branchName: row.branch_id ? names.get(row.branch_id)?.display_name ?? "Unknown branch" : null,
       type: "ai", quantity: row.input_tokens + row.output_tokens, unit: "tokens",
       period: month, source: `${row.feature} · ${row.model} · ${requestStatus === "failed" ? "Failed" : requestStatus === "succeeded" ? "Succeeded" : "Pending"}`,
-      pricingStatus: funding === "byok" ? "byok" : funding === "simulation" ? "simulation" : "unpriced",
+      pricingStatus: funding === "byok" ? "byok" : funding === "local" ? "local" : funding === "simulation" ? "simulation" : "unpriced",
       estimatedSatang: null, fundingSource: funding,
       inputTokens: row.input_tokens, outputTokens: row.output_tokens, occurredAt: row.created_at,
       requestStatus,

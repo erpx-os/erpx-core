@@ -7,7 +7,7 @@ fn current_permission_catalog_matches_legacy_explicit_iam_scope_and_identity_dec
         "../../../fixtures/identity_access/permissions/legacy-explicit-permissions.v1.json"
     ))
     .unwrap();
-    assert_eq!(catalog.definitions().len(), 200);
+    assert_eq!(catalog.definitions().len(), 218);
     assert_eq!(corpus["cases"].as_array().unwrap().len(), 3216);
     for case in corpus["cases"].as_array().unwrap() {
         let permission = case["permission"].as_str().unwrap();
@@ -159,4 +159,400 @@ fn permission_catalog_matches_generated_frontend_catalog() {
         serde_json::to_value(catalog.definitions()).unwrap(),
         generated
     );
+}
+#[test]
+fn agent_menu_permissions_resolve_in_catalog() {
+    let catalog = permission_catalog().unwrap();
+    for id in [
+        "agent.menu.publish",
+        "agent.menu.visible:*",
+        "agent.menu.records.read_all",
+        "agent.menu.records.write_all",
+        "agent.menu.money.read",
+        "agent.menu.money.export",
+        "agent.menu.money.write",
+    ] {
+        let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(definition.module, "agent");
+        assert_eq!(definition.namespace, PermissionNamespace::Customer);
+        assert_eq!(definition.availability, PermissionAvailability::Live);
+        assert!(catalog.allows_current_permissions(
+            id,
+            "holding",
+            true,
+            &BTreeSet::from([id.to_owned()]),
+        ));
+    }
+}
+#[test]
+fn agent_menu_organization_approve_is_explicit_holding_only_without_role_grant() {
+    let catalog = permission_catalog().unwrap();
+    let id = "agent.menu.organization_approve";
+    assert_eq!(catalog.definitions().len(), 218);
+    assert_eq!(
+        catalog.definitions().iter().filter(|p| p.id == id).count(),
+        1
+    );
+    let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+    assert_eq!(
+        serde_json::to_value(definition).unwrap(),
+        serde_json::json!({
+            "id": "agent.menu.organization_approve",
+            "label": "Approve agent menu organization changes",
+            "module": "agent",
+            "roles": [],
+            "conditions": ["Independent approver distinct from author"],
+            "risk": "privileged",
+            "availability": "live",
+            "namespace": "customer",
+            "permittedScopes": ["holding"]
+        })
+    );
+    assert_eq!(definition.risk, "privileged");
+    assert!(definition.roles.is_empty());
+    assert_eq!(definition.edition, PermissionEdition::Community);
+    assert!(!definition.identity_based);
+    let granted = BTreeSet::from([id.to_owned()]);
+    assert!(catalog.allows_current_permissions(id, "holding", true, &granted));
+    assert!(catalog.allows_current_permissions_in_edition(
+        id,
+        "holding",
+        true,
+        &granted,
+        PermissionEdition::Enterprise
+    ));
+    for scope in ["department", "branch", "platform", "unknown", "company", ""] {
+        assert!(
+            !catalog.allows_current_permissions(id, scope, true, &granted),
+            "{scope}"
+        );
+    }
+    assert!(!catalog.allows_current_permissions(
+        id,
+        "holding",
+        true,
+        &BTreeSet::new()
+    ));
+    for other in [
+        "agent.menu.publish",
+        "agent.menu.visible:*",
+        "agent.menu.money.write",
+        "holding_owner",
+        "it_admin",
+        "*",
+    ] {
+        assert!(
+            !catalog.allows_current_permissions(
+                id,
+                "holding",
+                true,
+                &BTreeSet::from([other.to_owned()])
+            ),
+            "{other}"
+        );
+    }
+    assert!(!catalog.allows_current_permissions(
+        "agent.menu.publish",
+        "holding",
+        true,
+        &granted
+    ));
+    assert_eq!(permission_for_roles(&[]), "preview.brand");
+    assert_ne!(permission_for_roles(&["holding_owner"]), id);
+    assert_ne!(permission_for_roles(&["holding_owner", "it_admin"]), id);
+}
+#[test]
+fn pair_permissions_resolve_in_catalog() {
+    let catalog = permission_catalog().unwrap();
+    for id in [
+        "pair.manage",
+        "pair.app_grant.manage",
+        "pair.field_sharing.manage",
+    ] {
+        let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(definition.module, "identity_access");
+        assert_eq!(definition.namespace, PermissionNamespace::Customer);
+        assert_eq!(definition.availability, PermissionAvailability::Live);
+        assert!(catalog.allows_current_permissions(
+            id,
+            "holding",
+            true,
+            &BTreeSet::from([id.to_owned()]),
+        ));
+    }
+}
+#[test]
+fn cross_company_automation_manage_is_enterprise_only_and_fail_closed() {
+    use erpx_identity_access_server::public::queued_iam_authority::{
+        CurrentIamAuthority, has_queued_permission, has_queued_permission_in_edition,
+        require_queued_permission, require_queued_permission_in_edition,
+    };
+    let catalog = permission_catalog().unwrap();
+    let id = "automation.cross_company.manage";
+    let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+    assert_eq!(definition.module, "identity_access");
+    assert_eq!(definition.namespace, PermissionNamespace::Customer);
+    assert_eq!(definition.availability, PermissionAvailability::Live);
+    assert_eq!(definition.edition, PermissionEdition::Enterprise);
+    assert_eq!(definition.risk, "privileged");
+    assert_eq!(
+        definition.roles.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["holding_owner", "it_admin"]
+    );
+    for other in catalog.definitions() {
+        if other.id != id {
+            assert_eq!(other.edition, PermissionEdition::Community, "{}", other.id);
+        }
+    }
+    let granted = BTreeSet::from([
+        id.to_owned(),
+        "pair.field_sharing.manage".to_owned(),
+        "finance.write".to_owned(),
+    ]);
+    assert!(!catalog.allows_current_permissions(id, "holding", true, &granted));
+    assert!(!catalog.allows_current_permissions_in_edition(
+        id,
+        "holding",
+        true,
+        &granted,
+        PermissionEdition::Community
+    ));
+    assert!(catalog.allows_current_permissions_in_edition(
+        id,
+        "holding",
+        true,
+        &granted,
+        PermissionEdition::Enterprise
+    ));
+    assert!(!catalog.allows_current_permissions_in_edition(
+        id,
+        "holding",
+        true,
+        &BTreeSet::from(["finance.write".to_owned()]),
+        PermissionEdition::Enterprise
+    ));
+    assert!(catalog.allows_current_permissions(
+        "pair.field_sharing.manage",
+        "holding",
+        true,
+        &granted
+    ));
+    assert!(catalog.allows_current_permissions(
+        "finance.write",
+        "holding",
+        true,
+        &granted
+    ));
+    let current = CurrentIamAuthority {
+        identity_version: 5,
+        role_revision: 2,
+        hr_appointment_version: Some(7),
+        emergency_until: None,
+        permissions: vec![id.to_owned(), "pair.field_sharing.manage".to_owned()],
+        grantable_permissions: Vec::new(),
+        principal_id: "principal-1".to_owned(),
+        person_id: Some("person-1".to_owned()),
+        person_user_ids: vec!["user-1".to_owned()],
+        fresh_until: None,
+    };
+    assert!(!has_queued_permission(
+        &catalog,
+        &current,
+        id,
+        Some("holding"),
+        true
+    ));
+    assert!(!has_queued_permission_in_edition(
+        &catalog,
+        &current,
+        id,
+        Some("holding"),
+        true,
+        PermissionEdition::Community
+    ));
+    assert!(has_queued_permission_in_edition(
+        &catalog,
+        &current,
+        id,
+        Some("holding"),
+        true,
+        PermissionEdition::Enterprise
+    ));
+    assert!(has_queued_permission_in_edition(
+        &catalog,
+        &current,
+        "pair.field_sharing.manage",
+        Some("holding"),
+        true,
+        PermissionEdition::Community
+    ));
+    assert!(require_queued_permission_in_edition(
+        &catalog,
+        &current,
+        id,
+        Some("holding"),
+        true,
+        PermissionEdition::Enterprise
+    )
+    .is_ok());
+    assert!(require_queued_permission_in_edition(
+        &catalog,
+        &current,
+        id,
+        Some("holding"),
+        true,
+        PermissionEdition::Community
+    )
+    .is_err());
+    assert!(require_queued_permission(
+        &catalog,
+        &current,
+        id,
+        Some("holding"),
+        true
+    )
+    .is_err());
+}
+#[test]
+fn workspace_query_read_is_explicit_holding_only_without_role_grant() {
+    let catalog = permission_catalog().unwrap();
+    let id = "workspace.query.read";
+    let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+    assert_eq!(
+        serde_json::to_value(definition).unwrap(),
+        serde_json::json!({
+            "id": "workspace.query.read",
+            "label": "Query workspace records",
+            "module": "collaboration",
+            "roles": [],
+            "conditions": ["Company scope"],
+            "risk": "normal",
+            "availability": "live",
+            "namespace": "customer",
+            "permittedScopes": ["holding"]
+        })
+    );
+    assert!(definition.roles.is_empty());
+    assert_eq!(definition.edition, PermissionEdition::Community);
+    assert!(!definition.identity_based);
+    let granted = BTreeSet::from([id.to_owned()]);
+    assert!(catalog.allows_current_permissions(id, "holding", true, &granted));
+    assert!(catalog.allows_current_permissions_in_edition(
+        id,
+        "holding",
+        true,
+        &granted,
+        PermissionEdition::Enterprise
+    ));
+    for scope in ["department", "branch", "platform", "unknown", "company", ""] {
+        assert!(
+            !catalog.allows_current_permissions(id, scope, true, &granted),
+            "{scope}"
+        );
+    }
+    assert!(!catalog.allows_current_permissions(
+        id,
+        "holding",
+        true,
+        &BTreeSet::new()
+    ));
+    for other in [
+        "workspace.query.write",
+        "workspace.submission.write",
+        "workspace.read",
+        "records.read",
+        "*",
+        "holding_owner",
+        "it_admin",
+    ] {
+        assert!(
+            !catalog.allows_current_permissions(
+                id,
+                "holding",
+                true,
+                &BTreeSet::from([other.to_owned()])
+            ),
+            "{other}"
+        );
+    }
+    assert_eq!(permission_for_roles(&[]), "preview.brand");
+    assert_ne!(permission_for_roles(&["holding_owner"]), id);
+}
+#[test]
+fn workspace_submission_write_is_explicit_holding_only_without_role_grant() {
+    let catalog = permission_catalog().unwrap();
+    let id = "workspace.submission.write";
+    let definition = catalog.definition(id).unwrap_or_else(|| panic!("missing {id}"));
+    assert_eq!(
+        serde_json::to_value(definition).unwrap(),
+        serde_json::json!({
+            "id": "workspace.submission.write",
+            "label": "Submit workspace forms",
+            "module": "collaboration",
+            "roles": [],
+            "conditions": ["Company scope"],
+            "risk": "privileged",
+            "availability": "live",
+            "namespace": "customer",
+            "permittedScopes": ["holding"]
+        })
+    );
+    assert_eq!(definition.risk, "privileged");
+    assert!(definition.roles.is_empty());
+    assert_eq!(definition.edition, PermissionEdition::Community);
+    assert!(!definition.identity_based);
+    let granted = BTreeSet::from([id.to_owned()]);
+    assert!(catalog.allows_current_permissions(id, "holding", true, &granted));
+    assert!(catalog.allows_current_permissions_in_edition(
+        id,
+        "holding",
+        true,
+        &granted,
+        PermissionEdition::Enterprise
+    ));
+    for scope in ["department", "branch", "platform", "unknown", "company", ""] {
+        assert!(
+            !catalog.allows_current_permissions(id, scope, true, &granted),
+            "{scope}"
+        );
+    }
+    assert!(!catalog.allows_current_permissions(
+        id,
+        "holding",
+        true,
+        &BTreeSet::new()
+    ));
+    for other in [
+        "workspace.query.read",
+        "workspace.write",
+        "workspace.read",
+        "records.read",
+        "*",
+        "holding_owner",
+        "it_admin",
+    ] {
+        assert!(
+            !catalog.allows_current_permissions(
+                id,
+                "holding",
+                true,
+                &BTreeSet::from([other.to_owned()])
+            ),
+            "{other}"
+        );
+    }
+    assert!(!catalog.allows_current_permissions(
+        "workspace.query.read",
+        "holding",
+        true,
+        &granted
+    ));
+    assert!(catalog.allows_current_permissions(
+        "workspace.query.read",
+        "holding",
+        true,
+        &BTreeSet::from(["workspace.query.read".to_owned()])
+    ));
+    assert_eq!(permission_for_roles(&[]), "preview.brand");
+    assert_ne!(permission_for_roles(&["holding_owner"]), id);
 }

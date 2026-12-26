@@ -27,7 +27,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_group_edition_command::{
-    FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts, decide_group_edition,
+    Decision, FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts,
+    decide_group_edition,
     group_edition_purchase_companies, lock_finance_group_edition_command_sources,
     prepare_group_edition,
 };
@@ -179,7 +180,7 @@ async fn inspect_group_scopes(
                 )
                 .await
                 .map_err(business_group_edition)?;
-        let witness = inspection.require_allowed()?.clone();
+        let _witness = inspection.require_allowed()?.clone();
         source_purchased &= inspection.access.iter().all(|a| a.allowed_by_mode);
         witnesses.push((company_id, inspection.witness));
     }
@@ -342,7 +343,7 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
                                 )
                             };
                             lock_finance_group_edition_command_sources(c).await?;
-                            let (actor, _) = group_edition_actor(&current);
+                            let (actor, _) = group_edition_actor(current);
                             let result = prepare_group_edition(
                                 c,
                                 &actor,
@@ -501,16 +502,18 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
                                     witnesses,
                                 )
                             };
-                            let (actor, _) = group_edition_actor(&current);
+                            let (actor, _) = group_edition_actor(current);
                             let result = decide_group_edition(
                                 c,
                                 &actor,
                                 &facts,
-                                &command_key,
-                                &group_edition_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                Decision {
+                                    command: &command_key,
+                                    edition_id: &group_edition_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             revalidate_witnesses(

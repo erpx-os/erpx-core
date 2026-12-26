@@ -118,15 +118,13 @@ impl NodeReferences {
     pub fn validate(&self) -> Result<(), BusinessError> {
         bounded(self.units.len())?;
         unique(self.units.iter().map(|unit| unit.id.as_str()))?;
-        if let Some(node) = &self.node {
-            if node.id.is_empty() || node.kind.is_empty() {
-                return Err(invalid());
-            }
+        if let Some(node) = &self.node && (node.id.is_empty() || node.kind.is_empty()) {
+            return Err(invalid());
         }
-        if let Some(fact) = &self.attachment {
-            if fact.company_id.is_empty() || fact.kind.is_empty() || fact.version < 1 {
-                return Err(invalid());
-            }
+        if let Some(fact) = &self.attachment
+            && (fact.company_id.is_empty() || fact.kind.is_empty() || fact.version < 1)
+        {
+            return Err(invalid());
         }
         for unit in &self.units {
             if unit.id.is_empty() || unit.name.is_empty() || unit.kind.is_empty() {

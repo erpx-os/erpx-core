@@ -55,20 +55,27 @@ export async function normalPortalAccount(email?: string) {
   return { userId, email: address, cookie, accountCookie, sessionId: product.session.id, parentSessionId: central.session.id };
 }
 
-// POST the portal command through the product route (which forwards the
-// SSO cookie to the native customer-portal owner). The route slug must
-// equal ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG.holdingSlug (route.ts:30).
 export async function postCustomerPortalCommand(account: { cookie: string }, payload: unknown, command: string) {
   const raw = process.env.ERPX_NATIVE_CUSTOMER_PORTAL_CONFIG;
   if (!raw) fail('The native customer portal service is unavailable.', 'NATIVE_CUSTOMER_PORTAL_UNAVAILABLE', 503);
-  let slug: string;
-  try { slug = String((JSON.parse(raw) as { holdingSlug?: unknown }).holdingSlug); }
+  let config: { privateBaseUrl?: unknown; host?: unknown; holdingSlug?: unknown; timeoutMs?: unknown; holdings?: { origin?: unknown; holdingSlug?: unknown }[] };
+  try { config = JSON.parse(raw!) as typeof config; }
   catch { fail('The native customer portal transport is misconfigured.', 'NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID', 503); }
-  if (!slug || slug === 'undefined') fail('The native customer portal transport is misconfigured.', 'NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID', 503);
-  const { POST } = await import('@erpx/product-portal-ui/routes/api/customer-portal/[holdingSlug]/route');
-  const request = portalRequest(productOrigin, `/api/customer-portal/${slug}`, account.cookie, 'POST', payload);
-  request.headers.set('Idempotency-Key', command);
-  const response = await POST(request, { params: Promise.resolve({ holdingSlug: slug }) });
+  const slug = String(config!.holdingSlug ?? config!.holdings?.[0]?.holdingSlug ?? '');
+  const holding = config!.holdings?.find(entry => String(entry.holdingSlug) === slug);
+  const host = String(config!.host ?? (holding?.origin ? new URL(String(holding.origin)).host : ''));
+  const base = String(config!.privateBaseUrl ?? '');
+  const timeoutMs = Number(config!.timeoutMs);
+  if (!base || !slug || slug === 'undefined' || !host || !Number.isInteger(timeoutMs) || timeoutMs < 250 || timeoutMs > 30_000) fail('The native customer portal transport is misconfigured.', 'NATIVE_CUSTOMER_PORTAL_CONFIGURATION_INVALID', 503);
+  const { nativeRequest } = await import('@erpx/platform-runtime-server/public/native-http');
+  let response: Response;
+  try {
+    response = await nativeRequest(new URL(`/api/customer-portal/${encodeURIComponent(slug)}`, base), {
+      method: 'POST',
+      headers: { host, origin: `https://${host}`, accept: 'application/json', cookie: account.cookie, 'content-type': 'application/json', 'idempotency-key': command },
+      body: JSON.stringify(payload),
+    }, timeoutMs!);
+  } catch { fail('The native customer portal service is unavailable.', 'NATIVE_CUSTOMER_PORTAL_UNAVAILABLE', 503); }
   if (!response.ok) {
     const value = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
     fail(value?.error?.message ?? 'The native customer portal service is unavailable.', value?.error?.code ?? 'NATIVE_CUSTOMER_PORTAL_FAILED', response.status);

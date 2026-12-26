@@ -22,9 +22,7 @@ pub const DIRECTORY_MANAGE_PERMISSION: &str = "iam.directory.manage";
 pub const ATTRIBUTE_MANAGE_PERMISSION: &str = "iam.attributes.manage";
 pub const REVIEW_PERMISSION: &str = "iam.review";
 pub const PERSON_ATTRIBUTE_WRITE_PERMISSION: &str = "people.custom_attributes.write";
-pub const PEOPLE_MANAGE_PERMISSION: &str = "people.manage";
 pub const ORGANIZATION_MANAGE_PERMISSION: &str = "organization.manage";
-pub const MAX_PREVIEW_TOKEN: usize = 128;
 
 const ATTRIBUTE_TYPES: [&str; 6] = [
     "text",

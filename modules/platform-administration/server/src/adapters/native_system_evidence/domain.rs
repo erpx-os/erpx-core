@@ -33,12 +33,12 @@ pub const ADVANCE_PEOPLE_PROVISION_OPERATION_SQL: &str = "UPDATE people_provisio
 /// Workflow command receipt replay/insert (same columns the retained
 /// `iamCommand` receipt ledger and the release-acceptance writes use).
 pub const RECEIPT_SELECT_SQL: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+    "SELECT operation,actor_id,record_id,request_hash,result_json FROM command_receipts WHERE command_id=$1";
 pub const RECEIPT_INSERT_SQL: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING";
 
 pub fn valid_company(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_COMPANY
+        && value.chars().count() <= MAX_COMPANY
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -46,7 +46,7 @@ pub fn valid_company(value: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -187,7 +187,7 @@ impl SystemEvidenceInput {
 
 pub fn valid_user(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_USER
+        && value.chars().count() <= MAX_USER
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -329,6 +329,32 @@ pub fn require_permission(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StoredReceipt<'a> {
+    pub operation: &'a str,
+    pub actor_id: &'a str,
+    pub record_id: &'a str,
+    pub request_hash: &'a str,
+}
+
+pub fn require_receipt_replay(
+    actor: &SystemEvidenceActor,
+    operation: &str,
+    record_id: &str,
+    stored: &StoredReceipt<'_>,
+    expected_hash: &str,
+) -> Result<(), BusinessError> {
+    if stored.operation == operation
+        && stored.actor_id == actor.user_id
+        && stored.record_id == record_id
+        && stored.request_hash == expected_hash
+    {
+        Ok(())
+    } else {
+        Err(idempotency_conflict())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +458,53 @@ mod tests {
                 "SYSTEM_EVIDENCE_INPUT_INVALID"
             );
         }
+    }
+
+    #[test]
+    fn receipt_replay_binds_persisted_actor_operation_and_record() {
+        assert_eq!(
+            RECEIPT_SELECT_SQL,
+            "SELECT operation,actor_id,record_id,request_hash,result_json FROM command_receipts WHERE command_id=$1"
+        );
+        let actor = SystemEvidenceActor {
+            company_id: "company-1".into(),
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            permissions: vec!["iam.manage".into()],
+            fresh_until: Some(1),
+            work: SystemEvidenceWorkFacts::default(),
+        };
+        let operation = SystemEvidenceTarget::IamReview.operation();
+        let record_id = "3f6d8f2a-0000-4000-8000-000000000001";
+        let stored = StoredReceipt {
+            operation,
+            actor_id: "user-1",
+            record_id,
+            request_hash: "hash-1",
+        };
+        assert!(require_receipt_replay(&actor, operation, record_id, &stored, "hash-1").is_ok());
+        for stored in [
+            StoredReceipt {
+                actor_id: "user-2",
+                ..stored
+            },
+            StoredReceipt {
+                operation: SystemEvidenceTarget::IamMigration.operation(),
+                ..stored
+            },
+            StoredReceipt {
+                record_id: "3f6d8f2a-0000-4000-8000-000000000002",
+                ..stored
+            },
+        ] {
+            let error =
+                require_receipt_replay(&actor, operation, record_id, &stored, "hash-1")
+                    .unwrap_err();
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+        let error = require_receipt_replay(&actor, operation, record_id, &stored, "hash-2")
+            .unwrap_err();
+        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
     }
 }

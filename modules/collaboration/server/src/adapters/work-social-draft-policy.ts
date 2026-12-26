@@ -10,13 +10,12 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
 import { pmsSocialSourcePurchaseScopes } from '@erpx/pms-server/public/social-source-purchases';
 
-import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 
 import {iamMutationGuards} from '@erpx/identity-access-server/public/iam-store';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 
 import {readPurchasedAccesses, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode, projectsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {nativeOwnerReadAll,nativeOwnerReadFirst} from './native-owner-read';
 
@@ -30,15 +29,15 @@ async function runCurrentGuards(database:SqlDatabase,actor:StaffActor,key:string
  const pending:unknown[]=[];
  const flush=async()=>{if(pending.length)await database.batch(pending.splice(0) as never);};
  for(const item of effects){
-  const effect=(item&&typeof (item as {then?:unknown}).then==='function'?await item:item) as {sql?:unknown;__nativeWrite?:boolean;__nativeGuard?:boolean;withContext?:(context:{companyId:string;db:SqlDatabase;key:string;now:number})=>{run():Promise<unknown>};run?:()=>Promise<unknown>}|null;
+  const effect=(item&&typeof (item as {then?:unknown}).then==='function'?await item:item) as {sql?:unknown;__nativeWrite?:boolean;__nativeGuard?:boolean;withContext?:(context:{companyId:string;userId?:string;assignmentId?:string;db:SqlDatabase;key:string;now:number})=>{run():Promise<unknown>};run?:()=>Promise<unknown>}|null;
   if(!effect)continue;
-  if((effect.__nativeWrite===true||effect.__nativeGuard===true)&&typeof effect.withContext==='function'){await flush();await effect.withContext({companyId:actor.companyId,db:database,key,now:Date.now()}).run();continue;}
+  if((effect.__nativeWrite===true||effect.__nativeGuard===true)&&typeof effect.withContext==='function'){await flush();await effect.withContext({companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,db:database,key,now:Date.now()}).run();continue;}
   if(typeof effect.run==='function'&&typeof effect.sql!=='string'){await flush();await effect.run();continue;}
   pending.push(effect);
  }
  await flush();
 }
-export async function current(database:SqlDatabase,actor:StaffActor,key:string){const scope=await actorScope(actor);if(!await nativeOwnerReadFirst(database,actor.companyId,'work_social_draft_policy_current',[...scope.args],undefined,{ctePrefix:scope.prefix,runtimePredicate:scheduledFeaturePredicate('company_id','collaboration')}))throw new ApiError(403,'WORK_SOCIAL_AUTHORITY_CHANGED','The original current Social account or role changed.');await runCurrentGuards(database,actor,key,[...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);}
+export async function current(database:SqlDatabase,actor:StaffActor,key:string){const scope=await actorScope(actor);if(!await nativeOwnerReadFirst(database,actor.companyId,'work_social_draft_policy_current',[...scope.args],undefined,{ctePrefix:scope.prefixKey}))throw new ApiError(403,'WORK_SOCIAL_AUTHORITY_CHANGED','The original current Social account or role changed.');await runCurrentGuards(database,actor,key,[...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)]);}
 export async function actualSources(database:SqlDatabase,actor:Pick<StaffActor,'companyId'>,command:Command):Promise<Source[]>{
  const rows:Source[]=[];if(command.id&&command.type==='post')rows.push(...(await nativeOwnerReadAll<Source>(database,actor.companyId,'work_social_source_rows',[command.id,actor.companyId])).results);
  if(command.id&&command.type==='draft'){const draft=await nativeOwnerReadFirst<{sources_json:string;post_id:string|null}>(database,actor.companyId,'work_social_draft_sources',[command.id,actor.companyId]);if(draft){rows.push(...JSON.parse(draft.sources_json) as Source[]);if(draft.post_id)rows.push(...(await nativeOwnerReadAll<Source>(database,actor.companyId,'work_social_source_rows',[draft.post_id,actor.companyId])).results);}}

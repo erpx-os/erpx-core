@@ -9,6 +9,10 @@ import { proxy } from "@erpx/platform-workplace/proxy";
 import { marketingConsoleUrl } from "@erpx/platform-runtime-ui/lib/erpx-hosts";
 import { productIds, sharedHostKeys } from "@erpx/commercial-server/public/product-registry";
 import { applicationUrl, applicationOrigin, adminCompanyHandoff, accountRecoveryDeliveryUrl } from "@erpx/platform-runtime-ui/lib/application-origins";
+import { parseHoldingRoute } from "@erpx/platform-contracts/holding-hosts";
+import { holdingGatewayApp } from "../../../scripts/local/holding-gateway";
+import { marketingPublicRoute, nativeApiPath, proxyNativeMarketingPublic } from "../../../scripts/local/native-api-proxy";
+import type { IncomingMessage, ServerResponse } from 'node:http';
 afterEach(()=>vi.unstubAllEnvs());
 beforeEach(()=>{
  vi.stubEnv('ERPX_MARKETING_ORIGIN','');
@@ -384,6 +388,42 @@ it('resolves marketing and account invitation entry on registry owners with scop
  for(const path of ['/activate','/join','/api/v1/account-invitations'])expect(proxy(new NextRequest('http://127.0.0.1:3100'+path,{headers:{host:'account-dev-erpx.jesadakorn.com'}})).status).toBe(200);
  vi.stubEnv('ERPX_PRODUCT_ROUTING','disabled');expect(applicationUrl('/book/acme').href).toBe('https://console-dev-erpx.jesadakorn.com/book/acme');
 });
+it('routes the visible short public form to the canonical Forms document on its Holding host and rejects unknown hosts (P05-EXIT-NEXT-MAP T-59738ae6df4f)',()=>{
+ const target={app:'forms',internalPath:'/forms/acme/contact',kind:'page'};
+ for(const path of ['/forms/contact','/forms/acme/contact']){
+  expect(parseHoldingRoute('acme',path)).toEqual(target);
+  expect(holdingGatewayApp('acme.jesadakorn.com',path+'?reference=one&tag=a&tag=b')).toBe('forms');
+  expect(proxy(new NextRequest('http://127.0.0.1:3100'+path,{headers:{host:'unknown.jesadakorn.com'}})).status).toBe(421);
+ }
+ for(const path of ['/forms/northstar/contact','/forms/contact/extra'])expect(parseHoldingRoute('acme',path)).toBeNull();
+ expect(holdingGatewayApp('acme.jesadakorn.com','/forms/northstar/contact?reference=one')).toBeNull();
+ expect(holdingGatewayApp('unknown.jesadakorn.com','/forms/contact?reference=one')).toBeNull();
+});
+it('validates the public marketing Survey.A:42 form id and rejects encoded delimiters and malformed escapes before any native call',async()=>{
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {platform:{host:string;method:string;path:string}[]};
+ const entry=pin.platform.find(x=>x.host==='forms-dev-erpx.jesadakorn.com'&&x.method==='GET'&&x.path==='/api/public/marketing/{holdingSlug}/{formId}')!;
+ const env={ERPX_DEV_NATIVE_PATHS:`${entry.host}|${entry.method}|${entry.path}`};
+ const valid='/api/public/marketing/acme/Survey.A:42';
+ expect(marketingPublicRoute(valid)).toEqual({slug:'acme',formId:'Survey.A:42',query:false});
+ expect(marketingPublicRoute('/api/public/marketing/acme/Survey%2EA%3A42')).toEqual({slug:'acme',formId:'Survey.A:42',query:false});
+ expect(nativeApiPath(env,valid,entry.host,entry.method)).toBe(true);
+ const callRoute=async(route:{slug:string;formId:string;query:boolean},method='GET')=>{
+  let status=0,body='';
+  await proxyNativeMarketingPublic({base:undefined,req:{method,headers:{}} as unknown as IncomingMessage,res:{writeHead:(s:number)=>{status=s;},end:(b?:string)=>{body=b??'';}} as unknown as ServerResponse,route,host:'acme.jesadakorn.com',arrivingOrigin:'https://forms-dev-erpx.jesadakorn.com',versioned:true});
+  return {status,code:JSON.parse(body).error.code as string};
+ };
+ const call=async(path:string,method='GET')=>callRoute(marketingPublicRoute(path)!,method);
+ expect(await call(valid)).toEqual({status:503,code:'MARKETING_PUBLIC_FORM_UNAVAILABLE'});
+ for(const [bad,formId] of [['/api/public/marketing/acme/Survey%2fA%3A42','Survey/A:42'],['/api/public/marketing/acme/Survey%5cA%3A42','Survey\\A:42'],['/api/public/marketing/acme/Survey%zz','Survey%zz'],['/api/public/marketing/acme/Survey%2','Survey%2']] as const){
+  expect(marketingPublicRoute(bad),bad).toEqual({slug:'acme',formId,query:false});
+  expect(nativeApiPath(env,bad,entry.host,entry.method),bad).toBe(false);
+  expect(await call(bad),bad).toEqual({status:422,code:'MARKETING_PUBLIC_FORM_INVALID'});
+  expect(await call(bad,'POST'),bad).toEqual({status:422,code:'MARKETING_PUBLIC_SUBMISSION_INVALID'});
+ }
+ const invalid={slug:'acme',formId:'Survey/A:42',query:false};
+ expect(await callRoute(invalid)).toEqual({status:422,code:'MARKETING_PUBLIC_FORM_INVALID'});
+ expect(await callRoute(invalid,'POST')).toEqual({status:422,code:'MARKETING_PUBLIC_SUBMISSION_INVALID'});
+});
 it('replaces only known pending Console recovery destinations while retaining original single-use tokens',()=>{
  enableDevelopmentProducts();const legacy='https://console-dev-erpx.jesadakorn.com',account='https://account-dev-erpx.jesadakorn.com';
  const original=legacy+'/api/auth/reset-password/original-token?callbackURL='+encodeURIComponent(legacy+'/reset-password');
@@ -421,12 +461,17 @@ it('keeps gateway native templates 1:1 with the pin slice for IAM leave executiv
  const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[];holdingPrefixes:string[];platform:{host:string;method:string;path:string}[]};
  const expected=pin.holdingPaths.flatMap(r=>{const f=fam(r.path);return f?[{family:f,method:r.method,path:r.path}]:[];});
  expect(gwTemplates).toEqual(expected);
- expect(gwTemplates.length).toBe(121);
- for(const [family,want] of [['iam',19],['leave',10],['executive',15],['commerce',35],['expenses',20],['invoicing',12],['calendar',10]] as const)expect(gwCount(family)).toBe(want);
+ expect(gwTemplates.length).toBe(158);
+ for(const [family,want] of [['iam',27],['leave',11],['executive',24],['commerce',52],['expenses',20],['invoicing',14],['calendar',10]] as const)expect(gwCount(family)).toBe(want);
  expect(gwPrefixes.map(x=>x.prefix)).toEqual(pin.holdingPrefixes.filter(p=>fam(p)==='calendar'));
  expect(gwPlatform).toEqual(pin.platform.filter(r=>r.path.includes('executive')));
  expect(gwIsNative('POST','leave-requests/abc/approve')).toBe(true);
  expect(gwIsNative('DELETE','calendar/anything/deep')).toBe(true);
+ expect(gwIsNative('GET','iam/directory-operations')).toBe(true);
+ expect(gwIsNative('GET','iam/people-access')).toBe(true);
+ expect(gwIsNative('POST','iam/directory-operations')).toBe(false);
+ expect(gwIsNative('POST','iam/people-access')).toBe(false);
+ expect(gwIsNative('DELETE','iam/people-access')).toBe(false);
  expect(gwIsNative('GET','leave-requests/abc/approve')).toBe(false);
  expect(gwIsNative('POST','leave-requests/%2e%2e/approve')).toBe(false);
  expect(gwIsNative('POST','leave-requests/%zz/approve')).toBe(false);
@@ -434,9 +479,9 @@ it('keeps gateway native templates 1:1 with the pin slice for IAM leave executiv
  expect(gwTemplateMatches('a/{id}/b','a/x%20y/b')).toBe(true);
  expect(gwTemplateMatches('a/{1bad}/b','a/x/b')).toBe(false);
  const expanded=gwExpand('acme.jesadakorn.com','acme');
- expect(expanded.length).toBe(124);
+ expect(expanded.length).toBe(173);
  expect(expanded[0]).toBe('acme.jesadakorn.com|/api/v1/holdings/acme/calendar');
- expect(expanded[expanded.length-1]).toBe('erpx-internal.jesadakorn.com|GET|/api/v1/platform/executive');
+ expect(expanded[expanded.length-1]).toBe('ezze-dev.jesadakorn.com|DELETE|/api/mcp/executive');
 });
 it('keeps R3 templates split pinned direct transport with the pin subset exact',()=>{
  const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[]};
@@ -463,4 +508,39 @@ it('keeps R3 templates split pinned direct transport with the pin subset exact',
  expect(expanded.length).toBe(11);
  expect(expanded[0]).toBe('acme.jesadakorn.com|GET|/api/v1/holdings/acme/people/payroll/summary');
  expect(expanded[10]).toBe('acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read');
+});
+it('admits only the exact native GET supplier-promise history and landed-cost reads on their Holding host',()=>{
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[];holdingPrefixes:string[]};
+ const paths=['procurement/purchase-orders/{id}/supplier-promises','landed-costs/options/{id}','landed-costs/for-order/{id}'];
+ for(const path of paths){
+  expect(pin.holdingPaths.filter(r=>r.path===path)).toEqual([{method:'GET',path}]);
+  expect(pin.holdingPrefixes.some(p=>path===p||path.startsWith(p+'/'))).toBe(false);
+ }
+ const env={ERPX_DEV_NATIVE_PATHS:paths.map(path=>`acme.jesadakorn.com|GET|/api/v1/holdings/acme/${path}`).join(',')};
+ const valid=['/api/v1/holdings/acme/procurement/purchase-orders/order-1/supplier-promises','/api/v1/holdings/acme/landed-costs/options/receipt-1','/api/v1/holdings/acme/landed-costs/for-order/order-1'];
+ for(const url of valid){
+  expect(nativeApiPath(env,url,'acme.jesadakorn.com','GET'),url).toBe(true);
+  expect(nativeApiPath(env,url+'?view=all','acme.jesadakorn.com','GET'),url).toBe(true);
+  for(const method of ['POST','PUT','PATCH','DELETE'])expect(nativeApiPath(env,url,'acme.jesadakorn.com',method),`${method} ${url}`).toBe(false);
+  expect(nativeApiPath(env,url,'northstar.jesadakorn.com','GET'),url).toBe(false);
+  expect(nativeApiPath(env,url,undefined,'GET'),url).toBe(false);
+ }
+ for(const url of [
+  '/api/v1/holdings/acme/procurement/purchase-orders/order-1',
+  '/api/v1/holdings/acme/procurement/purchase-orders/order-1/supplier-promises/extra',
+  '/api/v1/holdings/acme/procurement/purchase-orders//supplier-promises',
+  '/api/v1/holdings/acme/procurement/purchase-orders/order-1/promises',
+  '/api/v1/holdings/acme/procurement/purchase-orders/%2e%2e/supplier-promises',
+  '/api/v1/holdings/acme/procurement/purchase-orders/%zz/supplier-promises',
+  '/api/v1/holdings/acme/landed-costs/options',
+  '/api/v1/holdings/acme/landed-costs/options/receipt-1/extra',
+  '/api/v1/holdings/acme/landed-costs/options/receipt%2F1',
+  '/api/v1/holdings/acme/landed-costs/options/%2e%2e',
+  '/api/v1/holdings/acme/landed-costs/option/receipt-1',
+  '/api/v1/holdings/acme/landed-costs/for-order',
+  '/api/v1/holdings/acme/landed-costs/for-order/order-1/extra',
+  '/api/v1/holdings/acme/landed-costs/for-order/order%2F1',
+  '/api/v1/holdings/acme/landed-costs/for-orders/order-1',
+  '/api/v1/holdings/northstar/landed-costs/options/receipt-1',
+ ])expect(nativeApiPath(env,url,'acme.jesadakorn.com','GET'),url).toBe(false);
 });

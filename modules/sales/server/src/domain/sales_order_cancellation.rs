@@ -197,7 +197,7 @@ pub fn confirmed_required() -> BusinessError {
 /// mints a converted sales id.
 pub fn validate_receipt_shape(id: &str, state: &str, version: i64, sales_id: Option<&str>) -> bool {
     !id.is_empty()
-        && id.len() <= 200
+        && id.chars().count() <= 200
         && state == "cancelled"
         && (2..=9_007_199_254_740_991).contains(&version)
         && sales_id.is_none()
@@ -215,9 +215,9 @@ pub struct SalesCancellationCommand {
 impl SalesCancellationCommand {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if self.key.is_empty()
-            || self.key.len() > 200
+            || self.key.chars().count() > 200
             || self.order_id.is_empty()
-            || self.order_id.len() > 200
+            || self.order_id.chars().count() > 200
             || !(1..=9_007_199_254_740_991).contains(&self.expected_version)
         {
             return Err(request_invalid());
@@ -402,6 +402,6 @@ pub fn validate_readback(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CancellationReceiptRecord {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub record_id: Option<String>,
 }

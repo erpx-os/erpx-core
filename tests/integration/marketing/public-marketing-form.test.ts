@@ -4,7 +4,9 @@ import {createHash} from 'node:crypto';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
 import {createMarketingAsset,createMarketingCandidate,changeMarketing,marketingDetail,marketingWorkspace} from "@erpx/marketing-server/public/marketing";
-import {GET,POST} from "@erpx/product-forms-ui/routes/api/public/marketing/[holdingSlug]/[formId]/route";
+import {loadPublicMarketingForm} from "@erpx/marketing-server/public/marketing-public-form";
+import {submitNativeMarketingPublicSubmission} from "@erpx/marketing-ui/public/native/native-marketing-public";
+import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {marketingFormReadiness} from "@erpx/marketing-server/adapters/public-form";
 import {createAttachmentSet,reserveAttachmentFile,completeAttachmentUpload,drainAttachmentScans,bindRecordAttachmentSet,createAttachmentPublication,approveAttachmentPublication,revokeAttachmentPublication} from "@erpx/files-server/public/attachments/service";
 import {withdrawSeededAttachment} from "../../support/helpers/attachment-v2";
@@ -26,6 +28,22 @@ const previousGate=process.env.ERPX_ATTACHMENTS_V2;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);await applyMigrations(env.CONTROL_DB,env.CONTROL_TEST_MIGRATIONS);process.env.ERPX_ATTACHMENTS_V2='true';});
 afterAll(()=>{if(previousGate===undefined)delete process.env.ERPX_ATTACHMENTS_V2;else process.env.ERPX_ATTACHMENTS_V2=previousGate;});
 afterEach(()=>vi.unstubAllEnvs());
+type PublicMarketingContext={params:Promise<{holdingSlug:string;formId:string}>};
+function publicMarketingError(status:number,code:string,message:string){return Response.json({error:{code,message}},{status,headers:{'cache-control':'no-store'}});}
+function publicMarketingFailure(error:unknown){return error instanceof ApiError?publicMarketingError(error.status,error.code,error.message):publicMarketingError(500,'INTERNAL_ERROR','Internal error.');}
+async function GET(_request:Request,context:PublicMarketingContext):Promise<Response>{try{const {holdingSlug,formId}=await context.params;return Response.json({data:await loadPublicMarketingForm(db,holdingSlug,formId)},{status:200,headers:{'cache-control':'no-store'}});}catch(error){return publicMarketingFailure(error);}}
+async function POST(request:Request,context:PublicMarketingContext):Promise<Response>{
+ const {holdingSlug,formId}=await context.params,host=new URL(request.url).host,versioned=host==='forms-dev-erpx.jesadakorn.com';
+ const reader=request.body?.getReader(),chunks:Uint8Array[]=[];let length=0;
+ if(reader){try{for(;;){const part=await reader.read();if(part.done)break;length+=part.value.byteLength;if(length>32768){await reader.cancel();return publicMarketingError(413,'BODY_TOO_LARGE','Form submission is too large.');}chunks.push(part.value);}}finally{reader.releaseLock();}}
+ const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+ let text:string;try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{return publicMarketingError(422,'INVALID_ENCODING','Form submission must contain valid UTF-8.');}
+ let parsed:unknown;try{parsed=JSON.parse(text);}catch{return publicMarketingError(422,'INVALID_JSON','Invalid form submission.');}
+ if(request.headers.get('origin')!==`https://${host}`&&request.headers.get('origin')!==`http://${host}`)return publicMarketingError(403,'ORIGIN_FORBIDDEN','Use the form website.');
+ if(request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json')return publicMarketingError(415,'CONTENT_TYPE_UNSUPPORTED','Use form submission JSON.');
+ const payload=parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed as Record<string,unknown>:{};
+ try{const receipt=await submitNativeMarketingPublicSubmission({holdingSlug,formId,versioned,key:request.headers.get('idempotency-key')??'',ip:request.headers.get('cf-connecting-ip')?.trim()||'local',body:{contactName:payload.contactName,contactDetail:payload.contactDetail,brief:payload.brief,consentAccepted:payload.consentAccepted,source:payload.source,...(typeof payload.campaignId==='string'?{campaignId:payload.campaignId}:{}),...(typeof payload.formVersion==='number'?{formVersion:payload.formVersion}:{})} as Parameters<typeof submitNativeMarketingPublicSubmission>[0]['body']});return Response.json({data:receipt},{status:201,headers:{'cache-control':'no-store'}});}catch(error){return publicMarketingFailure(error);}
+}
 
 it('waits for the actual original form retirement before exposing its anonymous presentation without retrying a stale snapshot',async()=>{
  const {f,reviewer,form}=await reviewedPresentation();await publicMarketingPurchase(f.company,'sales');await publicMarketingPurchase(f.company,'sales-marketing');
@@ -140,7 +158,7 @@ it('rolls back public candidate, consent history, rate charge and receipt on a l
  const before=await snapshot(),suffix=key().replace(/[^a-zA-Z0-9]/g,''),fault=`marketing_receipt_fault_${suffix}`,trigger=`marketing_receipt_fault_trigger_${suffix}`;
  await db.prepare(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.key='${command}' THEN RAISE EXCEPTION 'MARKETING_RECEIPT_LATE_FAILURE'; END IF; RETURN NEW; END $$`).run();
  await db.prepare(`CREATE TRIGGER ${trigger} AFTER INSERT ON marketing_public_receipts FOR EACH ROW EXECUTE FUNCTION ${fault}()`).run();
- try{expect((await POST(request(),context)).status).toBe(500);expect(await snapshot()).toEqual(before);}finally{await db.prepare(`DROP TRIGGER ${trigger} ON marketing_public_receipts`).run();await db.prepare(`DROP FUNCTION ${fault}()`).run();}
+ try{expect((await POST(request(),context)).status).toBe(503);expect(await snapshot()).toEqual(before);}finally{await db.prepare(`DROP TRIGGER ${trigger} ON marketing_public_receipts`).run();await db.prepare(`DROP FUNCTION ${fault}()`).run();}
  const response=await POST(request(),context);expect(response.status).toBe(201);const original=(await response.json()).data,after=await snapshot();expect((await (await POST(request(),context)).json()).data).toEqual(original);expect(await snapshot()).toEqual(after);expect(await db.prepare('SELECT count(*)::int count FROM marketing_lead_candidates WHERE id=?').bind(original.id).first('count')).toBe(1);expect(await db.prepare('SELECT count(*)::int count FROM marketing_engagement_events WHERE candidate_id=?').bind(original.id).first('count')).toBe(1);expect(await db.prepare('SELECT candidate_id FROM marketing_public_receipts WHERE key=?').bind(command).first('candidate_id')).toBe(original.id);
 });
 

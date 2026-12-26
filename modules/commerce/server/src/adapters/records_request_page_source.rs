@@ -138,7 +138,7 @@ impl CommerceCurrencyRead for PgCommerceCurrencyRead {
                         let base_currency =
                             r.try_get::<String, _>("base_currency").map_err(|_| unavailable())?;
                         let valid = |value: &str| {
-                            value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+                            value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
                         };
                         if !valid(&currency) || !valid(&base_currency) {
                             return Ok(None);
@@ -192,7 +192,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -201,7 +201,7 @@ fn valid_slug(slug: &str) -> bool {
 fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')

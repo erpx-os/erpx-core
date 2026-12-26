@@ -49,13 +49,14 @@ pub trait BillingForecastHttpBackend: Send + Sync {
 pub struct BillingForecastHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub backend: Arc<dyn BillingForecastHttpBackend>,
 }
 
 pub struct BillingForecastHttpState {
-    targets: BTreeMap<(String, String), BillingForecastHttpTarget>,
+    targets: BTreeMap<(String, String, String), BillingForecastHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -118,7 +119,7 @@ fn platform_customer(
         .strip_prefix("holdingId=")
         .ok_or_else(request_invalid)?;
     if id.is_empty()
-        || id.len() > 64
+        || id.chars().count() > 64
         || !id.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
@@ -148,7 +149,7 @@ fn valid_origin(origin: &str) -> bool {
     }) || origin
         .strip_prefix("http://127.0.0.1:")
         .is_some_and(|port| {
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+            !port.is_empty() && port.chars().count() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -198,7 +199,8 @@ impl BillingForecastHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -206,7 +208,14 @@ impl BillingForecastHttpState {
                 })
                 || !valid_origin(&target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -228,10 +237,40 @@ impl BillingForecastHttpState {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
         if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
@@ -386,6 +425,51 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn routes_by_context_company_and_rejects_closed() {
+        fn company_target(company_id: &str) -> BillingForecastHttpTarget {
+            BillingForecastHttpTarget {
+                host: "holding.erpxbrowser.test:3102".into(),
+                holding_slug: "acme".into(),
+                company_id: company_id.into(),
+                origin: "http://127.0.0.1:3102".into(),
+                backend: Arc::new(Fake {
+                    seen: Mutex::new(Vec::new()),
+                    data: baseline_value(),
+                    context: json!({"userId": "admin"}),
+                    error: None,
+                }),
+            }
+        }
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(Some("http://127.0.0.1:3102"));
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let state = BillingForecastHttpState::new(vec![
+            company_target("acme-co"),
+            company_target("beacon-co"),
+        ])
+        .unwrap();
+        let beacon_headers = company_headers(Some("beacon-co"));
+        let parsed = state.target(&beacon_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "beacon-co");
+        let acme_headers = company_headers(Some("acme-co"));
+        let parsed = state.target(&acme_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "acme-co");
+        let error = state
+            .target(&company_headers(Some("other-co")), "acme")
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let error = state.target(&company_headers(None), "acme").err().unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+    }
+
     fn state(data: Value) -> (BillingForecastHttpState, Arc<Fake>) {
         let fake = Arc::new(Fake {
             seen: Mutex::new(Vec::new()),
@@ -396,6 +480,7 @@ mod tests {
         let state = BillingForecastHttpState::new(vec![BillingForecastHttpTarget {
             host: "holding.erpxbrowser.test:3102".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "http://127.0.0.1:3102".into(),
             backend: fake.clone(),
         }])
@@ -413,6 +498,7 @@ mod tests {
         let state = BillingForecastHttpState::new(vec![BillingForecastHttpTarget {
             host: "erpx-internal.jesadakorn.com".into(),
             holding_slug: "erpx".into(),
+            company_id: "acme-co".into(),
             origin: "https://erpx-internal.jesadakorn.com".into(),
             backend: fake.clone(),
         }])
@@ -743,6 +829,7 @@ mod tests {
         let state = BillingForecastHttpState::new(vec![BillingForecastHttpTarget {
             host: "holding.erpxbrowser.test:3102".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "http://127.0.0.1:3102".into(),
             backend: fake,
         }])
@@ -766,6 +853,7 @@ mod tests {
             let state = BillingForecastHttpState::new(vec![BillingForecastHttpTarget {
                 host: "holding.erpxbrowser.test:3102".into(),
                 holding_slug: "acme".into(),
+                company_id: "acme-co".into(),
                 origin: "http://127.0.0.1:3102".into(),
                 backend: fake.clone(),
             }])
@@ -807,6 +895,7 @@ mod tests {
             BillingForecastHttpTarget {
                 host: host.into(),
                 holding_slug: slug.into(),
+                company_id: "acme-co".into(),
                 origin: origin.into(),
                 backend: Arc::new(Fake {
                     seen: Mutex::new(Vec::new()),
@@ -866,12 +955,14 @@ mod tests {
             BillingForecastHttpTarget {
                 host: HOLDING_HOST.into(),
                 holding_slug: "acme".into(),
+                company_id: "acme-co".into(),
                 origin: HOLDING_ORIGIN.into(),
                 backend: holding_fake,
             },
             BillingForecastHttpTarget {
                 host: PLATFORM_HOST.into(),
                 holding_slug: "erpx".into(),
+                company_id: "acme-co".into(),
                 origin: PLATFORM_ORIGIN.into(),
                 backend: platform_fake,
             },

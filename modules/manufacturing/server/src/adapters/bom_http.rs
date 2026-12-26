@@ -5,8 +5,8 @@
 //! Company scope, purchase admission and the serializable owner read remain
 //! composition responsibilities supplied through the backend trait.
 use erpx_platform_runtime_server::public::http_support::{
-    header, routing::get, serde_json, HeaderMap, HeaderValue, IntoResponse, Json, Path, Request,
-    Response, Router, State, StatusCode,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
+    header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -17,6 +17,7 @@ pub struct BomHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
+    pub specification_id: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +37,14 @@ impl BomHttpResponse {
 /// The router never mints a session, actor, Company scope or purchase.
 pub trait BomHttpBackend: Send + Sync {
     fn read<'a>(&'a self, request: BomHttpRequest<'a>) -> BomHttpFuture<'a, BomHttpResponse>;
+
+    fn read_specification<'a>(
+        &'a self,
+        _request: BomHttpRequest<'a>,
+        _specification_id: &'a str,
+    ) -> BomHttpFuture<'a, Option<BomHttpResponse>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct BomHttpTarget {
@@ -84,7 +93,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -164,24 +173,81 @@ fn target<'a>(
         .ok_or_else(missing)
 }
 
+fn parse_specification_selector(query: Option<&str>) -> Result<Option<String>, BusinessError> {
+    let Some(query) = query else {
+        return Ok(None);
+    };
+    let mut selector: Option<String> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            return Err(request_invalid());
+        }
+        let (key, value) = pair.split_once('=').ok_or_else(request_invalid)?;
+        if key != "specification" || selector.is_some() || value.is_empty() {
+            return Err(request_invalid());
+        }
+        if !crate::domain::bom::identifier(value) {
+            return Err(request_invalid());
+        }
+        selector = Some(value.to_owned());
+    }
+    Ok(selector)
+}
+
+fn extract_specification(
+    data: &serde_json::Value,
+    id: &str,
+) -> Result<serde_json::Value, BusinessError> {
+    let found = data
+        .get("specifications")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id))
+        })
+        .cloned()
+        .ok_or_else(missing)?;
+    Ok(serde_json::json!({"specifications": [found]}))
+}
+
 async fn read_register(
     State(state): State<Arc<BomHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let result = async move {
-        if request.uri().query().is_some() {
-            return Err(request_invalid());
-        }
+        let specification_id = parse_specification_selector(request.uri().query())?;
         let target = target(&state, request.headers(), &slug)?;
-        target
+        if let Some(id) = specification_id.as_deref() {
+            let reply = target
+                .backend
+                .read_specification(
+                    BomHttpRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: request.headers(),
+                        specification_id: Some(id),
+                    },
+                    id,
+                )
+                .await?;
+            if let Some(reply) = reply {
+                return Ok(reply);
+            }
+        }
+        let mut reply = target
             .backend
             .read(BomHttpRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: request.headers(),
+                specification_id: specification_id.as_deref(),
             })
-            .await
+            .await?;
+        if let Some(id) = specification_id.as_deref() {
+            reply.data = extract_specification(&reply.data, id)?;
+        }
+        Ok::<_, BusinessError>(reply)
     }
     .await;
     match result {
@@ -509,6 +575,143 @@ mod tests {
                 || body_of(&response).contains("MANUFACTURING_REQUEST_INVALID"),
             "{response}"
         );
+        server.abort();
+    }
+
+    #[test]
+    fn specification_selector_parses_exactly_one_bounded_id() {
+        assert_eq!(parse_specification_selector(None).unwrap(), None);
+        assert_eq!(
+            parse_specification_selector(Some("specification=spec-1")).unwrap(),
+            Some("spec-1".to_owned())
+        );
+        for query in [
+            "view=all",
+            "specification=",
+            "specification=spec-1&specification=spec-2",
+            "specification=spec-1&view=all",
+            "specification=bad\u{0001}id",
+            "",
+        ] {
+            assert!(
+                parse_specification_selector(Some(query)).is_err(),
+                "{query}"
+            );
+        }
+        let overlong = format!("specification={}", "x".repeat(201));
+        assert!(parse_specification_selector(Some(&overlong)).is_err());
+    }
+
+    #[test]
+    fn specification_extraction_returns_the_full_record_or_not_found() {
+        let data = serde_json::json!({
+            "specifications": [
+                {"id": "spec-1", "name": "One", "lines": [{"id": "line-1"}], "operations": []},
+                {"id": "spec-2", "name": "Two", "lines": [], "operations": []}
+            ]
+        });
+        let one = extract_specification(&data, "spec-1").unwrap();
+        assert_eq!(one["specifications"].as_array().unwrap().len(), 1);
+        assert_eq!(one["specifications"][0]["lines"][0]["id"], "line-1");
+        let error = extract_specification(&data, "spec-9").unwrap_err();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    struct DetailProbe {
+        list_calls: std::sync::Mutex<usize>,
+        detail_seen: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl BomHttpBackend for DetailProbe {
+        fn read<'a>(&'a self, _request: BomHttpRequest<'a>) -> BomHttpFuture<'a, BomHttpResponse> {
+            *self.list_calls.lock().unwrap() += 1;
+            Box::pin(async {
+                Ok(BomHttpResponse {
+                    data: serde_json::json!({"specifications": [{"id": "spec-1", "name": "Bounded"}]}),
+                    context: serde_json::json!({"userId": "user"}),
+                })
+            })
+        }
+
+        fn read_specification<'a>(
+            &'a self,
+            _request: BomHttpRequest<'a>,
+            specification_id: &'a str,
+        ) -> BomHttpFuture<'a, Option<BomHttpResponse>> {
+            self.detail_seen
+                .lock()
+                .unwrap()
+                .push(specification_id.to_owned());
+            let specification_id = specification_id.to_owned();
+            Box::pin(async move {
+                match specification_id.as_str() {
+                    "spec-9" => Ok(Some(BomHttpResponse {
+                        data: serde_json::json!({"specifications": [{"id": "spec-9", "name": "BeyondBound", "lines": [{"id": "line-9"}]}]}),
+                        context: serde_json::json!({"userId": "user"}),
+                    })),
+                    "denied" => Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "MANUFACTURING_BOM_PERMISSION_REQUIRED",
+                        "Denied.",
+                    )),
+                    _ => Err(BusinessError::new(
+                        FailureKind::NotFound,
+                        "SPECIFICATION_NOT_FOUND",
+                        "Not found.",
+                    )),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn specification_detail_fetches_by_id_and_preserves_denial_and_not_found() {
+        let probe = Arc::new(DetailProbe {
+            list_calls: std::sync::Mutex::new(0),
+            detail_seen: std::sync::Mutex::new(Vec::new()),
+        });
+        let router = bom_router(vec![BomHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: probe.clone() as Arc<dyn BomHttpBackend>,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let get = |path: &str| {
+            format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n")
+        };
+        let path = "/api/v1/holdings/acme/manufacturing/specifications";
+
+        let response = raw_http(addr, &get(&format!("{path}?specification=spec-9"))).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert!(body_of(&response).contains("BeyondBound"), "{response}");
+        assert!(body_of(&response).contains("line-9"), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 0);
+        assert_eq!(
+            probe.detail_seen.lock().unwrap().as_slice(),
+            ["spec-9".to_owned()]
+        );
+
+        let response = raw_http(addr, &get(&format!("{path}?specification=missing"))).await;
+        assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
+        assert!(
+            body_of(&response).contains("SPECIFICATION_NOT_FOUND"),
+            "{response}"
+        );
+
+        let response = raw_http(addr, &get(&format!("{path}?specification=denied"))).await;
+        assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 0);
+
+        let response = raw_http(addr, &get(path)).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        assert_eq!(*probe.list_calls.lock().unwrap(), 1);
         server.abort();
     }
 }

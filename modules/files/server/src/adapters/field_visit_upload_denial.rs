@@ -48,7 +48,7 @@ pub async fn record_field_content_denial<A: FieldDenialActorCurrent>(
     }
     if !matches!(variant, "original" | "preview")
         || reason.is_empty()
-        || reason.len() > 80
+        || reason.chars().count() > 80
         || !reason
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')

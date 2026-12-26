@@ -22,6 +22,18 @@ export function isBetaStripeWebhookPath(url: string, method?: string, host?: str
   return method === "POST" && host === "admin.jesadakorn.com" && url.split("?", 1)[0] === "/api/v1/stripe/webhook";
 }
 
+export function isShellBundlePath(url: string): boolean {
+  const path = url.split("?", 1)[0];
+  return path === "/dom" || path === "/blitz" || path.startsWith("/dom/") || path.startsWith("/blitz/");
+}
+
+export function respondToShellBundleMethod(res: ServerResponse, method: string | undefined): boolean {
+  if (method === "GET" || method === "HEAD") return false;
+  res.writeHead(405, { Allow: "GET, HEAD", "Cache-Control": "private, no-store" });
+  res.end();
+  return true;
+}
+
 /** The Rust listener accepts readiness only on its loopback authority. */
 export async function proxyOperatorReadiness(
   base: URL,
@@ -57,6 +69,36 @@ export async function proxyOperatorReadiness(
   response.end(method === "HEAD" ? undefined : JSON.stringify({ status: status === 200 ? "ready" : "unavailable" }));
 }
 
+export async function proxyShellBundle(options: { base: URL; req: IncomingMessage; res: ServerResponse; url?: string }): Promise<void> {
+  const { base, req, res } = options;
+  const url = options.url ?? req.url ?? "/";
+  await new Promise<void>(done => {
+    const upstream = httpRequest({
+      host: base.hostname,
+      port: Number(base.port || 80),
+      method: req.method,
+      path: url,
+      headers: stripInternalHeaders(req.headers),
+    }, response => {
+      res.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(res);
+      response.once("end", done);
+      response.once("error", () => { res.destroy(); done(); });
+    });
+    upstream.once("error", () => {
+      if (res.headersSent) res.destroy();
+      else {
+        res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store" });
+        res.end("Bad Gateway\n");
+      }
+      done();
+    });
+    req.once("aborted", () => upstream.destroy());
+    res.once("close", () => { if (!res.writableFinished) upstream.destroy(); });
+    upstream.end();
+  });
+}
+
 function matchesNativeTemplate(template: string, path: string): boolean {
   if (!template.startsWith("/api/")) return false;
   const pattern = template.split("/");
@@ -71,7 +113,7 @@ function matchesNativeTemplate(template: string, path: string): boolean {
   });
 }
 
-export function nativeApiPath(environment: NodeJS.ProcessEnv, url: string, host?: string, method?: string): boolean {
+export function nativeApiPath(environment: Readonly<Record<string, string | undefined>>, url: string, host?: string, method?: string): boolean {
   const path = url.split("?")[0];
   return (environment.ERPX_DEV_NATIVE_PATHS ?? "").split(",").filter(Boolean).some(entry => {
     const fields = entry.split("|");
@@ -92,7 +134,15 @@ export function isPlatformBillingForecastPath(url: string): boolean {
   return url.split("?", 1)[0] === "/api/v1/platform/billing/forecast";
 }
 
-export function nativeApiRewrite(environment: NodeJS.ProcessEnv, url: string): string {
+export function nativeApiRewrite(environment: NodeJS.ProcessEnv, url: string, host?: string, method?: string): string {
+  if (host !== undefined && method !== undefined) {
+    const path = url.split("?")[0]!;
+    const registered = (environment.ERPX_DEV_NATIVE_PATHS ?? "").split(",").filter(Boolean).some(entry => {
+      const fields = entry.split("|");
+      return fields.length === 3 && fields[0] === host && fields[1] === method && matchesNativeTemplate(fields[2]!, path);
+    });
+    if (registered) return url;
+  }
   for (const entry of (environment.ERPX_DEV_NATIVE_REWRITES ?? "").split(",").filter(Boolean)) {
     const [from, to] = entry.split("=");
     if (from && to && url.includes(from)) return url.replace(from, to);
@@ -264,6 +314,104 @@ export function nativeRequestPreviewUnavailable(res: ServerResponse): void {
   nativeApiError(res, 503, "RECORDS_NATIVE_REQUEST_UNAVAILABLE", "The native employee-request service is unavailable.");
 }
 
+type LiveAssignmentFacts = { role?: string; scopeKind?: string; scopeNodeId?: string; branchId?: string };
+
+function liveOptionFacts(option: Record<string, unknown> | undefined): LiveAssignmentFacts | undefined {
+  if (option === undefined) return undefined;
+  const text = (key: string) => typeof option[key] === "string" && option[key] !== "" ? String(option[key]) : undefined;
+  return { role: text("role"), scopeKind: text("scopeKind"), scopeNodeId: text("scopeNodeId"), branchId: text("branchId") };
+}
+
+function liveMatchedOption(options: unknown, assignmentId: string, assignmentVersion: unknown): Record<string, unknown> | undefined {
+  if (typeof assignmentVersion !== "number" || !Array.isArray(options)) return undefined;
+  return options.find((item): item is Record<string, unknown> => typeof item === "object" && item !== null
+    && (item as Record<string, unknown>).id === assignmentId
+    && (item as Record<string, unknown>).version === assignmentVersion);
+}
+
+async function liveNativeJson(base: URL, req: IncomingMessage, path: string): Promise<unknown> {
+  const body = await new Promise<string | undefined>((done) => {
+    const call = httpRequest({
+      host: base.hostname,
+      port: Number(base.port || 80),
+      method: "GET",
+      path,
+      headers: {
+        host: req.headers.host ?? base.host,
+        cookie: req.headers.cookie ?? "",
+        origin: `https://${req.headers.host ?? base.host}`,
+        accept: "application/json",
+      },
+    }, response => {
+      let text = "";
+      response.setEncoding("utf8"); response.on("data", chunk => { text += chunk; });
+      response.once("end", () => done(response.statusCode === 200 ? text : undefined));
+      response.once("error", () => done(undefined));
+    });
+    call.setTimeout(5_000, () => call.destroy(new Error("NATIVE_CONTEXT_UNAVAILABLE")));
+    call.once("error", () => done(undefined)); call.end();
+  });
+  if (body === undefined) return undefined;
+  try { return JSON.parse(body) as unknown; } catch { return undefined; }
+}
+
+async function liveAssignmentOption(base: URL, req: IncomingMessage, slug: string, assignmentId: string | undefined, assignmentVersion: unknown): Promise<LiveAssignmentFacts | undefined> {
+  if (assignmentId === undefined || typeof assignmentVersion !== "number" || !req.headers.cookie) return undefined;
+  const parsed = await liveNativeJson(base, req, `/api/v1/holdings/${encodeURIComponent(slug)}/assignments/active`);
+  const options = (parsed as { data?: { options?: unknown } } | undefined)?.data?.options;
+  return liveOptionFacts(liveMatchedOption(options, assignmentId, assignmentVersion));
+}
+
+async function liveBillingUsageRead(base: URL, req: IncomingMessage, slug: string, assignmentId: string | undefined, assignmentVersion: unknown, option: LiveAssignmentFacts): Promise<boolean> {
+  if (assignmentId === undefined || typeof assignmentVersion !== "number" || !req.headers.cookie) return false;
+  const parsed = await liveNativeJson(base, req, `/api/v1/holdings/${encodeURIComponent(slug)}/field-service/work-roles/context`);
+  const data = (parsed as { data?: Record<string, unknown> } | undefined)?.data;
+  if (!data || typeof data !== "object" || data.valid !== true) return false;
+  const selection = data.selection as { assignmentId?: unknown; assignmentVersion?: unknown } | undefined;
+  if (!selection || selection.assignmentId !== assignmentId || selection.assignmentVersion !== assignmentVersion) return false;
+  const permissions = (data.context as { iam?: { permissions?: unknown } } | undefined)?.iam?.permissions;
+  if (!Array.isArray(permissions) || !permissions.includes("billing.usage.read")) return false;
+  const workctxFacts = liveOptionFacts(liveMatchedOption(data.options, assignmentId, assignmentVersion));
+  return workctxFacts !== undefined && workctxFacts.role === option.role && workctxFacts.scopeKind === option.scopeKind
+    && workctxFacts.scopeNodeId === option.scopeNodeId && workctxFacts.branchId === option.branchId;
+}
+
+async function rfqStampHeaders(base: URL, req: IncomingMessage, slug: string, bridge: Record<string, string>): Promise<Record<string, string> | undefined> {
+  const user = bridge["x-erpx-context-user"];
+  const company = bridge["x-erpx-context-company"];
+  const assignment = bridge["x-erpx-context-assignment"];
+  const revision = bridge["x-erpx-context-revision"];
+  const assignmentVersion = bridge["x-erpx-context-assignment-version"];
+  if (!user || !company || !assignment || !revision || !assignmentVersion || !req.headers.cookie) return undefined;
+  const parsed = await liveNativeJson(base, req, `/api/v1/holdings/${encodeURIComponent(slug)}/field-service/work-roles/context`);
+  const data = (parsed as { data?: Record<string, unknown> } | undefined)?.data;
+  if (!data || typeof data !== "object" || data.valid !== true) return undefined;
+  if (data.userId !== user || data.companyId !== company) return undefined;
+  const selection = data.selection as { assignmentId?: unknown; assignmentVersion?: unknown; revision?: unknown } | undefined;
+  if (!selection || selection.assignmentId !== assignment || selection.assignmentVersion !== Number(assignmentVersion) || selection.revision !== Number(revision)) return undefined;
+  const permissions = (data.context as { iam?: { permissions?: unknown } } | undefined)?.iam?.permissions;
+  if (!Array.isArray(permissions) || !permissions.length || permissions.some(item => typeof item !== "string" || !item || item.includes(","))) return undefined;
+  const joined = permissions.join(",");
+  if (!joined || joined.length > 8192) return undefined;
+  const expires = (data.context as { expiresAt?: unknown } | undefined)?.expiresAt ?? data.expiresAt;
+  if (typeof expires !== "number" || !Number.isInteger(expires)) return undefined;
+  const scopeId = (value: unknown): string | undefined => value === null || value === undefined ? "-" : typeof value === "string" && value !== "" && value.length <= 200 ? value : undefined;
+  const branchId = scopeId(data.branchId);
+  const departmentId = scopeId(data.departmentId);
+  if (branchId === undefined || departmentId === undefined) return undefined;
+  return {
+    "x-erpx-context-user": user,
+    "x-erpx-context-company": company,
+    "x-erpx-context-assignment": assignment,
+    "x-erpx-context-revision": revision,
+    "x-erpx-context-assignment-version": assignmentVersion,
+    "x-erpx-context-permissions": joined,
+    "x-erpx-context-expires-at": String(expires),
+    "x-erpx-context-branch-id": branchId,
+    "x-erpx-context-department-id": departmentId,
+  };
+}
+
 export async function nativeSessionContext(base: URL, req: IncomingMessage, url = req.url ?? "", workspace?: HoldingNativeWorkspace): Promise<Record<string, string>> {
   const slug = /^\/api\/v1\/holdings\/([^/]+)\//.exec(url)?.[1];
   if (!slug || !req.headers.cookie) return {};
@@ -308,13 +456,32 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
   const text = (key: string) => typeof value[key] === "string" && value[key] !== "" ? String(value[key]) : undefined;
   const usagePath = req.method === "GET"
     && /^\/api\/v1\/holdings\/[^/]+\/usage$/.test(url.split("?")[0] ?? "");
-  const usageRead = usagePath && value.billingUsageRead === true;
-  const usageOwner = usageRead && text("role") === "holding_owner"
-    && text("assignmentScopeKind") === "holding";
-  const usageBranchId = text("branchId");
-  const usageBranch = usageRead && text("role") === "operations_manager"
-    && text("assignmentScopeKind") === "branch"
-    && usageBranchId !== undefined && text("scopeNodeId") === usageBranchId;
+  let usageRead = usagePath && value.billingUsageRead === true;
+  let usageRole = text("role");
+  let usageScopeKind = text("assignmentScopeKind");
+  let usageBranchId = text("branchId");
+  let usageScopeNodeId = text("scopeNodeId");
+  if (usagePath && value.billingUsageRead === undefined && usageRole === undefined && usageScopeKind === undefined) {
+    const option = await liveAssignmentOption(base, req, slug, text("assignmentId"), value.assignmentVersion);
+    if (option !== undefined && await liveBillingUsageRead(base, req, slug, text("assignmentId"), value.assignmentVersion, option)) {
+      usageRead = true;
+      usageRole = option.role;
+      usageScopeKind = option.scopeKind;
+      usageBranchId = option.branchId;
+      usageScopeNodeId = option.scopeNodeId;
+    }
+  }
+  const usageOwner = usageRead && usageRole === "holding_owner"
+    && usageScopeKind === "holding";
+  const usageBranch = usageRead && usageRole === "operations_manager"
+    && usageScopeKind === "branch"
+    && usageBranchId !== undefined && usageScopeNodeId === usageBranchId;
+  const readinessPath = req.method === "GET"
+    && /^\/api\/v1\/holdings\/[^/]+\/business-readiness$/.test(url.split("?")[0] ?? "");
+  let readinessScopeKind = text("assignmentScopeKind");
+  if (readinessPath && readinessScopeKind === undefined)
+    readinessScopeKind = (await liveAssignmentOption(base, req, slug, text("assignmentId"), value.assignmentVersion))?.scopeKind;
+  const readinessHolding = readinessPath && readinessScopeKind === "holding";
   const headers: Record<string, string | undefined> = {
     "x-erpx-context-company": text("companyId"),
     "x-erpx-context-holding": text("holdingId"),
@@ -333,6 +500,7 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
       "x-erpx-context-scope": "branch",
       "x-erpx-context-branch": usageBranchId,
     } : {}),
+    ...(readinessHolding ? { "x-erpx-context-scope": "holding" } : {}),
   };
   return Object.fromEntries(Object.entries(headers).filter(([, item]) => item !== undefined)) as Record<string, string>;
 }
@@ -387,10 +555,10 @@ export function nativeHoldingRouteUnavailable(res: ServerResponse, resource: Dir
   nativeApiError(res, 503, "PEOPLE_PAYROLL_HOLDING_DIRECTORY_UNAVAILABLE", "The native People Payroll directory is unavailable.");
 }
 
-function directReadPreconditions(headers: IncomingHttpHeaders, workspace?: HoldingNativeWorkspace): IncomingHttpHeaders {
+function directReadPreconditions(headers: IncomingHttpHeaders, workspace?: HoldingNativeWorkspace, omitContextUser = false): IncomingHttpHeaders {
   const preconditions = {
     ...workspacePreferencePreconditions(headers),
-    "x-erpx-context-user": headers["x-erpx-context-user"],
+    "x-erpx-context-user": omitContextUser ? undefined : headers["x-erpx-context-user"],
     "x-erpx-requested-company": headers["x-erpx-requested-company"],
     "x-erpx-workspace-branch": workspace?.branch,
     "x-erpx-workspace-department": workspace?.department,
@@ -406,7 +574,7 @@ function provisionPreconditions(headers: IncomingHttpHeaders): IncomingHttpHeade
   };
 }
 
-export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.ProcessEnv; req: IncomingMessage; res: ServerResponse; url?: string; requiresSession?: boolean; recordAction?: boolean; routineCommand?: boolean; qualityRead?: boolean; qualityCommand?: boolean; qualityMissing?: boolean; workspace?: HoldingNativeWorkspace; brandingBrowser?: boolean; contextGuard?: "social" | "plugins" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view"; shellPreference?: ShellPreference; portalTicketAcknowledgement?: boolean; directHoldingResource?: DirectHoldingResource }): Promise<void> {
+export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.ProcessEnv; req: IncomingMessage; res: ServerResponse; url?: string; requiresSession?: boolean; recordAction?: boolean; routineCommand?: boolean; qualityRead?: boolean; qualityCommand?: boolean; qualityMissing?: boolean; workspace?: HoldingNativeWorkspace; brandingBrowser?: boolean; contextGuard?: "social" | "plugins" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | "crm-command"; shellPreference?: ShellPreference; portalTicketAcknowledgement?: boolean; directHoldingResource?: DirectHoldingResource }): Promise<void> {
   const { base, environment, req, res, recordAction, routineCommand, qualityRead, qualityCommand, qualityMissing, contextGuard } = options;
   const requestPath = (options.url ?? req.url ?? "/").split("?")[0];
   const leaveSummaryBase = (environment ?? process.env).ERPX_DEV_LEAVE_SUMMARY_API;
@@ -430,6 +598,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     if (contextGuard === "commerce-posting-setup") return nativeApiError(res, 503, "COMMERCE_POSTING_SETUP_UNAVAILABLE", "The Commerce posting setup is unavailable.");
     if (contextGuard === "manufacturing-posting-setup") return nativeApiError(res, 503, "MANUFACTURING_POSTING_SETUP_UNAVAILABLE", "The Manufacturing posting setup is unavailable.");
     if (contextGuard === "navigation-command") return nativeApiError(res, 503, "NATIVE_WORK_NAVIGATION_UNAVAILABLE", "The native Work navigation is unavailable.");
+    if (contextGuard === "crm-command") return nativeApiError(res, 503, "NATIVE_CRM_UNAVAILABLE", "The native CRM service is unavailable.");
     return nativeApiError(res, 503, "PLUGINS_UNAVAILABLE", "The native plugin catalogue is unavailable.");
   };
   const url = options.url ?? req.url ?? "/";
@@ -450,6 +619,8 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   const signedDirectRoute = withdrawal || staffWork || assetCommand || maintenance || customerAccess ||
     directHoldingResource === "customer-reviews/counts" || directHoldingResource === "finance" ||
     directHoldingResource === "finance-project-cost-sources" || directHoldingResource === "agents";
+  const transferDetailDirect = !directHoldingResource && req.method === "POST"
+    && /^\/api\/v1\/holdings\/[^/]+\/inventory\/native-transfer-detail\/read$/.test(apiPath);
   if (withdrawal) {
     if (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`)
       return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the application origin.");
@@ -472,7 +643,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   let target = url;
   if (staffWork) target = apiPath + (projectId ? `?projectId=${encodeURIComponent(projectId)}` : "");
   else if (maintenance) target = apiPath + (id ? `?id=${encodeURIComponent(id)}` : "");
-  else if (queryStart !== -1 && (withdrawal || assetCommand || guidedIntake || memberProfile || (recordAction && req.method !== "DELETE")))
+  else if (queryStart !== -1 && (withdrawal || assetCommand || guidedIntake || memberProfile || (recordAction && req.method !== "DELETE") || (req.method === "GET" && /^\/api\/v1\/holdings\/[^/]+\/business-readiness$/.test(apiPath))))
     target = apiPath;
   if (customerAccessCommand) {
     target = apiPath;
@@ -507,13 +678,21 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     if (Buffer.byteLength(req.headers.cookie ?? "") > 8192)
       return nativeApiError(res, 431, "NATIVE_GUIDED_INTAKE_COOKIE_LIMIT", "Use a smaller session cookie.");
   }
-  if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.directHoldingResource && (requiresSession || routineCommand || workspace))) && !req.headers.cookie)
+  if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.directHoldingResource && !transferDetailDirect && (requiresSession || routineCommand || workspace))) && !req.headers.cookie)
     return nativeApiError(res, 401, "UNAUTHENTICATED", "Sign in to continue.");
   let context: Record<string, string> = {};
   try {
-    if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.shellPreference && !options.portalTicketAcknowledgement && !options.directHoldingResource)))
+    if (!betaWebhook && (signedDirectRoute || options.directHoldingResource === "procurement-rfqs" || (!brandingBrowser && !options.shellPreference && !options.portalTicketAcknowledgement && !options.directHoldingResource && !transferDetailDirect)))
       context = await nativeSessionContext(base, req, url, workspace);
   } catch (error) {
+    if (options.directHoldingResource === "procurement-rfqs") {
+      if (error instanceof NativeSessionError) {
+        res.writeHead(error.status, { "Content-Type": "application/json", "Cache-Control": "private, no-store" });
+        res.end(error.body);
+        return;
+      }
+      return nativeApiError(res, 503, "PROCUREMENT_RFQ_UNAVAILABLE", "The Procurement quotation service is unavailable.");
+    }
     if (signedDirectRoute || requiresSession || routineCommand || workspace) {
       if (error instanceof NativeSessionError) {
         res.writeHead(error.status, { "Content-Type": "application/json", "Cache-Control": "private, no-store" });
@@ -556,13 +735,27 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   const handoverVersion = contextGuard === "handover-ack" && req.method === "POST"
     ? req.headers["x-erpx-handover-version"]
     : undefined;
+  const crmCommand = contextGuard === "crm-command";
+  const upstreamContext = crmCommand
+    ? Object.fromEntries(Object.entries(context).filter(([name]) => !(commandContextAssertions as readonly string[]).includes(name)))
+    : context;
+  const clientContextAssertions = crmCommand
+    ? Object.fromEntries(commandContextAssertions.filter(name => typeof req.headers[name] === "string").map(name => [name, req.headers[name] as string]))
+    : {};
+  let rfqStamps: Record<string, string> | undefined;
+  if (options.directHoldingResource === "procurement-rfqs") {
+    const slug = /^\/api\/v1\/holdings\/([^/]+)\//.exec(apiPath)?.[1];
+    rfqStamps = slug ? await rfqStampHeaders(base, req, slug, context) : undefined;
+    if (!rfqStamps)
+      return nativeApiError(res, 401, "PROCUREMENT_RFQ_UNAUTHENTICATED", "Sign in with a current work context.");
+  }
   await new Promise<void>(done => {
     const upstream = httpRequest({
       host: upstreamBase.hostname,
       port: Number(upstreamBase.port || 80),
       method: req.method,
-      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
-      headers: { ...stripInternalHeaders(req.headers), ...context,
+      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || transferDetailDirect || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target, req.headers.host, req.method),
+      headers: { ...stripInternalHeaders(req.headers), ...upstreamContext, ...clientContextAssertions,
         ...(platformProvision ? provisionPreconditions(req.headers) : {}),
         ...(brandingBrowser ? {
           ...workspacePreferencePreconditions(req.headers),
@@ -572,7 +765,8 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
         ...(platformForecast && req.headers["x-erpx-platform-assignment"] !== undefined
           ? {"x-erpx-platform-assignment": req.headers["x-erpx-platform-assignment"]} : {}),
         ...(options.shellPreference === "workspace" ? workspacePreferencePreconditions(req.headers) : {}),
-        ...(options.directHoldingResource && !signedDirectRoute ? directReadPreconditions(req.headers, workspace) : {}),
+        ...(((options.directHoldingResource && !signedDirectRoute && options.directHoldingResource !== "procurement-rfqs") || transferDetailDirect) ? directReadPreconditions(req.headers, workspace, options.directHoldingResource === "supplier-bills") : {}),
+        ...(rfqStamps ? { ...rfqStamps, ...(workspace?.branch ? { "x-erpx-workspace-branch": workspace.branch } : {}), ...(workspace?.department ? { "x-erpx-workspace-department": workspace.department } : {}) } : {}),
         ...(withdrawal || assetCommand || maintenanceCommand || customerAccessCommand || (staffWork && req.method === "POST") ? { "content-type": "application/json" } : {}),
         ...(maintenanceCommand ? { origin: req.headers.origin ?? `https://${req.headers.host}` } : {}),
         ...(withdrawal && renderedSelectionHeaders.every(name => req.headers[name] === context[name])

@@ -1014,6 +1014,9 @@ pub(super) async fn replay_legacy_draft_publish(
     Ok(Some(Receipt { id: post_id, version: 1, status: "published" }))
 }
 
+type StoredSocialDraft =
+    (String, Option<String>, Option<String>, Option<String>);
+
 pub(super) async fn require_draft_purchase(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -1084,7 +1087,7 @@ pub(super) async fn require_draft_purchase(
         return Ok(());
     }
 
-    let stored: Option<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let stored: Option<StoredSocialDraft> = sqlx::query_as(
         "SELECT sources_json, audience_kind, audience_id, published_post_id
          FROM social_post_drafts WHERE id=$1 AND company_id=$2 AND author_id=$3",
     )
@@ -1402,6 +1405,76 @@ fn work_link(
         "sourceKind":kind,"version":version,"label":label,"href":href})
 }
 
+fn files_independent() -> bool {
+    !matches!(
+        std::env::var("ERPX_FILES_DATABASE_URL"),
+        Err(std::env::VarError::NotPresent)
+    )
+}
+
+fn image_scope<'a>(
+    company: &'a str,
+    post_id: &'a str,
+    drafts: &'a [String],
+) -> Option<erpx_files_server::public::social_draft_uploads::SocialHomeImageScope<'a>> {
+    if company.is_empty()
+        || post_id.is_empty()
+        || drafts.is_empty()
+        || drafts.iter().any(|id| id.is_empty())
+    {
+        return None;
+    }
+    Some(erpx_files_server::public::social_draft_uploads::SocialHomeImageScope {
+        company_id: company,
+        post_id,
+        published: true,
+        draft_ids: drafts,
+    })
+}
+
+async fn home_files(
+    connection: &mut PgConnection,
+    scope: &SocialScope,
+    candidate: &SocialHomeCandidate,
+) -> Result<Vec<erpx_files_server::public::social_draft_uploads::SocialHomeImage>, Error> {
+    use erpx_files_server::public::social_draft_uploads::{
+        read_social_home_images, read_social_home_images_independent,
+    };
+    let company = scope.company_id.as_str();
+    if !files_independent() {
+        return Ok(read_social_home_images(connection, company, &candidate.id).await?);
+    }
+    let drafts: Vec<String> = sqlx::query_scalar(
+        "SELECT d.id FROM social_posts p \
+         JOIN social_post_drafts d ON d.company_id=p.company_id \
+           AND (d.published_post_id=p.id OR (d.edit_post_id=p.id AND d.edit_saved_version IS NOT NULL)) \
+         WHERE p.id=$1 AND p.company_id=$2 AND p.state='published' ORDER BY d.id",
+    )
+    .bind(&candidate.id)
+    .bind(company)
+    .fetch_all(&mut *connection)
+    .await?;
+    let Some(scope) = image_scope(company, &candidate.id, &drafts) else {
+        return Ok(Vec::new());
+    };
+    Ok(read_social_home_images_independent(connection, &scope).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_scope;
+
+    #[test]
+    fn image_scope_requires_tenant_post_and_drafts() {
+        let drafts = ["draft-a".to_owned()];
+        assert!(image_scope("company-a", "post-a", &drafts).is_some());
+        assert!(image_scope("", "post-a", &drafts).is_none());
+        assert!(image_scope("company-a", "", &drafts).is_none());
+        assert!(image_scope("company-a", "post-a", &[]).is_none());
+        assert!(image_scope("company-a", "post-a", &["".to_owned()]).is_none());
+    }
+}
+
 impl SocialHomePolicy for PagePolicy<'_> {
     fn present<'a>(
         &'a mut self,
@@ -1510,12 +1583,7 @@ impl SocialHomePolicy for PagePolicy<'_> {
                     .linked_sources
                     .push(self.preview(connection, scope, candidate, source).await?);
             }
-            additions.files =
-                erpx_files_server::public::social_draft_uploads::read_social_home_images(
-                    connection,
-                    company,
-                    &candidate.id,
-                )
+            additions.files = home_files(connection, scope, candidate)
                 .await?
                 .into_iter()
                 .map(|file| {

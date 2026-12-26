@@ -15,7 +15,6 @@ use std::sync::OnceLock;
 pub struct Destination {
     pub source: &'static str,
     pub path: String,
-    pub label: &'static str,
     pub selection: Vec<(&'static str, String)>,
 }
 
@@ -29,12 +28,11 @@ fn build_destinations() -> Vec<Destination> {
     let rows = std::cell::RefCell::new(Vec::new());
     let add = |source: &'static str,
                path: String,
-               label: &'static str,
+               _label: &'static str,
                selection: Vec<(&'static str, String)>| {
         rows.borrow_mut().push(Destination {
             source,
             path,
-            label,
             selection,
         });
     };
@@ -57,7 +55,7 @@ fn build_destinations() -> Vec<Destination> {
         entries: &[(&str, &'static str)],
         defaults: &[(&'static str, &str)],
     ) {
-        for (id, label) in entries {
+        for (id, _label) in entries {
             let mut selection: Vec<(&'static str, String)> = defaults
                 .iter()
                 .map(|(k, v)| (*k, (*v).to_owned()))
@@ -66,7 +64,6 @@ fn build_destinations() -> Vec<Destination> {
             rows.borrow_mut().push(Destination {
                 source,
                 path: format!("{parent}/{id}"),
-                label,
                 selection,
             });
         }
@@ -414,7 +411,7 @@ fn build_destinations() -> Vec<Destination> {
             "technology",
             &format!("administration/technology/{view}"),
             "section",
-            &sections,
+            sections,
             &[("view", view)],
         );
     }
@@ -1147,7 +1144,7 @@ fn sorted_prefixes() -> &'static Vec<(&'static str, &'static str)> {
     static VALUE: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
     VALUE.get_or_init(|| {
         let mut entries: Vec<(&'static str, &'static str)> = ROUTE_PREFIXES.to_vec();
-        entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
         entries
     })
 }
@@ -1201,7 +1198,7 @@ pub fn source_path(path: &str) -> String {
         }
     }
     let mut entries: Vec<(&str, &str)> = ROUTE_PREFIXES.to_vec();
-    entries.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.1.len()));
     for (old, next) in entries {
         if path == next || path.starts_with(&format!("{next}/")) {
             return format!("{old}{}", &path[next.len()..]);
@@ -2189,13 +2186,10 @@ pub fn canonical_ui_href(href: &str) -> String {
             let old_prefix = definition.split(":id").next().unwrap_or("");
             let new_full = record_base_path(kind, &query);
             let new_prefix = new_full.split(":id").next().unwrap_or("");
-            let rest: &str = if source.starts_with(old_prefix) {
-                &source[old_prefix.len()..]
-            } else if parts_path.starts_with(new_prefix) {
-                &parts_path[new_prefix.len()..]
-            } else {
-                ""
-            };
+            let rest: &str = source
+                .strip_prefix(old_prefix)
+                .or_else(|| parts_path.strip_prefix(new_prefix))
+                .unwrap_or("");
             let segments: Vec<&str> = rest.split('/').collect();
             let id = segments.first().copied().unwrap_or("");
             let section = segments.get(1).copied();
@@ -2260,12 +2254,12 @@ pub fn canonical_ui_href(href: &str) -> String {
             query.get("view"),
             Some("external" | "unclassified" | "users")
         )
-        && explorer_kind.is_some()
+        && let Some(kind) = explorer_kind
+        && let Some(value) = query.get(kind)
         && !truthy(query.get("new"))
         && !truthy(query.get("panel"))
     {
-        let kind = explorer_kind.unwrap();
-        let value = query.get(kind).unwrap().to_owned();
+        let value = value.to_owned();
         let section = query
             .get("tab")
             .or_else(|| query.get("section"))

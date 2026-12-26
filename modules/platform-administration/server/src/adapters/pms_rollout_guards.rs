@@ -7,14 +7,19 @@
 //! scope revision with the compiled software version) and
 //! `feature-release-reviewers` (the accepted-release predicate). This
 //! module renders that exact plan — lock kinds, assertion SQL and
-//! binds in TS order — without executing anything; the PMS caller
-//! keeps its own locks, binds and transaction, exactly as retained.
 //! A null release renders no plan (TS `[]`).
 
+use crate::adapters::native_lock_plan::{
+    bind_placeholder_count, bind_values, execute_lock_plan, positional_sql, LockExecution,
+};
 use crate::adapters::release_predicate::{
     ReleaseScopeVersion, accepted_release_predicate_with_artifact, current_artifact_version,
     release_revision_table, release_table_exists_sql_with_gap,
 };
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::Value;
+use sqlx::postgres::PgConnection;
+use sqlx::{AssertSqlSafe, Row};
 
 /// Assertion names, in TS order, as passed to the workflow
 /// `assertion(db, key, name, sql, binds)` helper.
@@ -126,6 +131,107 @@ pub fn pms_rollout_release_guards_with_artifact(
     })
 }
 
+pub fn pms_rollout_guard_failed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PMS_ROLLOUT_GUARD_FAILED",
+        "The release rollout guard does not hold.",
+    )
+}
+
+pub fn pms_rollout_guard_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PMS_ROLLOUT_GUARD_UNAVAILABLE",
+        "The native PMS rollout guards could not be executed.",
+    )
+}
+
+fn bind_value(bind: &PmsRolloutGuardBind) -> Value {
+    match bind {
+        PmsRolloutGuardBind::Text(text) => Value::String(text.clone()),
+        PmsRolloutGuardBind::Int(number) => Value::from(*number),
+    }
+}
+
+fn lock_values(binds: &[PmsRolloutGuardBind]) -> Vec<Value> {
+    binds.iter().map(bind_value).collect()
+}
+
+pub(crate) fn assertion_select_sql(assertion: &PmsRolloutAssertion) -> Result<String, BusinessError> {
+    if assertion.sql != "FALSE"
+        && bind_placeholder_count(&assertion.sql) != assertion.binds.len()
+    {
+        return Err(crate::adapters::native_lock_plan::lock_plan_invalid());
+    }
+    Ok(format!("SELECT ({})", positional_sql(&assertion.sql)))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PmsRolloutAssertionExecution {
+    pub name: &'static str,
+    pub sql: String,
+    pub binds: Vec<PmsRolloutGuardBind>,
+    pub holds: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PmsRolloutExecution {
+    pub revision_lock: LockExecution,
+    pub acceptance_lock: LockExecution,
+    pub assertions: Vec<PmsRolloutAssertionExecution>,
+}
+
+pub async fn execute_pms_rollout_guards(
+    connection: &mut PgConnection,
+    plan: &PmsRolloutGuardPlan,
+) -> Result<PmsRolloutExecution, BusinessError> {
+    let revision_lock = execute_lock_plan(
+        connection,
+        plan.revision_lock.0,
+        &lock_values(&plan.revision_lock.1),
+    )
+    .await?;
+    let acceptance_lock = execute_lock_plan(
+        connection,
+        plan.acceptance_lock.0,
+        &lock_values(&plan.acceptance_lock.1),
+    )
+    .await?;
+    let mut assertions = Vec::with_capacity(plan.assertions.len());
+    for assertion in &plan.assertions {
+        let sql = assertion_select_sql(assertion)?;
+        let values = lock_values(&assertion.binds);
+        let arguments = if assertion.sql == "FALSE" {
+            bind_values(&[])
+        } else {
+            bind_values(&values)
+        }
+        .map_err(|_| crate::adapters::native_lock_plan::lock_plan_invalid())?;
+        let row = sqlx::query_with(AssertSqlSafe(sql), arguments)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| pms_rollout_guard_unavailable())?;
+        let holds: bool = row
+            .try_get(0)
+            .map_err(|_| pms_rollout_guard_unavailable())?;
+        if !holds {
+            return Err(pms_rollout_guard_failed());
+        }
+        assertions.push(PmsRolloutAssertionExecution {
+            name: assertion.name,
+            sql: assertion.sql.clone(),
+            binds: assertion.binds.clone(),
+            holds,
+        });
+    }
+    Ok(PmsRolloutExecution {
+        revision_lock,
+        acceptance_lock,
+        assertions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +332,56 @@ mod tests {
         for kind in [plan.revision_lock.0, plan.acceptance_lock.0] {
             assert!(registry.contains(kind), "{kind}");
         }
+    }
+
+    #[test]
+    fn assertion_select_wraps_full_payload_with_positional_binds() {
+        let plan = pms_rollout_release_guards_with_artifact(
+            "co-1",
+            Some(&release()),
+            ReleaseScopeVersion::Production,
+            "release-x",
+        )
+        .unwrap();
+        let feature = assertion_select_sql(&plan.assertions[0]).unwrap();
+        assert!(feature.starts_with("SELECT (EXISTS(SELECT 1 FROM"), "{feature}");
+        assert!(feature.contains("r.id=$1"), "{feature}");
+        assert!(feature.contains("r.software_version=$5"), "{feature}");
+        assert!(!feature.contains('?'), "{feature}");
+        let reviewers = assertion_select_sql(&plan.assertions[1]).unwrap();
+        assert!(reviewers.starts_with("SELECT (EXISTS("), "{reviewers}");
+        assert_eq!(lock_values(&plan.revision_lock.1), vec![serde_json::json!("co-1")]);
+        assert_eq!(
+            lock_values(&plan.assertions[0].binds),
+            vec![
+                serde_json::json!("rel-1"),
+                serde_json::json!("co-1"),
+                serde_json::json!(3),
+                serde_json::json!("thai-hotel-v1-crm-analytics"),
+                serde_json::json!("release-x"),
+            ]
+        );
+    }
+
+    #[test]
+    fn assertion_select_fails_closed_on_arity() {
+        let mut broken = PmsRolloutAssertion {
+            name: FEATURE_RELEASE_ASSERTION,
+            sql: "EXISTS(SELECT 1 FROM t WHERE id=?)".into(),
+            binds: vec![],
+        };
+        assert!(assertion_select_sql(&broken).is_err());
+        broken.binds = vec![PmsRolloutGuardBind::Text("x".into())];
+        assert_eq!(
+            assertion_select_sql(&broken).unwrap(),
+            "SELECT (EXISTS(SELECT 1 FROM t WHERE id=$1))"
+        );
+        let unbuilt = PmsRolloutAssertion {
+            name: FEATURE_RELEASE_REVIEWERS_ASSERTION,
+            sql: "FALSE".into(),
+            binds: vec![PmsRolloutGuardBind::Text("co-1".into())],
+        };
+        assert_eq!(assertion_select_sql(&unbuilt).unwrap(), "SELECT (FALSE)");
     }
 
     #[test]

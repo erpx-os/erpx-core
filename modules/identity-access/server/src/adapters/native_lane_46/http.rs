@@ -15,10 +15,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::application::{ConnectionRead, ConnectionReadRequest, execute};
-use super::domain::{ConnectionRow, invalid, valid_id, valid_token};
+use super::domain::{ConnectionRow, forbidden, invalid, valid_id, valid_token};
 use super::postgres::PgConnectionRead;
 
 const BODY_LIMIT: usize = 4 * 1024;
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 pub const READ_PATH: &str = "/api/v1/holdings/{holding_slug}/identity-access/connection-read";
 
@@ -47,7 +48,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -107,7 +108,7 @@ pub fn router_with_readers(
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || !valid_slug(&target.holding_slug)
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), reader)
@@ -169,7 +170,7 @@ async fn read(
 ) -> Response {
     let result = async {
         let host = unique_header(request.headers(), header::HOST)?
-            .filter(|host| !host.is_empty() && host.len() <= 255)
+            .filter(|host| !host.is_empty() && host.chars().count() <= 255)
             .ok_or_else(missing)?;
         let reader = state
             .targets
@@ -179,6 +180,10 @@ async fn read(
         if request.uri().query().is_some() {
             return Err(invalid());
         }
+        let actor = unique_header(request.headers(), CONTEXT_USER)?
+            .filter(|value| valid_id(value))
+            .ok_or_else(invalid)?
+            .to_owned();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
@@ -189,7 +194,10 @@ async fn read(
         if !valid_token(&body.company_id) || !valid_id(&body.id) {
             return Err(invalid());
         }
-        Ok::<_, BusinessError>(execute(reader.as_ref(), &body.company_id, &body.id).await?)
+        if !reader.actor_active(&body.company_id, &actor).await? {
+            return Err(forbidden());
+        }
+        execute(reader.as_ref(), &body.company_id, &body.id).await
     }
     .await;
     match result {
@@ -247,6 +255,17 @@ mod tests {
                 ))
             })
         }
+        fn actor_active<'a>(
+            &'a self,
+            _company_id: &'a str,
+            actor: &'a str,
+        ) -> ConnectionReadFuture<'a, bool> {
+            if self.fail {
+                return Box::pin(async { Err(invalid()) });
+            }
+            let active = actor == "user-1";
+            Box::pin(async move { Ok(active) })
+        }
     }
 
     fn probe(fail: bool) -> Arc<Probe> {
@@ -274,6 +293,7 @@ mod tests {
                 "http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/connection-read"
             ))
             .header("host", host)
+            .header("x-erpx-context-user", "user-1")
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .expect("request")
@@ -407,6 +427,13 @@ mod tests {
             _id: &'a str,
         ) -> ConnectionReadFuture<'a, Option<ConnectionRow>> {
             Box::pin(async { Ok(None) })
+        }
+        fn actor_active<'a>(
+            &'a self,
+            _company_id: &'a str,
+            _actor: &'a str,
+        ) -> ConnectionReadFuture<'a, bool> {
+            Box::pin(async { Ok(true) })
         }
     }
 

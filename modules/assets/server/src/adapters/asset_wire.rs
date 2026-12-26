@@ -77,11 +77,8 @@ pub fn normalized_asset_command_input(raw: &Value) -> Result<String, BusinessErr
             map.serialize_entry("branchId", asset.branch_id.as_str())
                 .map_err(|_| invalid())?;
             if object.contains_key("departmentId") {
-                map.serialize_entry(
-                    "departmentId",
-                    &asset.department_id.as_ref().map(|v| v.as_str()),
-                )
-                .map_err(|_| invalid())?;
+                map.serialize_entry("departmentId", &asset.department_id.as_deref())
+                    .map_err(|_| invalid())?;
             }
             map.serialize_entry("code", &asset.code)
                 .map_err(|_| invalid())?;

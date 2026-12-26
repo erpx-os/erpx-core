@@ -125,18 +125,15 @@ async fn workflow_people_member_names_match_legacy_without_synthetic_caps() {
         migrate(&pool).await;
         sqlx::query("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at) SELECT 'person-'||n,CASE WHEN n=1 THEN repeat('é',101) ELSE 'user-'||n END,'company',repeat('x',4200)||'ไทย🙂'||n,'TH','active','fixture',0,0 FROM generate_series(1,501) n")
             .execute(pool.raw()).await.unwrap();
-        let script = r#"
-if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');
-const {createFlowRoutingSourceRepository}=await import('./modules/people-payroll/server/src/adapters/workflow-flow-routing-facts.ts');
-let sql=[];const db={prepare(q){sql.push(q);return{bind(){return{first(){return null}}}}}};
-const repo=createFlowRoutingSourceRepository(db);repo.readPrepareFlowCommandPerson('company','user');repo.readAssignFlowPrimaryAdministrator('company','user');
-if(sql.length!==2||sql[0]!==sql[1])throw Error('PEOPLE_FLOW_SOURCE_CHANGED');process.stdout.write(sql[0]);
-"#;
-        let output=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
-            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server","-e",script]).output().unwrap();
-        assert!(output.status.success(),"actual TS People flow SQL unavailable: {}",String::from_utf8_lossy(&output.stderr));
-        let sql=String::from_utf8(output.stdout).unwrap().replacen('?',"$1",1).replacen('?',"$2",1);
+        let plan=erpx_people_payroll_server::public::native_read_sql::read_statement("people_payroll_rd_flow_routing_person_legal_name").expect("registered flow routing legal name plan");
+        assert_eq!(plan.bind_count,2);
+        assert_eq!(plan.sql.matches('?').count(),2);
+        let adapter=std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/workflow-flow-routing-facts.ts")).unwrap();
+        assert_eq!(adapter.matches("people_payroll_rd_flow_routing_person_legal_name").count(),1,"both reads must delegate to the single registered plan");
+        assert!(adapter.contains("readPrepareFlowCommandPerson(companyId:string,userId:string){return legalName(companyId,userId);}"));
+        assert!(adapter.contains("readAssignFlowPrimaryAdministrator(companyId:string,userId:string){return legalName(companyId,userId);}"));
+        assert!(!adapter.contains("SELECT legal_name FROM hr_people"),"the retired inline legal-name SQL must stay retired");
+        let sql=plan.sql.replacen('?',"$1",1).replacen('?',"$2",1);
         let mut tx=pool.raw().begin().await.unwrap();
         sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
         lock_journal_flow_people_sources(&mut tx).await.unwrap();
@@ -169,10 +166,18 @@ async fn stock_count_people_engagements_retain_exact_same_unit_source() {
             INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES('a1','person-one','holding_owner','[]','company',0,8000000000000000,1,'holding')")
             .execute(pool.raw()).await.unwrap();
         sqlx::query("UPDATE hr_engagements SET version=9007199254740992 WHERE id='e2'").execute(pool.raw()).await.unwrap();
-        let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const {activeStaffSelect}=await import('./modules/operations/server/src/adapters/staff-policy.ts');process.stdout.write(activeStaffSelect);"#;
-        let out=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).args(["--conditions=react-server","-e",script]).output().unwrap();
-        assert!(out.status.success(),"actual TS staff source: {}",String::from_utf8_lossy(&out.stderr));
-        let sql=String::from_utf8(out.stdout).unwrap().replacen('?',"$1",1).replacen('?',"$2",1).replacen('?',"$3",1);
+        let staff_policy=std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../modules/operations/server/src/adapters/staff-policy.ts")).unwrap();
+        assert!(!staff_policy.contains("activeStaffSelect"),"the retired activeStaffSelect mirror must stay retired");
+        let staff_sql=r#"SELECT p.id person_id,p.user_id,p.legal_name,e.id engagement_id,e.version engagement_version,
+  e.company_id,e.branch_id,e.department_id,e.worker_type,e.start_date,e.end_date,e.manager_person_id,e.level_id,l.name level_name,l.rank level_rank,l.level_number,e.position_id,pos.is_ceo,pos.roster_required,e.self_service_top_level
+  FROM (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) p JOIN (SELECT "id","person_id","company_id","branch_id","department_id","worker_type","employment_type","status","start_date","end_date","manager_person_id","job_title","currency","version","created_by","created_at","updated_at","pay_group_id","level_id","position_id","self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id
+  LEFT JOIN (SELECT "id","company_id","code","name","rank","active","version","created_at","updated_at","level_number" FROM staff_levels) l ON l.id=e.level_id AND l.company_id=e.company_id
+  LEFT JOIN (SELECT "id","company_id","branch_id","department_id","title","level_id","reports_to_position_id","is_ceo","active","version","created_by","created_at","updated_at","requirements","roster_required" FROM organization_positions) pos ON pos.id=e.position_id AND pos.company_id=e.company_id AND pos.active=1
+  WHERE p.company_id=? AND p.status='active' AND p.merged_into_id IS NULL AND p.user_id IS NOT NULL
+  AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))
+  AND EXISTS(SELECT 1 FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a WHERE a.user_id=p.user_id AND a.company_id=p.company_id
+    AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND a.valid_from<=? AND a.valid_until>?)"#;
+        let sql=staff_sql.replacen('?',"$1",1).replacen('?',"$2",1).replacen('?',"$3",1);
         let sql=format!("SELECT user_id,engagement_id FROM ({sql}) s ORDER BY user_id,engagement_id");
         let company=CompanyId::new("company").unwrap();
         let mut missing=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *missing).await.unwrap();

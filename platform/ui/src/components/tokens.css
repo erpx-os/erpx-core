@@ -7,6 +7,9 @@
   --ui-type-card: 17px;
   --ui-type-body: 15px;
   --ui-type-meta: 13px;
+  --ui-font-size-sm: .875rem;
+  --ui-font-size-md: 1rem;
+  --ui-font-size-lg: 1.125rem;
   --ui-space-1: 4px;
   --ui-space-2: 8px;
   --ui-space-3: 12px;
@@ -27,6 +30,7 @@
   --ui-motion-normal: 200ms;
   --ui-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ui-focus-ring: 0 0 0 3px var(--ui-brand-glow);
+  --ui-focus-ring-color: #2f69f5;
   --ui-ink: #3e4a59;
   --ui-ink-strong: #182534;
   --ui-muted: #586577;
@@ -35,6 +39,7 @@
   --ui-line-strong: #b9c4d1;
   --ui-control-border: #7b8178;
   --ui-paper: #f2f5f8;
+  --ui-bg: #f2f5f8;
   --ui-card: #fff;
   --ui-card-2: #e9eef4;
   --ui-brand: #2f69f5;
@@ -54,6 +59,7 @@
   --ui-warm: #efe8dc;
   --ui-shadow-sm: 0 1px 2px #18253412;
   --ui-shadow-md: 0 12px 32px #1825341a;
+  --ui-shadow-menu: 0 8px 24px #0002;
   --ui-on-brand: #ffffff;
   --ui-green: #306746;
   --ui-green-soft: #edf5ee;
@@ -68,12 +74,14 @@ html[data-theme="dark"] {
   --ui-line-strong: #637184;
   --ui-control-border: #858d86;
   --ui-paper: #151a21;
+  --ui-bg: #151a21;
   --ui-card: #252d37;
   --ui-card-2: #303b48;
   --ui-brand: #78a2ff;
   --ui-brand-strong: #a9c1ff;
   --ui-brand-soft: #283650;
   --ui-brand-glow: #78a2ff1f;
+  --ui-focus-ring-color: #78a2ff;
   --ui-blue: #abc5f6;
   --ui-blue-soft: #263448;
   --ui-teal: #b5dfda;
@@ -87,6 +95,7 @@ html[data-theme="dark"] {
   --ui-warm: #423c2e;
   --ui-shadow-sm: 0 1px 2px #0002;
   --ui-shadow-md: 0 12px 40px #0003;
+  --ui-shadow-menu: 0 8px 24px #0002;
   --ui-on-brand: #1b233a;
   --ui-green: #afd5b7;
   --ui-green-soft: #293c31;
@@ -102,12 +111,14 @@ html[data-theme="dark"] {
     --ui-line-strong: #637184;
     --ui-control-border: #858d86;
     --ui-paper: #151a21;
+    --ui-bg: #151a21;
     --ui-card: #252d37;
     --ui-card-2: #303b48;
     --ui-brand: #78a2ff;
     --ui-brand-strong: #a9c1ff;
     --ui-brand-soft: #283650;
     --ui-brand-glow: #78a2ff1f;
+    --ui-focus-ring-color: #78a2ff;
     --ui-blue: #abc5f6;
     --ui-blue-soft: #263448;
     --ui-teal: #b5dfda;
@@ -121,9 +132,22 @@ html[data-theme="dark"] {
     --ui-warm: #423c2e;
     --ui-shadow-sm: 0 1px 2px #0002;
     --ui-shadow-md: 0 12px 40px #0003;
+    --ui-shadow-menu: 0 8px 24px #0002;
     --ui-on-brand: #1b233a;
     --ui-green: #afd5b7;
     --ui-green-soft: #293c31;
     color-scheme: dark;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  html {
+    scroll-behavior: auto !important;
   }
 }

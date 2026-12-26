@@ -9,7 +9,7 @@ use erpx_platform_runtime_server::public::postgres::{
     load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, IdentifierSource, RecordId, TimestampMillis,
+    BusinessError, Clock, CompanyId, FailureKind, IdentifierSource, RecordId, TimestampMillis,
 };
 use erpx_workflow_server::public::commands::*;
 use sqlx::{Connection, PgConnection};
@@ -186,12 +186,75 @@ async fn receipt_effect_audit_and_outbox_commit_once_and_replay_requires_current
         assert!(replay.replayed);
         assert_eq!(first.result, replay.result);
         assert!(matches!(
-            execute(&pool, r#"{"amount":2}"#, false, false).await,
-            Err(Error::Business(_))
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), |c| Box::pin(async move {
+                    PgCommandLedger::new(
+                        CompanyId::new("company").unwrap(),
+                        c,
+                        &mut Authority { deny: false },
+                        &Time,
+                        &mut Ids,
+                    )
+                    .execute(&command(r#"{"amount":2}"#), &mut Unpreparable)
+                    .await
+                }))
+                .await,
+            Err(Error::Business(ref e))
+                if e.code == "IDEMPOTENCY_CONFLICT" && e.kind == FailureKind::Conflict
         ));
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
+        assert!(matches!(
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), |c| Box::pin(async move {
+                    let mut foreign = actor();
+                    foreign.company_id = CompanyId::new("foreign-company").unwrap();
+                    let mut authority = ReplayAuthority {
+                        actor: foreign,
+                        guard: None,
+                    };
+                    PgCommandLedger::new(
+                        CompanyId::new("foreign-company").unwrap(),
+                        c,
+                        &mut authority,
+                        &Time,
+                        &mut Ids,
+                    )
+                    .execute(&command(r#"{"amount":1}"#), &mut Unpreparable)
+                    .await
+                }))
+                .await,
+            Err(Error::Business(ref e))
+                if e.code == "IDEMPOTENCY_CONFLICT" && e.kind == FailureKind::Conflict
+        ));
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
         assert!(matches!(
             execute(&pool, r#"{"amount":1}"#, true, false).await,
-            Err(Error::Business(_))
+            Err(Error::Business(ref e)) if e.code == "TEST_CURRENT_AUTHORITY_DENIED"
+        ));
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
+        assert!(matches!(
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), |c| Box::pin(async move {
+                    let mut foreign = actor();
+                    foreign.user_id =
+                        erpx_platform_shared_server::public::UserId::new("foreign-user").unwrap();
+                    let mut authority = ReplayAuthority {
+                        actor: foreign,
+                        guard: None,
+                    };
+                    PgCommandLedger::new(
+                        CompanyId::new("company").unwrap(),
+                        c,
+                        &mut authority,
+                        &Time,
+                        &mut Ids,
+                    )
+                    .execute(&command(r#"{"amount":1}"#), &mut Unpreparable)
+                    .await
+                }))
+                .await,
+            Err(Error::Business(ref e))
+                if e.code == "IDEMPOTENCY_CONFLICT" && e.kind == FailureKind::Conflict
         ));
         assert_eq!(counts(&pool).await, (1, 1, 1, 1));
         let payload: String = sqlx::query_scalar("SELECT payload_json FROM outbox_events")
@@ -1228,7 +1291,7 @@ if(!match)throw Error('QUALITY_SCRAP_TS_JOIN_CHANGED');process.stdout.write(matc
         sqlx::query("SAVEPOINT receipt_shadow").execute(&mut *tx).await.unwrap();sqlx::query("CREATE TEMP TABLE command_receipts(command_id text)").execute(&mut *tx).await.unwrap();assert!(source.require_current(&mut tx).await.is_err());sqlx::query("ROLLBACK TO SAVEPOINT receipt_shadow").execute(&mut *tx).await.unwrap();
         sqlx::query("SAVEPOINT receipt_bad_json").execute(&mut *tx).await.unwrap();
         let inserted=sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES('malformed','quality.hold.disposition.scrap','maker','hash','hold','{bad','{\"companyId\":\"company\"}',1)").execute(&mut *tx).await;
-        if inserted.is_ok() {let bad_count=RecordId::new("quality-scrap-malformed").unwrap();let bad=QualityScrapRequestReceiptScope {command_id:"malformed",company:&company,hold_id:&hold,count_id:&bad_count,actor:&actor};assert!(inspect_quality_scrap_request_receipt(&mut tx,bad).await.is_err());} else {assert_eq!(inserted.unwrap_err().as_database_error().and_then(|e|e.code()).as_deref(),Some("22P02"));}
+        match inserted {Ok(_)=>{let bad_count=RecordId::new("quality-scrap-malformed").unwrap();let bad=QualityScrapRequestReceiptScope {command_id:"malformed",company:&company,hold_id:&hold,count_id:&bad_count,actor:&actor};assert!(inspect_quality_scrap_request_receipt(&mut tx,bad).await.is_err());}Err(error)=>{assert_eq!(error.as_database_error().and_then(|e|e.code()).as_deref(),Some("22P02"));}}
         sqlx::query("ROLLBACK TO SAVEPOINT receipt_bad_json").execute(&mut *tx).await.unwrap();
         sqlx::query("SAVEPOINT receipt_oversized").execute(&mut *tx).await.unwrap();
         sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES('large','quality.hold.disposition.scrap','maker','hash','hold',jsonb_build_object('countId','quality-scrap-large','blob',repeat('x',2097153))::text,'{\"companyId\":\"company\"}',1)").execute(&mut *tx).await.unwrap();

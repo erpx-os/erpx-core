@@ -171,6 +171,7 @@ pub struct LawCorpusCommand {
 pub trait LegalLawCorpusPorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -513,11 +514,10 @@ pub fn parse_lawcorpus_command(raw: &Value) -> Result<LawCorpusCommand, Business
                 command.revision_label = Some(label);
                 command.published_on = Some(required_date(wire.published_on.clone())?);
                 command.effective_from = Some(required_date(wire.effective_from.clone())?);
-                if let Some(until) = &wire.effective_until {
-                    if !valid_calendar_date(until) {
+                if let Some(until) = &wire.effective_until
+                    && !valid_calendar_date(until) {
                         return Err(invalid("Use valid calendar dates."));
                     }
-                }
             }
         }
         LawCorpusAction::ApplicabilityPropose => {
@@ -625,16 +625,28 @@ async fn extraction_page_mapping<P: LegalLawCorpusPorts>(
         .unwrap_or(false))
 }
 
+struct ChunkInsert<'a> {
+    company: &'a str,
+    item_id: &'a str,
+    document: &'a LawDocumentRow,
+    chunks: &'a [LawChunk],
+    revision_id: Option<&'a str>,
+    review_id: Option<&'a str>,
+}
+
 async fn insert_chunks<P: LegalLawCorpusPorts>(
     ports: &mut P,
     identifiers: &mut impl IdentifierSource,
-    company: &str,
-    item_id: &str,
-    document: &LawDocumentRow,
-    chunks: &[LawChunk],
-    revision_id: Option<&str>,
-    review_id: Option<&str>,
+    req: ChunkInsert<'_>,
 ) -> Result<(), LawCorpusError> {
+    let ChunkInsert {
+        company,
+        item_id,
+        document,
+        chunks,
+        revision_id,
+        review_id,
+    } = req;
     for chunk in chunks {
         let chunk_id = identifiers.next().as_str().to_owned();
         let text_checksum = sha256_hex(chunk.text.as_bytes());
@@ -705,7 +717,7 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
         .into());
     }
     if let Some(prior) = ports
-        .replay(key, request_hash, operation, &item_id, raw)
+        .replay(actor, key, request_hash, operation, &item_id, raw)
         .await?
     {
         return Ok(prior);
@@ -761,11 +773,10 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
             }
             if command.action == LawCorpusAction::RevisionImport {
                 let effective_from = command.effective_from.as_deref().unwrap_or_default();
-                if let Some(until) = command.effective_until.as_deref() {
-                    if until <= effective_from {
+                if let Some(until) = command.effective_until.as_deref()
+                    && until <= effective_from {
                         return Err(legal_invalid("Effective date range is reversed.").into());
                     }
-                }
                 let source_id = command.source_id.as_deref().unwrap_or_default();
                 if !ports
                     .registered_source(source_id, &item_id, &company)
@@ -775,8 +786,8 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                         legal_invalid("Choose this rule's registered official source.").into(),
                     );
                 }
-                if let Some(check_id) = command.source_check_id.as_deref() {
-                    if !ports
+                if let Some(check_id) = command.source_check_id.as_deref()
+                    && !ports
                         .pending_check(check_id, source_id, &company, &document.checksum)
                         .await?
                     {
@@ -786,7 +797,6 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                         )
                         .into());
                     }
-                }
                 ports
                     .law_source_guard(source_id, &company, &item_id)
                     .await?;
@@ -810,12 +820,14 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                 insert_chunks(
                     ports,
                     identifiers,
-                    &company,
-                    &item_id,
-                    &document,
-                    &chunks,
-                    Some(key.as_str()),
-                    None,
+                    ChunkInsert {
+                        company: &company,
+                        item_id: &item_id,
+                        document: &document,
+                        chunks: &chunks,
+                        revision_id: Some(key.as_str()),
+                        review_id: None,
+                    },
                 )
                 .await?;
                 if let Some(check_id) = command.source_check_id.as_deref() {
@@ -840,12 +852,14 @@ pub async fn execute_lawcorpus_command<P: LegalLawCorpusPorts>(
                 insert_chunks(
                     ports,
                     identifiers,
-                    &company,
-                    &item_id,
-                    &document,
-                    &chunks,
-                    None,
-                    Some(key.as_str()),
+                    ChunkInsert {
+                        company: &company,
+                        item_id: &item_id,
+                        document: &document,
+                        chunks: &chunks,
+                        revision_id: None,
+                        review_id: Some(key.as_str()),
+                    },
                 )
                 .await?;
             }
@@ -1083,6 +1097,11 @@ mod tests {
         chunks: Vec<(String, bool)>,
         registered_url: Option<String>,
         decided: Option<String>,
+        replay_actor: Option<LegalAuxiliaryActor>,
+        replay_operation: Option<String>,
+        replay_aggregate: Option<String>,
+        commit_operation: Option<String>,
+        commit_aggregate: Option<String>,
     }
 
     fn rule_item() -> LawItemRow {
@@ -1108,12 +1127,16 @@ mod tests {
     impl LegalLawCorpusPorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _a: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _r: &'a Value,
         ) -> LawCorpusFuture<'a, Option<Value>> {
+            self.replay_actor = Some(actor.clone());
+            self.replay_operation = Some(operation.to_owned());
+            self.replay_aggregate = Some(aggregate.to_owned());
             ok!(self.replay.clone())
         }
         fn item<'a>(
@@ -1361,8 +1384,8 @@ mod tests {
             _a: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _ag: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _v: i64,
             _e: i64,
             _ev: &'a str,
@@ -1370,6 +1393,8 @@ mod tests {
             result: Value,
             _now: i64,
         ) -> LawCorpusFuture<'a, Value> {
+            self.commit_operation = Some(operation.to_owned());
+            self.commit_aggregate = Some(aggregate.to_owned());
             self.committed = Some(result.clone());
             ok!(result)
         }
@@ -1546,5 +1571,41 @@ mod tests {
         let out = run(&mut fake, &actor(&["legal.manage"]), raw).unwrap();
         assert_eq!(out["evidenceId"], "prior");
         assert!(fake.committed.is_none());
+    }
+
+    #[test]
+    fn replay_receives_caller_actor_and_receipt_identity() {
+        let raw = json!({
+            "action":"law.source.register","id":"item-one","expectedVersion":2,
+            "reason":"Official gazette source","sourceUrl":"https://www.moi.go.th/law",
+            "title":"Gazette law text"
+        });
+        let mut fake = Fake {
+            item: Some(rule_item()),
+            replay: Some(
+                json!({"id":"item-one","evidenceId":"prior","version":3,"state":"pending"}),
+            ),
+            ..Fake::default()
+        };
+        let home = actor(&["legal.manage"]);
+        run(&mut fake, &home, raw.clone()).unwrap();
+        assert_eq!(fake.replay_actor.as_ref(), Some(&home));
+        assert_eq!(fake.replay_operation.as_deref(), Some("law.source.register"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
+        let mut foreign = actor(&["legal.manage"]);
+        foreign.user_id = UserId::new("user-two").unwrap();
+        foreign.assignment_id = AssignmentId::new("assignment-two").unwrap();
+        foreign.company_id = CompanyId::new("company-two").unwrap();
+        run(&mut fake, &foreign, raw.clone()).unwrap();
+        assert_eq!(fake.replay_actor.as_ref(), Some(&foreign));
+        let mut fresh = Fake {
+            item: Some(rule_item()),
+            ..Fake::default()
+        };
+        run(&mut fresh, &home, raw).unwrap();
+        assert_eq!(fresh.replay_operation, fresh.commit_operation);
+        assert_eq!(fresh.replay_aggregate, fresh.commit_aggregate);
+        assert_eq!(fresh.commit_operation.as_deref(), Some("law.source.register"));
+        assert_eq!(fresh.commit_aggregate.as_deref(), Some("item-one"));
     }
 }

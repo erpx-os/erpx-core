@@ -5,9 +5,8 @@
 use crate::domain::requisition::{
     ChangePlan, CreatePlan, MAX_EVENT_ROWS, MAX_WORKSPACE_ROWS, ReceiptSnapshot, RequisitionChange,
     RequisitionEventRow, RequisitionReceipt, RequisitionRequest, RequisitionRow, TalentActor,
-    access_changed, change_identity, change_plan, create_identity, create_plan,
+    access_changed, change_identity, change_plan, chars_len, create_identity, create_plan,
     idempotency_conflict, js_trim, readback_invalid, requisition_not_found, source_invalid,
-    utf16_len,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, RecordId};
 use serde_json::Value;
@@ -34,15 +33,20 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
-    let authority: Value =
-        serde_json::from_str(&receipt.authority_json).map_err(|_| readback_invalid())?;
+    let Some(authority_json) = receipt.authority_json.as_deref() else {
+        return Ok(None);
+    };
+    let authority: Value = serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
     if authority["companyId"].as_str() != Some(actor.company_id.as_str())
         || authority["assignmentId"].as_str() != Some(actor.assignment_id.as_str())
     {
         return Err(idempotency_conflict());
     }
+    let Some(result_json) = receipt.result_json.as_deref() else {
+        return Ok(None);
+    };
     let parsed: RequisitionReceipt =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     if parsed.id != id
         || parsed.version < 1
         || !matches!(
@@ -76,10 +80,10 @@ fn validate_events(rows: Vec<RequisitionEventRow>) -> Result<Vec<Value>, Busines
         if row.version <= previous
             || row.version > 1_000_000
             || js_trim(&row.action).is_empty()
-            || utf16_len(&row.action) > 200
+            || chars_len(&row.action) > 200
             || row.actor_id.is_empty()
             || js_trim(&row.reason).is_empty()
-            || utf16_len(&row.reason) > crate::domain::requisition::MAX_REASON
+            || chars_len(&row.reason) > crate::domain::requisition::MAX_REASON
             || js_trim(&row.status).is_empty()
             || row.created_at < 0
         {
@@ -178,7 +182,7 @@ pub async fn create_requisition<R: TalentRequisitionCommandRepository>(
     let id = crate::domain::requisition::requisition_id(key.as_str());
     let identity = create_identity(actor, key.as_str(), &id, &input);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(
@@ -214,7 +218,7 @@ pub async fn change_requisition<R: TalentRequisitionCommandRepository>(
     let identity = change_identity(actor, key.as_str(), id, &input);
     let operation = input.action.operation();
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(
@@ -295,4 +299,30 @@ pub async fn requisition_detail<R: TalentRequisitionReadRepository>(
         "requisition": row.to_json(actor),
         "events": events,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(action: String, reason: String) -> RequisitionEventRow {
+        RequisitionEventRow {
+            version: 1,
+            action,
+            actor_id: "user-1".into(),
+            reason,
+            status: "approved".into(),
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn event_action_and_reason_bounds_count_unicode_scalars() {
+        let at_limit = event("😀".repeat(200), "ก".repeat(3_000));
+        assert!(validate_events(vec![at_limit]).is_ok());
+        let long_action = event("ก".repeat(201), "Independent review".into());
+        assert!(validate_events(vec![long_action]).is_err());
+        let long_reason = event("approve".into(), "😀".repeat(3_001));
+        assert!(validate_events(vec![long_reason]).is_err());
+    }
 }

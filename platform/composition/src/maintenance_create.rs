@@ -26,9 +26,9 @@ use erpx_maintenance_server::public::{
         maintenance_creation_vacancy,
     },
 };
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, FailureKind, HoldingId, IdentifierSource, RecordId,
+    BusinessError, Clock, CommandKey, FailureKind, IdentifierSource, RecordId,
     TimestampMillis,
 };
 use erpx_workflow_server::public::commands::{
@@ -63,7 +63,6 @@ impl HoldingWorkSourcePreparation for MaintenanceCreationPreparation {
 
 #[derive(Clone)]
 struct CreateFacts {
-    holding: HoldingId,
     company: erpx_platform_shared_server::public::CompanyId,
     work_id: RecordId,
     key: CommandKey,
@@ -329,7 +328,6 @@ impl<W: Clock + Sync, G: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W, 
         let key = self.key.clone();
         let work_id = RecordId::new(format!("maintenance-{}", key.as_str()))?;
         let source = CreateFacts {
-            holding: self.current.holding_id().clone(),
             company: workspace.company_id.clone(),
             work_id: work_id.clone(),
             key: key.clone(),
@@ -356,7 +354,7 @@ impl<W: Clock + Sync, G: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W, 
             work_version_after: 1,
             updated_at_after: source.now,
         };
-        let image = source.clone();
+        let _image = source.clone();
         let notification_source = CreateNotificationSource {
             facts: facts.clone(),
             image: source.clone(),
@@ -449,16 +447,29 @@ impl<W: Clock + Sync, G: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W, 
     }
 }
 
+pub struct Create<'a, W, G, I> {
+    pub current: &'a AuthorizedWorkContext,
+    pub key: &'a CommandKey,
+    pub input: &'a NormalizedMaintenanceCreate,
+    pub mode: PackageEnforcementMode,
+    pub write_clock: &'a W,
+    pub guard_clock: &'a G,
+    pub identifiers: &'a mut I,
+}
+
 pub async fn execute_maintenance_create<W: Clock + Sync, G: Clock + Sync, I: IdentifierSource>(
     c: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    key: &CommandKey,
-    input: &NormalizedMaintenanceCreate,
-    mode: PackageEnforcementMode,
-    write_clock: &W,
-    guard_clock: &G,
-    identifiers: &mut I,
+    req: Create<'_, W, G, I>,
 ) -> Result<erpx_workflow_server::public::commands::CommandOutcome, Error> {
+    let Create {
+        current,
+        key,
+        input,
+        mode,
+        write_clock,
+        guard_clock,
+        identifiers,
+    } = req;
     let record_id = RecordId::new(format!("maintenance-{}", key.as_str()))?;
     let request = WorkflowRequest {
         key: key.as_str().into(),

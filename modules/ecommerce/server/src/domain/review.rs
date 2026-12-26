@@ -259,7 +259,8 @@ pub fn replay(
     if receipt.request_hash != request_hash {
         return Err(idempotency_conflict());
     }
-    let parsed = parse_receipt_result(&receipt.result_json)?;
+    let result_json = receipt.result_json.as_deref().ok_or_else(source_invalid)?;
+    let parsed = parse_receipt_result(result_json)?;
     if parsed.id != review.id
         || parsed.status != review.next_status
         || parsed.version != review.expected_version + 1

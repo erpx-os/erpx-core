@@ -141,11 +141,13 @@ describe('Identity access read-tail r29 assignment probe families', () => {
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     expect(hash('adapters/product-sso-store.ts')).toBe('730f044ac221e697ac532776efe511067c77216ab969956ce9457c1d05d83182');
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
-    // Lane 142: iam-probe keeps only the live revoked probe; r27/r26/r25
-    // files are retired. Lane 825: r28 is retired whole; its live POS role
-    // read is the native pc_pos_holding_assignment_role plan.
-    const probeSql = readAbsent('adapters/iam-probe-sql.ts');
-    expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(readAbsent('adapters/record-source-authority.ts')).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(readAbsent('adapters/record-source-authority.ts')).not.toContain('revokedSessionProbeSql');
+    const port = readAbsent('adapters/control_read_plan.rs');
+    expect(port).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
     expect((readAbsent('adapters/read-tail-family-r28.ts').match(/export const assignmentRoleSql =/g) ?? []).length).toBe(0);
     for (const [rel, name] of [
       ['adapters/read-tail-family-r27.ts', 'iamConnectionByIdSql'],

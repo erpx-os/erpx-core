@@ -10,6 +10,7 @@ pub mod native_lane_37;
 pub mod notes;
 pub mod notes_http;
 pub mod package_obligations;
+pub mod package_obligations_backend;
 pub mod package_obligations_http;
 pub mod portal;
 pub(crate) mod portal_action_source;

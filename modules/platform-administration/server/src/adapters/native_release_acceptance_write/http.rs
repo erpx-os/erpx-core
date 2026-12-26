@@ -136,7 +136,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -152,22 +152,19 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
     })
 }
 fn valid_key(key: &str) -> bool {
-    (8..=KEY_LIMIT).contains(&key.len())
+    (8..=KEY_LIMIT).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
 }
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -237,23 +234,23 @@ fn require_origin(
     }
     Ok(())
 }
-async fn command_body(request: Request) -> Result<(HeaderMap, String, Value), Response> {
+async fn command_body(request: Request) -> Result<(HeaderMap, String, Value), Box<Response>> {
     let headers = request.headers().clone();
     let body = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(body) => body,
-        Err(_) => return Err(error_response(malformed())),
+        Err(_) => return Err(Box::new(error_response(malformed()))),
     };
     let key = match unique_header(&headers, HeaderName::from_static("idempotency-key")) {
         Ok(Some(key)) if valid_key(key) => key.to_owned(),
-        _ => return Err(error_response(key_required())),
+        _ => return Err(Box::new(error_response(key_required()))),
     };
     match unique_header(&headers, header::CONTENT_TYPE) {
         Ok(Some(value)) if value.starts_with("application/json") => {}
-        _ => return Err(error_response(malformed())),
+        _ => return Err(Box::new(error_response(malformed()))),
     }
     let value: Value = match serde_json::from_slice::<Value>(&body) {
         Ok(value) if value.is_object() => value,
-        _ => return Err(error_response(malformed())),
+        _ => return Err(Box::new(error_response(malformed()))),
     };
     Ok((headers, key, value))
 }
@@ -298,7 +295,7 @@ macro_rules! release_command {
         ) -> Response {
             let (headers, key, value) = match command_body(request).await {
                 Ok(parts) => parts,
-                Err(response) => return response,
+                Err(response) => return *response,
             };
             respond(
                 run(
@@ -329,7 +326,7 @@ async fn submit_release(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         run(
@@ -445,7 +442,7 @@ async fn post_release_tail(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let segments = tail_segments(&tail);
     let dispatch = match segments.as_slice() {

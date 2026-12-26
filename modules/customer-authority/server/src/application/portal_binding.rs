@@ -61,7 +61,7 @@ pub trait PortalBindingSource {
 }
 
 /// Retained `portalReleaseAllowed`: the owner release read for one Company.
-pub async fn portal_release_allowed<S: PortalBindingSource>(
+pub async fn portal_release_allowed<S: PortalBindingSource + ?Sized>(
     source: &mut S,
     company_id: &str,
 ) -> Result<bool, BusinessError> {
@@ -73,7 +73,7 @@ pub async fn portal_release_allowed<S: PortalBindingSource>(
 /// allows without a query, a closed release gate refuses, `shadow` keeps the
 /// release gate only, and `enforced` additionally reads the fixed capability
 /// statement for the purpose.
-pub async fn customer_portal_purchase_allowed<S: PortalBindingSource>(
+pub async fn customer_portal_purchase_allowed<S: PortalBindingSource + ?Sized>(
     source: &mut S,
     mode: PortalPurchaseMode,
     company_id: &str,
@@ -96,7 +96,7 @@ pub async fn customer_portal_purchase_allowed<S: PortalBindingSource>(
 
 /// Retained `readCustomerPortalBindingScope`: the scoped row only when the
 /// `history` purchase gate allows it for the row's own Company.
-pub async fn read_portal_binding_scope<S: PortalBindingSource>(
+pub async fn read_portal_binding_scope<S: PortalBindingSource + ?Sized>(
     source: &mut S,
     mode: PortalPurchaseMode,
     query: BindingScopeQuery,
@@ -121,7 +121,7 @@ pub async fn read_portal_binding_scope<S: PortalBindingSource>(
 
 /// Retained `attachments-portal-facts.ts:readPortalBinding`: staff or external
 /// facts only when the `history` purchase gate allows the row's Company.
-pub async fn read_portal_binding_facts<S: PortalBindingSource>(
+pub async fn read_portal_binding_facts<S: PortalBindingSource + ?Sized>(
     source: &mut S,
     mode: PortalPurchaseMode,
     query: BindingFactsQuery,
@@ -146,14 +146,14 @@ pub async fn read_portal_binding_facts<S: PortalBindingSource>(
 
 /// Retained `attachments-portal-facts.ts:versionGuard` as an executable
 /// question: the approved, unexpired binding still carries this version.
-pub async fn portal_binding_version_current<S: PortalBindingSource>(
+pub async fn portal_binding_version_current<S: PortalBindingSource + ?Sized>(
     source: &mut S,
     binding_id: &str,
     company_id: &str,
     version: i64,
 ) -> Result<bool, BusinessError> {
     validate_company(company_id)?;
-    if binding_id.is_empty() || binding_id.len() > 200 || version < 0 {
+    if binding_id.is_empty() || binding_id.chars().count() > 200 || version < 0 {
         return Err(invalid());
     }
     source
@@ -164,13 +164,13 @@ pub async fn portal_binding_version_current<S: PortalBindingSource>(
 /// Retained `portalAttachmentWithdrawProof`: resolve the Files link to its
 /// customer binding, prove the verified external owner, then re-prove the
 /// binding is still current. A missing link and a foreign link are one 404.
-pub async fn portal_attachment_withdraw_proof<S: PortalBindingSource>(
+pub async fn portal_attachment_withdraw_proof<S: PortalBindingSource + ?Sized>(
     source: &mut S,
     actor: WithdrawActor,
     link_id: &str,
 ) -> Result<PortalAttachmentWithdrawProof, BusinessError> {
     actor.validate()?;
-    if link_id.is_empty() || link_id.len() > 200 {
+    if link_id.is_empty() || link_id.chars().count() > 200 {
         return Err(invalid());
     }
     let row = source

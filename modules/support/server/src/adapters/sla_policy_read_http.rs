@@ -84,7 +84,7 @@ pub fn sla_policy_read_http_router(
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 async fn work(
@@ -403,5 +403,12 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "SUPPORT_SLA_POLICY_HTTP_CONFIGURATION_INVALID");
+    }
+
+    #[test]
+    fn valid_id_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"ก".repeat(200)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"😀".repeat(201)));
     }
 }

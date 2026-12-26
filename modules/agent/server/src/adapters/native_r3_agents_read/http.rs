@@ -151,7 +151,7 @@ pub fn agents_read_router(
     let mut map = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || !valid_slug(&target.holding_slug)
             || !bounded(&target.origin)
             || !valid_origin(&target.origin)

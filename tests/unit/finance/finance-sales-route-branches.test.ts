@@ -95,7 +95,7 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     expect(presenter).toContain('salesWorkspace(actor, search)');
     for (const tab of ['quote', 'sales', 'receipts']) {
       const screen = read(`platform/workplace/src/routes/holdings/[holdingSlug]/finance/documents/sales/${tab}/_screen.tsx`);
-      expect(screen).toContain('salesWorkspace(actor, search)', tab);
+      expect(screen, tab).toContain('salesWorkspace(actor, search)');
     }
   });
 
@@ -115,5 +115,12 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
     // The bare root is gateway-owned: GET finance/sales serves the Rust sales workspace (N368).
     expect(JSON.stringify(gateway)).toContain('"finance/sales"');
     expect(read('modules/finance/server/src/adapters/sales_workspace_http.rs')).toContain('"/api/v1/holdings/{holding_slug}/finance/sales"');
+  });
+
+  it('plans sales default account guards through withContext before the prepare batch', () => {
+    const sales = read('modules/finance/server/src/adapters/sales.ts');
+    expect(sales.match(/nativeFinanceGuard\(/g)).toHaveLength(1);
+    expect(sales).toContain("nativeFinanceGuard('finance_guard_active_account_version',key,`account-${index}`,[account.id,actor.companyId,account.version]).withContext({db:tx,companyId:actor.companyId}).planStatement()");
+    expect(sales).not.toContain("...accounts.map((account,index)=>nativeFinanceGuard('finance_guard_active_account_version',key,`account-${index}`,[account.id,actor.companyId,account.version])),");
   });
 });

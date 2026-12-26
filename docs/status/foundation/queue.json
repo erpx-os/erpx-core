@@ -1,0 +1,1268 @@
+{
+  "version": "1.5",
+  "branch": "codex/erpx-dioxus-foundation",
+  "baseline": "d1f9fee6ee1be2b888a6421271c0c0aa555f23da",
+  "tasks": [
+    {
+      "id": "M00-HANDOFF",
+      "title": "Take handoff from the migration coordinator; inspect completion evidence, active writers, task reservations, and pending work",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-REFS",
+      "title": "Compare local and remote branches; record the agreed source and target SHAs; check permissions and merge rules",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-CANDIDATE",
+      "title": "Simulate the merge from the pinned SHA; assign conflict resolution by owner; record the merge result for verification",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-CHECK",
+      "title": "Verify the merged Rust code and existing API consumers; repeat high-risk cases; prepare rollback",
+      "status": "waived",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-MERGE",
+      "title": "Codex re-reviews the base, checks CI results and repo-required approvals, then merges into `development` within its permissions",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "M00-VERIFY",
+      "title": "Compare the remote result with the verified result; retest; record the SHA and evidence for P00-BASE",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "P00-BASE",
+      "title": "Record merged SHA R from M00-VERIFY and trace it back to the Rust migration evidence",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "P00-MAP",
+      "title": "Survey pages, API routes, and background jobs from the post-merge base; map each feature to its user goal and service owner",
+      "status": "done",
+      "evidence": "trace/README.md"
+    },
+    {
+      "id": "P00-WIP",
+      "title": "Identify pending work, occupied resources, and contracts that must not be changed unilaterally",
+      "status": "done",
+      "evidence": "delivery/handoff.md"
+    },
+    {
+      "id": "P00-RECOVERY",
+      "title": "Define the rollback base and the scope that must be preserved",
+      "status": "done",
+      "evidence": "delivery/recovery.md"
+    },
+    {
+      "id": "P01-INDEX",
+      "title": "Organize README, the contributor guide, and docs/TOC.md to lead readers to the actual work",
+      "status": "done",
+      "evidence": "README.md"
+    },
+    {
+      "id": "P01-OWN",
+      "title": "Design a single Cargo workspace for Rust and Dioxus; organize apps, products, modules, and platform by DDD; specify each context's data writer, ports, and adapters, with a crate migration and consolidation plan",
+      "status": "done",
+      "evidence": "delivery/boundaries.md"
+    },
+    {
+      "id": "P01-WORDS",
+      "title": "Organize business vocabulary, data ownership boundaries, and decision rationale records",
+      "status": "done",
+      "evidence": "delivery/words.md"
+    },
+    {
+      "id": "P01-BRANCH",
+      "title": "Define the Foundation base and how per-app work is integrated",
+      "status": "done",
+      "evidence": "delivery/branches.md"
+    },
+    {
+      "id": "P01-OPEN",
+      "title": "Separate Community and Enterprise scope; lay out the public Community roadmap for every phase; define what must be permission-checked before publication",
+      "status": "done",
+      "evidence": "delivery/community.md"
+    },
+    {
+      "id": "P01-QUEUE",
+      "title": "Place the JSON register in Git and specify in `AGENTS.md` that Muse CLI reuses existing code, reduces duplication, adds no comments in source or tests, and returns concise results for Codex to manage the queue and sync Markdown with GitHub Projects",
+      "status": "done",
+      "evidence": "delivery/handoff.md"
+    },
+    {
+      "id": "P02-APP",
+      "title": "Define the app manifest, installation, opening in the Shell, and removal",
+      "status": "done",
+      "evidence": "contracts/app.md"
+    },
+    {
+      "id": "P02-AUTH",
+      "title": "Build a permission matrix for persons, companies, branches, roles, and windows, separating authority by app, module, and field",
+      "status": "done",
+      "evidence": "contracts/access.md"
+    },
+    {
+      "id": "P02-DATA",
+      "title": "Separate permissions to send, retain, stop sharing, and reuse data, with per-field exceptions when a branch separates",
+      "status": "done",
+      "evidence": "contracts/data.md"
+    },
+    {
+      "id": "P02-TX",
+      "title": "Specify the transaction-result owner and automated verification contracts using existing codes; include Inbox delivery conditions; separate Command and Query per CQRS; test repeated state reads without creating new transactions",
+      "status": "done",
+      "evidence": "contracts/transactions.md"
+    },
+    {
+      "id": "P02-UI",
+      "title": "Provide stunning-grade Horizon + Pulse standard examples for Core and every service; design Dioxus around user tasks; choose layout by available space and device",
+      "status": "done",
+      "evidence": "contracts/ui.md"
+    },
+    {
+      "id": "P02-AI",
+      "title": "Define the scope of additional menus, permissions, and charging",
+      "status": "done",
+      "evidence": "contracts/extensions.md"
+    },
+    {
+      "id": "P02-OPS",
+      "title": "Design a small shared Dev Container base; separate optional tools; specify how to measure size and cache, with plans for macOS, LAN, and upgrades",
+      "status": "done",
+      "evidence": "contracts/operations.md"
+    },
+    {
+      "id": "P02-TEST",
+      "title": "Link every feature's purpose, permissions, and business outcome to test cases; measure ease of new flows and check visual and motion quality",
+      "status": "done",
+      "evidence": "contracts/testing.md"
+    },
+    {
+      "id": "P03-CUT",
+      "title": "Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO",
+      "status": "done",
+      "worker": "muse-lead",
+      "resources": [],
+      "evidence": "delivery/p03.md"
+    },
+    {
+      "id": "P03-DEV",
+      "title": "Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64",
+      "status": "in_progress",
+      "evidence": "delivery/p03.md",
+      "worker": "muse-lead",
+      "resources": [
+        "db/erpx-dev-provision"
+      ]
+    },
+    {
+      "id": "P03-RENDER",
+      "title": "Test an example page that reads and writes mock data through Rust",
+      "status": "review",
+      "evidence": "delivery/p03.md"
+    },
+    {
+      "id": "P03-CAT",
+      "title": "Prove that a product outside the Core build set can be added",
+      "status": "done",
+      "evidence": "delivery/p03.md"
+    },
+    {
+      "id": "P03-QUALITY",
+      "title": "Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points",
+      "status": "blocked",
+      "evidence": "delivery/p03-quality.md",
+      "worker": "muse-lead"
+    },
+    {
+      "id": "P04-LOGIN",
+      "title": "Set up the first machine administrator and test branch and organization accounts",
+      "status": "done",
+      "evidence": "delivery/p04-login.md"
+    },
+    {
+      "id": "P04-SHELL",
+      "title": "Open Tiles + Inbox as the role-based start page with direct links",
+      "status": "review",
+      "worker": null,
+      "resources": [],
+      "evidence": "delivery/p04-shell-convergence.md"
+    },
+    {
+      "id": "P04-LOCAL",
+      "title": "Test macOS Local, Server, and free LAN sharing modes",
+      "status": "review",
+      "evidence": "delivery/p04-local.md",
+      "worker": "muse-lead",
+      "integrated": true
+    },
+    {
+      "id": "P04-READY",
+      "title": "Certify the shared base for per-app teams",
+      "status": "review",
+      "evidence": "delivery/p04-shell-convergence.md"
+    },
+    {
+      "id": "P06-LINK",
+      "title": "Pair companies and define per-app permissions, data types, and fields",
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p06-link.md",
+      "resources": [
+        "modules/identity-access/server",
+        "modules/crm/server",
+        "migrations/postgres/holding-write",
+        "platform/composition/src/private_development_api.rs"
+      ]
+    },
+    {
+      "id": "P06-OFF",
+      "title": "Simulate a branch losing contact with head office while per-field policies change",
+      "status": "planned"
+    },
+    {
+      "id": "P06-RETRY",
+      "title": "Test single-database transaction rollback and automated cross-server result verification",
+      "status": "review",
+      "worker": "muse-lead",
+      "integrated": true,
+      "evidence": "delivery/p06-retry.md",
+      "resources": [
+        "tests/integration/pos",
+        "docs/status/foundation/delivery/p06-retry.md"
+      ]
+    },
+    {
+      "id": "P06-REVOKE",
+      "title": "Verify that revoked shared data does not return via stale queues or backup recovery",
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "docs/status/foundation/delivery/p06-revoke.md"
+      ]
+    },
+    {
+      "id": "P06-EXIT",
+      "title": "Rehearse removing an independent server and migrating a branch from the shared base, with per-field exceptions",
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "docs/status/foundation/delivery/p06-exit.md"
+      ]
+    },
+    {
+      "id": "P07-MENU",
+      "title": "Build menus and forms with mock data via BYOK, Local AI, and ERPX AI",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p07-menu.md",
+      "resources": [
+        "modules/agent/server"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P07-REVIEW",
+      "title": "Check the impact of editing menus and menu, item, and field permissions",
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "modules/agent/server",
+        "modules/agent/ui"
+      ]
+    },
+    {
+      "id": "P07-BILL",
+      "title": "Test ERPX AI charges as auditable cost plus service fee in the mock system",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p07-bill.md",
+      "resources": [
+        "modules/billing/server",
+        "modules/commercial/server"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P07-ENT",
+      "title": "Check central commands by app, module, and field, separating Enterprise and Community permissions",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p07-ent.md",
+      "resources": [
+        "modules/identity-access/server"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P08-MATRIX",
+      "title": "Build a readiness matrix by app, version, operating system, and install mode",
+      "status": "review",
+      "evidence": "delivery/p08-matrix.md",
+      "integrated": true
+    },
+    {
+      "id": "P08-UPGRADE",
+      "title": "Rehearse install, upgrade to N and N−1, restore, and data verification",
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "resources": [
+        "docs/status/foundation/delivery/p08-upgrade.md"
+      ]
+    },
+    {
+      "id": "P08-NOTES",
+      "title": "Prepare release notes, install guide, known issues, and issue reporting",
+      "status": "review",
+      "evidence": "delivery/p08-notes.md"
+    },
+    {
+      "id": "P08-RELEASE",
+      "title": "Separate release approval from development completion",
+      "status": "planned"
+    },
+    {
+      "id": "P05-APPS-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-apps.md"
+    },
+    {
+      "id": "P05-APPS-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-apps.md",
+      "resources": [
+        "products/apps/ui-dioxus",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-APPS-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-apps.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-APPS-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-apps.md",
+      "resources": [
+        "products/apps/ui-dioxus"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-APPS-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-apps.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-apps.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-POS-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-pos.md"
+    },
+    {
+      "id": "P05-POS-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pos.md",
+      "resources": [
+        "products/pos/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-POS-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pos.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-POS-04",
+      "title": "Verify correctness",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pos.md",
+      "resources": [
+        "products/pos/ui"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-POS-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pos.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-pos.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PMS-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-pms.md"
+    },
+    {
+      "id": "P05-PMS-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pms.md",
+      "resources": [
+        "products/pms/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PMS-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pms.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PMS-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pms.md",
+      "resources": [
+        "products/pms/ui"
+      ]
+    },
+    {
+      "id": "P05-PMS-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-pms.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-pms.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-FINANCE-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-finance.md"
+    },
+    {
+      "id": "P05-FINANCE-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-finance.md",
+      "resources": [
+        "products/finance/ui"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-FINANCE-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-finance.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-FINANCE-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-finance.md",
+      "resources": [
+        "products/finance/ui"
+      ]
+    },
+    {
+      "id": "P05-FINANCE-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-finance.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-finance.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PEOPLE-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-people.md"
+    },
+    {
+      "id": "P05-PEOPLE-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-people.md",
+      "resources": [
+        "products/people/ui-dioxus",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PEOPLE-03",
+      "title": "Open in ERPX",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-people.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PEOPLE-04",
+      "title": "Verify correctness",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-people.md",
+      "resources": [
+        "products/people/ui-dioxus"
+      ]
+    },
+    {
+      "id": "P05-PEOPLE-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-people.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-people.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SALES-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-sales.md"
+    },
+    {
+      "id": "P05-SALES-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-sales.md",
+      "resources": [
+        "products/sales/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SALES-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-sales.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SALES-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-sales.md",
+      "resources": [
+        "products/sales/ui"
+      ]
+    },
+    {
+      "id": "P05-SALES-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-sales.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-sales.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SUPPLY-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-supply.md"
+    },
+    {
+      "id": "P05-SUPPLY-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-supply.md",
+      "resources": [
+        "products/supply/ui-dioxus",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SUPPLY-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-supply.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SUPPLY-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-supply.md",
+      "resources": [
+        "products/supply/ui-dioxus"
+      ]
+    },
+    {
+      "id": "P05-SUPPLY-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-supply.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-supply.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-ASSETS-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-assets.md"
+    },
+    {
+      "id": "P05-ASSETS-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-assets.md",
+      "resources": [
+        "products/assets/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-ASSETS-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-assets.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-ASSETS-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-assets.md",
+      "resources": [
+        "products/assets/ui"
+      ]
+    },
+    {
+      "id": "P05-ASSETS-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-assets.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-assets.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PROJECTS-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-projects.md"
+    },
+    {
+      "id": "P05-PROJECTS-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "products/projects/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PROJECTS-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-PROJECTS-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "products/projects/ui"
+      ]
+    },
+    {
+      "id": "P05-PROJECTS-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-projects.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-projects.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-RECRUIT-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-recruit.md"
+    },
+    {
+      "id": "P05-RECRUIT-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-recruit.md",
+      "resources": [
+        "products/recruit/ui-dioxus",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-RECRUIT-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-recruit.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-RECRUIT-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-recruit.md",
+      "resources": [
+        "products/recruit/ui-dioxus"
+      ]
+    },
+    {
+      "id": "P05-RECRUIT-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-recruit.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-recruit.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-LEARN-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-learn.md"
+    },
+    {
+      "id": "P05-LEARN-02",
+      "title": "Standalone use",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-learn.md",
+      "resources": [
+        "products/learn/ui-dioxus",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-LEARN-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-learn.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-LEARN-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-learn.md",
+      "resources": [
+        "products/learn/ui-dioxus"
+      ]
+    },
+    {
+      "id": "P05-LEARN-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-learn.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-learn.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SUPPORT-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-support.md"
+    },
+    {
+      "id": "P05-SUPPORT-02",
+      "title": "Standalone use",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-support.md",
+      "resources": [
+        "products/support/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SUPPORT-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-support.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SUPPORT-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-support.md",
+      "resources": [
+        "products/support/ui"
+      ]
+    },
+    {
+      "id": "P05-SUPPORT-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-support.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-support.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SERVICE-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-service.md"
+    },
+    {
+      "id": "P05-SERVICE-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-service.md",
+      "resources": [
+        "products/service/ui-dioxus",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SERVICE-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-service.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-SERVICE-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-service.md",
+      "resources": [
+        "products/service/ui-dioxus"
+      ]
+    },
+    {
+      "id": "P05-SERVICE-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-service.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-service.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-LEGAL-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-legal.md"
+    },
+    {
+      "id": "P05-LEGAL-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-legal.md",
+      "resources": [
+        "products/legal/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-LEGAL-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-legal.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-LEGAL-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-legal.md",
+      "resources": [
+        "products/legal/ui"
+      ]
+    },
+    {
+      "id": "P05-LEGAL-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-legal.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-legal.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-MANUFACTURING-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-manufacturing.md"
+    },
+    {
+      "id": "P05-MANUFACTURING-02",
+      "title": "Standalone use",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-manufacturing.md",
+      "resources": [
+        "products/manufacturing/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-MANUFACTURING-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-manufacturing.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-MANUFACTURING-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-manufacturing.md",
+      "resources": [
+        "products/manufacturing/ui"
+      ]
+    },
+    {
+      "id": "P05-MANUFACTURING-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-manufacturing.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-manufacturing.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-IT-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-it.md"
+    },
+    {
+      "id": "P05-IT-02",
+      "title": "Standalone use",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-it.md",
+      "resources": [
+        "products/it/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-IT-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-it.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-IT-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-it.md",
+      "resources": [
+        "products/it/ui"
+      ]
+    },
+    {
+      "id": "P05-IT-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-it.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-it.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-CRM-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-crm.md"
+    },
+    {
+      "id": "P05-CRM-02",
+      "title": "Standalone use",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-crm.md",
+      "resources": [
+        "products/crm/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-CRM-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-crm.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-CRM-04",
+      "title": "Verify correctness",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-crm.md",
+      "resources": [
+        "products/crm/ui"
+      ]
+    },
+    {
+      "id": "P05-CRM-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-crm.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-crm.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-CUSTOMER-01",
+      "title": "Define scope",
+      "status": "done",
+      "evidence": "delivery/p05-customer.md"
+    },
+    {
+      "id": "P05-CUSTOMER-02",
+      "title": "Standalone use",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-customer.md",
+      "resources": [
+        "products/customer/ui",
+        "apps/launcher/src/main.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-CUSTOMER-03",
+      "title": "Open in ERPX",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-customer.md",
+      "resources": [
+        "platform/ui/src/foundation.rs"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-CUSTOMER-04",
+      "title": "Verify correctness",
+      "status": "done",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-customer.md",
+      "resources": [
+        "products/customer/ui"
+      ]
+    },
+    {
+      "id": "P05-CUSTOMER-05",
+      "title": "Submit for release review",
+      "status": "review",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-customer.md",
+      "resources": [
+        "docs/status/foundation/delivery/p05-customer.md"
+      ],
+      "integrated": true
+    },
+    {
+      "id": "P05-EXIT-NEXT-MAP",
+      "title": "Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement",
+      "status": "in_progress",
+      "worker": "muse-lead",
+      "evidence": "delivery/p05-exit-next.md",
+      "resources": [
+        "tests/integration/pms",
+        "tests/catalogue",
+        "docs/status/foundation/delivery/p05-exit-next.md"
+      ]
+    },
+    {
+      "id": "P05-EXIT-NEXT-RUNTIME",
+      "title": "Remove active Next.js and React runtimes after replacements are proven",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-DEPS",
+      "title": "Remove legacy TypeScript business runtime dependencies",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-BUILD",
+      "title": "Remove Next.js build and deployment requirements and stale setup instructions",
+      "status": "planned"
+    },
+    {
+      "id": "P05-EXIT-NEXT-VERIFY",
+      "title": "Verify clean Web and macOS builds and installation at the final gate",
+      "status": "planned"
+    }
+  ]
+}

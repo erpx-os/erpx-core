@@ -53,6 +53,7 @@ pub fn prelude_origin(origin: Option<&str>, public_origin: &str) -> Result<(), P
 
 /// Key gate: the retained handler rejects a missing key before reading the
 /// body or resolving the work context.
+#[cfg(test)]
 pub fn prelude_key(key: Option<&str>) -> Result<(), PreludeError> {
     match key {
         Some(value) if !value.is_empty() => Ok(()),
@@ -125,6 +126,7 @@ pub fn get_field_fallback(has_id: bool, detail_not_found: bool, modules: &[Strin
 }
 
 /// Module slugs from a validated native work-context object.
+#[cfg(test)]
 pub fn context_modules(context: &Value) -> Vec<String> {
     match context.get("modules").and_then(Value::as_array) {
         Some(modules) => modules
@@ -173,7 +175,7 @@ const EXCEPTION_CHANGE_STATUSES: &[(&str, &[&str])] = &[
 
 fn identifier(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
-    if text.is_empty() || text.len() > 200 {
+    if text.is_empty() || text.chars().count() > 200 {
         return None;
     }
     Some(text.to_owned())
@@ -186,7 +188,7 @@ fn positive_integer(value: Option<&Value>) -> Option<i64> {
 
 fn non_empty_reason(value: Option<&Value>) -> bool {
     match value.and_then(Value::as_str) {
-        Some(text) => text.trim().len() >= 3 && text.len() <= 4000,
+        Some(text) => text.trim().chars().count() >= 3 && text.chars().count() <= 4000,
         None => false,
     }
 }
@@ -249,10 +251,10 @@ pub fn expected_receipt(input: &Value, key: &str) -> Option<ReceiptExpectation> 
                 && identifier(input.get("policyId")).is_some()
                 && positive_integer(input.get("policyVersion")).is_some()
                 && identifier(input.get("ownerId")).is_some()
-                && title.trim().len() >= 3
-                && title.len() <= 160
-                && issue.trim().len() >= 3
-                && issue.len() <= 4000;
+                && title.trim().chars().count() >= 3
+                && title.chars().count() <= 160
+                && issue.trim().chars().count() >= 3
+                && issue.chars().count() <= 4000;
             return valid.then(|| ReceiptExpectation {
                 id: format!("operations-exception-{key}"),
                 statuses: vec!["open"],
@@ -315,12 +317,14 @@ pub fn browser_envelope(data: Value) -> Value {
     serde_json::json!({ "data": data })
 }
 
+#[cfg(test)]
 fn safe_int(value: Option<&Value>) -> bool {
     value
         .and_then(Value::as_i64)
         .is_some_and(|number| (1..=9_007_199_254_740_991).contains(&number))
 }
 
+#[cfg(test)]
 fn row_values(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
         object.values().all(|item| {
@@ -333,6 +337,7 @@ fn row_values(value: &Value) -> bool {
     })
 }
 
+#[cfg(test)]
 fn field_exception_ok(row: &Value, source: &Value, company: &str) -> bool {
     let Some(e) = row.as_object() else {
         return false;
@@ -396,6 +401,7 @@ fn field_exception_ok(row: &Value, source: &Value, company: &str) -> bool {
 
 /// Mirror of `validFieldOperationsWorkspace` (operations-work-model): the
 /// field workspace reply shape a binding must prove before merging.
+#[cfg(test)]
 pub fn valid_field_workspace(value: &Value, company: &str) -> bool {
     let Some(v) = value.as_object() else {
         return false;
@@ -459,6 +465,7 @@ pub fn valid_field_workspace(value: &Value, company: &str) -> bool {
 }
 
 /// Mirror of `validFieldOperationsDetailRead`: detail reply shape for `id`.
+#[cfg(test)]
 pub fn valid_field_detail_read(value: &Value, company: &str, id: &str) -> bool {
     let Some(v) = value.as_object() else {
         return false;
@@ -677,7 +684,7 @@ mod tests {
     fn merge_field_detail_grafts_source() {
         let merged = merge_field_detail(
             json!({"exceptions":[],"actorId":"u1"}),
-            json!({"row":{"id":"e1"},"source":{"kind":"field_service_order"},"history":[],"canWrite":true,"canReview":false}),
+            &json!({"row":{"id":"e1"},"source":{"kind":"field_service_order"},"history":[],"canWrite":true,"canReview":false}),
         );
         assert_eq!(
             merged,
@@ -735,5 +742,27 @@ mod tests {
         assert!(valid_field_detail_read(&detail, "company-1", "e1"));
         assert!(!valid_field_detail_read(&detail, "company-1", "e2"));
         assert!(!valid_field_detail_read(&detail, "company-2", "e1"));
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars_not_bytes() {
+        let wide = "é".repeat(200);
+        assert_eq!(identifier(Some(&json!(wide))), Some(wide.clone()));
+        assert_eq!(identifier(Some(&json!("é".repeat(201)))), None);
+        let reason = |text: String| non_empty_reason(Some(&json!(text)));
+        assert!(!reason("éé".to_owned()));
+        assert!(reason("ééé".to_owned()));
+        assert!(reason("漢".repeat(4000)));
+        assert!(!reason("漢".repeat(4001)));
+        let open = |title: String| {
+            expected_receipt(
+                &json!({"entity":"exception","source":{"kind":"staff_task","id":"t1","version":1},"policyId":"p1","policyVersion":1,"ownerId":"u1","title":title,"issue":"It is late"}),
+                "k",
+            )
+            .is_some()
+        };
+        assert!(!open("éé".to_owned()));
+        assert!(open("漢".repeat(160)));
+        assert!(!open("漢".repeat(161)));
     }
 }

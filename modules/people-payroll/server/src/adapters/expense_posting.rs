@@ -152,6 +152,15 @@ pub struct ExpensePostingInvoiceInput {
     pub updated_at: i64,
 }
 
+pub struct ExpensePostedMoneyRequest<'a> {
+    pub actor_user_id: &'a str,
+    pub journal_id: &'a str,
+    pub invoice_id: &'a str,
+    pub transaction_date: &'a str,
+    pub currency: &'a str,
+    pub total_minor: i64,
+}
+
 /// Finance/composition-bound posting effects. Every method
 /// defaults to fail-loud; composition binds the finance owner
 /// effects (`prepareJournal`, `retainEmployeeParty`,
@@ -192,22 +201,9 @@ pub trait ExpensePostingPorts: Send {
     fn prepare_posted_money<'a>(
         &'a mut self,
         connection: &'a mut PgConnection,
-        actor_user_id: &'a str,
-        journal_id: &'a str,
-        invoice_id: &'a str,
-        transaction_date: &'a str,
-        currency: &'a str,
-        total_minor: i64,
+        request: ExpensePostedMoneyRequest<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
-        let _ = (
-            connection,
-            actor_user_id,
-            journal_id,
-            invoice_id,
-            transaction_date,
-            currency,
-            total_minor,
-        );
+        let _ = (connection, request);
         Box::pin(async move { Err(port_unavailable().into()) })
     }
 
@@ -657,12 +653,14 @@ pub async fn post_expense_claim<P: ExpensePostingPorts>(
     ports
         .prepare_posted_money(
             connection,
-            &actor.user_id,
-            &journal_id,
-            &invoice_id,
-            &input.entry_date,
-            &currency,
-            total,
+            ExpensePostedMoneyRequest {
+                actor_user_id: &actor.user_id,
+                journal_id: &journal_id,
+                invoice_id: &invoice_id,
+                transaction_date: &input.entry_date,
+                currency: &currency,
+                total_minor: total,
+            },
         )
         .await?;
 
@@ -1080,14 +1078,10 @@ mod tests {
         fn prepare_posted_money<'a>(
             &'a mut self,
             _connection: &'a mut PgConnection,
-            _actor_user_id: &'a str,
-            journal_id: &'a str,
-            invoice_id: &'a str,
-            _transaction_date: &'a str,
-            _currency: &'a str,
-            _total_minor: i64,
+            request: ExpensePostedMoneyRequest<'a>,
         ) -> PgWorkFuture<'a, (), BusinessError> {
-            self.calls.push(format!("money:{journal_id}:{invoice_id}"));
+            self.calls
+                .push(format!("money:{}:{}", request.journal_id, request.invoice_id));
             Box::pin(async move { Ok(()) })
         }
 

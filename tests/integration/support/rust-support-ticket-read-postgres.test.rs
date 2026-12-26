@@ -774,7 +774,7 @@ async fn support_http_read_returns_workspace_and_detail_and_hides_unreadable_sou
         // Unauthenticated, origin, foreign Company and absent selectors fail closed.
         assert_eq!(get("/api/v1/holdings/acme/support", None, "company", "support-holding-a", None).await.0, 401);
         assert_eq!(get("/api/v1/holdings/acme/support", Some(cookie.clone()), "company", "support-holding-a", Some("https://evil.example.test")).await.0, 403);
-        assert_eq!(get("/api/v1/holdings/acme/support", Some(cookie.clone()), "other", "support-holding-a", None).await.0 != 200, true);
+        assert!(get("/api/v1/holdings/acme/support", Some(cookie.clone()), "other", "support-holding-a", None).await.0 != 200);
         assert_eq!(get("/api/v1/holdings/other/support", Some(cookie.clone()), "company", "support-holding-a", None).await.0, 404);
         assert_eq!(get("/api/v1/holdings/acme/support?id=ticket-absent", Some(cookie), "company", "support-holding-a", None).await.0, 404);
     })

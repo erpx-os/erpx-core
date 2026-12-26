@@ -302,7 +302,6 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for RuntimeNativ
                             )
                             .into());
                         }
-                        drop(repository);
                         // Control-scoped infrastructure writes have no Holding
                         // receipt/audit/outbox ledger; that ledger lives only
                         // in Holding databases.

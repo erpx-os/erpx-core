@@ -440,3 +440,54 @@ async fn current_native_account_unit_blocks_switch_then_rejects_its_retired_chil
   assert!(stale.is_err());
  }).await;
 }
+
+#[tokio::test]
+async fn revoked_assignment_cannot_regain_access_on_old_session_after_role_switch() {
+    use erpx_identity_access_server::public::work_context::{
+        ExpectedWorkSelection, HoldingWorkContextInspector, HoldingWorkspaceRequest,
+    };
+    use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId};
+    with_system(|system| async move {
+        let now = fixture::account::NOW;
+        let a = login(&system, "a@example.test", None).await;
+        let old = child(&system, &a, ACME).await;
+        context(&system.holdings[0], &old, "fixture-a").await;
+        let holding = &system.holdings[0];
+        sqlx::query("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('synthetic-company','company','acme','Synthetic Acme',NULL,'synthetic-company',NULL,'active')").execute(holding.raw()).await.unwrap();
+        sqlx::query("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','fixture_revocation_role','Fixture revocation',false,1,'active')").execute(holding.raw()).await.unwrap();
+        sqlx::query("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','fixture_revocation_role',1,'[]','[]','[\"holding\"]','fixture',0)").execute(holding.raw()).await.unwrap();
+        sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES('fixture-grant','fixture-a','fixture_revocation_role','[]','synthetic-company',$1,$2,1,'holding')").bind(now - 1000).bind(now + 3600000).execute(holding.raw()).await.unwrap();
+        sqlx::query("UPDATE active_work_contexts SET assignment_id='fixture-grant',assignment_version=1 WHERE session_id=$1").bind(&old.result.session_id).execute(holding.raw()).await.unwrap();
+        let proof = PresentedSecrets { active: Some(old.token.clone()), browser: None, saved: vec![] }.proof(&SystemAuthenticationSecrets);
+        let inspector = HoldingWorkContextInspector::new(system.control.clone(), system.holdings[0].clone(), HoldingId::new("h001").unwrap(), fixture::account::policy(), system.scenario.clock.clone(), fixture::account::holding_registry()).unwrap();
+        let request = |revision: i64, assignment: &str, version: i64| HoldingWorkspaceRequest {
+            company_id: CompanyId::new("synthetic-company").unwrap(),
+            branch_slug: None,
+            department_slug: None,
+            expected: Some(ExpectedWorkSelection { revision, assignment_id: AssignmentId::new(assignment).unwrap(), assignment_version: version }),
+            mutation: true,
+        };
+        let current = inspector.inspect("acme.example.test", proof.clone(), request(1, "fixture-grant", 1)).await.unwrap();
+        assert_eq!(current.assignment().id.as_str(), "fixture-grant");
+        assert_eq!(current.revision(), 1);
+        let revoked = sqlx::query("UPDATE assignments SET revoked_at=$3,version=version+1 WHERE id=$1 AND company_id=$2 AND version=1 AND revoked_at IS NULL").bind("fixture-grant").bind("synthetic-company").bind(now).execute(holding.raw()).await.unwrap().rows_affected();
+        assert_eq!(revoked, 1);
+        let cleared = sqlx::query("UPDATE active_work_contexts SET assignment_id=NULL,assignment_version=NULL,revision=revision+1,updated_at=$3 WHERE company_id=$1 AND assignment_id=$2").bind("synthetic-company").bind("fixture-grant").bind(now).execute(holding.raw()).await.unwrap().rows_affected();
+        assert_eq!(cleared, 1);
+        match inspector.inspect("acme.example.test", proof.clone(), request(1, "fixture-grant", 1)).await {
+            Err(PgTransactionError::Business(e)) => assert_eq!(e.code, "WORK_ROLE_UNAVAILABLE"),
+            other => panic!("revoked assignment must not pass: {other:?}"),
+        }
+        sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES('fixture-grant-2','fixture-a','fixture_revocation_role','[]','synthetic-company',$1,$2,1,'holding')").bind(now - 1000).bind(now + 3600000).execute(holding.raw()).await.unwrap();
+        let switched = sqlx::query("UPDATE active_work_contexts SET assignment_id=$1,assignment_version=1,revision=revision+1,updated_at=$2 WHERE session_id=$3 AND user_id='fixture-a' AND company_id='synthetic-company' AND revision=2").bind("fixture-grant-2").bind(now).bind(&old.result.session_id).execute(holding.raw()).await.unwrap().rows_affected();
+        assert_eq!(switched, 1);
+        match inspector.inspect("acme.example.test", proof.clone(), request(1, "fixture-grant", 1)).await {
+            Err(PgTransactionError::Business(e)) => assert_eq!(e.code, "WORK_CONTEXT_CHANGED"),
+            other => panic!("old stamps must not pass after role switch: {other:?}"),
+        }
+        let current = inspector.inspect("acme.example.test", proof, request(3, "fixture-grant-2", 1)).await.unwrap();
+        assert_eq!(current.assignment().id.as_str(), "fixture-grant-2");
+        assert_eq!(current.revision(), 3);
+    }).await;
+}

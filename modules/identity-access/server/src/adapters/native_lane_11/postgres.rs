@@ -8,7 +8,7 @@
 
 use crate::adapters::native_lane_11::{
     application::{PersonIdentityFuture, PersonIdentityQuery},
-    domain::{RoleRevision, SuccessorRow, unavailable},
+    domain::{ActorScope, RoleRevision, SuccessorRow, unavailable},
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -84,6 +84,8 @@ pub fn directory_sql(kind: &str, can_manage: bool) -> Option<&'static str> {
 /// `iam-service-reads.ts` literals with `?` renumbered to `$n` in bind order.
 pub const ROLE_ONE_SQL: &str = "SELECT r.*,v.permissions_json,v.grantable_json,v.scopes_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id IN ('*',$1) AND r.id=$2 AND r.status='active'";
 pub const ROLE_IDS_SQL: &str = "SELECT id FROM iam_roles WHERE company_id IN ('*',$1) AND status='active' AND published_revision>0 ORDER BY built_in DESC,name";
+
+pub const ACTOR_SCOPE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)) AS active, EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'iam.directory.manage')) AS can_manage";
 
 pub fn role_list_sql(count: usize) -> String {
     format!(
@@ -346,6 +348,39 @@ impl PersonIdentityQuery for PgPersonIdentityQuery {
                         .fetch_all(&mut *connection)
                         .await
                         .map_err(|_| PgTransactionError::Business(unavailable()))
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+
+    fn actor_scope<'a>(
+        &'a self,
+        company: &'a str,
+        actor: &'a str,
+    ) -> PersonIdentityFuture<'a, ActorScope> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = company.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                let actor = actor.clone();
+                Box::pin(async move {
+                    let row = sqlx::query(ACTOR_SCOPE_SQL)
+                        .bind(company.as_str())
+                        .bind(actor.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    Ok(ActorScope {
+                        active: row.try_get("active").map_err(|_| unavailable())?,
+                        can_manage: row.try_get("can_manage").map_err(|_| unavailable())?,
+                    })
                 })
             })
             .await

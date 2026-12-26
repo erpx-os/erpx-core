@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { executeNativeBatch, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
-import { nativeCommercialCapabilityPredicate, type CommercialCapabilityPurpose } from '@erpx/commercial-server/adapters/native-owner-read';
+import { nativeCommercialCapabilityPredicate, type CommercialCapabilityPurpose } from '@erpx/commercial-server/public/native-owner-read';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 /**
  * Strict owner transport for the native Finance `command-plan` read route.
@@ -68,7 +68,7 @@ async function financePlanStatements(
   scheduledFragment?: string,
 ): Promise<Array<{ sql: string; values: readonly unknown[] }>> {
   const config = configuration();
-  const holding = config.holdings[0]!;
+  const holding = config.holdings.find(item => values.includes(item.companyId)) ?? config.holdings[0]!;
   const key = suppliedKey ?? 'fin-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).update(fragments ? JSON.stringify(fragments) : '').update(scheduledFragment ?? '').digest('hex').slice(0, 32);
   const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/finance/${path}`, config.privateBaseUrl);
   let response: Response;
@@ -99,7 +99,6 @@ async function financePlanStatements(
         }, config.timeoutMs);
   } catch { return unavailable(); }
   if (response.status !== 200) {
-    void response.body?.cancel().catch(() => undefined);
     const payload = await response.json().catch((): unknown => null);
     const err = record(payload) ? (payload as { error?: { code?: string; message?: string } }).error : undefined;
     if (response.status >= 400 && response.status < 500) {

@@ -5,6 +5,7 @@ pub use crate::application::supplier_bill_command::{
     CapturePreparedLine, CaptureReceiptFact, PolicyHead, PostingConfig, StoredSupplierBillReceipt,
     SupplierBillCapturePlan, SupplierBillCommandFuture, SupplierBillCommandRepository,
     SupplierBillCommandStaging, SupplierBillCommitPlan, SupplierBillDecidePlan,
+    SupplierBillInsertReceipt,
     SupplierBillPolicyPlan, assert_bill_state, assert_independent_review, capture_supplier_bill,
     decide_supplier_bill, save_supplier_bill_policy,
 };

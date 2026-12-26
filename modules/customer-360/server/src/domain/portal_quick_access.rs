@@ -72,7 +72,7 @@ pub fn valid_body(body: &QuickAccessBody) -> bool {
             ids.len() <= MAX_PINS
                 && ids.iter().all(|id| {
                     !id.is_empty()
-                        && id.encode_utf16().count() <= MAX_PIN_ID_UNITS
+                        && id.chars().count() <= MAX_PIN_ID_UNITS
                         && seen.insert(id.as_str())
                 })
         }
@@ -93,7 +93,7 @@ pub fn valid_reply(wire: &QuickAccessPreferenceWire) -> bool {
             ids.len() <= MAX_PINS
                 && ids.iter().all(|id| {
                     !id.is_empty()
-                        && id.encode_utf16().count() <= MAX_REPLY_PIN_ID_UNITS
+                        && id.chars().count() <= MAX_REPLY_PIN_ID_UNITS
                         && seen.insert(id.as_str())
                 })
         }
@@ -102,14 +102,14 @@ pub fn valid_reply(wire: &QuickAccessPreferenceWire) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_SLUG
+        && value.chars().count() <= MAX_SLUG
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn valid_key(value: &str) -> bool {
-    !value.is_empty() && value.encode_utf16().count() <= MAX_KEY_UNITS
+    !value.is_empty() && value.chars().count() <= MAX_KEY_UNITS
 }
 
 #[cfg(test)]
@@ -161,6 +161,24 @@ mod tests {
             0
         )));
         assert!(!valid_reply(&wire(None, -1)));
+    }
+
+    #[test]
+    fn pin_bounds_count_unicode_scalars() {
+        let body_with = |pin: String| QuickAccessBody {
+            pinned_ids: Some(vec![pin]),
+            expected_version: 0,
+        };
+        assert!(valid_body(&body_with("😀".repeat(240))));
+        assert!(!valid_body(&body_with("😀".repeat(241))));
+        let wire = |pin: String| QuickAccessPreferenceWire {
+            pinned_ids: Some(vec![pin]),
+            version: 0,
+        };
+        assert!(valid_reply(&wire("😀".repeat(200))));
+        assert!(!valid_reply(&wire("😀".repeat(201))));
+        assert!(valid_reply(&wire("é".repeat(200))));
+        assert!(!valid_reply(&wire("é".repeat(201))));
     }
 
     #[test]

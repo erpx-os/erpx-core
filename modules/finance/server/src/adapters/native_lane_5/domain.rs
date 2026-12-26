@@ -184,7 +184,7 @@ pub fn invalid_cursor() -> BusinessError {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -193,7 +193,7 @@ pub fn valid_slug(slug: &str) -> bool {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -209,7 +209,7 @@ pub fn valid_branch(value: &str) -> bool {
 }
 
 fn bounded_text(value: &Option<String>, max: usize) -> bool {
-    value.as_deref().is_none_or(|v| v.len() <= max)
+    value.as_deref().is_none_or(|v| v.chars().count() <= max)
 }
 
 pub fn validate_request(request: &CustomerReadRequest) -> Result<(), BusinessError> {
@@ -227,7 +227,7 @@ pub fn validate_request(request: &CustomerReadRequest) -> Result<(), BusinessErr
             if !request
                 .currency
                 .as_deref()
-                .is_some_and(|currency| !currency.is_empty() && currency.len() <= 16)
+                .is_some_and(|currency| !currency.is_empty() && currency.chars().count() <= 16)
             {
                 return Err(invalid());
             }
@@ -271,7 +271,7 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
             if request
                 .chart_id
                 .as_deref()
-                .is_some_and(|id| id.is_empty() || id.len() > 200)
+                .is_some_and(|id| id.is_empty() || id.chars().count() > 200)
             {
                 return Err(invalid());
             }
@@ -281,13 +281,13 @@ pub fn validate_record_facts(request: &RecordFactsRequest) -> Result<(), Busines
                 &request.value4,
                 &request.value5,
             ] {
-                if bound.as_deref().is_some_and(|value| value.len() > 40) {
+                if bound.as_deref().is_some_and(|value| value.chars().count() > 40) {
                     return Err(invalid());
                 }
             }
             if request
                 .offset
-                .is_none_or(|offset| offset < 0 || offset > 1_000_000)
+                .is_none_or(|offset| !(0..=1_000_000).contains(&offset))
             {
                 return Err(invalid());
             }
@@ -348,7 +348,7 @@ pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessErr
     if request
         .currency
         .as_deref()
-        .is_some_and(|value| value.len() != 3)
+        .is_some_and(|value| value.chars().count() != 3)
     {
         return Err(invalid());
     }
@@ -362,11 +362,24 @@ pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessErr
     if request
         .cursor
         .as_deref()
-        .is_some_and(|value| value.len() > 4096)
+        .is_some_and(|value| value.chars().count() > 4096)
     {
         return Err(invalid());
     }
     Ok(())
+}
+
+pub struct SalesScope<'a> {
+    pub(crate) company: &'a str,
+    pub(crate) branch: Option<&'a str>,
+    pub(crate) department: Option<&'a str>,
+    pub(crate) tab: &'a str,
+    pub(crate) q: &'a str,
+    pub(crate) status: &'a str,
+    pub(crate) start: &'a str,
+    pub(crate) end: &'a str,
+    pub(crate) currency: Option<&'a str>,
+    pub(crate) queue: Option<&'a str>,
 }
 
 /// Mirrors the retired `readListPage` scope hash for the sales lists:
@@ -374,18 +387,10 @@ pub fn validate_sales_list(request: &SalesListRequest) -> Result<(), BusinessErr
 /// `scope = [company, branch, department, tab, q, status, start, end,
 /// currency, queue]`; absent currency/queue hash as null (JSON `undefined`
 /// in an array serialises to null) while absent dates bind as `''`.
-pub fn sales_scope_hash(
-    company: &str,
-    branch: Option<&str>,
-    department: Option<&str>,
-    tab: &str,
-    q: &str,
-    status: &str,
-    start: &str,
-    end: &str,
-    currency: Option<&str>,
-    queue: Option<&str>,
-) -> String {
+pub fn sales_scope_hash(scope: SalesScope<'_>) -> String {
+    let SalesScope {
+        company, branch, department, tab, q, status, start, end, currency, queue,
+    } = scope;
     let text = |value: Option<&str>| match value {
         Some(value) => Value::String(value.to_owned()),
         None => Value::Null,
@@ -452,7 +457,7 @@ pub fn encode_cursor(
     reverse: bool,
     scope: &str,
 ) -> Result<String, BusinessError> {
-    if key.is_empty() || id.is_empty() || key.len() > 4096 || id.len() > 4096 {
+    if key.is_empty() || id.is_empty() || key.chars().count() > 4096 || id.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     serde_json::to_vec(&Cursor {
@@ -472,7 +477,7 @@ pub fn decode_cursor(raw: Option<&str>, scope: &str) -> Result<Option<Cursor>, B
     if raw.is_empty() {
         return Ok(None);
     }
-    if raw.len() > 4096 {
+    if raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -750,47 +755,47 @@ mod tests {
     fn native_lane_5_sales_scope_hash_matches_read_list_page_contract() {
         // sha256 of JSON.stringify([[company,null,null,"invoices","","",
         // "2026-01-01","2026-01-31",null,null],true,30])
-        let scope = sales_scope_hash(
-            "company-1",
-            None,
-            None,
-            "invoices",
-            "",
-            "",
-            "2026-01-01",
-            "2026-01-31",
-            None,
-            None,
-        );
+        let scope = sales_scope_hash(SalesScope {
+            company: "company-1",
+            branch: None,
+            department: None,
+            tab: "invoices",
+            q: "",
+            status: "",
+            start: "2026-01-01",
+            end: "2026-01-31",
+            currency: None,
+            queue: None,
+        });
         assert_eq!(
             scope,
             "6bc190598883742a2d2eb52daaab4fa2c88250ff145b1f0f9442f2192854c522"
         );
-        let other_tab = sales_scope_hash(
-            "company-1",
-            None,
-            None,
-            "receipts",
-            "",
-            "",
-            "2026-01-01",
-            "2026-01-31",
-            None,
-            None,
-        );
+        let other_tab = sales_scope_hash(SalesScope {
+            company: "company-1",
+            branch: None,
+            department: None,
+            tab: "receipts",
+            q: "",
+            status: "",
+            start: "2026-01-01",
+            end: "2026-01-31",
+            currency: None,
+            queue: None,
+        });
         assert_ne!(scope, other_tab);
-        let with_currency = sales_scope_hash(
-            "company-1",
-            None,
-            None,
-            "invoices",
-            "",
-            "",
-            "2026-01-01",
-            "2026-01-31",
-            Some("THB"),
-            None,
-        );
+        let with_currency = sales_scope_hash(SalesScope {
+            company: "company-1",
+            branch: None,
+            department: None,
+            tab: "invoices",
+            q: "",
+            status: "",
+            start: "2026-01-01",
+            end: "2026-01-31",
+            currency: Some("THB"),
+            queue: None,
+        });
         assert_ne!(scope, with_currency);
     }
 

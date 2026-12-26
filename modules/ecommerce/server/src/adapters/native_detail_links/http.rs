@@ -7,7 +7,7 @@
 //! error so the TypeScript transport fails closed.
 
 use crate::adapters::native_detail_links::application::{DetailLinkRead, read_detail_links};
-use crate::adapters::native_detail_links::domain::{MAX_ID_LEN, valid_id};
+use crate::adapters::native_detail_links::domain::{DetailLinkScope, MAX_ID_LEN, valid_id};
 use crate::adapters::native_detail_links::postgres::PgDetailLinkRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -18,6 +18,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, sync::Arc};
 
 const BODY_LIMIT: usize = 4 * 1024;
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DetailLinkTarget {
@@ -49,7 +50,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -141,6 +142,23 @@ pub fn router_for_holdings(
         })))
 }
 
+fn scope_from_headers(
+    headers: &HeaderMap,
+    checkout_id: &str,
+) -> Result<DetailLinkScope, BusinessError> {
+    if !valid_id(checkout_id) {
+        return Err(invalid());
+    }
+    let company = unique_header(headers, CONTEXT_COMPANY)?
+        .filter(|value| valid_id(value))
+        .ok_or_else(invalid)?
+        .to_owned();
+    Ok(DetailLinkScope {
+        checkout_id: checkout_id.to_owned(),
+        company_id: company,
+    })
+}
+
 /// The wire body carries only the checkout identity. Unknown keys are refused.
 fn wire(value: &serde_json::Value) -> Result<&str, BusinessError> {
     let object = value.as_object().ok_or_else(invalid)?;
@@ -151,7 +169,7 @@ fn wire(value: &serde_json::Value) -> Result<&str, BusinessError> {
         .get("checkoutId")
         .and_then(|value| value.as_str())
         .ok_or_else(invalid)?;
-    if !valid_id(checkout) || checkout.len() > MAX_ID_LEN {
+    if !valid_id(checkout) || checkout.chars().count() > MAX_ID_LEN {
         return Err(invalid());
     }
     Ok(checkout)
@@ -182,6 +200,7 @@ async fn read(
         }
         let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let checkout = wire(&body)?.to_owned();
+        let scope = scope_from_headers(&headers, &checkout)?;
         let host = unique_header(&headers, header::HOST)?
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?;
@@ -189,7 +208,7 @@ async fn read(
             .targets
             .get(&(host.to_owned(), slug))
             .ok_or_else(missing)?;
-        let value = read_detail_links(reader.as_ref(), &checkout).await?;
+        let value = read_detail_links(reader.as_ref(), &scope).await?;
         Ok::<_, BusinessError>(value)
     }
     .await;
@@ -222,6 +241,35 @@ mod tests {
                 "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID"
             );
         }
+    }
+
+    #[test]
+    fn scope_requires_one_valid_company_header() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            scope_from_headers(&headers, "checkout-1")
+                .unwrap_err()
+                .code,
+            "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID"
+        );
+        headers.insert(
+            CONTEXT_COMPANY,
+            HeaderValue::from_static("company-1"),
+        );
+        let scope = scope_from_headers(&headers, "checkout-1").unwrap();
+        assert_eq!(scope.checkout_id, "checkout-1");
+        assert_eq!(scope.company_id, "company-1");
+        assert_eq!(
+            scope_from_headers(&headers, "bad id").unwrap_err().code,
+            "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID"
+        );
+        headers.append(CONTEXT_COMPANY, HeaderValue::from_static("company-2"));
+        assert_eq!(
+            scope_from_headers(&headers, "checkout-1")
+                .unwrap_err()
+                .code,
+            "ECOMMERCE_DETAIL_LINKS_REQUEST_INVALID"
+        );
     }
 
     #[test]

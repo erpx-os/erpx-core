@@ -147,7 +147,7 @@ impl ReceiptCommand {
         let mut seen = std::collections::BTreeSet::new();
         for line in &self.lines {
             if line.line_id.is_empty()
-                || line.line_id.len() > 200
+                || line.line_id.chars().count() > 200
                 || !seen.insert(line.line_id.as_str())
                 || !(1..=MAX_SAFE).contains(&line.quantity_milli)
                 || line.allocations.len() > MAX_ALLOCATIONS
@@ -219,11 +219,11 @@ fn valid_optional_date(value: &Option<String>) -> bool {
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_identity(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200
+    !value.is_empty() && value.chars().count() <= 200
 }
 
 /// Current Commerce purchase order source. The repository reads only the
@@ -263,11 +263,11 @@ pub struct ReceiptOrderLine {
 impl ReceiptOrder {
     pub fn validate(&self, actor: &CommerceOrderActor) -> Result<(), BusinessError> {
         if self.id.is_empty()
-            || self.id.len() > 200
+            || self.id.chars().count() > 200
             || !matches!(self.state.as_str(), "confirmed" | "partially_fulfilled")
             || !(1..=MAX_SAFE).contains(&self.version)
             || self.warehouse_id.is_empty()
-            || self.warehouse_id.len() > 200
+            || self.warehouse_id.chars().count() > 200
             || self.branch_id.is_empty()
             || !valid_date(&self.order_date)
             || !valid_currency(&self.currency)
@@ -288,10 +288,10 @@ impl ReceiptOrder {
         let mut seen = std::collections::BTreeSet::new();
         for line in &self.lines {
             if line.id.is_empty()
-                || line.id.len() > 200
+                || line.id.chars().count() > 200
                 || !seen.insert(line.id.as_str())
                 || line.product_id.is_empty()
-                || line.product_id.len() > 200
+                || line.product_id.chars().count() > 200
                 || !matches!(line.item_type.as_str(), "stock" | "service")
                 || !(1..=MAX_SAFE).contains(&line.quantity_milli)
                 || !(0..=line.quantity_milli).contains(&line.fulfilled_milli)

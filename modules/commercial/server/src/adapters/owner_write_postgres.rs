@@ -4,11 +4,10 @@
 //! Commercial-owned rows plus the shared command ledger are written here. Each
 //! closed kind maps to fixed owner SQL with bound positional values (data only),
 //! never to caller-supplied SQL text.
-use super::plan::{PlannedSql, hash_identity, planned};
 use crate::application::owner_write::{
     LedgerEntry, OwnerWriteFuture, OwnerWriteRepository, StoredReceipt,
 };
-use crate::domain::owner_write::OwnerWrite;
+use crate::domain::owner_write::{OWNER_WRITE_OPERATION, OwnerWrite};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -32,6 +31,20 @@ fn conflict() -> BusinessError {
         FailureKind::Conflict,
         "IDEMPOTENCY_CONFLICT",
         "This command was already used.",
+    )
+}
+fn receipt_in_scope(operation: &str, authority: Option<&str>, company: &str) -> bool {
+    if operation != OWNER_WRITE_OPERATION {
+        return false;
+    }
+    let Some(authority) = authority else {
+        return false;
+    };
+    matches!(
+        serde_json::from_str::<Value>(authority)
+            .ok()
+            .and_then(|value| value.get("companyId").and_then(Value::as_str).map(|c| c == company)),
+        Some(true)
     )
 }
 fn invalid() -> BusinessError {
@@ -75,8 +88,8 @@ fn kind_sql(kind: &str) -> &'static str {
             active_at_period_end,snapshot_id,request_status,gateway_status,provider,model,\
             units_json,cost_status,verified_cost_satang,cost_evidence_key,cost_reconciled_at,\
             active_from,active_until,byte_milliseconds) \
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,\
-            $21::jsonb,$22,$23,$24,$25,$26,$27,$28::text) \
+            VALUES($1,$2,$3,$4,$5,$6::text,$7::text,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::text,$18::text,$19::text,$20::text,\
+            $21::text::jsonb,$22,$23,$24::text,$25,$26,$27,$28::numeric(38,0)) \
             ON CONFLICT(holding_id,month,source_key) DO UPDATE SET \
             company_id=excluded.company_id,company_name=excluded.company_name,branch_id=excluded.branch_id,\
             branch_name=excluded.branch_name,meter_kind=excluded.meter_kind,funding_source=excluded.funding_source,\
@@ -112,7 +125,10 @@ fn bind_all<'q>(
     for value in values {
         query = match value {
             Value::String(text) => query.bind(text.as_str()),
-            Value::Number(number) => query.bind(number.as_i64().unwrap_or(0)),
+            Value::Number(number) => match number.as_i64() {
+                Some(int) => query.bind(int),
+                None => query.bind(number.as_f64().unwrap_or(0.0)),
+            },
             Value::Bool(flag) => query.bind(*flag),
             Value::Null => query.bind(Option::<i64>::None),
             _ => query.bind(value.to_string()),
@@ -123,6 +139,7 @@ fn bind_all<'q>(
 
 pub struct PgOwnerWrite<'c> {
     connection: &'c mut PgConnection,
+    apply_connection: Option<&'c mut PgConnection>,
     company: String,
 }
 
@@ -130,6 +147,19 @@ impl<'c> PgOwnerWrite<'c> {
     pub fn new(connection: &'c mut PgConnection, scope: &str) -> Self {
         Self {
             connection,
+            apply_connection: None,
+            company: scope.to_owned(),
+        }
+    }
+
+    pub fn with_apply_connection(
+        connection: &'c mut PgConnection,
+        apply_connection: &'c mut PgConnection,
+        scope: &str,
+    ) -> Self {
+        Self {
+            connection,
+            apply_connection: Some(apply_connection),
             company: scope.to_owned(),
         }
     }
@@ -197,9 +227,34 @@ impl<'c> PgOwnerWrite<'c> {
         if sql.is_empty() {
             return Err(invalid().into());
         }
-        bind_all(sqlx::query(sql), &write.values)
-            .execute(&mut *self.connection)
-            .await?;
+        match self.apply_connection.as_deref_mut() {
+            Some(connection) => {
+                if !connection.is_in_transaction() {
+                    return Err(
+                        PersistenceError::new("COMMERCIAL_OWNER_WRITE_TRANSACTION_REQUIRED")
+                            .into(),
+                    );
+                }
+                if sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+                    .fetch_one(&mut *connection)
+                    .await?
+                    != "serializable"
+                {
+                    return Err(PersistenceError::new(
+                        "COMMERCIAL_OWNER_WRITE_SERIALIZABLE_REQUIRED",
+                    )
+                    .into());
+                }
+                bind_all(sqlx::query(sql), &write.values)
+                    .execute(&mut *connection)
+                    .await?;
+            }
+            None => {
+                bind_all(sqlx::query(sql), &write.values)
+                    .execute(&mut *self.connection)
+                    .await?;
+            }
+        }
         Ok(())
     }
 }
@@ -243,6 +298,18 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
+            let scope_row = sqlx::query(
+                "SELECT operation,authority_json FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(format!("owner-write:{key}"))
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(scope_row) = scope_row else { return Ok(None) };
+            let operation: String = scope_row.try_get("operation")?;
+            let authority: Option<String> = scope_row.try_get("authority_json")?;
+            if !receipt_in_scope(&operation, authority.as_deref(), &self.company) {
+                return Err(conflict().into());
+            }
             let row = sqlx::query(
                 "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
             )
@@ -250,10 +317,9 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            // command_receipts.result_json is TEXT: decode it as JSON explicitly.
-            // A row that cannot be decoded is a corrupt receipt, not a replay.
             let request_hash: String = row.try_get("request_hash")?;
-            let raw_result: String = row.try_get("result_json")?;
+            let raw_result: Option<String> = row.try_get("result_json")?;
+            let raw_result = raw_result.ok_or_else(invalid)?;
             let result: Value = serde_json::from_str(&raw_result).map_err(|_| invalid())?;
             Ok(Some(StoredReceipt {
                 request_hash,
@@ -280,169 +346,73 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     }
 }
 
-/// Plan-only repository: records the fixed owner SQL and ledger for caller execution.
-pub struct PgOwnerWritePlan {
-    pub statements: Vec<PlannedSql>,
-    company: String,
-}
 
-impl PgOwnerWritePlan {
-    pub fn new(company: impl Into<String>) -> Self {
-        Self {
-            statements: Vec::new(),
-            company: company.into(),
-        }
-    }
-}
 
-impl OwnerWriteRepository for PgOwnerWritePlan {
-    type Error = BusinessError;
 
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        None
-    }
-
-    fn lock_command<'a>(&'a mut self, key: &'a str) -> OwnerWriteFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            self.statements.push(planned(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[serde_json::Value::String(format!(
-                    "commercial-owner-write:{key}"
-                ))],
-            ));
-            Ok(())
-        })
-    }
-
-    fn request_hash<'a>(
-        &'a mut self,
-        identity: &'a str,
-    ) -> OwnerWriteFuture<'a, String, Self::Error> {
-        Box::pin(async move { Ok(hash_identity(identity)) })
-    }
-
-    fn receipt<'a>(
-        &'a mut self,
-        _key: &'a str,
-    ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
-        Box::pin(async move { Ok(None) })
-    }
-
-    fn ledger<'a>(
-        &'a mut self,
-        entry: &'a LedgerEntry<'a>,
-    ) -> OwnerWriteFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            let authority = serde_json::json!({"companyId": &self.company});
-            self.statements.push(planned(
-                OWNER_RECEIPT_SQL,
-                &[
-                    serde_json::Value::String(format!("owner-write:{}", entry.key)),
-                    serde_json::Value::String(entry.operation.to_owned()),
-                    serde_json::Value::String(entry.actor_id.to_owned()),
-                    serde_json::Value::String(entry.request_hash.to_owned()),
-                    serde_json::Value::String(entry.record_id.to_owned()),
-                    serde_json::Value::String(entry.result.to_string()),
-                    serde_json::json!(entry.now),
-                    serde_json::Value::String(authority.to_string()),
-                ],
-            ));
-            self.statements.push(planned(
-                OWNER_AUDIT_SQL,
-                &[
-                    serde_json::Value::String(entry.key.to_owned()),
-                    serde_json::Value::String(entry.actor_id.to_owned()),
-                    serde_json::Value::String(entry.operation.to_owned()),
-                    serde_json::Value::String(entry.record_type.to_owned()),
-                    serde_json::Value::String(entry.record_id.to_owned()),
-                    serde_json::json!(entry.now),
-                    serde_json::Value::String(authority.to_string()),
-                ],
-            ));
-            let payload = serde_json::json!({
-                "companyId": &self.company,
-                "recordId": entry.record_id,
-                "result": entry.result,
-            });
-            self.statements.push(planned(
-                OWNER_OUTBOX_SQL,
-                &[
-                    serde_json::Value::String(entry.key.to_owned()),
-                    serde_json::Value::String(entry.operation.to_owned()),
-                    serde_json::Value::String(entry.record_type.to_owned()),
-                    serde_json::Value::String(entry.record_id.to_owned()),
-                    serde_json::Value::String(payload.to_string()),
-                    serde_json::json!(entry.now),
-                ],
-            ));
-            Ok(())
-        })
-    }
-
-    fn apply<'a>(&'a mut self, write: &'a OwnerWrite) -> OwnerWriteFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            let sql = kind_sql(write.kind);
-            if sql.is_empty() {
-                return Err(invalid().into());
-            }
-            self.statements.push(planned(sql, &write.values));
-            Ok(())
-        })
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::owner_write::execute_owner_write;
-    use erpx_platform_shared_server::public::{CommandKey, TimestampMillis};
-    use serde_json::json;
+    use crate::domain::owner_write::kind_spec;
+    use std::collections::BTreeSet;
 
-    /// The caller-transaction plan for review.evidence: lock, command
-    /// receipt, audit, outbox, then the evidence insert — the same statement
-    /// set (and receipt identity) the direct route executes, so the caller
-    /// unit can satisfy the deferred change-set FK on its own connection.
-    #[tokio::test]
-    async fn review_evidence_plan_carries_receipt_and_evidence_statements() {
-        let body = json!({
-            "kind": "review.evidence",
-            "recordId": "company-1",
-            "companyId": "company-1",
-            "values": [
-                "change-set-1", "company-1", "user-1", "assignment-1",
-                "platform_admin", 2, "authority-rev-1", "catalogue-hash",
-                "review-hash", 1000, 2000, "{\"source\":\"unit\"}"
-            ],
-        });
-        let key = CommandKey::new("review-evidence-key-1").unwrap();
-        let mut repository = PgOwnerWritePlan::new("company-1");
-        let result = execute_owner_write(
-            "user-1",
-            &body,
-            Some(&key),
-            &mut repository,
-            TimestampMillis::new(2000),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            result,
-            json!({"id": "company-1", "kind": "review_evidence"})
-        );
-        assert_eq!(repository.statements.len(), 5);
-        let receipt = &repository.statements[1];
-        assert!(receipt.sql.contains("command_receipts"), "{}", receipt.sql);
-        assert_eq!(
-            receipt.values[0],
-            json!("owner-write:review-evidence-key-1")
-        );
-        let evidence = &repository.statements[4];
-        assert!(
-            evidence.sql.contains("company_package_review_evidence"),
-            "{}",
-            evidence.sql
-        );
-        assert_eq!(evidence.values[0], json!("change-set-1"));
-        assert_eq!(evidence.values.len(), 12);
+    fn placeholders(sql: &str) -> BTreeSet<usize> {
+        let mut found = BTreeSet::new();
+        let mut chars = sql.chars().peekable();
+        while let Some(character) = chars.next() {
+            if character == '$' {
+                let mut number = String::new();
+                while let Some(next) = chars.peek() {
+                    if next.is_ascii_digit() {
+                        number.push(chars.next().unwrap());
+                    } else {
+                        break;
+                    }
+                }
+                if let Ok(value) = number.parse::<usize>() {
+                    found.insert(value);
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn every_registered_kind_executes_with_exact_placeholder_arity() {
+        for wire in [
+            "review.evidence",
+            "grant.revision-anchor",
+            "change-set.receipt",
+            "usage.snapshot-ensure",
+            "usage.snapshot-finish",
+            "usage.meter",
+            "usage.meter-prune",
+            "usage.seat",
+            "usage.seat-prune",
+            "purchase.assertion",
+        ] {
+            let (discriminant, arity, _) =
+                kind_spec(wire).unwrap_or_else(|| panic!("{wire} must be registered"));
+            let sql = kind_sql(discriminant);
+            assert!(!sql.is_empty(), "{wire}");
+            let expected: BTreeSet<usize> = (1..=arity).collect();
+            assert_eq!(placeholders(sql), expected, "{wire}");
+        }
+        assert_eq!(kind_sql("bogus"), "");
+    }
+
+    #[test]
+    fn receipt_scope_binds_operation_and_company_before_replay() {
+        let authority = r#"{"companyId":"company-1"}"#;
+        assert!(receipt_in_scope(OWNER_WRITE_OPERATION, Some(authority), "company-1"));
+        assert!(!receipt_in_scope("commercial.wave2.grant.save", Some(authority), "company-1"));
+        assert!(!receipt_in_scope(OWNER_WRITE_OPERATION, Some(authority), "company-2"));
+        assert!(!receipt_in_scope(OWNER_WRITE_OPERATION, None, "company-1"));
+        assert!(!receipt_in_scope(OWNER_WRITE_OPERATION, Some("not-json"), "company-1"));
+        assert!(!receipt_in_scope(
+            OWNER_WRITE_OPERATION,
+            Some(r#"{"holdingId":"company-1"}"#),
+            "company-1"
+        ));
     }
 }

@@ -7,7 +7,5 @@ pub mod exec;
 pub mod http;
 pub mod postgres;
 
-pub use http::{
-    TalentEvidenceTarget, router, router_for_holdings, router_with_reader,
-};
+pub use http::{TalentEvidenceTarget, router, router_for_holdings, router_with_reader};
 pub use postgres::PgTalentEvidenceRead;

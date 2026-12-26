@@ -80,7 +80,7 @@ describe('Billing owner-local evidence read tail', () => {
   it('maps native evidence failures and returns native upload and download replies', async () => {
     const previous = process.env.ERPX_NATIVE_BILLING_EVIDENCE_CONFIG;
     process.env.ERPX_NATIVE_BILLING_EVIDENCE_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:3456', timeoutMs: 1000 });
-    const fetchMock = vi.fn(async () => Response.json({ error: { code: 'EVIDENCE_NOT_AVAILABLE', message: 'quarantined' } }, { status: 423 }));
+    const fetchMock = vi.fn(async (..._args: unknown[]) => Response.json({ error: { code: 'EVIDENCE_NOT_AVAILABLE', message: 'quarantined' } }, { status: 423 }));
     vi.stubGlobal('fetch', fetchMock);
     try {
       await expect(nativeBillingEvidenceDownload(new Request('https://fixture.example/api'), 'slug', 'source')).rejects.toMatchObject({ status: 423, code: 'EVIDENCE_NOT_AVAILABLE' });

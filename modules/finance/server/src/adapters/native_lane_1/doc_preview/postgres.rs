@@ -20,15 +20,16 @@ pub const SQL_DOC_ACCOUNTS: &str =
 pub const SQL_DOC_JOURNAL_LINES_ORIGINAL: &str = "SELECT account_id id,debit_minor debit,credit_minor credit FROM finance_journal_lines WHERE journal_id=? ORDER BY ordinal";
 /// Company-scoped successor of the retired literal. The join to
 /// `finance_journals` binds the caller's registered Company before the journal
-/// id; no other predicate or projection changed.
-pub const SQL_DOC_JOURNAL_LINES: &str = "SELECT l.account_id id,l.debit_minor debit,l.credit_minor credit FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=? AND l.journal_id=? ORDER BY l.ordinal";
+/// id; the account join binds each line account to that journal's Company and
+/// chart, and a missing match rejects the whole preview instead of dropping lines.
+pub const SQL_DOC_JOURNAL_LINES: &str = "SELECT l.account_id id,l.debit_minor debit,l.credit_minor credit,a.id account_ref FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id LEFT JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=? AND l.journal_id=? ORDER BY l.ordinal";
 
-pub const SQL_DOC_STOCK_CONFIGURATION: &str = "SELECT s.inventory_account_id,a.id variance_account_id FROM commerce_settings s JOIN finance_accounts a ON a.chart_id=s.chart_id AND a.company_id=s.company_id AND a.code='5400' AND a.category='expense' AND a.status='active' WHERE s.company_id=?";
+pub const SQL_DOC_STOCK_CONFIGURATION: &str = "SELECT s.inventory_account_id,a.id variance_account_id FROM commerce_settings s JOIN finance_accounts inv ON inv.id=s.inventory_account_id AND inv.company_id=s.company_id AND inv.chart_id=s.chart_id JOIN finance_accounts a ON a.chart_id=s.chart_id AND a.company_id=s.company_id AND a.code='5400' AND a.category='expense' AND a.status='active' WHERE s.company_id=?";
 
 pub const SQLX_DOC_ACCOUNTS: &str =
     "SELECT id,code,name,status FROM finance_accounts WHERE company_id=$1";
-pub const SQLX_DOC_JOURNAL_LINES: &str = "SELECT l.account_id id,l.debit_minor debit,l.credit_minor credit FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id=$1 AND l.journal_id=$2 ORDER BY l.ordinal";
-pub const SQLX_DOC_STOCK_CONFIGURATION: &str = "SELECT s.inventory_account_id,a.id variance_account_id FROM commerce_settings s JOIN finance_accounts a ON a.chart_id=s.chart_id AND a.company_id=s.company_id AND a.code='5400' AND a.category='expense' AND a.status='active' WHERE s.company_id=$1";
+pub const SQLX_DOC_JOURNAL_LINES: &str = "SELECT l.account_id id,l.debit_minor debit,l.credit_minor credit,a.id account_ref FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id LEFT JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=$1 AND l.journal_id=$2 ORDER BY l.ordinal";
+pub const SQLX_DOC_STOCK_CONFIGURATION: &str = "SELECT s.inventory_account_id,a.id variance_account_id FROM commerce_settings s JOIN finance_accounts inv ON inv.id=s.inventory_account_id AND inv.company_id=s.company_id AND inv.chart_id=s.chart_id JOIN finance_accounts a ON a.chart_id=s.chart_id AND a.company_id=s.company_id AND a.code='5400' AND a.category='expense' AND a.status='active' WHERE s.company_id=$1";
 
 #[cfg(test)]
 pub fn sql_for(kind: DocPreviewKind) -> &'static str {
@@ -125,6 +126,11 @@ impl DocPreviewReader for PgDocPreviewReader {
                 .map_err(|_| unavailable())?;
             rows.into_iter()
                 .map(|row| {
+                    let account_ref: Option<String> =
+                        row.try_get("account_ref").map_err(|_| unavailable())?;
+                    if account_ref.is_none() {
+                        return Err(unavailable());
+                    }
                     Ok(PreviewJournalLineRow {
                         id: row.try_get("id").map_err(|_| unavailable())?,
                         debit: row.try_get("debit").map_err(|_| unavailable())?,
@@ -188,11 +194,11 @@ mod tests {
         );
         assert_eq!(
             hash(SQL_DOC_JOURNAL_LINES),
-            "11f89684aee589e754f10306ca8e365d0101ef7879b52d0749e4f8b2b6a31e9e"
+            "b08b01bc71834212ae2ac70cbc2e36a604017599fde114af0368fccd04eb0ccf"
         );
         assert_eq!(
             hash(SQL_DOC_STOCK_CONFIGURATION),
-            "62919d5460c74425c09bea6aac557d3ad312537332b2f47333c5617c7b489559"
+            "99745b0abeeb40ee35628fdf668d4cdf172cd98127c138208b13f84e77427b63"
         );
         assert_eq!(sql_for(DocPreviewKind::Accounts), SQL_DOC_ACCOUNTS);
         assert_eq!(sql_for(DocPreviewKind::JournalLines), SQL_DOC_JOURNAL_LINES);
@@ -200,6 +206,16 @@ mod tests {
             sql_for(DocPreviewKind::StockConfiguration),
             SQL_DOC_STOCK_CONFIGURATION
         );
+    }
+
+    #[test]
+    fn account_references_are_company_and_chart_fenced() {
+        assert!(SQL_DOC_JOURNAL_LINES.contains(
+            "LEFT JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id"
+        ));
+        assert!(SQL_DOC_STOCK_CONFIGURATION.contains(
+            "JOIN finance_accounts inv ON inv.id=s.inventory_account_id AND inv.company_id=s.company_id AND inv.chart_id=s.chart_id"
+        ));
     }
 
     #[test]

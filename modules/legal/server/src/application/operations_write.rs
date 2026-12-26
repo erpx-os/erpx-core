@@ -58,6 +58,16 @@ fn invalid(message: impl Into<String>) -> BusinessError {
     BusinessError::new(FailureKind::InvalidInput, "LEGAL_INVALID", message)
 }
 
+pub struct CommitRevision<'a> {
+    pub actor: &'a LegalAuxiliaryActor,
+    pub key: &'a CommandKey,
+    pub request_hash: &'a str,
+    pub aggregate: &'a str,
+    pub version: i64,
+    pub result: Value,
+    pub now: i64,
+}
+
 /// One serializable Legal write-composing unit. Every method borrows the
 /// caller's connection; none opens an independent transaction.
 pub trait LegalWriteOperationsPorts {
@@ -114,6 +124,7 @@ pub trait LegalWriteOperationsPorts {
     ) -> OperationsFuture<'a, ()>;
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -123,13 +134,7 @@ pub trait LegalWriteOperationsPorts {
     /// The retained outer `legal.revision` commit with no staged writes.
     fn commit_revision<'a>(
         &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        key: &'a CommandKey,
-        request_hash: &'a str,
-        aggregate: &'a str,
-        version: i64,
-        result: Value,
-        now: i64,
+        req: CommitRevision<'a>,
     ) -> OperationsFuture<'a, Value>;
 }
 
@@ -314,7 +319,7 @@ pub async fn execute_revision_create_command<P: LegalWriteOperationsPorts>(
     let input = parse_revision_create(raw).map_err(OperationsError::from)?;
     let original = ports.access(actor, &input.id, EDIT_PERMISSION).await?;
     if let Some(prior) = ports
-        .replay(key, request_hash, REVISION_OPERATION, &original.id, raw)
+        .replay(actor, key, request_hash, REVISION_OPERATION, &original.id, raw)
         .await?
     {
         return Ok(prior);
@@ -358,15 +363,15 @@ pub async fn execute_revision_create_command<P: LegalWriteOperationsPorts>(
         )
         .await?;
     ports
-        .commit_revision(
+        .commit_revision(CommitRevision {
             actor,
             key,
             request_hash,
-            &original.id,
-            original.version + 1,
-            created,
+            aggregate: &original.id,
+            version: original.version + 1,
+            result: created,
             now,
-        )
+        })
         .await
 }
 
@@ -425,6 +430,7 @@ mod tests {
         calls: Vec<String>,
         access: Vec<(String, String)>,
         replay_result: Option<Value>,
+        replay_actor: Option<String>,
         template: Option<LegalRecord>,
         target: Option<LegalRecord>,
     }
@@ -502,6 +508,7 @@ mod tests {
         }
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
             operation: &'a str,
@@ -509,21 +516,16 @@ mod tests {
             _: &'a Value,
         ) -> OperationsFuture<'a, Option<Value>> {
             self.calls.push(format!("replay:{operation}"));
+            self.replay_actor = Some(actor.user_id.as_str().to_owned());
             let result = self.replay_result.clone();
             Box::pin(async move { Ok(result) })
         }
         fn commit_revision<'a>(
             &'a mut self,
-            _: &'a LegalAuxiliaryActor,
-            _: &'a CommandKey,
-            _: &'a str,
-            _: &'a str,
-            version: i64,
-            result: Value,
-            _: i64,
+            req: CommitRevision<'a>,
         ) -> OperationsFuture<'a, Value> {
-            self.calls.push(format!("commit_revision:{version}"));
-            Box::pin(async move { Ok(result) })
+            self.calls.push(format!("commit_revision:{}", req.version));
+            Box::pin(async move { Ok(req.result) })
         }
     }
 
@@ -763,6 +765,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out["id"], "prior");
+        assert_eq!(ports.replay_actor.as_deref(), Some("user-one"));
         assert_eq!(ports.calls, ["access", "replay:legal.revision"]);
     }
 
@@ -792,6 +795,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out["id"], "write-op-key-0001:create");
+        assert_eq!(ports.replay_actor.as_deref(), Some("user-one"));
         assert_eq!(
             ports.calls,
             [

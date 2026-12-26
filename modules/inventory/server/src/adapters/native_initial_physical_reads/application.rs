@@ -382,6 +382,7 @@ pub fn shape_record(
     access: &InventoryPurchasedAccess,
 ) -> Result<Value, BusinessError> {
     shape_record_kind(
+        "initial-physical-stock-count",
         actor,
         count,
         lines,
@@ -389,7 +390,6 @@ pub fn shape_record(
         decisions,
         flow,
         access,
-        "initial-physical-stock-count",
     )
 }
 
@@ -405,6 +405,7 @@ pub fn shape_record_pos(
     access: &InventoryPurchasedAccess,
 ) -> Result<Value, BusinessError> {
     shape_record_kind(
+        "pos-initial-physical-stock-count",
         actor,
         count,
         lines,
@@ -412,7 +413,6 @@ pub fn shape_record_pos(
         decisions,
         flow,
         access,
-        "pos-initial-physical-stock-count",
     )
 }
 
@@ -429,6 +429,7 @@ pub fn shape_record_mfg(
     access: &InventoryPurchasedAccess,
 ) -> Result<Value, BusinessError> {
     shape_record_kind(
+        "manufacturing-initial-physical-stock-count",
         actor,
         count,
         lines,
@@ -436,11 +437,11 @@ pub fn shape_record_mfg(
         decisions,
         flow,
         access,
-        "manufacturing-initial-physical-stock-count",
     )
 }
 
 fn shape_record_kind(
+    source_kind: &'static str,
     actor: &InitialPhysicalActor,
     count: &Value,
     lines: &[Value],
@@ -448,7 +449,6 @@ fn shape_record_kind(
     decisions: &[Value],
     flow: &Value,
     access: &InventoryPurchasedAccess,
-    source_kind: &str,
 ) -> Result<Value, BusinessError> {
     if lines.len() != 1 {
         return Err(record_unavailable());
@@ -500,7 +500,7 @@ fn shape_record_kind(
         })
         .collect::<Result<Vec<Value>, BusinessError>>()?;
     Ok(serde_json::json!({
-        "sourceKind": "initial-physical-stock-count",
+        "sourceKind": source_kind,
         "id": text(count, "id")?,
         "number": text(count, "number")?,
         "status": status,
@@ -565,8 +565,8 @@ pub fn shape_workspace(
         selection: selection.clone(),
         ..InitialView::default()
     };
-    if prepare {
-        if let Some(choices) = choices {
+    if prepare
+        && let Some(choices) = choices {
             view.warehouses = choices
                 .warehouses
                 .iter()
@@ -608,7 +608,6 @@ pub fn shape_workspace(
                 })
                 .collect();
         }
-    }
     if goods.is_none() {
         view.unavailable_reason = Some("goods-posting-required");
         return view;
@@ -627,11 +626,10 @@ pub fn shape_workspace(
             return view;
         }
     };
-    if let Some(config) = &source.finance.config {
-        if let Ok(Some(currency)) = opt_text(config, "currency") {
+    if let Some(config) = &source.finance.config
+        && let Ok(Some(currency)) = opt_text(config, "currency") {
             view.currency = Some(currency);
         }
-    }
     view.variance_account_available = source.finance.config.is_some();
     view.posting_period_available = source.finance.period.is_some();
     view.unavailable_reason = if source.masters.is_none() {
@@ -714,6 +712,15 @@ fn pos_accounting_approved(goods: Option<&Value>) -> bool {
     goods.is_some_and(|row| row.get("accounting_approved") == Some(&Value::Bool(true)))
 }
 
+pub struct WorkspaceShape<'a> {
+    pub goods: Option<&'a Value>,
+    pub fallback: &'a FinanceFacts,
+    pub choices: Option<&'a InitialChoices>,
+    pub source: Option<&'a SelectionFacts>,
+    pub new_work: bool,
+    pub schema_available: bool,
+}
+
 /// Pure retained POS selection-workspace shaping (no-count-id
 /// branch), mirroring `posInitialPhysicalStockCountWorkspace`:
 /// `postingConfigured`/`accountingApproved` from the POS goods row,
@@ -724,13 +731,16 @@ fn pos_accounting_approved(goods: Option<&Value>) -> bool {
 pub fn shape_workspace_pos(
     actor: &InitialPhysicalActor,
     selection: &InitialSelection,
-    goods: Option<&Value>,
-    fallback: &FinanceFacts,
-    choices: Option<&InitialChoices>,
-    source: Option<&SelectionFacts>,
-    new_work: bool,
-    schema_available: bool,
+    shape: WorkspaceShape<'_>,
 ) -> PosInitialView {
+    let WorkspaceShape {
+        goods,
+        fallback,
+        choices,
+        source,
+        new_work,
+        schema_available,
+    } = shape;
     let prepare = actor.can_prepare() && new_work;
     let accounting_approved = pos_accounting_approved(goods);
     let mut view = PosInitialView {
@@ -752,14 +762,13 @@ pub fn shape_workspace_pos(
         selection: selection.clone(),
         ..PosInitialView::default()
     };
-    if prepare {
-        if let Some(choices) = choices {
+    if prepare
+        && let Some(choices) = choices {
             let (warehouses, branches, products) = fill_choices(actor, choices);
             view.warehouses = warehouses;
             view.branches = branches;
             view.products = products;
         }
-    }
     if goods.is_none() {
         view.unavailable_reason = Some("pos-posting-required");
         return view;
@@ -786,11 +795,10 @@ pub fn shape_workspace_pos(
             return view;
         }
     };
-    if let Some(config) = &source.finance.config {
-        if let Ok(Some(currency)) = opt_text(config, "currency") {
+    if let Some(config) = &source.finance.config
+        && let Ok(Some(currency)) = opt_text(config, "currency") {
             view.currency = Some(currency);
         }
-    }
     view.variance_account_available = source.finance.config.is_some();
     view.posting_period_available = source.finance.period.is_some();
     view.unavailable_reason = if source.masters.is_none() {
@@ -828,13 +836,16 @@ pub fn shape_workspace_pos(
 pub fn shape_workspace_mfg(
     actor: &InitialPhysicalActor,
     selection: &InitialSelection,
-    goods: Option<&Value>,
-    fallback: &FinanceFacts,
-    choices: Option<&InitialChoices>,
-    source: Option<&SelectionFacts>,
-    new_work: bool,
-    schema_available: bool,
+    shape: WorkspaceShape<'_>,
 ) -> MfgInitialView {
+    let WorkspaceShape {
+        goods,
+        fallback,
+        choices,
+        source,
+        new_work,
+        schema_available,
+    } = shape;
     let prepare = actor.can_prepare() && new_work;
     let mut view = MfgInitialView {
         company_id: actor.company_id.clone(),
@@ -856,14 +867,13 @@ pub fn shape_workspace_mfg(
         selection: selection.clone(),
         ..MfgInitialView::default()
     };
-    if prepare {
-        if let Some(choices) = choices {
+    if prepare
+        && let Some(choices) = choices {
             let (warehouses, branches, products) = fill_choices(actor, choices);
             view.warehouses = warehouses;
             view.branches = branches;
             view.products = products;
         }
-    }
     if goods.is_none() {
         view.unavailable_reason = Some("manufacturing-posting-required");
         return view;
@@ -886,11 +896,10 @@ pub fn shape_workspace_mfg(
             return view;
         }
     };
-    if let Some(config) = &source.finance.config {
-        if let Ok(Some(currency)) = opt_text(config, "currency") {
+    if let Some(config) = &source.finance.config
+        && let Ok(Some(currency)) = opt_text(config, "currency") {
             view.currency = Some(currency);
         }
-    }
     view.variance_account_available = source.finance.config.is_some();
     view.posting_period_available = source.finance.period.is_some();
     view.unavailable_reason = if source.masters.is_none() {
@@ -1265,6 +1274,14 @@ async fn selection_facts_mfg_with_goods(
     })
 }
 
+#[derive(Clone, Copy)]
+pub struct WorkspacePorts<'a> {
+    pub facts: &'a (dyn InventoryPurchaseAccessPort + 'a),
+    pub authority: &'a (dyn MarkedCountAuthorityPort + 'a),
+    pub sources: &'a (dyn InitialPhysicalSourcePort + 'a),
+    pub flow_port: &'a (dyn InitialFlowReadPort + 'a),
+}
+
 /// Read the retained workspace view on the caller's connection.
 /// `today` is the composition clock date (`YYYY-MM-DD`) the TS
 /// workspace substitutes for a missing selection date.
@@ -1274,11 +1291,14 @@ pub async fn read_initial_physical_workspace_pg(
     selection: &InitialSelection,
     today: &str,
     now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
-    authority: &dyn MarkedCountAuthorityPort,
-    sources: &dyn InitialPhysicalSourcePort,
-    flow_port: &dyn InitialFlowReadPort,
+    ports: WorkspacePorts<'_>,
 ) -> TxResult<Value> {
+    let WorkspacePorts {
+        facts,
+        authority,
+        sources,
+        flow_port,
+    } = ports;
     if actor.department_id.is_some() || !actor.has_inventory_read {
         return Ok(InitialView::empty(&actor.company_id, "stock-authority-required").into_value());
     }
@@ -1402,7 +1422,7 @@ pub async fn read_initial_physical_flow_pg(
         MarkedCountKind::Initial,
     )
     .await?;
-    Ok(flow_port.flow(connection, actor, count_id).await?)
+    flow_port.flow(connection, actor, count_id).await
 }
 
 /// Read the retained POS workspace view on the caller's connection
@@ -1414,11 +1434,14 @@ pub async fn read_pos_initial_physical_workspace_pg(
     selection: &InitialSelection,
     today: &str,
     now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
-    authority: &dyn MarkedCountAuthorityPort,
-    sources: &dyn InitialPhysicalSourcePort,
-    flow_port: &dyn InitialFlowReadPort,
+    ports: WorkspacePorts<'_>,
 ) -> TxResult<Value> {
+    let WorkspacePorts {
+        facts,
+        authority,
+        sources,
+        flow_port,
+    } = ports;
     if actor.department_id.is_some() || !actor.has_inventory_read {
         return Ok(
             PosInitialView::empty(&actor.company_id, "stock-authority-required").into_value(),
@@ -1528,12 +1551,14 @@ pub async fn read_pos_initial_physical_workspace_pg(
     Ok(shape_workspace_pos(
         actor,
         selection,
-        goods.as_ref(),
-        &fallback,
-        choices.as_ref(),
-        source.as_ref(),
-        access.new_work,
-        schema_available,
+        WorkspaceShape {
+            goods: goods.as_ref(),
+            fallback: &fallback,
+            choices: choices.as_ref(),
+            source: source.as_ref(),
+            new_work: access.new_work,
+            schema_available,
+        },
     )
     .into_value())
 }
@@ -1558,7 +1583,7 @@ pub async fn read_pos_initial_physical_flow_pg(
         MarkedCountKind::Pos,
     )
     .await?;
-    Ok(flow_port.flow(connection, actor, count_id).await?)
+    flow_port.flow(connection, actor, count_id).await
 }
 
 /// Capture the retained seed proof on the caller's connection. No
@@ -1625,11 +1650,14 @@ pub async fn read_manufacturing_initial_physical_workspace_pg(
     selection: &InitialSelection,
     today: &str,
     now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
-    authority: &dyn MarkedCountAuthorityPort,
-    sources: &dyn InitialPhysicalSourcePort,
-    flow_port: &dyn InitialFlowReadPort,
+    ports: WorkspacePorts<'_>,
 ) -> TxResult<Value> {
+    let WorkspacePorts {
+        facts,
+        authority,
+        sources,
+        flow_port,
+    } = ports;
     if actor.department_id.is_some() || !actor.has_inventory_read {
         return Ok(
             MfgInitialView::empty(&actor.company_id, "stock-authority-required").into_value(),
@@ -1729,12 +1757,14 @@ pub async fn read_manufacturing_initial_physical_workspace_pg(
     Ok(shape_workspace_mfg(
         actor,
         selection,
-        goods.as_ref(),
-        &fallback,
-        choices.as_ref(),
-        source.as_ref(),
-        access.new_work,
-        schema_available,
+        WorkspaceShape {
+            goods: goods.as_ref(),
+            fallback: &fallback,
+            choices: choices.as_ref(),
+            source: source.as_ref(),
+            new_work: access.new_work,
+            schema_available,
+        },
     )
     .into_value())
 }
@@ -1760,7 +1790,7 @@ pub async fn read_manufacturing_initial_physical_flow_pg(
         MarkedCountKind::Manufacturing,
     )
     .await?;
-    Ok(flow_port.flow(connection, actor, count_id).await?)
+    flow_port.flow(connection, actor, count_id).await
 }
 
 /// Capture the retained Manufacturing seed proof on the caller's
@@ -2061,12 +2091,14 @@ mod tests {
         let no_goods = shape_workspace_pos(
             &actor,
             &complete_selection(),
-            None,
-            &fallback,
-            None,
-            None,
-            true,
-            true,
+            WorkspaceShape {
+                goods: None,
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: true,
+            },
         );
         assert_eq!(no_goods.unavailable_reason, Some("pos-posting-required"));
         assert!(!no_goods.posting_configured && !no_goods.accounting_approved);
@@ -2075,12 +2107,14 @@ mod tests {
         let value = shape_workspace_pos(
             &actor,
             &complete_selection(),
-            None,
-            &fallback,
-            None,
-            None,
-            true,
-            true,
+            WorkspaceShape {
+                goods: None,
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: true,
+            },
         )
         .into_value();
         assert_eq!(value["readiness"]["postingConfigured"], false);
@@ -2091,12 +2125,14 @@ mod tests {
         let unapproved_view = shape_workspace_pos(
             &actor,
             &complete_selection(),
-            Some(&unapproved),
-            &fallback,
-            None,
-            None,
-            true,
-            true,
+            WorkspaceShape {
+                goods: Some(&unapproved),
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: true,
+            },
         );
         assert_eq!(
             unapproved_view.unavailable_reason,
@@ -2107,12 +2143,14 @@ mod tests {
         let no_schema = shape_workspace_pos(
             &actor,
             &complete_selection(),
-            Some(&approved),
-            &fallback,
-            None,
-            None,
-            true,
-            false,
+            WorkspaceShape {
+                goods: Some(&approved),
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: false,
+            },
         );
         assert_eq!(no_schema.unavailable_reason, Some("schema-required"));
         assert!(!no_schema.schema_available && no_schema.accounting_approved);
@@ -2124,12 +2162,14 @@ mod tests {
         let incomplete = shape_workspace_pos(
             &actor,
             &partial,
-            Some(&approved),
-            &fallback,
-            None,
-            None,
-            true,
-            true,
+            WorkspaceShape {
+                goods: Some(&approved),
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: true,
+            },
         );
         assert_eq!(incomplete.unavailable_reason, Some("selection-required"));
 
@@ -2148,12 +2188,14 @@ mod tests {
             let view = shape_workspace_pos(
                 &actor,
                 &complete_selection(),
-                Some(&approved),
-                &fallback,
-                None,
-                Some(&source),
-                true,
-                true,
+                WorkspaceShape {
+                    goods: Some(&approved),
+                    fallback: &fallback,
+                    choices: None,
+                    source: Some(&source),
+                    new_work: true,
+                    schema_available: true,
+                },
             );
             assert_eq!(view.unavailable_reason, Some(reason));
             assert!(!view.can_prepare && view.context_key.is_none());
@@ -2164,12 +2206,14 @@ mod tests {
         let ready = shape_workspace_pos(
             &actor,
             &complete_selection(),
-            Some(&approved),
-            &fallback,
-            None,
-            Some(&ready_facts),
-            true,
-            true,
+            WorkspaceShape {
+                goods: Some(&approved),
+                fallback: &fallback,
+                choices: None,
+                source: Some(&ready_facts),
+                new_work: true,
+                schema_available: true,
+            },
         );
         assert_eq!(ready.unavailable_reason, None);
         assert!(ready.can_prepare);
@@ -2458,12 +2502,14 @@ mod tests {
         let no_goods = shape_workspace_mfg(
             &actor,
             &complete_selection(),
-            None,
-            &fallback,
-            None,
-            None,
-            true,
-            true,
+            WorkspaceShape {
+                goods: None,
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: true,
+            },
         );
         assert_eq!(
             no_goods.unavailable_reason,
@@ -2474,12 +2520,14 @@ mod tests {
         let value = shape_workspace_mfg(
             &actor,
             &complete_selection(),
-            None,
-            &fallback,
-            None,
-            None,
-            true,
-            true,
+            WorkspaceShape {
+                goods: None,
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: true,
+            },
         )
         .into_value();
         assert_eq!(value["readiness"]["postingConfigured"], false);
@@ -2490,12 +2538,14 @@ mod tests {
         let no_schema = shape_workspace_mfg(
             &actor,
             &complete_selection(),
-            Some(&goods),
-            &fallback,
-            None,
-            None,
-            true,
-            false,
+            WorkspaceShape {
+                goods: Some(&goods),
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: false,
+            },
         );
         assert_eq!(no_schema.unavailable_reason, Some("schema-required"));
         assert!(!no_schema.schema_available && no_schema.posting_configured);
@@ -2508,12 +2558,14 @@ mod tests {
         let incomplete = shape_workspace_mfg(
             &actor,
             &partial,
-            Some(&goods),
-            &fallback,
-            None,
-            None,
-            true,
-            true,
+            WorkspaceShape {
+                goods: Some(&goods),
+                fallback: &fallback,
+                choices: None,
+                source: None,
+                new_work: true,
+                schema_available: true,
+            },
         );
         assert_eq!(incomplete.unavailable_reason, Some("selection-required"));
 
@@ -2538,12 +2590,14 @@ mod tests {
             let view = shape_workspace_mfg(
                 &actor,
                 &complete_selection(),
-                Some(&goods),
-                &fallback,
-                None,
-                Some(&source),
-                true,
-                true,
+                WorkspaceShape {
+                    goods: Some(&goods),
+                    fallback: &fallback,
+                    choices: None,
+                    source: Some(&source),
+                    new_work: true,
+                    schema_available: true,
+                },
             );
             assert_eq!(view.unavailable_reason, Some(reason));
             assert!(!view.can_prepare && view.context_key.is_none());
@@ -2554,12 +2608,14 @@ mod tests {
         let ready = shape_workspace_mfg(
             &actor,
             &complete_selection(),
-            Some(&goods),
-            &fallback,
-            None,
-            Some(&ready_facts),
-            true,
-            true,
+            WorkspaceShape {
+                goods: Some(&goods),
+                fallback: &fallback,
+                choices: None,
+                source: Some(&ready_facts),
+                new_work: true,
+                schema_available: true,
+            },
         );
         assert_eq!(ready.unavailable_reason, None);
         assert!(ready.can_prepare);

@@ -10,7 +10,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtim
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode, type PackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {commerceCompleteOwnerSourceReadLocks} from "@erpx/commerce-server/adapters/owner-source-locks";
 import {ecommerceCommerceSourceReadLocks} from "@erpx/ecommerce-server/public/commerce-source-locks";

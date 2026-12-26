@@ -26,7 +26,7 @@ import type { nativeQualityEvidenceRows } from "@erpx/platform-runtime-server/pu
 import type { getSupplierBill } from "@erpx/procurement-server/public/supplier-bill-matching";
 import type { getQualityHold } from "@erpx/quality-server/public/quality";
 import type { productionDetail } from "@erpx/manufacturing-server/public/production";
-import type { maintenanceDowntimeEvidenceRows } from "@erpx/maintenance-server/adapters/work";
+import type { maintenanceDowntimeEvidenceRows } from "@erpx/maintenance-server/public/work";
 import type {getSupportIncident} from '@erpx/support-server/public/support-incident-read';
 import type { canReadOrganizationChanges } from "@erpx/organization-server/public/organization-work";
 import type { loadPms } from "../../../../../../modules/pms/server/src/public/pms";

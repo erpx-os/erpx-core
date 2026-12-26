@@ -28,9 +28,9 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::finance_refund_command::{
     RefundAttachmentPort, RefundBankImportPort, RefundCommandActor, RefundCommandFacts,
-    RefundCommandPorts, approve_refund_obligation, confirm_refund_instruction,
-    export_refund_instructions, import_refund_bank_evidence, lock_finance_refund_command_sources,
-    prepare_refund_instruction, record_refund_exception,
+    RefundCommandPorts, RefundConfirm, RefundEvidence, approve_refund_obligation,
+    confirm_refund_instruction, export_refund_instructions, import_refund_bank_evidence,
+    lock_finance_refund_command_sources, prepare_refund_instruction, record_refund_exception,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -95,7 +95,7 @@ impl HoldingWorkSourcePreparation for RefundCommandSources {
 /// lead probe decides whether byte parity is required before
 /// pinning). Linked person user ids come from the command IAM
 /// metadata where the owner actor carries them.
-fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
+pub(crate) fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
     let assignment = selection.assignment();
@@ -118,7 +118,7 @@ fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
     }
 }
 
-fn holding_scope(current: &AuthorizedWorkContext) -> bool {
+pub(crate) fn holding_scope(current: &AuthorizedWorkContext) -> bool {
     let workspace = current.selection().workspace();
     workspace.branch_id.is_none()
         && workspace.department_id.is_none()
@@ -128,28 +128,32 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct Inspect<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    capability: &str,
+    capability: &'a str,
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_allowed(
+    c: &mut PgConnection,
+    a: Inspect<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if a.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
     let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
+        PgCompanyPurchaseReader::new(a.holding.clone(), a.company.clone(), &mut *c, a.catalogue)
             .inspect(
                 &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
+                    capabilities: vec![a.capability.to_owned()],
+                    purpose: a.purpose,
+                    mode: a.mode,
                 },
-                now,
+                a.now,
             )
             .await?;
     let witness = inspection.require_allowed()?.clone();
@@ -169,19 +173,6 @@ async fn revalidate_allowed(
         .revalidate(witness, now)
         .await?
         .require_allowed()?;
-    Ok(())
-}
-
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
     Ok(())
 }
 
@@ -286,22 +277,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -313,7 +306,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = approve_refund_obligation(
@@ -412,22 +405,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -439,7 +434,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = prepare_refund_instruction(
@@ -536,22 +531,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -563,7 +560,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = export_refund_instructions(
@@ -665,17 +662,19 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) =
@@ -684,18 +683,20 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 } else {
                                     inspect_allowed(
                                         c,
-                                        &holding,
-                                        &company,
-                                        &catalogue,
-                                        PackageEnforcementMode::Enforced,
-                                        "finance.banking",
-                                        CapabilityPurpose::SettleExisting,
-                                        clock.now(),
+                                        Inspect {
+                                            holding: &holding,
+                                            company: &company,
+                                            catalogue: &catalogue,
+                                            mode: PackageEnforcementMode::Enforced,
+                                            capability: "finance.banking",
+                                            purpose: CapabilityPurpose::SettleExisting,
+                                            now: clock.now(),
+                                        },
                                     )
                                     .await?
                                 };
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -707,7 +708,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let ports = RefundCommandPorts {
@@ -719,10 +720,12 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 &actor,
                                 &facts,
                                 &ports,
-                                &command_key,
-                                &instruction_id,
-                                &input,
-                                clock.now().get(),
+                                RefundEvidence {
+                                    command: &command_key,
+                                    instruction_id: &instruction_id,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -815,17 +818,19 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) =
@@ -834,18 +839,20 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 } else {
                                     inspect_allowed(
                                         c,
-                                        &holding,
-                                        &company,
-                                        &catalogue,
-                                        PackageEnforcementMode::Enforced,
-                                        "finance.banking",
-                                        CapabilityPurpose::SettleExisting,
-                                        clock.now(),
+                                        Inspect {
+                                            holding: &holding,
+                                            company: &company,
+                                            catalogue: &catalogue,
+                                            mode: PackageEnforcementMode::Enforced,
+                                            capability: "finance.banking",
+                                            purpose: CapabilityPurpose::SettleExisting,
+                                            now: clock.now(),
+                                        },
                                     )
                                     .await?
                                 };
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -857,7 +864,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let ports = RefundCommandPorts {
@@ -869,10 +876,12 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 &actor,
                                 &facts,
                                 &ports,
-                                &command_key,
-                                &instruction_id,
-                                &input,
-                                clock.now().get(),
+                                RefundConfirm {
+                                    command: &command_key,
+                                    instruction_id: &instruction_id,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -961,22 +970,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.read")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -988,7 +999,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = record_refund_exception(

@@ -281,7 +281,7 @@ impl SessionsPlan {
 #[derive(Clone, Debug)]
 pub struct ReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,

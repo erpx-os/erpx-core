@@ -11,7 +11,7 @@ pub use crate::adapters::asset_accounting_backend::{
 };
 pub use crate::adapters::asset_accounting_memory::InMemoryAssetAccountingPorts;
 pub use crate::adapters::asset_accounting_postgres::{
-    AssetAuthorizationPort, AssetDecisionPort, AssetJournalPort, AssetMoneyPort,
+    AssetAuthorizationPort, AssetDecisionPort, AssetDecisionRecord, AssetJournalPort, AssetMoneyPort,
     AssetPolicyDisposalPort, PgAssetAccountingPorts, PgAssetAccountingPortsOptions,
 };
 pub use crate::application::assets_accounting::{

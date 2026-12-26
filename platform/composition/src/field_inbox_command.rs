@@ -173,11 +173,59 @@ impl PgOwnerCommandEffects for Effects {
             .await
     }
 }
+struct ReplayEffects;
+impl PgOwnerCommandEffects for ReplayEffects {
+    async fn lock_sources(
+        &mut self,
+        _: &mut PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+    async fn prepare(
+        &mut self,
+        _: &mut PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<WorkflowOutput, Error> {
+        Err(changed())
+    }
+    async fn apply(
+        &mut self,
+        _: &mut PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<(), Error> {
+        Err(changed())
+    }
+    async fn retain(
+        &mut self,
+        _: &mut PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<(), Error> {
+        Err(changed())
+    }
+}
 struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("UUID record id")
     }
+}
+fn stored_state(result: &CommandJson, id: &str) -> Result<FieldInboxState, Error> {
+    let mut stored: Value = serde_json::from_str(result.as_str()).map_err(|_| changed())?;
+    if stored["version"] != 1 || stored["_nativeFieldInbox"] != true {
+        return Err(changed());
+    }
+    let object = stored.as_object_mut().ok_or_else(changed)?;
+    object.remove("version");
+    object.remove("_nativeFieldInbox");
+    let state: FieldInboxState = serde_json::from_value(stored).map_err(|_| changed())?;
+    if state.id != id {
+        return Err(changed());
+    }
+    Ok(state)
 }
 pub(crate) async fn execute<C: Clock + Send + Sync>(
     c: &mut PgConnection,
@@ -202,6 +250,32 @@ pub(crate) async fn execute<C: Clock + Send + Sync>(
     }
     let patch: FieldInboxPatch = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
     let key = CommandKey::new(key)?;
+    let request = WorkflowRequest {
+        key: key.as_str().into(),
+        operation: "inbox.delivery.state".into(),
+        record_id: id.into(),
+        input: CommandJson::from_serializable(&raw)?,
+    };
+    let mut authority = Authority {
+        current,
+        clock: target.clock.as_ref(),
+        request: &request,
+    };
+    let mut ids = Ids;
+    let mut probe = ReplayEffects;
+    if let Some(replayed) = PgCommandLedger::new(
+        target.company.clone(),
+        c,
+        &mut authority,
+        target.clock.as_ref(),
+        &mut ids,
+    )
+    .replay(&request, &mut probe)
+    .await?
+    {
+        let result = stored_state(&replayed.result, id)?;
+        return Ok(json!({"data":result,"context":crate::field_service_reservation_read::context(current)?}));
+    }
     let purchase_locks =
         erpx_commercial_server::public::purchases::bind_purchase_read_sources(c).await?;
     let before = read_field_inbox_delivery(c, &target.company, current.user_id(), id).await?;
@@ -216,18 +290,6 @@ pub(crate) async fn execute<C: Clock + Send + Sync>(
     .await?
     .ok_or_else(missing)?;
     let state = patch.plan(before.candidate(), target.clock.now().get())?;
-    let request = WorkflowRequest {
-        key: key.as_str().into(),
-        operation: "inbox.delivery.state".into(),
-        record_id: id.into(),
-        input: CommandJson::from_serializable(&raw)?,
-    };
-    let mut authority = Authority {
-        current,
-        clock: target.clock.as_ref(),
-        request: &request,
-    };
-    let mut ids = Ids;
     let mut effects = Effects {
         before: Some(before),
         after: None,
@@ -242,17 +304,7 @@ pub(crate) async fn execute<C: Clock + Send + Sync>(
     )
     .execute(&request, &mut effects)
     .await?;
-    let mut stored: Value = serde_json::from_str(outcome.result.as_str()).map_err(|_| changed())?;
-    if stored["version"] != 1 || stored["_nativeFieldInbox"] != true {
-        return Err(changed());
-    }
-    let object = stored.as_object_mut().ok_or_else(changed)?;
-    object.remove("version");
-    object.remove("_nativeFieldInbox");
-    let result: FieldInboxState = serde_json::from_value(stored).map_err(|_| changed())?;
-    if result.id != id {
-        return Err(changed());
-    }
+    let result = stored_state(&outcome.result, id)?;
     // Deferred triggers may alter any participating source; retain exact owner
     // images and current IAM after flushing, including the exact replay path.
     sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
@@ -349,4 +401,43 @@ where
         )
         .await?
         .map_err(Into::into)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn stored(value: Value) -> CommandJson {
+        CommandJson::from_serializable(&value).unwrap()
+    }
+    fn changed_code(error: Error) -> String {
+        match error {
+            PgTransactionError::Business(e) => e.code.to_string(),
+            PgTransactionError::Persistence(e) => panic!("persistence error: {e:?}"),
+        }
+    }
+    #[test]
+    fn stored_state_reads_the_committed_receipt() {
+        let state = stored_state(
+            &stored(
+                json!({"id":"d-1","version":1,"_nativeFieldInbox":true,"readAt":123,"archivedAt":null}),
+            ),
+            "d-1",
+        )
+        .unwrap();
+        assert_eq!(state.id, "d-1");
+        assert_eq!(state.read_at, Some(123));
+        assert_eq!(state.archived_at, None);
+    }
+    #[test]
+    fn stored_state_rejects_a_foreign_receipt() {
+        for value in [
+            json!({"id":"d-2","version":1,"_nativeFieldInbox":true,"readAt":123,"archivedAt":null}),
+            json!({"id":"d-1","version":2,"_nativeFieldInbox":true,"readAt":123,"archivedAt":null}),
+            json!({"id":"d-1","version":1,"readAt":123,"archivedAt":null}),
+        ] {
+            assert_eq!(
+                changed_code(stored_state(&stored(value), "d-1").unwrap_err()).as_str(),
+                "INBOX_SOURCE_CHANGED"
+            );
+        }
+    }
 }

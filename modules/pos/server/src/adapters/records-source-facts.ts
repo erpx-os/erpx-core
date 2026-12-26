@@ -1,6 +1,6 @@
 import { hasPermission } from "@erpx/platform-contracts/permissions";
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
-import { posPackageEnforcementMode } from '@erpx/commercial-server/adapters/development-package-enforcement';
+import { posPackageEnforcementMode } from '@erpx/commercial-server/public/development-package-enforcement';
 import { nativePosPlan } from './native-owner-write';
 
 /**

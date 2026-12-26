@@ -313,7 +313,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -332,7 +332,7 @@ fn valid_decimal(value: &str, max_fraction: usize) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=max_fraction).contains(&fraction.len())
+            (1..=max_fraction).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
@@ -356,7 +356,7 @@ fn decimal_to_minor(value: &str, scale: usize) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             if scale == 6 {
@@ -711,6 +711,10 @@ async fn exec_step(c: &mut PgConnection, kind: &str, values: Vec<Value>) -> Resu
     Ok(())
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 /// Execute a registered guard condition verbatim: the TS commit batch
 /// asserts it via `command_assertions`; a failed race assertion surfaces
 /// fail-closed here (unreachable after the application rechecks on the
@@ -720,35 +724,57 @@ async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<b
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let query = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds);
     let row = query.fetch_one(&mut *c).await.map_err(|_| unavailable())?;
     let value: Option<bool> = row.try_get::<bool, usize>(0).ok();
     Ok(value.unwrap_or(false))
 }
 
-/// Write the single workflow receipt for a multi-step commit through the
-/// ledger-only `finance_command_receipt` kind. The retained TS transport
-/// binds eight values to the nine-placeholder sequencing statement; the
-/// ninth bind is empty here because the ledger identity always comes
-/// from the envelope, never from the statement values.
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &ConsolidationCommandActor,
-    key: &CommandKey,
+struct ReceiptCommit<'a, T> {
+    actor: &'a ConsolidationCommandActor,
+    key: &'a CommandKey,
     now: i64,
-    operation: &str,
-    record_id: &str,
+    operation: &'a str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    result: &T,
-) -> Result<T, Error>
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
+async fn commit_receipt<T>(c: &mut PgConnection, commit: ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -759,17 +785,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -1370,14 +1386,16 @@ pub async fn create_consolidation_elimination(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        "finance.consolidation.elimination.propose",
-        &id,
-        1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation: "finance.consolidation.elimination.propose",
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1386,16 +1404,29 @@ pub async fn create_consolidation_elimination(
 /// approve permission + Holding scope, schema validation, replay, row +
 /// version, run-status gate, independent reviewer/poster, fresh snapshot
 /// hash, account pair, then the guarded steps + event + receipt.
+pub struct ConsolidationEliminationDecisionRequest<'a> {
+    pub actor: &'a ConsolidationCommandActor,
+    pub facts: &'a ConsolidationCommandFacts,
+    pub command: &'a CommandKey,
+    pub elimination_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a ConsolidationDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_consolidation_elimination(
     c: &mut PgConnection,
-    actor: &ConsolidationCommandActor,
-    facts: &ConsolidationCommandFacts,
-    command: &CommandKey,
-    elimination_id: &str,
-    action: &str,
-    input: &ConsolidationDecisionInput,
-    now: i64,
+    req: ConsolidationEliminationDecisionRequest<'_>,
 ) -> Result<ConsolidationEliminationDecisionResult, Error> {
+    let ConsolidationEliminationDecisionRequest {
+        actor,
+        facts,
+        command,
+        elimination_id,
+        action,
+        input,
+        now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1643,14 +1674,16 @@ pub async fn decide_consolidation_elimination(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        elimination_id,
-        version,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: elimination_id,
+            version,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1763,14 +1796,16 @@ pub async fn create_consolidation_run(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        "finance.consolidation.prepare",
-        &id,
-        1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation: "finance.consolidation.prepare",
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1779,16 +1814,29 @@ pub async fn create_consolidation_run(
 /// purchase + permission (review needs write) + Holding scope, schema
 /// validation, replay, row + version, independent handoff, pending
 /// elimination gates, fresh snapshot hash, then update + event + receipt.
+pub struct ConsolidationRunDecisionRequest<'a> {
+    pub actor: &'a ConsolidationCommandActor,
+    pub facts: &'a ConsolidationCommandFacts,
+    pub command: &'a CommandKey,
+    pub run_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a ConsolidationDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_consolidation_run(
     c: &mut PgConnection,
-    actor: &ConsolidationCommandActor,
-    facts: &ConsolidationCommandFacts,
-    command: &CommandKey,
-    run_id: &str,
-    action: &str,
-    input: &ConsolidationDecisionInput,
-    now: i64,
+    req: ConsolidationRunDecisionRequest<'_>,
 ) -> Result<ConsolidationRunDecisionResult, Error> {
+    let ConsolidationRunDecisionRequest {
+        actor,
+        facts,
+        command,
+        run_id,
+        action,
+        input,
+        now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1959,14 +2007,16 @@ pub async fn decide_consolidation_run(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        run_id,
-        version,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: run_id,
+            version,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -2035,5 +2085,44 @@ mod tests {
             ]
         );
         assert!(stored_rates("{\"companies\":[]}").is_err());
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.consolidation.run.create",
+            "run-1",
+            1,
+            "fixture-a",
+            123,
+            "consolidation-key-0001",
+        );
+        let sql = statement_sql("finance_command_receipt", values.len()).unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("NOT EXISTS(SELECT 1 FROM finance_consolidation_eliminations WHERE run_id=? AND source_transaction_id=?)"),
+            "SELECT (NOT EXISTS(SELECT 1 FROM finance_consolidation_eliminations WHERE run_id=$1 AND source_transaction_id=$2))"
+        );
+    }
+
+    #[test]
+    fn registered_consolidation_guards_wrap_as_select() {
+        for kind in [
+            FINANCE_GUARD_CONSOLIDATION_ELIMINATION_SOURCE_UNIQUE,
+            FINANCE_GUARD_CONSOLIDATION_JOURNAL_NOT_REVERSED,
+            FINANCE_GUARD_CONSOLIDATION_JOURNAL_LINE_UNIQUE,
+        ] {
+            let guard = guard_statement(kind).unwrap();
+            let sql = guard_sql(guard.condition);
+            assert_eq!(sql, format!("SELECT ({})", postgres_sql(guard.condition)), "{kind}");
+            assert!(sql.starts_with("SELECT (") && sql.ends_with(')'), "{kind}: {sql}");
+            assert_eq!(sql.matches('$').count(), guard.bind_count, "{kind}: {sql}");
+            assert!(!sql.contains('?'), "{kind}: {sql}");
+        }
     }
 }

@@ -318,16 +318,20 @@ pub trait ExpenseFlowGuard: Send + Sync {
 /// approval steps are saved), pool-candidate revalidation for saved
 /// steps carrying an approver pool, and strict `spendingUsers`
 /// pools. Composition binds the People Payroll route ports here.
+pub struct ExpenseRouteInput<'a> {
+    pub company: &'a str,
+    pub owner_user_id: &'a str,
+    pub excluded: &'a [&'a str],
+    pub payment: bool,
+    pub now: TimestampMillis,
+}
+
 pub trait ExpenseFlowFactsPort: Send + Sync {
     fn expense_route<'a>(
         &'a self,
         connection: &'a mut sqlx::PgConnection,
         actor: &'a FlowResolutionActor,
-        company: &'a str,
-        owner_user_id: &'a str,
-        excluded: &'a [&'a str],
-        payment: bool,
-        now: TimestampMillis,
+        input: &'a ExpenseRouteInput<'a>,
     ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError>;
 
     fn expense_pool_candidates<'a>(
@@ -356,6 +360,16 @@ pub trait ExpenseFlowFactsPort: Send + Sync {
 /// department-only fallback route, and per-step spending
 /// candidates for undecided saved-route steps. Composition binds
 /// the landed People Payroll route ports here.
+pub struct RequestSpendingStepInput<'a> {
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub owner: &'a str,
+    pub preparers: &'a [&'a str],
+    pub step: &'a RequestRouteStepFact,
+    pub decisions: &'a [&'a str],
+    pub now: TimestampMillis,
+}
+
 pub trait RequestFlowFactsPort: Send + Sync {
     fn request_purchase_route<'a>(
         &'a self,
@@ -381,13 +395,7 @@ pub trait RequestFlowFactsPort: Send + Sync {
         &'a self,
         connection: &'a mut sqlx::PgConnection,
         actor: &'a FlowResolutionActor,
-        branch_id: Option<&'a str>,
-        department_id: Option<&'a str>,
-        owner: &'a str,
-        preparers: &'a [&'a str],
-        step: &'a RequestRouteStepFact,
-        decisions: &'a [&'a str],
-        now: TimestampMillis,
+        input: &'a RequestSpendingStepInput<'a>,
     ) -> PgWorkFuture<'a, Vec<String>, BusinessError>;
 }
 
@@ -565,7 +573,7 @@ mod tests {
             match self {
                 Scripted::Fact(fact) => Ok(fact.clone()),
                 Scripted::Business(kind, code) => {
-                    Err(BusinessError::new(kind.clone(), code, "Refused.").into())
+                    Err(BusinessError::new(*kind, code, "Refused.").into())
                 }
                 Scripted::Persistence(code) => Err(PersistenceError::new(code).into()),
             }
@@ -834,7 +842,7 @@ mod tests {
 
     #[derive(Clone)]
     enum EnrichedScripted {
-        Fact(EnrichedFlowFact),
+        Fact(Box<EnrichedFlowFact>),
         Business(FailureKind, &'static str),
     }
 
@@ -884,7 +892,7 @@ mod tests {
                 .expect("enriched items are scripted");
             Box::pin(async move {
                 match scripted {
-                    EnrichedScripted::Fact(fact) => Ok(fact),
+                    EnrichedScripted::Fact(fact) => Ok(*fact),
                     EnrichedScripted::Business(kind, code) => {
                         Err(BusinessError::new(kind, code, "Refused.").into())
                     }
@@ -937,7 +945,7 @@ mod tests {
         let mut script = EnrichedScript::new(vec![
             (
                 ("expense", "exp-1"),
-                EnrichedScripted::Fact(enriched_fact(true)),
+                EnrichedScripted::Fact(Box::new(enriched_fact(true))),
             ),
             (
                 ("leave", "leave-1"),
@@ -988,17 +996,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enriched_batch_authority_error_fails_whole_batch() {
+        let mut script = EnrichedScript::new(vec![(
+            ("expense", "exp-1"),
+            EnrichedScripted::Fact(Box::new(enriched_fact(true))),
+        )])
+        .with_authority(Err(EnrichedScripted::Business(
+            FailureKind::Unavailable,
+            "AUTHORITY_UNAVAILABLE",
+        )));
+        let items = vec![reference("expense", "exp-1")];
+        let error = resolve_enriched_batch_with(&mut (), &mut script, &items)
+            .await
+            .unwrap_err();
+        match error {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "AUTHORITY_UNAVAILABLE");
+                assert_eq!(error.kind, FailureKind::Unavailable);
+            }
+            PgTransactionError::Persistence(_) => panic!("business error must stay business"),
+        }
+        assert_eq!(script.authority_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn enriched_batch_empty_reads_nothing() {
+        let mut script = EnrichedScript::default();
+        let facts = resolve_enriched_batch_with(&mut (), &mut script, &[])
+            .await
+            .unwrap();
+        assert!(facts.is_empty());
+        assert!(script.calls.is_empty());
+        assert_eq!(script.authority_calls, 0);
+    }
+
+    #[tokio::test]
     async fn enriched_batch_finalizes_can_manage_with_one_authority_read() {
         let mut decoration_blocked = enriched_fact(true);
         decoration_blocked.can_manage = false;
         let mut script = EnrichedScript::new(vec![
             (
                 ("expense", "exp-1"),
-                EnrichedScripted::Fact(enriched_fact(true)),
+                EnrichedScripted::Fact(Box::new(enriched_fact(true))),
             ),
             (
                 ("leave", "leave-1"),
-                EnrichedScripted::Fact(decoration_blocked),
+                EnrichedScripted::Fact(Box::new(decoration_blocked)),
             ),
         ]);
         let items = vec![reference("expense", "exp-1"), reference("leave", "leave-1")];
@@ -1015,7 +1058,7 @@ mod tests {
         // Authority false zeroes every fact; the read happens once.
         let mut script = EnrichedScript::new(vec![(
             ("expense", "exp-1"),
-            EnrichedScripted::Fact(enriched_fact(true)),
+            EnrichedScripted::Fact(Box::new(enriched_fact(true))),
         )])
         .with_authority(Ok(false));
         let facts =
@@ -1048,7 +1091,7 @@ mod tests {
         let make = || {
             EnrichedScript::new(vec![(
                 ("expense", "exp-1"),
-                EnrichedScripted::Fact(enriched_fact(true)),
+                EnrichedScripted::Fact(Box::new(enriched_fact(true))),
             )])
         };
         let item = reference("expense", "exp-1");
@@ -1072,7 +1115,7 @@ mod tests {
         // Authority false zeroes even a granted fact.
         let mut script = EnrichedScript::new(vec![(
             ("expense", "exp-1"),
-            EnrichedScripted::Fact(enriched_fact(true)),
+            EnrichedScripted::Fact(Box::new(enriched_fact(true))),
         )])
         .with_authority(Ok(false));
         let one = resolve_enriched_one_with(&mut (), &mut script, &reference("expense", "exp-1"))
@@ -1086,7 +1129,7 @@ mod tests {
         blocked.can_manage = false;
         let mut script = EnrichedScript::new(vec![(
             ("expense", "exp-1"),
-            EnrichedScripted::Fact(blocked),
+            EnrichedScripted::Fact(Box::new(blocked)),
         )]);
         let one = resolve_enriched_one_with(&mut (), &mut script, &reference("expense", "exp-1"))
             .await

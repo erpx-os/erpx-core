@@ -75,10 +75,11 @@ impl ServiceStockMasterIntent {
                 name,
                 status,
             } => branch_id
-                .len()
-                .saturating_add(code.len())
-                .saturating_add(name.len())
-                .saturating_add(status.len()),
+                .chars()
+                .count()
+                .saturating_add(code.chars().count())
+                .saturating_add(name.chars().count())
+                .saturating_add(status.chars().count()),
             ServiceStockMaster::Product {
                 sku,
                 name,
@@ -87,16 +88,17 @@ impl ServiceStockMasterIntent {
                 status,
                 ..
             } => sku
-                .len()
-                .saturating_add(name.len())
-                .saturating_add(unit.len())
-                .saturating_add(tracking_mode.len())
-                .saturating_add(status.len()),
+                .chars()
+                .count()
+                .saturating_add(name.chars().count())
+                .saturating_add(unit.chars().count())
+                .saturating_add(tracking_mode.chars().count())
+                .saturating_add(status.chars().count()),
         };
         valid
             && bytes
-                .saturating_add(self.company.as_str().len())
-                .saturating_add(self.command_id.as_str().len())
+                .saturating_add(self.company.as_str().chars().count())
+                .saturating_add(self.command_id.as_str().chars().count())
                 <= 2 * 1024 * 1024
     }
 }

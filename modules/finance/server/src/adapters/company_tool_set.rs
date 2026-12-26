@@ -40,6 +40,7 @@ const SET_OPERATION: &str = "finance.tool.set";
 /// allow-list, the version bound and the trimmed reason.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct CompanyToolSetInput {
     pub tool: String,
     pub enabled: bool,
@@ -47,16 +48,6 @@ pub struct CompanyToolSetInput {
     pub reason: String,
 }
 
-impl Default for CompanyToolSetInput {
-    fn default() -> Self {
-        Self {
-            tool: String::new(),
-            enabled: false,
-            expected_version: 0,
-            reason: String::new(),
-        }
-    }
-}
 
 /// Result retained by the TS set commit (`SetCompanyToolResult`).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -404,19 +395,31 @@ async fn read_current_version(
 
 /// Commit one admitted owner write with its workflow receipt
 /// envelope on the caller's unit.
+struct ToolCommit<'a, T> {
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 async fn commit<T>(
     c: &mut PgConnection,
     actor: &FinanceCompanyToolSetActor,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    record_id: &str,
-    request_hash: &str,
-    result: &T,
+    arg: ToolCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ToolCommit {
+        values,
+        key,
+        now,
+        record_id,
+        request_hash,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -498,12 +501,14 @@ pub async fn set_company_tool(
     commit(
         c,
         actor,
-        set_values(&prepared, version, actor, now),
-        command,
-        now,
-        &id,
-        &request_hash,
-        &result,
+        ToolCommit {
+            values: set_values(&prepared, version, actor, now),
+            key: command,
+            now,
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }

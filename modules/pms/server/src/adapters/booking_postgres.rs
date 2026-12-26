@@ -132,11 +132,28 @@ fn refund_payment_row(row: &PgRow) -> Result<PmsRefundPayment, Error> {
 /// PMS-owned repository bound to one caller-owned connection.
 pub struct PgPmsBookingMailRepository<'a> {
     connection: &'a mut PgConnection,
+    pos_reads: PmsPosReads,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmsPosReads {
+    Split,
+    Migration,
 }
 
 impl<'a> PgPmsBookingMailRepository<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            pos_reads: PmsPosReads::Split,
+        }
+    }
+
+    pub fn new_migration(connection: &'a mut PgConnection) -> Self {
+        Self {
+            connection,
+            pos_reads: PmsPosReads::Migration,
+        }
     }
 
     /// Caller-unit connection for a composition-bound effect port (the
@@ -664,23 +681,32 @@ impl PmsPublicBookingRepository for PgPmsBookingMailRepository<'_> {
         company_id: &'a str,
     ) -> PmsBoardFuture<'a, Option<PmsPosConnection>, Self::Error> {
         Box::pin(async move {
-            let row = sqlx::query(
-                "SELECT account_id,livemode,card_enabled,promptpay_enabled FROM pos_connections \
-                 WHERE company_id=$1 AND state='ready' AND charges_enabled=true \
-                 AND payouts_enabled=true",
-            )
-            .bind(company_id)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok(PmsPosConnection {
-                    account_id: row.try_get("account_id")?,
-                    livemode: row.try_get("livemode")?,
-                    card_enabled: row.try_get("card_enabled")?,
-                    promptpay_enabled: row.try_get("promptpay_enabled")?,
-                })
-            })
-            .transpose()
+            match self.pos_reads {
+                PmsPosReads::Split => Err(Error::from(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "PMS_POS_UNBOUND",
+                    "Point-of-sale reads must be bound by composition to the POS database.",
+                ))),
+                PmsPosReads::Migration => {
+                    let row = sqlx::query(
+                        "SELECT account_id,livemode,card_enabled,promptpay_enabled FROM pos_connections \
+                         WHERE company_id=$1 AND state='ready' AND charges_enabled=true \
+                         AND payouts_enabled=true",
+                    )
+                    .bind(company_id)
+                    .fetch_optional(&mut *self.connection)
+                    .await?;
+                    row.map(|row| {
+                        Ok(PmsPosConnection {
+                            account_id: row.try_get("account_id")?,
+                            livemode: row.try_get("livemode")?,
+                            card_enabled: row.try_get("card_enabled")?,
+                            promptpay_enabled: row.try_get("promptpay_enabled")?,
+                        })
+                    })
+                    .transpose()
+                }
+            }
         })
     }
 
@@ -689,15 +715,25 @@ impl PmsPublicBookingRepository for PgPmsBookingMailRepository<'_> {
         company_id: &'a str,
     ) -> PmsBoardFuture<'a, Option<Value>, Self::Error> {
         Box::pin(async move {
-            let row = sqlx::query("SELECT accounts_json FROM pos_settings WHERE company_id=$1")
-                .bind(company_id)
-                .fetch_optional(&mut *self.connection)
-                .await?;
-            row.map(|row| {
-                let raw: String = row.try_get("accounts_json")?;
-                serde_json::from_str(&raw).map_err(|_| Error::from(record_invalid()))
-            })
-            .transpose()
+            match self.pos_reads {
+                PmsPosReads::Split => Err(Error::from(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "PMS_POS_UNBOUND",
+                    "Point-of-sale reads must be bound by composition to the POS database.",
+                ))),
+                PmsPosReads::Migration => {
+                    let row =
+                        sqlx::query("SELECT accounts_json FROM pos_settings WHERE company_id=$1")
+                            .bind(company_id)
+                            .fetch_optional(&mut *self.connection)
+                            .await?;
+                    row.map(|row| {
+                        let raw: String = row.try_get("accounts_json")?;
+                        serde_json::from_str(&raw).map_err(|_| Error::from(record_invalid()))
+                    })
+                    .transpose()
+                }
+            }
         })
     }
 
@@ -1803,6 +1839,13 @@ mod tests {
     use sqlx::Row;
     use std::sync::Mutex;
 
+    fn pos_error_code(error: Error) -> &'static str {
+        match error {
+            PgTransactionError::Business(error) => error.code,
+            PgTransactionError::Persistence(_) => "PERSISTENCE",
+        }
+    }
+
     struct ReverseCipher;
     impl PmsBookingMailCipher for ReverseCipher {
         fn protect(&self, _mail_id: &str, plaintext: &str) -> Result<String, BusinessError> {
@@ -2149,7 +2192,7 @@ mod tests {
         fixture::with_database(2, |pool| async move {
             seed(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
-            let mut repository = PgPmsBookingMailRepository::new(&mut connection);
+            let mut repository = PgPmsBookingMailRepository::new_migration(&mut connection);
 
             // Locked snapshot: the seeded property and every record.
             let snapshot = repository.load_locked_snapshot("property").await.unwrap();
@@ -2284,10 +2327,55 @@ mod tests {
                     .unwrap();
             assert_eq!(drained_at, 50);
 
-            // POS reads on an unseeded company stay absent; money capture
-            // fails closed until composition binds the Finance port.
-            assert!(repository.read_pos_connection("company").await.unwrap().is_none());
-            assert!(repository.read_pos_settings("company").await.unwrap().is_none());
+            sqlx::query(
+                "INSERT INTO pos_connections(company_id,account_id,livemode,charges_enabled,payouts_enabled,card_enabled,promptpay_enabled,state) \
+                 VALUES('company','acct_legacy',false,true,true,true,false,'ready')",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO pos_settings(company_id,accounts_json) VALUES('company',$1)")
+                .bind("{\"stripe\":\"acct_legacy\"}")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let connection = repository
+                .read_pos_connection("company")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(connection.account_id, "acct_legacy");
+            assert!(!connection.livemode);
+            assert!(connection.card_enabled);
+            assert!(!connection.promptpay_enabled);
+            assert_eq!(
+                repository.read_pos_settings("company").await.unwrap(),
+                Some(json!({"stripe": "acct_legacy"}))
+            );
+            let mut split = PgPmsBookingMailRepository::new(repository.connection_mut());
+            assert_eq!(
+                pos_error_code(split.read_pos_connection("company").await.unwrap_err()),
+                "PMS_POS_UNBOUND"
+            );
+            assert_eq!(
+                pos_error_code(split.read_pos_settings("company").await.unwrap_err()),
+                "PMS_POS_UNBOUND"
+            );
+            drop(split);
+            assert!(
+                repository
+                    .read_pos_connection("absent-company")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                repository
+                    .read_pos_settings("absent-company")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
             repository
                 .capture_money_quotes("company", &[])
                 .await
@@ -2313,6 +2401,91 @@ mod tests {
                     PgTransactionError::Persistence(_) => "PERSISTENCE",
                 },
                 "PMS_MONEY_CAPTURE_UNBOUND"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pos_reads_split_suppresses_seeded_legacy_rows() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            eprintln!(
+                "skipping pos_reads_split_suppresses_seeded_legacy_rows: ERPX_TEST_ADMIN_URL absent"
+            );
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            seed(&pool).await;
+            sqlx::query(
+                "INSERT INTO pos_connections(company_id,account_id,livemode,charges_enabled,payouts_enabled,card_enabled,promptpay_enabled,state) \
+                 VALUES('company','acct_ready',false,true,true,true,true,'ready')",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO pos_connections(company_id,account_id,livemode,charges_enabled,payouts_enabled,card_enabled,promptpay_enabled,state) \
+                 VALUES('company-disabled','acct_disabled',false,false,true,true,true,'ready')",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO pos_settings(company_id,accounts_json) VALUES('company',$1)")
+                .bind("{\"stripe\":\"acct_ready\"}")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut migration = PgPmsBookingMailRepository::new_migration(&mut connection);
+            let ready = migration
+                .read_pos_connection("company")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ready.account_id, "acct_ready");
+            assert!(!ready.livemode);
+            assert!(ready.card_enabled);
+            assert!(ready.promptpay_enabled);
+            assert_eq!(
+                migration.read_pos_settings("company").await.unwrap(),
+                Some(json!({"stripe": "acct_ready"}))
+            );
+            assert!(
+                migration
+                    .read_pos_connection("company-disabled")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                migration
+                    .read_pos_connection("absent-company")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                migration
+                    .read_pos_settings("absent-company")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            drop(migration);
+            let mut split = PgPmsBookingMailRepository::new(&mut connection);
+            assert_eq!(
+                pos_error_code(split.read_pos_connection("company").await.unwrap_err()),
+                "PMS_POS_UNBOUND"
+            );
+            assert_eq!(
+                pos_error_code(split.read_pos_settings("company").await.unwrap_err()),
+                "PMS_POS_UNBOUND"
+            );
+            assert_eq!(
+                pos_error_code(
+                    split.read_pos_connection("absent-company").await.unwrap_err()
+                ),
+                "PMS_POS_UNBOUND"
             );
         })
         .await;

@@ -5,7 +5,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 
 pub const MAX_VALUES: usize = 64;
-pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+pub const MAX_VALUE_SCALARS: usize = 16 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct NativeCommand {
@@ -20,7 +20,7 @@ impl NativeCommand {
             return Err(invalid());
         };
         if kind.is_empty()
-            || kind.len() > 120
+            || kind.chars().count() > 120
             || !kind
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -34,7 +34,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         for value in values {
-            if serialized_len(value) > MAX_VALUE_BYTES {
+            if serialized_len(value) > MAX_VALUE_SCALARS {
                 return Err(invalid());
             }
         }
@@ -58,8 +58,11 @@ impl NativeCommand {
         if statement.kind != self.kind || self.values.len() != statement.bind_count {
             return Err(invalid());
         }
+        if self.values.iter().any(|value| serialized_len(value) > MAX_VALUE_SCALARS) {
+            return Err(invalid());
+        }
         Ok(CommandPlan {
-            kind: &statement.kind,
+            kind: statement.kind,
             sql: statement.sql,
             values: &self.values,
             now: self.now,
@@ -77,9 +80,9 @@ pub struct CommandPlan<'a> {
 
 fn serialized_len(value: &Value) -> usize {
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -107,6 +110,22 @@ mod tests {
         let c = NativeCommand::parse(&json!({"kind":"x","values":["a",2,null],"now":42})).unwrap();
         assert_eq!(c.values.len(), 3);
         assert_eq!(c.now, 42);
+    }
+    #[test]
+    fn value_bound_counts_unicode_scalars() {
+        let at_limit = "\u{1f600}".repeat(MAX_VALUE_SCALARS - 2);
+        let parsed = NativeCommand::parse(&json!({"kind":"x","values":[at_limit]})).unwrap();
+        assert_eq!(parsed.values.len(), 1);
+        let over_limit = "\u{00e9}".repeat(MAX_VALUE_SCALARS - 1);
+        assert!(NativeCommand::parse(&json!({"kind":"x","values":[over_limit]})).is_err());
+    }
+    #[test]
+    fn plan_rejects_oversized_text_values_in_scalars() {
+        let statement = crate::adapters::native_command_sql::statement("crm_stmt_6").unwrap();
+        let at_limit = NativeCommand { kind: "crm_stmt_6".to_owned(), values: vec![json!("\u{1f600}".repeat(MAX_VALUE_SCALARS - 2)), json!(1), json!(2)], now: 0 };
+        assert!(at_limit.plan(statement).is_ok());
+        let over_limit = NativeCommand { kind: "crm_stmt_6".to_owned(), values: vec![json!("\u{00e9}".repeat(MAX_VALUE_SCALARS - 1)), json!(1), json!(2)], now: 0 };
+        assert_eq!(over_limit.plan(statement).unwrap_err().code, "CRM_NATIVE_COMMAND_INVALID");
     }
     #[test]
     fn rejects_bad_envelope() {

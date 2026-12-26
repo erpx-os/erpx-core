@@ -334,11 +334,9 @@ fn narrow_facts(
 ) -> LeaveApprovalFacts {
     let own = row.created_by == actor.user_id;
     let mut actions: Vec<String> = Vec::new();
-    if let Some(cancellation) = cancellation {
-        if cancellation.can_decide {
-            actions.push("approve_cancellation".into());
-            actions.push("reject_cancellation".into());
-        }
+    if cancellation.is_some_and(|cancellation| cancellation.can_decide) {
+        actions.push("approve_cancellation".into());
+        actions.push("reject_cancellation".into());
     }
     if own && matches!(row.state.as_str(), "draft" | "rejected") {
         actions.push("save".into());

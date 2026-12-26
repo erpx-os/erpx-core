@@ -31,6 +31,8 @@ pub const SQL_ADVANCE_OPTIONS_OWN: &str = "SELECT e.id engagement_id,p.legal_nam
 pub const SQL_RECOVERY_PAGE_ALL: &str = "SELECT r.*,p.legal_name FROM hr_payroll_recoveries r JOIN hr_people p ON p.id=r.person_id AND p.company_id=r.company_id WHERE r.company_id=$1 ORDER BY r.created_at DESC,r.id";
 /// `people_payroll_rd_recovery_page_own`.
 pub const SQL_RECOVERY_PAGE_OWN: &str = "SELECT r.*,p.legal_name FROM hr_payroll_recoveries r JOIN hr_people p ON p.id=r.person_id AND p.company_id=r.company_id WHERE r.company_id=$1 AND r.employee_user_id=$2 AND p.user_id=$3 AND p.merged_into_id IS NULL ORDER BY r.created_at DESC,r.id";
+pub const SQL_RECOVERY_BY_ID_ALL: &str = "SELECT r.*,p.legal_name FROM hr_payroll_recoveries r JOIN hr_people p ON p.id=r.person_id AND p.company_id=r.company_id WHERE r.company_id=$1 AND r.id=$2 LIMIT 1";
+pub const SQL_RECOVERY_BY_ID_OWN: &str = "SELECT r.*,p.legal_name FROM hr_payroll_recoveries r JOIN hr_people p ON p.id=r.person_id AND p.company_id=r.company_id WHERE r.company_id=$1 AND r.employee_user_id=$2 AND p.user_id=$3 AND p.merged_into_id IS NULL AND r.id=$4 LIMIT 1";
 /// `people_payroll_rd_recovery_events`.
 pub const SQL_RECOVERY_EVENTS: &str = "SELECT * FROM hr_payroll_recovery_events WHERE company_id=$1 AND recovery_id = ANY(string_to_array($2::text,',')) ORDER BY created_at,id";
 
@@ -340,6 +342,39 @@ impl PayrollMoneyRead for PgPayrollMoneyRead {
         })
     }
 
+    fn recovery_item<'a>(
+        &'a self,
+        company: &'a str,
+        user: &'a str,
+        id: &'a str,
+        broad: bool,
+    ) -> MoneyReadFuture<'a, Option<Value>> {
+        let pool = self.pool.clone();
+        let (company, user, id) = (company.to_owned(), user.to_owned(), id.to_owned());
+        Box::pin(async move {
+            let statement = if broad {
+                SQL_RECOVERY_BY_ID_ALL
+            } else {
+                SQL_RECOVERY_BY_ID_OWN
+            };
+            let mut query =
+                sqlx::query(sqlx::AssertSqlSafe(wrap_json_row(statement))).bind(company.as_str());
+            if !broad {
+                query = query.bind(user.as_str()).bind(user.as_str());
+            }
+            query = query.bind(id.as_str());
+            let rows = query
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            rows.map(|row| {
+                let image = text(&row, "image")?;
+                serde_json::from_str(&image).map_err(|_| unavailable())
+            })
+            .transpose()
+        })
+    }
+
     fn recovery_events<'a>(
         &'a self,
         company: &'a str,
@@ -403,6 +438,13 @@ mod tests {
         assert!(SQL_ADVANCE_OPTIONS_OWN.contains("p.user_id=$2"));
         assert!(SQL_RECOVERY_PAGE_ALL.contains("hr_payroll_recoveries"));
         assert!(SQL_RECOVERY_PAGE_OWN.contains("p.merged_into_id IS NULL"));
+        assert!(SQL_RECOVERY_BY_ID_ALL.contains("r.company_id=$1 AND r.id=$2"));
+        assert!(SQL_RECOVERY_BY_ID_ALL.ends_with("LIMIT 1"));
+        assert!(SQL_RECOVERY_BY_ID_OWN.contains("r.employee_user_id=$2 AND p.user_id=$3"));
+        assert!(SQL_RECOVERY_BY_ID_OWN.contains("p.merged_into_id IS NULL AND r.id=$4"));
+        assert!(SQL_RECOVERY_BY_ID_OWN.ends_with("LIMIT 1"));
+        assert!(!SQL_RECOVERY_BY_ID_ALL.contains("ORDER BY"));
+        assert!(!SQL_RECOVERY_BY_ID_OWN.contains("ORDER BY"));
         assert!(SQL_RECOVERY_EVENTS.contains("string_to_array($2::text,','"));
         let wrapped = wrap_json_row(SQL_RECOVERY_EVENTS);
         assert!(wrapped.starts_with("SELECT to_jsonb(x)::text AS image FROM (SELECT * FROM"));

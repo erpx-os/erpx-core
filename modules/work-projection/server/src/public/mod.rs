@@ -37,6 +37,7 @@ pub mod work_home_unread_http;
 pub mod work_intake_review_backend;
 pub mod work_intake_review_http;
 pub mod work_intake_review_postgres;
+pub mod work_intake_review_probes;
 pub mod work_snapshot_sources;
 pub mod workspace_preference;
 

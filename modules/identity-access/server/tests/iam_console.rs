@@ -3,7 +3,7 @@
 //! grant / mapping / migration / emergency / evidence commands,
 //! through the public domain, application ports and HTTP router.
 use erpx_identity_access_server::public::iam_console::{
-    AuditCursor, EvidenceInput, EvidenceTarget, IamConsoleActor, IamConsoleCommandPorts,
+    AuditCursor, EvidenceInput, EvidencePrepare, EvidenceTarget, IamConsoleActor, IamConsoleCommandPorts,
     IamConsoleFuture, IamConsoleReadPorts, IamEvidencePorts, IamInspectorPorts, IamMyAccessPorts,
     audit_needle, bind_iam_evidence, csv_cell, format_audit_cursor, iam_audit_history,
     iam_overview, inspect_iam_access, matrix_export, own_iam_access, parse_audit_cursor,
@@ -15,7 +15,7 @@ use erpx_identity_access_server::public::iam_console_http::{
     IamConsoleHttpResponse, IamConsoleHttpTarget, iam_console_http_router,
 };
 use erpx_identity_access_server::public::permission_catalog::{
-    PermissionAvailability, PermissionMetadata, PermissionNamespace,
+    PermissionAvailability, PermissionEdition, PermissionMetadata, PermissionNamespace,
 };
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::BusinessError;
@@ -39,6 +39,7 @@ fn def(
         namespace,
         permitted_scopes: None,
         identity_based,
+        edition: PermissionEdition::Community,
     }
 }
 
@@ -437,13 +438,7 @@ impl IamEvidencePorts for EvidenceProbe {
     }
     fn prepare<'a>(
         &'a mut self,
-        _a: &'a IamConsoleActor,
-        _t: EvidenceTarget,
-        _id: &'a str,
-        _i: &'a EvidenceInput,
-        _v: i64,
-        _p: &'a str,
-        _b: &'a str,
+        _request: &'a EvidencePrepare<'a>,
     ) -> IamConsoleFuture<'a, Value> {
         Box::pin(async move { Ok(json!([{"id": "att-1"}])) })
     }
@@ -575,6 +570,22 @@ async fn overview_audit_inspector_matrix_and_my_access() {
     ).await.unwrap();
     assert_eq!(inspected["result"], json!("allowed"));
     assert_eq!(inspected["executionAuthorized"], json!(false));
+
+    let foreign_user = inspect_iam_access(
+        &mut InspectorProbe { reads: ReadProbe },
+        &actor(),
+        &json!({"userId": "u2", "assignmentId": "a1", "permission": "finance.read", "recordType": "invoice", "recordId": "r1"}),
+    ).await.unwrap_err();
+    assert_eq!(foreign_user.code, "ASSIGNMENT_NOT_FOUND");
+    assert_eq!(format!("{:?}", foreign_user.kind), "NotFound");
+
+    let foreign_assignment = inspect_iam_access(
+        &mut InspectorProbe { reads: ReadProbe },
+        &actor(),
+        &json!({"userId": "u1", "assignmentId": "a9", "permission": "finance.read", "recordType": "invoice", "recordId": "r1"}),
+    ).await.unwrap_err();
+    assert_eq!(foreign_assignment.code, "ASSIGNMENT_NOT_FOUND");
+    assert_eq!(format!("{:?}", foreign_assignment.kind), "NotFound");
 }
 
 #[tokio::test]

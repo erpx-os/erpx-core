@@ -21,7 +21,7 @@ if [ -f /.dockerenv ]; then
   cd /workspace/erpx
   case "$command" in
     restart-native) exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-start.ts --restart-native ;;
-    bootstrap) exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-bootstrap.ts ;;
+    bootstrap) if [ "${ERPX_DEV_TARGETS+x}" = x ]; then exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" ERPX_DEV_TARGETS="$ERPX_DEV_TARGETS" bun --no-env-file --conditions=react-server scripts/local/dev-container-bootstrap.ts; else exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file --conditions=react-server scripts/local/dev-container-bootstrap.ts; fi ;;
     start) if [ "$app_seen" = true ]; then exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-start.ts "--app=$app"; else exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/root ERPX_DEV_WORKSPACE_KEY="$ERPX_DEV_WORKSPACE_KEY" bun --no-env-file scripts/local/dev-container-start.ts; fi ;;
     *) echo 'Run service lifecycle commands on the host.' >&2; exit 2 ;;
   esac
@@ -70,11 +70,11 @@ case "$command" in
       ' sh "$source_url" "$source_ref"
     fi
     if [ "$command" = up ] || [ "$command" = recover ]; then
-      compose exec -T workspace scripts/local/dev-container bootstrap
+      if [ "${ERPX_DEV_TARGETS+x}" = x ]; then compose exec -T -e ERPX_DEV_TARGETS workspace scripts/local/dev-container bootstrap; else compose exec -T workspace scripts/local/dev-container bootstrap; fi
       compose exec -T workspace scripts/local/dev-container start "--app=$app"
     fi
     ;;
-  bootstrap) compose exec -T workspace scripts/local/dev-container bootstrap ;;
+  bootstrap) if [ "${ERPX_DEV_TARGETS+x}" = x ]; then compose exec -T -e ERPX_DEV_TARGETS workspace scripts/local/dev-container bootstrap; else compose exec -T workspace scripts/local/dev-container bootstrap; fi ;;
   restart-native) compose exec -T workspace scripts/local/dev-container restart-native ;;
   certificate) compose exec -T https cat /data/caddy/pki/authorities/local/root.crt ;;
   start) if [ "$app_seen" = true ]; then compose exec -T workspace scripts/local/dev-container start "--app=$app"; else compose exec -T workspace scripts/local/dev-container start; fi ;;

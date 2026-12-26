@@ -38,7 +38,7 @@ impl RecoveryInput {
             }
         }
         let company_id = match object.get("companyId") {
-            Some(Value::String(value)) if !value.is_empty() && value.len() <= 160 => value.clone(),
+            Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 160 => value.clone(),
             _ => {
                 return Err(invalid(
                     "Choose the Company and Holding for emergency access.",
@@ -47,7 +47,7 @@ impl RecoveryInput {
         };
         let holding_slug = match object.get("holdingSlug") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if !value.is_empty() && value.len() <= 120 => {
+            Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 120 => {
                 Some(value.clone())
             }
             _ => {
@@ -78,7 +78,7 @@ impl RecoveryInput {
 
 /// Idempotency keys are opaque, bounded and printable.
 pub fn valid_key(value: &str) -> bool {
-    (8..=180).contains(&value.len())
+    (8..=180).contains(&value.chars().count())
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))

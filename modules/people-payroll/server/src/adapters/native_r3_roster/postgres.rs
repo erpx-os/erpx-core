@@ -76,7 +76,7 @@ pub const SQL_ROSTER_GAPS: &str = r#"SELECT to_jsonb(g) row_json FROM (SELECT p.
           WHERE l.company_id=e.company_id AND l.state='approved' AND coalesce(l.person_id,emp.person_id)=p.id
           AND (EXISTS (SELECT 1 FROM (SELECT "id","request_id","company_id","leave_date","segment","units","source" FROM leave_day_segments) ds WHERE ds.request_id=l.id AND ds.company_id=l.company_id AND ds.leave_date::date=day.calendar_day AND ds.segment='full')
             OR NOT EXISTS (SELECT 1 FROM (SELECT "id","request_id","company_id","leave_date","segment","units","source" FROM leave_day_segments) ds WHERE ds.request_id=l.id) AND day.calendar_day BETWEEN l.start_date::date AND coalesce(l.end_date::date,l.start_date::date+l.days::int-1)
-              AND (day.calendar_day<>l.start_date::date OR l.start_segment='full') AND (l.end_date IS NULL OR day.calendar_day<>l.end_date::date OR l.end_segment='full')))
+              AND (day.calendar_day<>l.start_date::date OR l.start_segment='full') AND (l.end_date IS NULL OR day.calendar_day<>l.end_date::date OR l.end_segment='full'))))
       AND NOT EXISTS (SELECT 1 FROM (SELECT "id","shift_id","person_id","engagement_id","state","version" FROM people_roster_assignments) a JOIN (SELECT "id","week_id","template_id","name","local_date","start_time","end_time","starts_at","ends_at","capacity","state","version" FROM people_roster_shifts) s ON s.id=a.shift_id AND s.state='active'
         JOIN (SELECT "id","company_id","branch_id","department_id","week_start","timezone","state","version","created_by","published_by","created_at","updated_at" FROM people_roster_weeks) w ON w.id=s.week_id WHERE w.company_id=e.company_id AND w.department_id=e.department_id AND w.week_start=$8::date
         AND a.engagement_id=e.id AND a.state='assigned') ORDER BY p.legal_name,p.id) g"#;
@@ -866,6 +866,19 @@ mod tests {
             SQL_ROSTER_OVERLAP_ISSUE,
         ] {
             assert!(!sql.contains('?'), "{sql}");
+            let mut depth = 0i32;
+            let mut quoted = false;
+            for ch in sql.chars() {
+                if ch == '\'' {
+                    quoted = !quoted;
+                } else if !quoted && ch == '(' {
+                    depth += 1;
+                } else if !quoted && ch == ')' {
+                    depth -= 1;
+                }
+                assert!(depth >= 0, "{sql}");
+            }
+            assert_eq!(depth, 0, "{sql}");
         }
     }
 

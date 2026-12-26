@@ -31,8 +31,6 @@ pub const OWNER_READ_KINDS: &[(&str, usize)] = &[
     ("talent_rd_product_hire_entry", 7),
     ("talent_rd_product_candidate_privacy", 16),
     ("talent_rd_assignment_version", 4),
-    ("talent_rd_candidate_source_image_file", 2),
-    ("talent_rd_offer_source_image_file", 6),
     ("talent_rd_scope_records_read", 6),
     ("talent_rd_scope_records_review", 6),
     ("talent_rd_scope_records_write", 6),
@@ -84,7 +82,7 @@ pub fn validate_values(kind: &str, values: &[Value]) -> Result<(), BusinessError
                 }
             }
             Value::String(text) => {
-                if text.len() > MAX_BIND_LEN || text.contains('\u{0000}') {
+                if text.chars().count() > MAX_BIND_LEN || text.contains('\u{0000}') {
                     return Err(invalid());
                 }
             }
@@ -94,6 +92,134 @@ pub fn validate_values(kind: &str, values: &[Value]) -> Result<(), BusinessError
     Ok(())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerReadActor {
+    pub company_id: String,
+    pub actor_id: String,
+    pub assignment_id: String,
+    pub role: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+fn actor_text(value: &str) -> Result<(), BusinessError> {
+    if value.is_empty() || value.chars().count() > MAX_BIND_LEN || value.contains('\u{0000}') {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+impl OwnerReadActor {
+    pub fn new(
+        company_id: &str,
+        actor_id: &str,
+        assignment_id: &str,
+        role: &str,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
+    ) -> Result<Self, BusinessError> {
+        actor_text(company_id)?;
+        actor_text(actor_id)?;
+        actor_text(assignment_id)?;
+        actor_text(role)?;
+        if let Some(value) = branch_id {
+            actor_text(value)?;
+        }
+        if let Some(value) = department_id {
+            actor_text(value)?;
+        }
+        Ok(Self {
+            company_id: company_id.to_owned(),
+            actor_id: actor_id.to_owned(),
+            assignment_id: assignment_id.to_owned(),
+            role: role.to_owned(),
+            branch_id: branch_id.map(str::to_owned),
+            department_id: department_id.map(str::to_owned),
+        })
+    }
+}
+
+pub fn company_bind_indexes(kind: &str) -> Option<&'static [usize]> {
+    match kind {
+        "talent_rd_product_hire_entry" | "talent_rd_product_candidate_privacy" => Some(&[0]),
+        "talent_rd_assignment_version" => Some(&[2]),
+        _ if kind.starts_with("talent_rd_scope_") && owner_read_binds(kind) == Some(6) => {
+            Some(&[3])
+        }
+        _ => None,
+    }
+}
+
+fn expect_text(values: &[Value], index: usize, expected: &str) -> Result<(), BusinessError> {
+    match values.get(index) {
+        Some(Value::String(value)) if value == expected => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
+fn expect_scope(
+    values: &[Value],
+    index: usize,
+    expected: &Option<String>,
+) -> Result<(), BusinessError> {
+    match (values.get(index), expected) {
+        (Some(Value::Null), None) => Ok(()),
+        (Some(Value::String(value)), Some(expected)) if value == expected => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
+fn expect_triple(
+    values: &[Value],
+    base: usize,
+    actor: &OwnerReadActor,
+) -> Result<(), BusinessError> {
+    expect_text(values, base, &actor.assignment_id)?;
+    expect_text(values, base + 1, &actor.actor_id)?;
+    expect_text(values, base + 2, &actor.role)
+}
+
+pub fn apply_actor(
+    kind: &str,
+    values: &[Value],
+    actor: &OwnerReadActor,
+) -> Result<Vec<Value>, BusinessError> {
+    validate_values(kind, values)?;
+    let company = company_bind_indexes(kind).ok_or_else(invalid)?;
+    match kind {
+        "talent_rd_product_hire_entry" => {
+            expect_text(values, 0, &actor.company_id)?;
+            expect_triple(values, 2, actor)?;
+            expect_text(values, 5, &actor.assignment_id)?;
+        }
+        "talent_rd_product_candidate_privacy" => {
+            expect_text(values, 0, &actor.company_id)?;
+            for base in [2usize, 5, 8, 11] {
+                expect_triple(values, base, actor)?;
+            }
+            expect_text(values, 14, &actor.assignment_id)?;
+        }
+        "talent_rd_assignment_version" => {
+            expect_text(values, 0, &actor.assignment_id)?;
+            expect_text(values, 1, &actor.actor_id)?;
+            expect_text(values, 2, &actor.company_id)?;
+            expect_text(values, 3, &actor.role)?;
+        }
+        _ if kind.starts_with("talent_rd_scope_") => {
+            expect_triple(values, 0, actor)?;
+            expect_text(values, 3, &actor.company_id)?;
+            expect_scope(values, 4, &actor.branch_id)?;
+            expect_scope(values, 5, &actor.department_id)?;
+        }
+        _ => return Err(invalid()),
+    }
+    let mut bound = values.to_vec();
+    for index in company {
+        bound[*index] = Value::String(actor.company_id.clone());
+    }
+    Ok(bound)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,7 +227,7 @@ mod tests {
 
     #[test]
     fn allowlist_is_exactly_the_w1_subset() {
-        assert_eq!(OWNER_READ_KINDS.len(), 14);
+        assert_eq!(OWNER_READ_KINDS.len(), 12);
         assert_eq!(owner_read_binds("talent_rd_product_hire_entry"), Some(7));
         assert_eq!(
             owner_read_binds("talent_rd_product_candidate_privacy"),
@@ -110,12 +236,12 @@ mod tests {
         assert_eq!(owner_read_binds("talent_rd_assignment_version"), Some(4));
         assert_eq!(
             owner_read_binds("talent_rd_candidate_source_image_file"),
-            Some(2)
+            None
         );
-        assert_eq!(
-            owner_read_binds("talent_rd_offer_source_image_file"),
-            Some(6)
-        );
+        assert_eq!(owner_read_binds("talent_rd_offer_source_image_file"), None);
+        for (kind, _) in OWNER_READ_KINDS {
+            assert!(company_bind_indexes(kind).is_some(), "{kind}");
+        }
         for (kind, binds) in OWNER_READ_KINDS
             .iter()
             .filter(|(kind, _)| kind.contains("_scope_"))
@@ -253,6 +379,133 @@ mod tests {
                 ],
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn string_bind_bound_counts_unicode_scalars() {
+        let kind = "talent_rd_assignment_version";
+        let at_limit = [
+            json!("assignment-1"),
+            json!("user-1"),
+            json!("company-1"),
+            json!("ก".repeat(MAX_BIND_LEN)),
+        ];
+        assert!(validate_values(kind, &at_limit).is_ok());
+        let emoji_at_limit = [
+            json!("assignment-1"),
+            json!("user-1"),
+            json!("company-1"),
+            json!("😀".repeat(MAX_BIND_LEN)),
+        ];
+        assert!(validate_values(kind, &emoji_at_limit).is_ok());
+        let over_limit = [
+            json!("assignment-1"),
+            json!("user-1"),
+            json!("company-1"),
+            json!("ก".repeat(MAX_BIND_LEN + 1)),
+        ];
+        assert!(validate_values(kind, &over_limit).is_err());
+    }
+
+    #[test]
+    fn apply_actor_derives_company_and_rejects_foreign_binds() {
+        let actor = OwnerReadActor::new(
+            "company-1",
+            "user-1",
+            "assignment-1",
+            "role-1",
+            Some("branch-1"),
+            None,
+        )
+        .unwrap();
+        let bound = apply_actor(
+            "talent_rd_assignment_version",
+            &[
+                json!("assignment-1"),
+                json!("user-1"),
+                json!("company-1"),
+                json!("role-1"),
+            ],
+            &actor,
+        )
+        .unwrap();
+        assert_eq!(bound[2], json!("company-1"));
+        assert!(
+            apply_actor(
+                "talent_rd_assignment_version",
+                &[
+                    json!("assignment-1"),
+                    json!("user-1"),
+                    json!("company-2"),
+                    json!("role-1"),
+                ],
+                &actor,
+            )
+            .is_err()
+        );
+        assert!(
+            apply_actor(
+                "talent_rd_assignment_version",
+                &[
+                    json!("assignment-1"),
+                    json!("user-2"),
+                    json!("company-1"),
+                    json!("role-1"),
+                ],
+                &actor,
+            )
+            .is_err()
+        );
+        assert!(
+            apply_actor(
+                "talent_rd_scope_people_manage",
+                &[
+                    json!("assignment-1"),
+                    json!("user-1"),
+                    json!("role-1"),
+                    json!("company-1"),
+                    Value::Null,
+                    Value::Null,
+                ],
+                &actor,
+            )
+            .is_err()
+        );
+        assert!(
+            apply_actor(
+                "talent_rd_scope_people_manage",
+                &[
+                    json!("assignment-1"),
+                    json!("user-1"),
+                    json!("role-1"),
+                    json!("company-1"),
+                    json!("branch-1"),
+                    Value::Null,
+                ],
+                &actor,
+            )
+            .is_ok()
+        );
+        assert!(
+            apply_actor(
+                "talent_rd_candidate_source_image_file",
+                &[json!("cand-1"), json!("company-1")],
+                &actor,
+            )
+            .is_err()
+        );
+        assert!(OwnerReadActor::new("", "user-1", "assignment-1", "role-1", None, None).is_err());
+        assert!(
+            OwnerReadActor::new(
+                "company-1",
+                "user-1",
+                "assignment-1",
+                "role-1",
+                Some(""),
+                None
+            )
+            .is_err()
         );
     }
 }

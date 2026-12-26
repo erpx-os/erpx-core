@@ -33,7 +33,7 @@ pub fn unavailable() -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= 200 && !value.contains('\0')
 }
 
 impl AccessSourcesQuery {
@@ -59,11 +59,11 @@ pub fn validate_rows(rows: Vec<AccessSourceRow>) -> Result<Vec<AccessSourceRow>,
     let mut seen = BTreeSet::new();
     for row in &rows {
         if row.id.is_empty()
-            || row.id.len() > 200
+            || row.id.chars().count() > 200
             || row.number.is_empty()
-            || row.number.len() > 200
+            || row.number.chars().count() > 200
             || row.name.is_empty()
-            || row.name.len() > 300
+            || row.name.chars().count() > 300
             || row.version < 1
             || !seen.insert(row.id.as_str())
         {
@@ -99,7 +99,10 @@ mod tests {
         assert!(query().validate().is_ok());
         let mut bad = query();
         bad.company_id.clear();
-        assert_eq!(bad.validate().unwrap_err().code, "CUSTOMER_ACCESS_SOURCES_INVALID");
+        assert_eq!(
+            bad.validate().unwrap_err().code,
+            "CUSTOMER_ACCESS_SOURCES_INVALID"
+        );
     }
 
     #[test]
@@ -116,8 +119,20 @@ mod tests {
     fn rows_reject_duplicates_empty_fields_and_bad_versions() {
         assert!(validate_rows(vec![row("a"), row("b")]).is_ok());
         assert!(validate_rows(vec![row("a"), row("a")]).is_err());
-        assert!(validate_rows(vec![AccessSourceRow { version: 0, ..row("a") }]).is_err());
-        assert!(validate_rows(vec![AccessSourceRow { name: String::new(), ..row("a") }]).is_err());
+        assert!(
+            validate_rows(vec![AccessSourceRow {
+                version: 0,
+                ..row("a")
+            }])
+            .is_err()
+        );
+        assert!(
+            validate_rows(vec![AccessSourceRow {
+                name: String::new(),
+                ..row("a")
+            }])
+            .is_err()
+        );
     }
 
     #[test]
@@ -125,6 +140,9 @@ mod tests {
         let rows = (0..=MAX_SOURCE_ROWS)
             .map(|n| row(&format!("source-{n}")))
             .collect();
-        assert_eq!(validate_rows(rows).unwrap_err().code, "CUSTOMER_ACCESS_SOURCES_UNAVAILABLE");
+        assert_eq!(
+            validate_rows(rows).unwrap_err().code,
+            "CUSTOMER_ACCESS_SOURCES_UNAVAILABLE"
+        );
     }
 }

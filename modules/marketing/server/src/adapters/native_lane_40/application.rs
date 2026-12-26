@@ -2,9 +2,9 @@
 //! kind dispatch and the response invariants. It contains no SQL and opens no
 //! connection; the injected repository executes one exact owner-local query.
 use crate::adapters::native_lane_40::domain::{
-    AttributionRow, Lane40ReadInput, Lane40ReadResult, Lane40Request, RD_ACTIVE_FORM_SOURCE,
-    RD_CAMPAIGN_SUMMARY, RD_FORM_CONTENT_ROW, RD_PUBLIC_RECEIPT, check_attribution, check_form_row,
-    check_receipt_row, check_result, invalid, request,
+    AttributionRow, Lane40Actor, Lane40ReadInput, Lane40ReadResult, Lane40Request,
+    RD_ACTIVE_FORM_SOURCE, RD_CAMPAIGN_SUMMARY, RD_FORM_CONTENT_ROW, RD_PUBLIC_RECEIPT,
+    check_attribution, check_form_row, check_receipt_row, check_result, invalid, request,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -25,9 +25,10 @@ pub trait Lane40Reader: Send + Sync {
 pub async fn read<R: Lane40Reader + ?Sized>(
     reader: &R,
     input: &Lane40ReadInput,
-    company_id: &str,
+    actor: &Lane40Actor,
 ) -> Result<Lane40ReadResult, BusinessError> {
-    let request = request(input, company_id)?;
+    let request = request(input, actor)?;
+    let company_id = actor.company_id.as_str();
     let result = reader.read(request).await?;
     check_result(company_id, &result)?;
     if result.kind == RD_CAMPAIGN_SUMMARY {
@@ -97,6 +98,16 @@ mod tests {
         }
     }
 
+    fn actor() -> Lane40Actor {
+        Lane40Actor {
+            company_id: "company-1".into(),
+            user_id: Some("user-1".into()),
+            branch_id: None,
+            department_id: None,
+            permissions: vec!["records.read".into()],
+        }
+    }
+
     fn input(kind: &str) -> Lane40ReadInput {
         Lane40ReadInput {
             kind: kind.to_owned(),
@@ -125,7 +136,7 @@ mod tests {
                 serde_json::json!({"id": "row-1", "company_id": "company-1"})
             };
             let reader = Fixed { rows: vec![row] };
-            let result = read(&reader, &input(kind), "company-1").await.unwrap();
+            let result = read(&reader, &input(kind), &actor()).await.unwrap();
             assert_eq!(result.kind, *kind);
             assert_eq!(result.rows.len(), 1);
         }
@@ -137,7 +148,7 @@ mod tests {
             rows: vec![serde_json::json!({"id": "row-1", "company_id": "company-2"})],
         };
         assert_eq!(
-            read(&reader, &input(RD_CANDIDATE_DETAIL), "company-1")
+            read(&reader, &input(RD_CANDIDATE_DETAIL), &actor())
                 .await
                 .unwrap_err()
                 .code,
@@ -159,7 +170,7 @@ mod tests {
             )],
         };
         assert_eq!(
-            read(&reader, &input(RD_CAMPAIGN_SUMMARY), "company-1")
+            read(&reader, &input(RD_CAMPAIGN_SUMMARY), &actor())
                 .await
                 .unwrap_err()
                 .code,

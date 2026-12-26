@@ -21,7 +21,7 @@ use erpx_platform_runtime_server::public::http_support::{
     State, StatusCode,
     body::to_bytes,
     header,
-    routing::{get, patch},
+    routing::get,
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};

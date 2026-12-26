@@ -93,19 +93,19 @@ impl StaffTaskActor {
 }
 
 /// Selected Company/branch/department scope. A task without a branch or
-/// department is Company-wide; a task with one must match the selected scope.
+pub fn scope_mismatch(actor_scope: &Option<String>, row_scope: &Option<String>) -> bool {
+    matches!(
+        (actor_scope.as_deref(), row_scope.as_deref()),
+        (Some(actor), Some(row)) if actor != row
+    )
+}
+
 pub fn require_scope(actor: &StaffTaskActor, row: &TaskRow) -> Result<(), BusinessError> {
     if row.company_id != actor.company_id {
         return Err(not_found());
     }
-    if row
-        .branch_id
-        .as_deref()
-        .is_some_and(|branch| actor.branch_id.as_deref() != Some(branch))
-        || row
-            .department_id
-            .as_deref()
-            .is_some_and(|department| actor.department_id.as_deref() != Some(department))
+    if scope_mismatch(&actor.branch_id, &row.branch_id)
+        || scope_mismatch(&actor.department_id, &row.department_id)
     {
         return Err(forbidden(
             "TASK_SCOPE_REQUIRED",
@@ -280,6 +280,7 @@ pub struct StaffTaskWorkRow {
     pub assignee_name: String,
     pub assignee_user_id: String,
     pub creator_user_id: String,
+    pub project_id: Option<String>,
     pub project_title: Option<String>,
     pub due_at: Option<i64>,
     pub updated_at: i64,
@@ -318,6 +319,7 @@ pub fn staff_task_work_row(
         assignee_name,
         assignee_user_id: task.assignee_user_id.clone(),
         creator_user_id: task.creator_user_id.clone(),
+        project_id: task.project_id.clone(),
         project_title,
         due_at: task.due_at,
         updated_at: task.updated_at,
@@ -1068,6 +1070,7 @@ mod tests {
         assert_eq!(shown.assignee_name, "Assignee Name");
         assert_eq!(shown.assignee_user_id, "assignee");
         assert_eq!(shown.creator_user_id, "creator");
+        assert_eq!(shown.project_id.as_deref(), Some("proj-1"));
         assert_eq!(shown.project_title.as_deref(), Some("Website relaunch"));
         assert_eq!(shown.due_at, Some(1_790_000_000_000));
         assert_eq!(shown.updated_at, 100);
@@ -1082,6 +1085,22 @@ mod tests {
             shown.current_approver_name.as_deref(),
             Some("Olga Approver")
         );
+    }
+
+    #[test]
+    fn missing_project_title_keeps_project_id() {
+        let shown = staff_task_work_row(
+            &task("ready"),
+            &facts(),
+            &approval(true),
+            None,
+            "Assignee Name".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(shown.project_id.as_deref(), Some("proj-1"));
+        assert!(shown.project_id.is_some());
+        assert_eq!(shown.project_title, None);
     }
 
     #[test]

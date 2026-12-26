@@ -96,10 +96,10 @@ pub fn normalize_manual_journal_edit(bytes: &[u8]) -> Result<ManualJournalEditWi
         .rposition(|u| !whitespace(u))
         .map_or(start, |i| i + 1);
     let trimmed = &units[start..end];
-    if !(10..=2000).contains(&trimmed.len()) {
+    let reason = String::from_utf16_lossy(trimmed);
+    if !(10..=2000).contains(&reason.chars().count()) {
         return Err(invalid());
     }
-    let reason = String::from_utf16_lossy(trimmed);
     let escaped_reason = format!(
         "\"{}\"",
         trimmed
@@ -146,16 +146,15 @@ fn field(doc: &CommandJson, name: &str) -> Result<Option<CommandJson>, BusinessE
     doc.property(name).map_err(|_| invalid())
 }
 fn string(v: &CommandJson, min: usize, max: usize) -> Result<String, BusinessError> {
-    let units = v
-        .string_utf16_units()
+    let value = v
+        .string_utf8_storage()
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
-    if units.len() < min || units.len() > max {
+    let count = value.chars().count();
+    if count < min || count > max {
         return Err(invalid());
     }
-    v.string_utf8_storage()
-        .map_err(|_| invalid())?
-        .ok_or_else(invalid)
+    Ok(value)
 }
 fn required(
     doc: &CommandJson,
@@ -175,7 +174,7 @@ fn decimal(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|b| b.is_ascii_digit())
         && fraction
-            .is_none_or(|v| !v.is_empty() && v.len() <= 6 && v.bytes().all(|b| b.is_ascii_digit()))
+            .is_none_or(|v| !v.is_empty() && v.chars().count() <= 6 && v.bytes().all(|b| b.is_ascii_digit()))
 }
 /// The journal editor supplies dimension codes and values from PostgreSQL
 /// UTF-8 text. Unpaired UTF-16 in dimensions is outside this private profile;
@@ -190,7 +189,7 @@ pub fn normalize_manual_journal_create(
     let (chart_raw, chart_id) = required(&doc, "chartId", 1, 128)?;
     let (period_raw, period_id) = required(&doc, "periodId", 1, 128)?;
     let (date_raw, entry_date) = required(&doc, "entryDate", 10, 10)?;
-    if entry_date.len() != 10
+    if entry_date.chars().count() != 10
         || time::Date::parse(
             &entry_date,
             time::macros::format_description!("[year]-[month]-[day]"),
@@ -257,7 +256,7 @@ pub fn normalize_manual_journal_create(
             .transpose()?;
         if dimensions.as_ref().is_some_and(|map| {
             map.iter()
-                .any(|(k, v)| k.encode_utf16().count() > 80 || v.encode_utf16().count() > 160)
+                .any(|(k, v)| k.chars().count() > 80 || v.chars().count() > 160)
         }) {
             return Err(invalid());
         }
@@ -308,4 +307,78 @@ pub fn normalize_manual_journal_create(
         },
         normalized,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_body(memo: &str, description: &str, chart_id: &str) -> Vec<u8> {
+        serde_json::json!({
+            "chartId": chart_id,
+            "periodId": "period-1",
+            "entryDate": "2026-01-15",
+            "currency": "THB",
+            "memo": memo,
+            "lines": [
+                {"accountId": "acct-1", "debit": "100.00", "credit": "0.00", "description": description},
+                {"accountId": "acct-2", "debit": "0.00", "credit": "100.00"}
+            ]
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn edit_body(reason: &str) -> Vec<u8> {
+        serde_json::json!({
+            "chartId": "chart-1",
+            "periodId": "period-1",
+            "entryDate": "2026-01-15",
+            "currency": "THB",
+            "memo": "correction",
+            "expectedVersion": 3,
+            "reason": reason,
+            "lines": [
+                {"accountId": "acct-1", "debit": "100.00", "credit": "0.00"},
+                {"accountId": "acct-2", "debit": "0.00", "credit": "100.00"}
+            ]
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn create_memo_bound_counts_unicode_scalars() {
+        let at_limit = "\u{1F600}".repeat(2000);
+        let wire = normalize_manual_journal_create(&create_body(&at_limit, "x", "chart-1"))
+            .expect("memo at scalar bound");
+        assert_eq!(wire.draft().memo.chars().count(), 2000);
+        let over_limit = "\u{1F600}".repeat(2001);
+        assert!(
+            normalize_manual_journal_create(&create_body(&over_limit, "x", "chart-1")).is_err()
+        );
+    }
+
+    #[test]
+    fn create_description_and_chart_bounds_count_unicode_scalars() {
+        let description = "\u{1F600}".repeat(500);
+        let chart_id = "\u{1F600}".repeat(128);
+        assert!(
+            normalize_manual_journal_create(&create_body("memo", &description, &chart_id)).is_ok()
+        );
+        let description_over = "\u{1F600}".repeat(501);
+        assert!(
+            normalize_manual_journal_create(&create_body("memo", &description_over, "chart-1"))
+                .is_err()
+        );
+        let chart_over = "\u{1F600}".repeat(129);
+        assert!(normalize_manual_journal_create(&create_body("memo", "x", &chart_over)).is_err());
+    }
+
+    #[test]
+    fn edit_reason_bound_counts_unicode_scalars() {
+        assert!(normalize_manual_journal_edit(&edit_body(&"\u{1F600}".repeat(9))).is_err());
+        assert!(normalize_manual_journal_edit(&edit_body(&"\u{1F600}".repeat(2000))).is_ok());
+        assert!(normalize_manual_journal_edit(&edit_body(&"\u{1F600}".repeat(2001))).is_err());
+    }
 }

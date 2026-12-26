@@ -188,7 +188,6 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for MarketingNat
                         let outcome =
                             execute_native_command(&write_command, &write_key, &mut repository)
                                 .await?;
-                        drop(repository);
                         // The statement's RETURNING rows travel to the TS client
                         // as `data.rows`; the public rate limiter reads count
                         // from the first returned row. The ledger keeps the

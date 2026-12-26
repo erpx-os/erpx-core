@@ -644,6 +644,95 @@ async fn closed_foreign_guarded_and_stale_accounts_fail_closed() {
     .await;
 }
 
+#[tokio::test]
+async fn failed_posting_keeps_balance_and_replay_posts_once() {
+    fixture::with_database(4, |holding| async move {
+        seed(&holding).await;
+        let mut tx = serializable(&holding).await;
+        lock_guest_account_sources(&mut tx).await.unwrap();
+        let failed = execute(
+            &mut tx,
+            &actor(),
+            &CommandKey::new("guest-failed-posting-0001").unwrap(),
+            &charge_add("account-1", 10_000, 2),
+            5_000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(failed).code, "PMS_VERSION_CONFLICT");
+        assert_eq!(json_value(&mut tx, "account-1").await["due"], 0);
+        assert_eq!(property_version(&mut tx, "property-1").await, 1);
+        assert_eq!(
+            count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND property_id='property-1' AND data_json::jsonb->>'guestAccountId'='account-1'",
+            )
+            .await,
+            0
+        );
+        for sql in [
+            "SELECT count(*) FROM command_receipts WHERE command_id='guest-failed-posting-0001'",
+            "SELECT count(*) FROM audit_events WHERE command_id='guest-failed-posting-0001'",
+            "SELECT count(*) FROM outbox_events WHERE command_id='guest-failed-posting-0001'",
+        ] {
+            assert_eq!(count(&mut tx, sql).await, 0, "{sql}");
+        }
+
+        let posted = execute(
+            &mut tx,
+            &actor(),
+            &CommandKey::new("guest-failed-posting-0001").unwrap(),
+            &charge_add("account-1", 10_000, 1),
+            5_001,
+        )
+        .await
+        .unwrap();
+        assert_eq!(posted.account_id, "account-1");
+        assert_eq!(posted.due, 11_770);
+        assert_eq!(posted.version, 2);
+        assert_eq!(json_value(&mut tx, "account-1").await["due"], 11_770);
+        assert_eq!(
+            count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND property_id='property-1' AND data_json::jsonb->>'guestAccountId'='account-1'",
+            )
+            .await,
+            1
+        );
+
+        let replayed = execute(
+            &mut tx,
+            &actor(),
+            &CommandKey::new("guest-failed-posting-0001").unwrap(),
+            &charge_add("account-1", 10_000, 1),
+            5_002,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, posted);
+        assert_eq!(json_value(&mut tx, "account-1").await["due"], 11_770);
+        assert_eq!(property_version(&mut tx, "property-1").await, 2);
+        assert_eq!(
+            count(
+                &mut tx,
+                "SELECT count(*) FROM pms_records WHERE kind='entry' AND property_id='property-1' AND data_json::jsonb->>'guestAccountId'='account-1'",
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &mut tx,
+                "SELECT count(*) FROM command_receipts WHERE command_id='guest-failed-posting-0001'",
+            )
+            .await,
+            1
+        );
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
 async fn persistence_empty(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     property_id: &str,
@@ -758,6 +847,9 @@ impl PmsGuestAccountHttpBackend for GuestHttpBackend {
             PmsGuestAccountInput::ChargeImport(input) => input.account_id.clone(),
             PmsGuestAccountInput::Adjustment(input) => input.account_id.clone(),
             PmsGuestAccountInput::Transfer(input) => input.to_account_id.clone(),
+            PmsGuestAccountInput::Credit(input) => input.account_id.clone(),
+            PmsGuestAccountInput::Close(input) => input.account_id.clone(),
+            PmsGuestAccountInput::Merge(input) => input.account_id.clone(),
         };
         let property_id = request.command.property_id.clone();
         let version = request.command.expected_version + 1;

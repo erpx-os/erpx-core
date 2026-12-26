@@ -20,6 +20,14 @@ use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 64 * 1024;
+const SCOPE_HEADERS: [&str; 6] = [
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+    "x-erpx-context-company",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment",
+    "x-erpx-context-assignment-version",
+];
 
 pub type PeopleGrantsHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -103,6 +111,12 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         .map(|value| value.to_str().map_err(|_| malformed()))
         .transpose()
 }
+fn ensure_unique_scope_headers(headers: &HeaderMap) -> Result<(), BusinessError> {
+    for &name in &SCOPE_HEADERS {
+        unique_header(headers, HeaderName::from_static(name))?;
+    }
+    Ok(())
+}
 fn valid_origin(origin: &str) -> bool {
     origin.strip_prefix("https://").is_some_and(|rest| {
         let (host, port) = match rest.rsplit_once(':') {
@@ -114,7 +128,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -122,7 +136,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -275,6 +289,7 @@ async fn preview(
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
         ensure_no_query(&request)?;
+        ensure_unique_scope_headers(request.headers())?;
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
         let change = body
@@ -313,6 +328,7 @@ async fn apply(
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
         ensure_no_query(&request)?;
+        ensure_unique_scope_headers(request.headers())?;
         let key = strict_key(request.headers())?;
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
@@ -605,5 +621,71 @@ mod tests {
             seen[1],
             "apply|acme.example.test|acme|3f2504e0-4f89-11d3-9a0c-0305e82c3301|command-1|Some(\"erpx=session\")"
         );
+    }
+
+    #[tokio::test]
+    async fn preview_and_apply_reject_duplicate_selector_headers_before_backend() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = people_grants_http_router(vec![PeopleGrantsHttpTarget {
+            backend: Arc::new(Probe { seen: seen.clone() }),
+            ..target()
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let change =
+            r#"{"change":{"operation":"grant","subjectId":"subject-1","roleId":"custom_read","scopeKind":"department","scopeNodeId":"department-1","validUntil":900000,"reason":"Grant read access"}}"#;
+        for (name, values) in [
+            ("x-erpx-workspace-branch", ["main", "north"]),
+            ("x-erpx-workspace-department", ["sales", "people"]),
+            ("x-erpx-workspace-department", ["sales", "sales"]),
+            ("x-erpx-context-company", ["co-1", "co-2"]),
+            ("x-erpx-context-revision", ["7", "8"]),
+            ("x-erpx-context-assignment", ["grant-a", "grant-b"]),
+            ("x-erpx-context-assignment-version", ["3", "4"]),
+        ] {
+            let raw = format!(
+                "POST /api/v1/holdings/acme/iam/people-access/preview HTTP/1.1\r\n\
+                 Host: acme.example.test\r\nCookie: erpx=session\r\n\
+                 Content-Type: application/json\r\n{name}: {}\r\n{name}: {}\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{change}",
+                values[0],
+                values[1],
+                change.len()
+            );
+            let (status, value) = http(addr, raw).await;
+            assert_eq!(status, 422, "{name}");
+            assert_eq!(value["error"]["code"], "PEOPLE_ACCESS_REQUEST_INVALID", "{name}");
+        }
+        let body = r#"{"previewToken":"3f2504e0-4f89-11d3-9a0c-0305e82c3301"}"#;
+        let raw = format!(
+            "POST /api/v1/holdings/acme/iam/people-access/apply HTTP/1.1\r\n\
+             Host: acme.example.test\r\nCookie: erpx=session\r\n\
+             Content-Type: application/json\r\nIdempotency-Key: command-1\r\n\
+             x-erpx-context-assignment: grant-a\r\nx-erpx-context-assignment: grant-b\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, value) = http(addr, raw).await;
+        assert_eq!(status, 422);
+        assert_eq!(value["error"]["code"], "PEOPLE_ACCESS_REQUEST_INVALID");
+        assert!(seen.lock().unwrap().is_empty());
+
+        let raw = format!(
+            "POST /api/v1/holdings/acme/iam/people-access/preview HTTP/1.1\r\n\
+             Host: acme.example.test\r\nCookie: erpx=session\r\n\
+             Content-Type: application/json\r\nx-erpx-workspace-branch: main\r\n\
+             x-erpx-workspace-department: sales\r\nx-erpx-context-company: co-1\r\n\
+             x-erpx-context-revision: 7\r\nx-erpx-context-assignment: grant-a\r\n\
+             x-erpx-context-assignment-version: 3\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{change}",
+            change.len()
+        );
+        let (status, _) = http(addr, raw).await;
+        assert_eq!(status, 200);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

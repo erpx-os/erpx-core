@@ -17,14 +17,15 @@ mod http;
 mod postgres;
 
 pub use application::{
-    SystemEvidenceFuture, SystemEvidencePorts, authorize_company_with_mfa, authorize_permission,
-    bind_system_evidence, conflict_error, fingerprint,
+    EvidencePrepare, StoredReplay, SystemEvidenceFuture, SystemEvidencePorts,
+    authorize_company_with_mfa, authorize_permission, bind_system_evidence, conflict_error,
+    fingerprint,
 };
 pub use backend::{
     AuthorizedEvidenceExecutor, EvidenceExecuteFuture, EvidenceExecuteRequest, EvidenceExecutor,
-    FreshMfaProbe, PgSystemEvidenceBackend, UnavailableFreshMfaProbe, actor_from_context,
-    evidence_access, evidence_workspace, mint_actor, resolve_actor_freshness,
-    work_facts_from_context,
+    FreshMfaProbe, PgFreshMfaProbe, PgSystemEvidenceBackend, UnavailableFreshMfaProbe,
+    actor_from_context, evidence_access, evidence_workspace, fresh_mfa_values, iso_now, mint_actor,
+    resolve_actor_freshness, work_facts_from_context,
 };
 pub use domain::{
     ADVANCE_IAM_MIGRATION_SQL, ADVANCE_IAM_REVIEW_SQL, ADVANCE_PEOPLE_PROVISION_OPERATION_SQL,
@@ -36,7 +37,8 @@ pub use domain::{
     require_permission, stale_version, valid_company, valid_id, valid_user,
 };
 pub use files::{
-    FilesPrepareRequest, SystemEvidenceFilesPrepare, UnavailableFilesPrepare, unavailable_error,
+    FilesPrepareRequest, PgSystemEvidenceFilesPrepare, SystemEvidenceFilesPrepare,
+    UnavailableFilesPrepare, evidence_binding_request, unavailable_error,
 };
 pub use http::{
     SystemEvidenceBindCommand, SystemEvidenceHttpBackend, SystemEvidenceHttpFuture,
@@ -44,5 +46,6 @@ pub use http::{
     system_evidence_router,
 };
 pub use postgres::{
-    PgSystemEvidenceBind, bind_system_evidence_on_pool, bind_system_evidence_on_pool_with_prepare,
+    PgSystemEvidenceBind, SystemEvidenceBindOnPool, bind_system_evidence_on_pool,
+    bind_system_evidence_on_pool_with_prepare,
 };

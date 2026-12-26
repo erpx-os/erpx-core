@@ -43,7 +43,7 @@ export type TargetMeasuredEvidence = {
       requestStatus: string | null; gatewayStatus: string | null;
       providerUnits: Record<string, number> | null; costStatus: string | null;
       verifiedProviderCostSatang: number | null; costEvidenceKey: string | null;
-      billableStatus: "verified_cost" | "byok" | "excluded_failed" | "simulation" | "price_unavailable";
+      billableStatus: "verified_cost" | "byok" | "local" | "excluded_failed" | "simulation" | "price_unavailable";
     }>;
   };
   storage: {
@@ -64,7 +64,7 @@ export type TargetMeasuredEvidence = {
 export type MeterRow = {
   source_key: string; meter_kind: "ai" | "storage";
   company_id: string; branch_id: string | null;
-  funding_source: "erpx" | "byok" | "simulation" | "unknown";
+  funding_source: "erpx" | "byok" | "local" | "simulation" | "unknown";
   quantity: string; input_tokens: string; output_tokens: string;
   request_status: string | null; provider: string | null; model: string | null;
   gateway_status: string | null;
@@ -94,7 +94,7 @@ export type TargetRatedLine = {
   statementId: string | null;
   reconciliationStatus: "verified" | "missing" | "not_required";
   provider: string | null;
-  fundingSource: "erpx" | "byok" | "simulation" | "unknown" | null;
+  fundingSource: "erpx" | "byok" | "local" | "simulation" | "unknown" | null;
   requestStatus: string | null;
   providerUnits: Record<string, number> | null;
 };

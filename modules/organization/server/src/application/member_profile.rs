@@ -9,10 +9,10 @@
 use crate::domain::member_profile::{
     MEMBER_PROFILE_RECORD_TYPE, MEMBER_PROFILE_SAVE_OPERATION, MemberProfileActor,
     MemberProfileSaveInput, MemberProfileSavePlan, command_incomplete, idempotency_conflict,
-    not_found, plan_save, request_invalid, require_current,
+    plan_save, request_invalid, require_current,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, CommandKey, CompanyId, FailureKind, TimestampMillis,
+    BusinessError, CommandKey, CompanyId, TimestampMillis,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -169,7 +169,7 @@ where
     )
     .await?;
     if let Some(result) = prior {
-        return Ok(serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()))?);
+        return serde_json::from_value(result).map_err(|_| R::Error::from(request_invalid()));
     }
     let current = repository
         .current_version(&actor.company_id, record_id)
@@ -209,18 +209,4 @@ where
         })
         .await?;
     Ok(result)
-}
-
-/// Fail-closed errors kept here so the HTTP ingress and the application agree
-/// on codes without either importing transport types.
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "ORGANIZATION_MEMBER_STORE_UNAVAILABLE",
-        "The member profile store is unavailable.",
-    )
-}
-
-pub fn profile_not_found() -> BusinessError {
-    not_found()
 }

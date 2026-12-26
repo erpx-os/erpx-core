@@ -19,23 +19,31 @@ async function responseData<T>(response: Response): Promise<T> {
 }
 
 export function OasisFeed({ api }: { api: string }) {
+  return <FeedSession key={api} api={api} />;
+}
+
+function FeedSession({ api }: { api: string }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [result, setResult] = useState<FeedResult | null>(null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [replyId, setReplyId] = useState<string | null>(null);
   const pending = useRef(new Map<string, string>());
   const requests = useRef(0);
 
+  const fetchFeed = useCallback(async (cursor?: string) => {
+    const search = new URLSearchParams({ filter });
+    if (cursor) search.set("cursor", cursor);
+    return responseData<FeedResult>(await workFetch(`${api}/feed?${search}`));
+  }, [api, filter]);
+
   const load = useCallback(async (cursor?: string) => {
     const request = ++requests.current;
     setLoading(true);
     setError("");
-    const search = new URLSearchParams({ filter });
-    if (cursor) search.set("cursor", cursor);
     try {
-      const next = await responseData<FeedResult>(await workFetch(`${api}/feed?${search}`));
+      const next = await fetchFeed(cursor);
       if (request !== requests.current) return;
       setResult(previous => cursor && previous
         ? { ...next, data: [...new Map([...previous.data, ...next.data].map(item => [item.id, item])).values()] }
@@ -45,13 +53,25 @@ export function OasisFeed({ api }: { api: string }) {
     } finally {
       if (request === requests.current) setLoading(false);
     }
-  }, [api, filter]);
+  }, [fetchFeed]);
 
   useEffect(() => {
-    setResult(null);
-    void load();
-    return () => { requests.current++; };
-  }, [load]);
+    const request = ++requests.current;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const next = await fetchFeed();
+        if (cancelled || request !== requests.current) return;
+        setResult(next);
+        setLoading(false);
+      } catch (cause) {
+        if (cancelled || request !== requests.current) return;
+        setError(cause instanceof Error ? cause.message : "Unable to load Feed.");
+        setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [fetchFeed]);
 
   async function submit(event: FormEvent<HTMLFormElement>, postId?: string) {
     event.preventDefault();
@@ -95,7 +115,14 @@ export function OasisFeed({ api }: { api: string }) {
           </Stack>
         </form>
       </Card>
-      <label>Show <select value={filter} disabled={saving} onChange={event => setFilter(event.target.value as Filter)}>
+      <label>Show <select value={filter} disabled={saving} onChange={event => {
+        requests.current++;
+        setResult(null);
+        setError("");
+        setLoading(true);
+        setReplyId(null);
+        setFilter(event.target.value as Filter);
+      }}>
         <option value="all">All updates</option>
         <option value="following">Following</option>
         <option value="team">Team conversations</option>

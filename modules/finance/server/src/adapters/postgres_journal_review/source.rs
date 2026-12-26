@@ -199,7 +199,7 @@ pub async fn inspect_journal_review_source(
             .checked_add(origin.retained_text_bytes())
             .filter(|bytes| *bytes <= 32 * 1024 * 1024)
             .ok_or_else(origin_limit)?;
-        if origin.result().as_str().len() > 16 * 1024 {
+        if origin.result().as_str().chars().count() > 16 * 1024 {
             return Err(origin_limit());
         }
         let result: Value =

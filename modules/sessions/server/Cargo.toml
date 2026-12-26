@@ -1,0 +1,19 @@
+[package]
+name = "erpx-sessions-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+erpx-platform-runtime-server = { path = "../../../platform/runtime/server" }
+erpx-platform-shared-server = { path = "../../../platform/shared/server" }
+getrandom.workspace = true
+serde.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

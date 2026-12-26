@@ -23,7 +23,9 @@ pub use domain::{
     SW_KIND_RECEIPTS, SalesListRequest, sales_scope_hash, scope_hash,
 };
 pub use http::{
-    customer_read_router, record_facts_router_for_holdings, router_for_holdings,
-    sales_list_router_for_holdings,
+    customer_read_router, customer_read_router_with_actor, record_facts_router_for_holdings,
+    record_facts_router_for_holdings_with_actor, router_for_holdings,
+    router_for_holdings_with_actor, sales_list_router_for_holdings,
+    sales_list_router_for_holdings_with_actor,
 };
 pub use postgres::{PgCustomerRead, PgRecordFactsRead, PgSalesListRead};

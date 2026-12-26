@@ -42,12 +42,13 @@
 //!   with `bound_command_id = binding.command_id` (SR_020), then
 //!   the `set.bound` manifest event (SR_021) whose manifest
 //!   accumulates across sets in binding order.
+use crate::application::generic_descriptor_policy::GenericDescriptorFactsPort;
 use crate::domain::generic_descriptor_policy::{
     GenericDescriptorActor, GenericDescriptorFacts, GenericDescriptorTargetKind,
     generic_descriptor_scope, target_kind,
 };
 use crate::domain::quality_hold_policy::Operation;
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -302,6 +303,51 @@ async fn fetch_rfq_facts(
     .transpose()
 }
 
+pub struct RfqOwnerFactsSnapshot {
+    target_id: String,
+    facts: Option<GenericDescriptorFacts>,
+}
+
+impl RfqOwnerFactsSnapshot {
+    pub fn new(target_id: &str, facts: Option<GenericDescriptorFacts>) -> Self {
+        Self {
+            target_id: target_id.to_owned(),
+            facts,
+        }
+    }
+
+    fn scoped(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        company_id: &str,
+    ) -> Option<GenericDescriptorFacts> {
+        if target_type != TARGET_TYPE || self.target_id != target_id {
+            return None;
+        }
+        self.facts
+            .clone()
+            .filter(|fact| fact.company_id == company_id)
+    }
+}
+
+impl GenericDescriptorFactsPort for RfqOwnerFactsSnapshot {
+    fn read_generic_descriptor<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        target_type: &'a str,
+        target_id: &'a str,
+        company_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<GenericDescriptorFacts>, BusinessError> {
+        Box::pin(async move { Ok(self.scoped(target_type, target_id, company_id)) })
+    }
+}
+
+enum OwnerFacts {
+    OnConnection,
+    Snapshot(RfqOwnerFactsSnapshot),
+}
+
 /// Retained legacy-writer guard (`erpx_files_assert_legacy_writer`):
 /// re-locks the set row and fails closed for native-owned targets.
 async fn legacy_writer_guard(c: &mut PgConnection, set_id: &str) -> Result<(), Error> {
@@ -317,11 +363,43 @@ async fn legacy_writer_guard(c: &mut PgConnection, set_id: &str) -> Result<(), E
 /// descriptor authorize needs; the connection arrives per call.
 pub struct PgRfqEvidenceBinding {
     actor: GenericDescriptorActor,
+    owner: OwnerFacts,
 }
 
 impl PgRfqEvidenceBinding {
     pub fn new(actor: GenericDescriptorActor) -> Self {
-        Self { actor }
+        Self {
+            actor,
+            owner: OwnerFacts::OnConnection,
+        }
+    }
+
+    pub fn new_independent(
+        actor: GenericDescriptorActor,
+        target_id: &str,
+        facts: Option<GenericDescriptorFacts>,
+    ) -> Self {
+        Self {
+            actor,
+            owner: OwnerFacts::Snapshot(RfqOwnerFactsSnapshot::new(target_id, facts)),
+        }
+    }
+
+    async fn rfq_facts(
+        &self,
+        c: &mut PgConnection,
+        target_id: &str,
+    ) -> Result<Option<GenericDescriptorFacts>, Error> {
+        match &self.owner {
+            OwnerFacts::OnConnection => {
+                fetch_rfq_facts(c, target_id, &self.actor.company_id).await
+            }
+            OwnerFacts::Snapshot(snapshot) => {
+                snapshot
+                    .read_generic_descriptor(c, TARGET_TYPE, target_id, &self.actor.company_id)
+                    .await
+            }
+        }
     }
 
     fn authorize(&self, row: Option<&GenericDescriptorFacts>) -> Result<(), Error> {
@@ -348,7 +426,7 @@ impl PgRfqEvidenceBinding {
             legacy_writer_guard(c, id).await?;
             validate_set_facts(&set, binding)?;
             if !authorized {
-                let row = fetch_rfq_facts(c, &binding.target_id, &self.actor.company_id).await?;
+                let row = self.rfq_facts(c, &binding.target_id).await?;
                 self.authorize(row.as_ref())?;
                 authorized = true;
             }
@@ -392,7 +470,7 @@ impl PgRfqEvidenceBinding {
                 PgTransactionError::Business(_) => changed(),
                 other => other,
             })?;
-        let row = fetch_rfq_facts(c, &binding.target_id, &self.actor.company_id).await?;
+        let row = self.rfq_facts(c, &binding.target_id).await?;
         match row {
             Some(facts) if facts.version == binding.expected_version => Ok(()),
             _ => Err(changed()),
@@ -670,6 +748,38 @@ mod tests {
         port.authorize(Some(&facts("branch-1"))).unwrap();
     }
 
+    #[test]
+    fn independent_snapshot_is_target_and_company_scoped_and_fail_closed() {
+        let port = PgRfqEvidenceBinding::new_independent(
+            actor(&["commerce.purchase"]),
+            "rfq-1",
+            Some(facts("branch-1")),
+        );
+        let snapshot = RfqOwnerFactsSnapshot::new("rfq-1", Some(facts("branch-1")));
+        let own = snapshot.scoped(TARGET_TYPE, "rfq-1", "company-1");
+        port.authorize(own.as_ref()).unwrap();
+        assert_eq!(snapshot.scoped(TARGET_TYPE, "rfq-2", "company-1"), None);
+        assert_eq!(
+            snapshot.scoped("purchase_order", "rfq-1", "company-1"),
+            None
+        );
+        assert_eq!(snapshot.scoped(TARGET_TYPE, "rfq-1", "company-2"), None);
+        let mut foreign = facts("branch-1");
+        foreign.company_id = "company-2".into();
+        let foreign_snapshot = RfqOwnerFactsSnapshot::new("rfq-1", Some(foreign));
+        let scoped = foreign_snapshot.scoped(TARGET_TYPE, "rfq-1", "company-1");
+        assert_eq!(
+            code(&port.authorize(scoped.as_ref()).unwrap_err()),
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+        let absent_snapshot = RfqOwnerFactsSnapshot::new("rfq-1", None);
+        let absent = absent_snapshot.scoped(TARGET_TYPE, "rfq-1", "company-1");
+        assert_eq!(
+            code(&port.authorize(absent.as_ref()).unwrap_err()),
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+    }
+
     #[tokio::test]
     async fn rfq_evidence_binds_on_the_caller_connection_over_postgres() {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
@@ -763,6 +873,107 @@ mod tests {
                     .contains("\"bindingType\":\"procurement_rfq_offer\"")
             );
             assert!(event.1.contains("\"linkId\":\"link-1\""));
+            tx.rollback().await.unwrap();
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM attachment_sets WHERE state='bound'")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rfq_evidence_binds_from_owner_snapshot_without_rfq_table() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let mut c = pool.raw().acquire().await.unwrap();
+            sqlx::raw_sql(
+                "CREATE TABLE attachment_sets(id text primary key,company_id text NOT NULL,\
+                 target_type text NOT NULL,target_id text NOT NULL,component_kind text NOT NULL,\
+                 component_ref text,purpose_key text NOT NULL,state text NOT NULL,\
+                 expected_target_version bigint NOT NULL,policy_version bigint NOT NULL,\
+                 required_count bigint NOT NULL); \
+                 CREATE TABLE attachment_links(id text primary key,set_id text NOT NULL,\
+                 attachment_id text,state text NOT NULL,created_at bigint NOT NULL,\
+                 bound_at bigint,binding_type text,binding_id text); \
+                 CREATE TABLE attachments(id text primary key,company_id text NOT NULL,\
+                 source_state text,checksum_sha256 text,media_type text,bytes bigint); \
+                 CREATE TABLE attachment_events(id text primary key,company_id text NOT NULL,\
+                 set_id text NOT NULL,actor_id text,action text NOT NULL,\
+                 details_json text NOT NULL,created_at bigint NOT NULL); \
+                 CREATE FUNCTION erpx_files_assert_legacy_writer(text,text) RETURNS boolean \
+                 LANGUAGE sql AS $$SELECT true$$; \
+                 INSERT INTO attachment_sets VALUES('set-1','company-1','procurement_rfq',\
+                 'rfq-1','action','supplier-offer','supplier_quotation','draft',3,1,1); \
+                 INSERT INTO attachments VALUES('att-1','company-1','available','aa',\
+                 'application/pdf',12); \
+                 INSERT INTO attachment_links(id,set_id,attachment_id,state,created_at) \
+                 VALUES('link-1','set-1','att-1','draft',1)",
+            )
+            .execute(&mut *c)
+            .await
+            .unwrap();
+
+            let mut tx = c
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let missing = PgRfqEvidenceBinding::new_independent(
+                actor(&["commerce.purchase"]),
+                "rfq-1",
+                None,
+            );
+            assert_eq!(
+                code(&missing.prepare_evidence_on(&mut tx, &binding(&["set-1"])).await.unwrap_err()),
+                "ATTACHMENT_TARGET_NOT_FOUND"
+            );
+            let mut foreign = facts("branch-1");
+            foreign.company_id = "company-2".into();
+            let foreign_port = PgRfqEvidenceBinding::new_independent(
+                actor(&["commerce.purchase"]),
+                "rfq-1",
+                Some(foreign),
+            );
+            assert_eq!(
+                code(&foreign_port.prepare_evidence_on(&mut tx, &binding(&["set-1"])).await.unwrap_err()),
+                "ATTACHMENT_TARGET_NOT_FOUND"
+            );
+            let port = PgRfqEvidenceBinding::new_independent(
+                actor(&["commerce.purchase"]),
+                "rfq-1",
+                Some(facts("branch-1")),
+            );
+            let prepared = port
+                .prepare_evidence_on(&mut tx, &binding(&["set-1"]))
+                .await
+                .unwrap();
+            let mut stale = facts("branch-1");
+            stale.version = 2;
+            let stale_port = PgRfqEvidenceBinding::new_independent(
+                actor(&["commerce.purchase"]),
+                "rfq-1",
+                Some(stale),
+            );
+            assert_eq!(
+                code(&stale_port.stage_evidence_guards_on(&mut tx, &prepared).await.unwrap_err()),
+                "ATTACHMENT_BINDING_CHANGED"
+            );
+            port.stage_evidence_guards_on(&mut tx, &prepared)
+                .await
+                .unwrap();
+            port.stage_evidence_steps_on(&mut tx, &prepared)
+                .await
+                .unwrap();
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM attachment_sets WHERE id='set-1'")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert_eq!(state, "bound");
             tx.rollback().await.unwrap();
             let count: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM attachment_sets WHERE state='bound'")

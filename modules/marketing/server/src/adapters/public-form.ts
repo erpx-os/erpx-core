@@ -6,7 +6,7 @@ import {marketingPresentationReferences as references} from "@erpx/marketing-ser
 import {createMarketingPresentationApplication} from "@erpx/marketing-server/application/public-form";
 import {prepareMarketingCreativeGuards,approvedMarketingCreative} from "@erpx/files-server/public/marketing-creative";
 import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import {withPublicMarketingFormRead} from '@erpx/marketing-server/adapters/public-form-read';
 import {nativeMarketingLock} from './native-marketing-read';

@@ -925,7 +925,7 @@ pub fn organization_change_items(
             let change = &row.change;
             let requested_by = change.requested_by.as_str();
             let own = requested_by == actor_user_id;
-            let same = actor_user_ids.iter().any(|candidate| *candidate == requested_by);
+            let same = actor_user_ids.contains(&requested_by);
             let review = change.state == NodeChangeState::Submitted && !same;
             let correct = own && matches!(change.state, NodeChangeState::Draft | NodeChangeState::Rejected);
             let completed = matches!(change.state, NodeChangeState::Applied | NodeChangeState::Cancelled);
@@ -1728,7 +1728,7 @@ pub fn employee_request_items(rows: &[EmployeeRequestWorkPresentationRow]) -> Ve
 /// tests and ready for a future applicable binding.)
 pub fn department_override_items(rows: &[DepartmentOverrideWorkRow]) -> Vec<WorkItemFact> {
     rows.iter()
-        .filter_map(|row| department_override_work_item(row))
+        .filter_map(department_override_work_item)
         .map(|item| WorkItemFact {
             category: None,
             setup_reason: None,
@@ -2469,11 +2469,11 @@ pub fn expense_items(
             let may_edit = row.cancelled_at.is_none()
                 && matches!(row.status.as_str(), "draft" | "rejected")
                 && (same(&row.created_by)
-                    || row.claimant_user_id.as_deref().is_some_and(|id| same(id)));
+                    || row.claimant_user_id.as_deref().is_some_and(same));
             let can_edit = row.expense_purchase_new_work != Some(0) && may_edit;
             let review_independent = !same(&row.created_by)
-                && !row.prepared_by.as_deref().is_some_and(|id| same(id))
-                && !row.claimant_user_id.as_deref().is_some_and(|id| same(id));
+                && !row.prepared_by.as_deref().is_some_and(same)
+                && !row.claimant_user_id.as_deref().is_some_and(same);
             // `canReviewExpense` = settle-existing marker && `mayReviewExpense`.
             let may_review = may_settle
                 && row.can_decide == 1
@@ -2481,7 +2481,7 @@ pub fn expense_items(
                     || row
                         .current_approver_id
                         .as_deref()
-                        .is_some_and(|id| same(id)))
+                        .is_some_and(same))
                 && row.status == "in_review"
                 && review_independent;
             let actionable = can_edit || may_review || post || reimburse;
@@ -2643,7 +2643,7 @@ pub fn stock_count_items(
     rows.iter()
         .filter_map(|row| {
             let own = same(&row.created_by)
-                || row.prepared_by.as_deref().is_some_and(|value| same(value));
+                || row.prepared_by.as_deref().is_some_and(same);
             let editable = authority.can_prepare
                 && matches!(row.status.as_str(), "draft" | "rejected")
                 && own
@@ -2776,7 +2776,7 @@ pub fn transfer_items(
     rows.iter()
         .filter_map(|row| {
             let own = same(&row.created_by)
-                || row.prepared_by.as_deref().is_some_and(|value| same(value));
+                || row.prepared_by.as_deref().is_some_and(same);
             let editable = authority.can_prepare
                 && authority
                     .branch_id

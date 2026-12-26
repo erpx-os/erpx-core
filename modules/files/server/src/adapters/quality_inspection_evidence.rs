@@ -69,12 +69,6 @@ async fn unit(c: &mut PgConnection) -> Result<Unit, Error> {
     {
         return Err(PersistenceError::new("FILES_SERIALIZABLE_REQUIRED").into());
     }
-    let held: bool = sqlx::query_scalar("SELECT count(DISTINCT relation)=3 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND granted AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock') AND relation IN ('attachments'::regclass,'upload_intents'::regclass,'attachment_sets'::regclass)")
-        .fetch_one(&mut *c)
-        .await?;
-    if !held {
-        return Err(PersistenceError::new("FILES_INSPECTION_EVIDENCE_LOCKS_REQUIRED").into());
-    }
     Ok(
         sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text")
             .fetch_one(c)
@@ -222,7 +216,11 @@ pub async fn inspect_quality_inspection_evidence(
     ids: &[String],
 ) -> Result<Option<CurrentQualityInspectionEvidence>, Error> {
     let captured = unit(c).await?;
-    if creator.is_empty() || creator.len() > 1024 || owner.is_empty() || owner.len() > 1024 {
+    if creator.is_empty()
+        || creator.chars().count() > 1024
+        || owner.is_empty()
+        || owner.chars().count() > 1024
+    {
         return Err(invalid());
     }
     let Some(evidence) = capture(c, company, branch, owner, creator, ids).await? else {
@@ -375,18 +373,6 @@ async fn capture_sets(
             Some(value) => value,
             None => return Ok(None),
         };
-        let original_name: String = match row.try_get("original_name")? {
-            Some(value) => value,
-            None => return Ok(None),
-        };
-        let media_type: String = match row.try_get("media_type")? {
-            Some(value) => value,
-            None => return Ok(None),
-        };
-        let checksum_sha256: String = match row.try_get("checksum_sha256")? {
-            Some(value) => value,
-            None => return Ok(None),
-        };
         let bytes: i64 = match row.try_get("bytes")? {
             Some(value) => value,
             None => return Ok(None),
@@ -408,6 +394,18 @@ async fn capture_sets(
         {
             return Ok(None);
         }
+        let original_name: String = match row.try_get("original_name")? {
+            Some(value) => value,
+            None => return Ok(None),
+        };
+        let media_type: String = match row.try_get("media_type")? {
+            Some(value) => value,
+            None => return Ok(None),
+        };
+        let checksum_sha256: String = match row.try_get("checksum_sha256")? {
+            Some(value) => value,
+            None => return Ok(None),
+        };
         total = total
             .checked_add(link_id.len())
             .and_then(|n| n.checked_add(attachment_id.len()))
@@ -516,7 +514,7 @@ pub async fn inspect_quality_inspection_evidence_sets(
     set_ids: &[String],
 ) -> Result<Option<CurrentQualityInspectionEvidenceSets>, Error> {
     let captured = unit(c).await?;
-    if owner.is_empty() || owner.len() > 1024 {
+    if owner.is_empty() || owner.chars().count() > 1024 {
         return Err(invalid());
     }
     let Some(sets) = capture_sets(c, company, branch, owner, expected_version, set_ids).await?

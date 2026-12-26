@@ -20,9 +20,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_calculation_run_command::{
-    DecidedCalculationRunResult, FinanceCalculationRunCommandActor,
-    FinanceCalculationRunCommandFacts, PreparedCalculationRunResult, create_calculation_run,
-    decide_calculation_run, lock_finance_calculation_run_command_sources,
+    CalcDecide, FinanceCalculationRunCommandActor, FinanceCalculationRunCommandFacts,
+    create_calculation_run, decide_calculation_run, lock_finance_calculation_run_command_sources,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -230,7 +229,7 @@ impl erpx_finance_server::public::finance_calculation_run_command_http::FinanceC
                                 (facts, Some(witness))
                             };
                             lock_finance_calculation_run_command_sources(c).await?;
-                            let actor = calculation_run_actor(&current);
+                            let actor = calculation_run_actor(current);
                             let result = create_calculation_run(
                                 c,
                                 &actor,
@@ -379,17 +378,19 @@ impl erpx_finance_server::public::finance_calculation_run_command_http::FinanceC
                                 (facts, Some(witness))
                             };
                             lock_finance_calculation_run_command_sources(c).await?;
-                            let actor = calculation_run_actor(&current);
+                            let actor = calculation_run_actor(current);
                             let now = clock.now().get();
                             let result = decide_calculation_run(
                                 c,
                                 &actor,
                                 &facts,
-                                &command_key,
-                                &run_id,
-                                action,
-                                &input,
-                                now,
+                                CalcDecide {
+                                    command: &command_key,
+                                    run_id: &run_id,
+                                    action,
+                                    input: &input,
+                                    now,
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {

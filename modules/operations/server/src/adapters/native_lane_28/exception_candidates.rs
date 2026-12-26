@@ -37,7 +37,7 @@ fn optional(value: &str) -> Result<Option<&str>, BusinessError> {
     if value.is_empty() {
         return Ok(None);
     }
-    if value.len() > MAX_COMPANY_BYTES
+    if value.chars().count() > MAX_COMPANY_BYTES
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' || byte == b'.' || byte == b':')

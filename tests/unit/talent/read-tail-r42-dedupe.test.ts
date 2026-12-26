@@ -70,7 +70,7 @@ describe('Talent read-tail r42 source-row select head family', () => {
     expect(barrel).not.toMatch(/\btalentCandidatePrivacySourceEntry\b/);
     expect(barrel).toContain('talentHireProductSourceEntry');
     expect(barrel).toContain('talentCandidatePrivacyProductSourceEntry');
-    expect(barrel).toContain('beginTalentProductSourceRead');
+    expect(barrel).not.toContain('beginTalentProductSourceRead');
     expect(barrel).toContain('TalentProductPresentationOptions');
     const rules = readFileSync(resolve(__dirname, '../../../modules/talent/server/src/public/rules/product-entry.ts'), 'utf8');
     expect(rules).toMatch(/\btalentHireSourceEntry\b/);

@@ -15,7 +15,7 @@ use super::domain::{
     not_found, require_company_scope, require_permission, unavailable, valid_command_key,
 };
 use crate::adapters::native_r3_payroll_deferred::{
-    DeferredPorts, Purpose, PurchasedAccessPort, recognized_thai_pack, sha256_hex,
+    DeferredPorts, Purpose, recognized_thai_pack, sha256_hex,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
@@ -164,20 +164,25 @@ pub trait PayrollAttachmentBindingPort: Send + Sync {
     ) -> RunWriteFuture<'a, ()>;
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotificationRequest {
+    pub company_id: String,
+    pub recipient_user_id: String,
+    pub record_type: String,
+    pub record_id: String,
+    pub record_version: i64,
+    pub message: String,
+    pub statement_id: String,
+    pub now: i64,
+}
+
 /// Collaboration notification port (composition binds the native
 /// notification planner on the caller's connection).
 pub trait PayrollNotificationPort: Send + Sync {
     fn notify<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        company_id: &'a str,
-        recipient_user_id: &'a str,
-        record_type: &'a str,
-        record_id: &'a str,
-        record_version: i64,
-        message: &str,
-        statement_id: &str,
-        now: i64,
+        request: &'a NotificationRequest,
     ) -> RunWriteFuture<'a, ()>;
 }
 
@@ -546,16 +551,28 @@ async fn replay_or_purchase<S: RunWriteStore>(
     Ok(None)
 }
 
-fn finish_request(
-    actor: &RunWritesActor,
-    key: &str,
-    operation: &str,
-    record_id: &str,
-    input: &Value,
+struct FinishRequestInput<'a> {
+    actor: &'a RunWritesActor,
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    input: &'a Value,
     result: Value,
     version: i64,
     now: i64,
-) -> FinishRequest {
+}
+
+fn finish_request(input: FinishRequestInput) -> FinishRequest {
+    let FinishRequestInput {
+        actor,
+        key,
+        operation,
+        record_id,
+        input,
+        result,
+        version,
+        now,
+    } = input;
     FinishRequest {
         key: key.to_owned(),
         operation: operation.to_owned(),
@@ -707,16 +724,27 @@ async fn time_sources<S: RunWriteStore>(
 
 /// Retained `revisionStatements`: two money snapshots, the revision row,
 /// then one claim row per requested time id (retained order).
+struct RevisionStatements<'a> {
+    run_id: &'a str,
+    revision: i64,
+    pay_date: &'a str,
+    values: &'a AdjustmentValues,
+    key: &'a str,
+}
+
 async fn revision_statements<S: RunWriteStore>(
     store: &mut S,
     ports: &RunWritePorts,
     actor: &RunWritesActor,
-    run_id: &str,
-    revision: i64,
-    pay_date: &str,
-    values: &AdjustmentValues,
-    key: &str,
+    revision_statements: &RevisionStatements<'_>,
 ) -> Result<(), BusinessError> {
+    let &RevisionStatements {
+        run_id,
+        revision,
+        pay_date,
+        values,
+        key,
+    } = revision_statements;
     let now = ports.now();
     let revision_id = format!("payroll-adjustment-revision-{key}");
     let money = ports.money.as_ref().ok_or_else(money_unavailable)?;
@@ -1030,24 +1058,26 @@ pub async fn create_adjustment<S: RunWriteStore>(
         store,
         ports,
         actor,
-        &id,
-        1,
-        &input.pay_date,
-        &input.values,
-        key,
+        &RevisionStatements {
+            run_id: &id,
+            revision: 1,
+            pay_date: &input.pay_date,
+            values: &input.values,
+            key,
+        },
     )
     .await?;
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestInput {
             actor,
             key,
-            "people.payroll.adjustment.create",
-            &id,
-            &replay_input,
-            result.clone(),
-            1,
+            operation: "people.payroll.adjustment.create",
+            record_id: &id,
+            input: &replay_input,
+            result: result.clone(),
+            version: 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result)
 }
@@ -1147,11 +1177,13 @@ pub async fn edit_adjustment<S: RunWriteStore>(
         store,
         ports,
         actor,
-        run_id,
-        revision,
-        &row.pay_date,
-        &input.values,
-        key,
+        &RevisionStatements {
+            run_id,
+            revision,
+            pay_date: &row.pay_date,
+            values: &input.values,
+            key,
+        },
     )
     .await?;
     store
@@ -1161,45 +1193,61 @@ pub async fn edit_adjustment<S: RunWriteStore>(
         )
         .await?;
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestInput {
             actor,
             key,
-            "people.payroll.adjustment.edit",
-            run_id,
-            &replay_input,
-            result.clone(),
-            input.expected_version + 1,
+            operation: "people.payroll.adjustment.edit",
+            record_id: run_id,
+            input: &replay_input,
+            result: result.clone(),
+            version: input.expected_version + 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result)
+}
+
+struct CorrectionNotice<'a> {
+    company_id: &'a str,
+    recipient: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    message: &'a str,
+    statement_id: &'a str,
+    now: i64,
 }
 
 async fn notify_correction<S: RunWriteStore>(
     store: &mut S,
     ports: &RunWritePorts,
-    company_id: &str,
-    recipient: &str,
-    record_id: &str,
-    record_version: i64,
-    message: &str,
-    statement_id: &str,
-    now: i64,
+    notice: &CorrectionNotice<'_>,
 ) -> Result<(), BusinessError> {
-    let port = ports
-        .notifications
-        .as_ref()
-        .ok_or_else(notification_unavailable)?;
-    port.notify(
-        store.connection().ok_or_else(connection_unavailable)?,
+    let &CorrectionNotice {
         company_id,
         recipient,
-        "payroll_correction",
         record_id,
         record_version,
         message,
         statement_id,
         now,
+    } = notice;
+    let port = ports
+        .notifications
+        .as_ref()
+        .ok_or_else(notification_unavailable)?;
+    let request = NotificationRequest {
+        company_id: company_id.to_owned(),
+        recipient_user_id: recipient.to_owned(),
+        record_type: "payroll_correction".to_owned(),
+        record_id: record_id.to_owned(),
+        record_version,
+        message: message.to_owned(),
+        statement_id: statement_id.to_owned(),
+        now,
+    };
+    port.notify(
+        store.connection().ok_or_else(connection_unavailable)?,
+        &request,
     )
     .await
 }
@@ -1348,13 +1396,15 @@ pub async fn request_correction<S: RunWriteStore>(
     notify_correction(
         store,
         ports,
-        &actor.company_id,
-        &actor.user_id,
-        &id,
-        1,
-        "",
-        &format!("payroll-correction-{id}"),
-        now,
+        &CorrectionNotice {
+            company_id: &actor.company_id,
+            recipient: &actor.user_id,
+            record_id: &id,
+            record_version: 1,
+            message: "",
+            statement_id: &format!("payroll-correction-{id}"),
+            now,
+        },
     )
     .await?;
     if let Some((request, prepared)) = &binding_request {
@@ -1366,16 +1416,16 @@ pub async fn request_correction<S: RunWriteStore>(
             .await?;
     }
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestInput {
             actor,
             key,
-            "people.payroll.correction.request",
-            &id,
-            &replay_input,
-            result.clone(),
-            1,
+            operation: "people.payroll.correction.request",
+            record_id: &id,
+            input: &replay_input,
+            result: result.clone(),
+            version: 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result)
 }
@@ -1544,13 +1594,15 @@ pub async fn decide_correction<S: RunWriteStore>(
         notify_correction(
             store,
             ports,
-            &actor.company_id,
-            recipient,
-            correction_id,
-            version,
-            message,
-            &format!("payroll-correction-result-{key}"),
-            now,
+            &CorrectionNotice {
+                company_id: &actor.company_id,
+                recipient,
+                record_id: correction_id,
+                record_version: version,
+                message,
+                statement_id: &format!("payroll-correction-result-{key}"),
+                now,
+            },
         )
         .await?;
     }
@@ -1567,16 +1619,16 @@ pub async fn decide_correction<S: RunWriteStore>(
             .await?;
     }
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestInput {
             actor,
             key,
-            &operation,
-            correction_id,
-            &replay_input,
-            result.clone(),
+            operation: &operation,
+            record_id: correction_id,
+            input: &replay_input,
+            result: result.clone(),
             version,
             now,
-        ))
+        }))
         .await?;
     Ok(result)
 }
@@ -2198,16 +2250,16 @@ pub async fn submit_review<S: RunWriteStore>(
         )
         .await?;
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestInput {
             actor,
             key,
-            "people.payroll.submit-review",
-            run_id,
-            &replay_input,
-            result.clone(),
-            run.version + 1,
+            operation: "people.payroll.submit-review",
+            record_id: run_id,
+            input: &replay_input,
+            result: result.clone(),
+            version: run.version + 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result)
 }
@@ -2352,16 +2404,16 @@ pub async fn export_review<S: RunWriteStore>(
         )
         .await?;
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestInput {
             actor,
             key,
-            "people.payroll.review-export",
-            run_id,
-            &replay_input,
-            result.clone(),
-            run.revision,
+            operation: "people.payroll.review-export",
+            record_id: run_id,
+            input: &replay_input,
+            result: result.clone(),
+            version: run.revision,
             now,
-        ))
+        }))
         .await?;
     Ok(result)
 }
@@ -2371,8 +2423,6 @@ struct ResolvedPost {
     chart_id: String,
     period_id: String,
     entry_date: String,
-    expense_account_id: String,
-    net_payable_account_id: String,
     mapping_id: String,
     mapping_version: i64,
     accounts: Value,
@@ -2407,28 +2457,22 @@ async fn resolve_post<S: RunWriteStore>(
             )
         })?;
     let saved: Value = parse_object(&mapping.accounts_json)?;
-    if let Some(chart_id) = &input.chart_id {
-        if chart_id != &mapping.chart_id {
-            return Err(invalid(
-                "The chart must match the approved pay-group mapping.",
-            ));
-        }
+    if let Some(chart_id) = &input.chart_id && chart_id != &mapping.chart_id {
+        return Err(invalid(
+            "The chart must match the approved pay-group mapping.",
+        ));
     }
     for (field, value) in input.account_fields() {
-        if let Some(value) = value {
-            if saved_account(&saved, field).as_deref() != Some(value) {
-                return Err(invalid(
-                    "Payroll accounts must match the approved pay-group mapping.",
-                ));
-            }
+        if let Some(value) = value && saved_account(&saved, field).as_deref() != Some(value) {
+            return Err(invalid(
+                "Payroll accounts must match the approved pay-group mapping.",
+            ));
         }
     }
     let mut merged = saved.clone();
     let merge = |merged: &mut Value, field: &str, value: &Option<String>| {
-        if let Some(value) = value {
-            if let Value::Object(map) = merged {
-                map.insert(field.to_owned(), Value::String(value.clone()));
-            }
+        if let Some(value) = value && let Value::Object(map) = merged {
+            map.insert(field.to_owned(), Value::String(value.clone()));
         }
     };
     merge(&mut merged, "chartId", &input.chart_id);
@@ -2436,19 +2480,17 @@ async fn resolve_post<S: RunWriteStore>(
     merge(&mut merged, "entryDate", &input.entry_date);
     merge(&mut merged, "accountMappingId", &input.account_mapping_id);
     for (field, value) in input.account_fields() {
-        if let Some(value) = value {
-            if let Value::Object(map) = &mut merged {
-                map.insert(field.to_owned(), Value::String(value.to_owned()));
-            }
+        if let Some(value) = value && let Value::Object(map) = &mut merged {
+            map.insert(field.to_owned(), Value::String(value.to_owned()));
         }
     }
-    let expense = saved_account(&merged, "expenseAccountId");
-    let net_payable = saved_account(&merged, "netPayableAccountId");
-    let (Some(expense), Some(net_payable)) = (expense, net_payable) else {
+    if saved_account(&merged, "expenseAccountId").is_none()
+        || saved_account(&merged, "netPayableAccountId").is_none()
+    {
         return Err(invalid(
             "The approved mapping needs wage expense and net payable accounts.",
         ));
-    };
+    }
     let date_hint = input
         .entry_date
         .clone()
@@ -2482,8 +2524,6 @@ async fn resolve_post<S: RunWriteStore>(
         chart_id: mapping.chart_id.clone(),
         period_id: period_id.unwrap_or_default(),
         entry_date,
-        expense_account_id: expense,
-        net_payable_account_id: net_payable,
         mapping_id: mapping.id.clone(),
         mapping_version: mapping.version,
         accounts: merged,
@@ -2679,7 +2719,7 @@ pub async fn accounting_preview<S: RunWriteStore>(
         )
         .await?;
     let mut roles: Vec<(String, &'static str)> = Vec::new();
-    let mut set_role = |roles: &mut Vec<(String, &'static str)>,
+    let set_role = |roles: &mut Vec<(String, &'static str)>,
                         account: Option<String>,
                         role: &'static str|
      -> Result<(), BusinessError> {
@@ -3009,8 +3049,8 @@ mod tests {
         calls: Arc<Mutex<Vec<(String, String)>>>,
     }
     impl PayrollNotificationPort for FakeNotify {
-        fn notify<'a>(&'a self, _c: &'a mut PgConnection, _co: &'a str, user: &'a str, _rt: &'a str, rec: &'a str, _v: i64, _m: &str, _sid: &str, _now: i64) -> RunWriteFuture<'a, ()> {
-            self.calls.lock().unwrap().push((user.to_owned(), rec.to_owned()));
+        fn notify<'a>(&'a self, _c: &'a mut PgConnection, req: &'a NotificationRequest) -> RunWriteFuture<'a, ()> {
+            self.calls.lock().unwrap().push((req.recipient_user_id.clone(), req.record_id.clone()));
             Box::pin(async move { Ok(()) })
         }
     }

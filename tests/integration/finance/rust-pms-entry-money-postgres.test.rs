@@ -377,3 +377,78 @@ async fn entry_phase_denies_funding_night_source_and_unit_failures() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn entry_phase_denies_foreign_company_sources_without_writing() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping pms_entry_money_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) \
+             VALUES('other-company','company','other-company','Other Company',NULL,'other-company',NULL,'active',1);\
+             INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) \
+             VALUES('foreign-rate','other-company','THB','2026-01-01',30,'fixture',10,'foreign');\
+             INSERT INTO money_transaction_snapshots(company_id,source_type,source_id,amount_kind,transaction_date,currency,currency_scale,amount_units,usd_units,fx_rate_id,used_latest_fallback,captured_at) VALUES \
+             ('other-company','pms_booking_payment','foreign-booking-1','requested','2026-07-01','THB',2,100000,2500,'foreign-rate',false,1),\
+             ('other-company','pms_entry','foreign-entry-1','total','2026-07-01','THB',2,50000,1250,'foreign-rate',false,1),\
+             ('other-company','pms_entry','foreign-fund-1','total','2026-07-01','THB',2,10000,250,'foreign-rate',false,1);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        lock_money_snapshot_sources(&mut tx).await.unwrap();
+        let mut carry = entry("entry-foreign-carry", 40_000);
+        carry.source_key = "online-payment:foreign-booking-1".into();
+        denied(
+            PgFinancePmsEntryMoney::new(&mut tx, TestClock)
+                .capture_entry_money(&company(), &[carry])
+                .await,
+            "MONEY_CARRY_SOURCE_INVALID",
+        );
+        let mut reversal = entry("entry-foreign-reversal", -1_000);
+        reversal.original_id = Some("foreign-entry-1".into());
+        denied(
+            PgFinancePmsEntryMoney::new(&mut tx, TestClock)
+                .capture_entry_money(&company(), &[reversal])
+                .await,
+            "MONEY_SOURCE_SNAPSHOT_NOT_FOUND",
+        );
+        let mut allocation = entry("entry-foreign-funding", 10_000);
+        allocation.funding = vec![funding("foreign-fund-1", 10_000)];
+        denied(
+            PgFinancePmsEntryMoney::new(&mut tx, TestClock)
+                .capture_entry_money(&company(), &[allocation])
+                .await,
+            "MONEY_CARRY_SOURCE_INVALID",
+        );
+        let attempted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.money_transaction_snapshots \
+             WHERE source_id IN ('entry-foreign-carry','entry-foreign-reversal','entry-foreign-funding')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(attempted, 0);
+        let own: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(own, 6);
+        let foreign: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='other-company'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(foreign, 3);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}

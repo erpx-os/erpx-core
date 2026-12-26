@@ -136,13 +136,41 @@ export async function isCommerceEngScheduledFragment(fragment: string, companyEx
  * kinds carry no receipt/audit/outbox ledger. Missing configuration or any
  * failed configured request fails closed with no TypeScript fallback.
  */
-type NativeConfig = Readonly<{
-  base: string;
+type Holding = Readonly<{
   host: string;
   holdingSlug: string;
   origin: string;
-  timeoutMs: number;
+  companyId?: string;
 }>;
+type NativeConfig = Readonly<{
+  base: string;
+  timeoutMs: number;
+  holdings: readonly Holding[];
+}>;
+function invalidConfig(): never {
+  throw new NativeCommerceReadError('COMMERCE_READ_CONFIG_INVALID', 503, 'The native Commerce read transport is misconfigured.');
+}
+function holdingTarget(value: unknown): Holding {
+  if (!isRecord(value)) return invalidConfig();
+  const entry = value as Record<string, unknown>;
+  let origin: URL;
+  try { origin = new URL(String(entry.origin)); } catch { return invalidConfig(); }
+  if (
+    origin.protocol !== 'https:' ||
+    typeof entry.host !== 'string' ||
+    entry.host !== origin.host ||
+    typeof entry.holdingSlug !== 'string' ||
+    !/^[a-z0-9_-]{1,128}$/.test(entry.holdingSlug) ||
+    (entry.companyId !== undefined && (typeof entry.companyId !== 'string' || !entry.companyId || entry.companyId.length > 200))
+  )
+    return invalidConfig();
+  return {
+    host: entry.host as string,
+    holdingSlug: entry.holdingSlug as string,
+    origin: origin.origin,
+    ...(typeof entry.companyId === 'string' ? { companyId: entry.companyId } : {}),
+  };
+}
 function config(): NativeConfig {
   const raw = process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG;
   if (raw === undefined)
@@ -153,39 +181,44 @@ function config(): NativeConfig {
     holdingSlug?: unknown;
     origin?: unknown;
     timeoutMs?: unknown;
+    holdings?: unknown;
   };
   try {
     value = JSON.parse(raw) as typeof value;
   } catch {
     throw new NativeCommerceReadError('COMMERCE_READ_CONFIG_INVALID', 503, 'The native Commerce read transport is misconfigured.');
   }
-  let base: URL, origin: URL;
+  let base: URL;
   try {
     base = new URL(String(value.privateBaseUrl));
-    origin = new URL(String(value.origin));
   } catch {
-    throw new NativeCommerceReadError('COMMERCE_READ_CONFIG_INVALID', 503, 'The native Commerce read transport is misconfigured.');
+    return invalidConfig();
   }
   if (
     base.protocol !== 'http:' ||
     !['127.0.0.1', '[::1]'].includes(base.hostname) ||
-    origin.protocol !== 'https:' ||
-    typeof value.host !== 'string' ||
-    value.host !== origin.host ||
-    typeof value.holdingSlug !== 'string' ||
-    !/^[a-z0-9_-]{1,128}$/.test(value.holdingSlug) ||
     !Number.isInteger(value.timeoutMs) ||
     (value.timeoutMs as number) < 250 ||
     (value.timeoutMs as number) > 30_000
   )
-    throw new NativeCommerceReadError('COMMERCE_READ_CONFIG_INVALID', 503, 'The native Commerce read transport is misconfigured.');
-  return {
-    base: base.origin,
-    host: value.host,
-    holdingSlug: value.holdingSlug,
-    origin: origin.origin,
-    timeoutMs: value.timeoutMs as number,
-  };
+    return invalidConfig();
+  let holdings: Holding[];
+  if (Array.isArray(value.holdings)) {
+    if (value.holdings.length < 1 || value.holdings.length > 64) return invalidConfig();
+    holdings = (value.holdings as unknown[]).map(holdingTarget);
+  } else {
+    holdings = [holdingTarget(value)];
+  }
+  const targets = new Set<string>();
+  for (const entry of holdings) {
+    const key = JSON.stringify([entry.host, entry.holdingSlug, entry.companyId ?? '']);
+    if (targets.has(key)) return invalidConfig();
+    targets.add(key);
+  }
+  return { base: base.origin, timeoutMs: value.timeoutMs as number, holdings };
+}
+function holdingFor(cfg: NativeConfig, values: readonly unknown[]): Holding {
+  return cfg.holdings.find(entry => entry.companyId !== undefined && values.includes(entry.companyId)) ?? cfg.holdings[0]!;
 }
 
 export class NativeCommerceReadError extends Error {
@@ -259,13 +292,14 @@ type Planned = { sql: string; values: unknown[] };
  * cross the wire. The reply is validated to carry exactly one owner statement. */
 async function plan(kind: string, values: readonly unknown[]): Promise<Planned> {
   const cfg = config();
+  const selected = holdingFor(cfg, values);
   let response: { status: number; value: unknown };
   try {
     response = await post(
-      new URL(`/api/v1/holdings/${encodeURIComponent(cfg.holdingSlug)}/commerce/command-plan`, cfg.base),
+      new URL(`/api/v1/holdings/${encodeURIComponent(selected.holdingSlug)}/commerce/command-plan`, cfg.base),
       {
-        host: cfg.host,
-        origin: cfg.origin,
+        host: selected.host,
+        origin: selected.origin,
         accept: 'application/json',
         'content-type': 'application/json',
       },
@@ -298,21 +332,42 @@ async function plan(kind: string, values: readonly unknown[]): Promise<Planned> 
   return { sql: entry.sql, values: entry.values as unknown[] };
 }
 
+export type NativeCommerceReadActor = Readonly<{
+  userId: string;
+  companyId?: string;
+  assignmentId?: string;
+}>;
+
+function validActorId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && [...value].length <= 200 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function sessionRequired(): never {
+  throw new NativeCommerceReadError('COMMERCE_READ_SESSION_REQUIRED', 401, 'Use a current Commerce work session.');
+}
+
 /** Execute one allow-listed owner read natively. Only the typed kind and
  * positional values cross the wire; the reply is validated to carry exactly
  * an array of row objects under `data.results`. No SQL returns to (or is
  * prepared by) TypeScript. */
-async function executeRead(kind: string, values: readonly unknown[]): Promise<Record<string, unknown>[]> {
+async function executeRead(kind: string, values: readonly unknown[], actor?: NativeCommerceReadActor): Promise<Record<string, unknown>[]> {
   const cfg = config();
+  const selected = holdingFor(cfg, values);
+  if (actor !== undefined && (!validActorId(actor?.userId) || !validActorId(actor?.companyId) || !validActorId(actor?.assignmentId)))
+    sessionRequired();
+  const companyId = actor !== undefined ? actor.companyId : selected.companyId;
   let response: { status: number; value: unknown };
   try {
     response = await post(
-      new URL(`/api/v1/holdings/${encodeURIComponent(cfg.holdingSlug)}/commerce/read-execute`, cfg.base),
+      new URL(`/api/v1/holdings/${encodeURIComponent(selected.holdingSlug)}/commerce/read-execute`, cfg.base),
       {
-        host: cfg.host,
-        origin: cfg.origin,
+        host: selected.host,
+        origin: selected.origin,
         accept: 'application/json',
         'content-type': 'application/json',
+        ...(companyId !== undefined ? { 'x-erpx-context-company': companyId } : {}),
+        ...(actor !== undefined ? { 'x-erpx-context-user': actor.userId } : {}),
+        ...(actor?.assignmentId !== undefined ? { 'x-erpx-context-assignment': actor.assignmentId } : {}),
       },
       JSON.stringify({ kind, values }),
       cfg.timeoutMs,
@@ -341,8 +396,9 @@ export async function nativeCommerceReadAll<T>(
   kind: string,
   values: readonly unknown[],
   _db: SqlDatabase,
+  actor?: NativeCommerceReadActor,
 ): Promise<T[]> {
-  return (await executeRead(kind, values)) as T[];
+  return (await executeRead(kind, values, actor)) as T[];
 }
 
 /** Natively executed owner read returning a single row (retired `.first()`
@@ -351,8 +407,9 @@ export async function nativeCommerceReadFirst<T>(
   kind: string,
   values: readonly unknown[],
   _db: SqlDatabase,
+  actor?: NativeCommerceReadActor,
 ): Promise<T | null> {
-  const rows = await executeRead(kind, values);
+  const rows = await executeRead(kind, values, actor);
   return (rows[0] as T | undefined) ?? null;
 }
 

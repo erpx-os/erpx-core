@@ -14,6 +14,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {createServer} from 'node:net';
+import {createServer as createHttpServer,request as httpRequest} from 'node:http';
 import {Pool} from 'pg';
 import {PostgresDatabase} from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 import {migrateDatabase} from "@erpx/platform-runtime-server/adapters/runtime/migrations";
@@ -37,6 +38,7 @@ import {workspaceBrowserApps,workspaceBrowserBundler} from '../testing/developme
 import {linkBrowserWorkspaceModules} from '../testing/browser-workspace-modules';
 import {clonedFixtureMetadata,isolatedAiCredentialEnvironment,isClonedFixtureDocument,isCaseExecutionEvidence,moduleBrowserReleaseVerificationCompanyIds} from '../testing/browser-fixture-metadata';
 import {browserChildEnvironment} from '../testing/runner-environment';
+import {ephemeralFilesActor,validatedOfflineFilesConfig} from './offline-files-config';
 import {cloneSchemaTemplate,ensureSchemaTemplate,postgresFixtureFingerprint,type DatabaseSlot,type Template} from '../../tests/support/postgres-templates';
 const root=resolve(import.meta.dir,'../..'),parent=join(root,'.runtime/browser'),port=Number(process.env.ERPX_BROWSER_SIMULATION_PORT??'3102');
 if(![3102,3104].includes(port))throw new Error('UNSUPPORTED_BROWSER_SIMULATION_PORT');
@@ -52,7 +54,7 @@ if(Bun.version!=='1.4.3'||Bun.spawnSync([node,'--version']).stdout.toString().tr
 let adminUrl=process.env.ERPX_TEST_ADMIN_URL;
 if(!adminUrl)for(const file of ['.env.test.local','.env.test','.env.local']){const path=join(root,file);if(!existsSync(path))continue;const value=(await readFile(path,'utf8')).match(/^\s*(?:export\s+)?ERPX_TEST_ADMIN_URL\s*=\s*(.*?)\s*$/m)?.[1];if(value){adminUrl=value.replace(/^(["'])(.*)\1$/,'$2');break;}}
 if(!adminUrl)throw new Error('ISOLATED_TEST_ADMIN_REQUIRED');
-const connection=new URL(adminUrl);if(connection.hostname!=='127.0.0.1'||connection.port!=='5432'||connection.username!=='erpx_test_admin'||connection.pathname!=='/postgres')throw new Error('UNSAFE_TEST_DATABASE_ADMIN');
+const connection=new URL(adminUrl);if(connection.hostname!=='127.0.0.1'||!['5432','49152'].includes(connection.port)||connection.username!=='erpx_test_admin'||connection.pathname!=='/postgres')throw new Error('UNSAFE_TEST_DATABASE_ADMIN');
 const tracks={CONTROL_DB:'control',CONTROL_READ_DB:'control-read',H001_DB:'holding-write',H001_READ_DB:'holding-read',H002_DB:'holding-write',H002_READ_DB:'holding-read',H003_DB:'holding-write',H003_READ_DB:'holding-read'} as const;
 const mode=process.argv[2],diagnostic=mode==='prepare-diagnostic',run=mode==='prepare'||diagnostic?(process.env.ERPX_BROWSER_SIMULATION_RUN_ID??randomBytes(6).toString('hex')):process.argv[3];
 if(!run||!/^([a-f0-9]{12})$/.test(run))throw new Error('EXACT_BROWSER_RUN_ID_REQUIRED');
@@ -123,7 +125,7 @@ const safeEnv=(secret:string)=>({
  ERPX_DEV_PG_POOL_MAX:'2',
  ERPX_APP_PG_POOL_MAX:pmsScaleEnabled?pmsScalePool:'1',
  ERPX_CONTROL_PG_POOL_MAX:pmsScaleEnabled?pmsControlPool:'5',
- ...(localAttachmentMode?{
+ ...(localAttachmentMode||port===3104||profile==='engineering'?{
   ERPX_ATTACHMENTS_V2:'true',
   ERPX_ATTACHMENT_UPLOAD_FREEZE:'false',
   ERPX_CLAMD_SOCKET:process.env.ERPX_CLAMD_SOCKET??join(root,'.scratch/dev/clamav/clamd.sock'),
@@ -132,6 +134,9 @@ const safeEnv=(secret:string)=>({
   ERPX_HEIF_CONVERT:process.env.ERPX_HEIF_CONVERT??'/opt/homebrew/opt/libheif/bin/heif-convert',
   ERPX_HEIF_ENC:process.env.ERPX_HEIF_ENC??'/opt/homebrew/opt/libheif/bin/heif-enc',
   ERPX_PDFTOPPM_BIN:process.env.ERPX_PDFTOPPM_BIN??'/opt/homebrew/bin/pdftoppm',
+  ERPX_FILES_PREVIEW_BIN:process.env.ERPX_FILES_PREVIEW_BIN??join(root,'target/debug/erpx-render-preview'),
+  ...(process.env.ERPX_NATIVE_FILES_CONFIG?{ERPX_NATIVE_FILES_CONFIG:process.env.ERPX_NATIVE_FILES_CONFIG}:{}),
+  ...(process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG?{ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG:process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG}:{}),
  }:{}),
 });
 async function assertAdmin(admin:Pool){const role=(await admin.query('SELECT current_user name,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user')).rows[0];if(role.name!=='erpx_test_admin'||role.rolsuper||!role.rolcreatedb||role.rolcreaterole)throw new Error('UNSAFE_TEST_DATABASE_ROLE');const forbidden=await admin.query("SELECT datname FROM pg_database WHERE (datname LIKE 'epsx\\_%' ESCAPE '\\' OR datname IN ('n8n','plf_webapp_dev')) AND has_database_privilege(current_user,datname,'CONNECT')");if(forbidden.rowCount)throw new Error('TEST_ADMIN_CAN_CONNECT_TO_OTHER_PROJECT');}
@@ -139,7 +144,7 @@ async function writePrivate(path:string,value:unknown){await writeFile(path,JSON
 function assertCohortManifest(value:{version:number;databases:Record<string,string>;slots:Array<{id:string;write:string;read:string;files:string;internal?:boolean}>}){
  const expected=Object.keys(tracks).sort();
  if(value.version!==1||JSON.stringify(Object.keys(value.databases).sort())!==JSON.stringify(expected)||value.slots.length!==3)throw new Error('EXACT_EIGHT_COHORT_BINDINGS_REQUIRED');
- for(const binding of expected){const url=new URL(value.databases[binding]);if(url.hostname!=='127.0.0.1'||url.port!=='5432'||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`)throw new Error('COHORT_DATABASE_IDENTITY_CHANGED');}
+ for(const binding of expected){const url=new URL(value.databases[binding]);if(url.hostname!=='127.0.0.1'||!['5432','49152'].includes(url.port)||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`)throw new Error('COHORT_DATABASE_IDENTITY_CHANGED');}
  for(const id of ['h001','h002','h003']){const slot=value.slots.filter(item=>item.id===id),prefix=id.toUpperCase();if(slot.length!==1||slot[0].write!==`${prefix}_DB`||slot[0].read!==`${prefix}_READ_DB`||slot[0].files!==`${prefix}_FILES`||id==='h003'&&slot[0].internal!==true)throw new Error('COHORT_SLOT_IDENTITY_CHANGED');}
 }
 async function freePort(){const server=createServer();await new Promise<void>((ok,no)=>{server.once('error',no);server.listen(port,'127.0.0.1',()=>server.close(error=>error?no(error):ok()));});}
@@ -157,7 +162,7 @@ if(mode==='prepare'||diagnostic){
   if(Boolean(template.providerFixture)!==pmsProviderFixtureEnabled)throw new Error('FROZEN_PROVIDER_TEMPLATE_SETTING_REQUIRED');
   const templateManifest=JSON.parse(await readFile(join(templateDirectory,'databases.json'),'utf8')) as {version:number;databases:Record<string,string>;slots:Array<{id:string;write:string;read:string;files:string;internal?:boolean}>};
   for(const [binding,value] of Object.entries(templateManifest.databases)){
-   const url=new URL(value);if(!Object.keys(tracks).includes(binding)||url.hostname!=='127.0.0.1'||url.port!=='5432'||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${templateRun}_${binding.toLowerCase()}`)throw new Error('BROWSER_TEMPLATE_DATABASE_IDENTITY_CHANGED');
+   const url=new URL(value);if(!Object.keys(tracks).includes(binding)||url.hostname!=='127.0.0.1'||!['5432','49152'].includes(url.port)||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${templateRun}_${binding.toLowerCase()}`)throw new Error('BROWSER_TEMPLATE_DATABASE_IDENTITY_CHANGED');
   }
   if(Object.keys(templateManifest.databases).length!==8)throw new Error('EXACT_EIGHT_TEMPLATE_DATABASES_REQUIRED');
   const admin=new Pool({connectionString:adminUrl,max:1}),databases:Record<string,string>={};
@@ -222,6 +227,7 @@ if(mode==='prepare'||diagnostic){
  // Bun loads the workspace dotenv before this launcher. Object.assign alone
  // leaves omitted deployment credentials behind; native seed commands must
  // use this cohort's private local files and explicitly declared adapters.
+ const ambientSeedNativeBin=process.env.ERPX_BROWSER_NATIVE_ACCOUNT_BIN;
  const nativeEnvironment=browserChildEnvironment(process.env,safeEnv(secret));
  // Reuse the unchanged native compatibility fixture constructor, without inherited installed modes.
  // This seed is not purchased-product proof; the new compiled runtime below is enforced.
@@ -230,13 +236,96 @@ if(mode==='prepare'||diagnostic){
  for(const name of Object.keys(process.env))if(!(name in nativeEnvironment))delete process.env[name];
  Object.assign(process.env,nativeEnvironment);
  const {getRuntime,closeRuntime}=await import("@erpx/platform-runtime-server/adapters/runtime/env"),env=getRuntime();
+ let stopSeedNative:()=>Promise<void>=async()=>{};
+ const ephemeralPort=async()=>{const probe=createServer();const probed=await new Promise<number>((ok,no)=>{probe.once('error',no);probe.listen(0,'127.0.0.1',()=>{const address=probe.address();probe.close(error=>error?no(error):ok(typeof address==='object'&&address?address.port:0));});});if(!probed)throw new Error('BROWSER_SEED_NATIVE_PORT_REQUIRED');return probed;};
+ const seedNativeBin=ambientSeedNativeBin??join(root,'target/debug/erpx-server');
+ if(!existsSync(seedNativeBin))throw new Error(`BROWSER_SEED_NATIVE_SERVER_BIN_REQUIRED:${seedNativeBin}`);
+ const seedCompanies=Array.from({length:32},()=>`expense-${crypto.randomUUID()}`);
+ process.env.ERPX_TEST_PREREGISTERED_COMPANIES=seedCompanies.join(',');
+ const seedHoldings=[{holdingId:'h001',holdingSlug:'simulation',host:'simulation.erpxbrowser.test',companyId:'acme-co'},{holdingId:'h002',holdingSlug:'riverside-lantern',host:'riverside.erpxbrowser.test',companyId:'riverside-co'},{holdingId:'h003',holdingSlug:'erpx',host:'erpx.erpxbrowser.test',companyId:'erpx-co'}] as const;
+ const seedNativePort=await ephemeralPort();
+ const seedConfig={version:1,mode:'development',environment:'development',transport:'direct-loopback',listen:`127.0.0.1:${seedNativePort}`,accountHost:'account.erpxbrowser.test:3102',requireEmailVerification:false,passwordWorkers:2,maximumRequests:64,requestTimeoutMs:10000,control:{url:urls.CONTROL_DB,browser:true},holdings:seedHoldings.map(holding=>({holdingId:holding.holdingId,slug:holding.holdingSlug,host:holding.host,writeBinding:`${holding.holdingId.toUpperCase()}_DB`,readBinding:`${holding.holdingId.toUpperCase()}_READ_DB`,filesBinding:`${holding.holdingId.toUpperCase()}_FILES`,database:{url:urls[`${holding.holdingId.toUpperCase()}_DB`],browser:true},readDatabase:{url:urls[`${holding.holdingId.toUpperCase()}_READ_DB`],browser:true}})),productOrigins:[],accountSecurityKeys:{current:'native-test-current',keys:[{id:'native-test-current',keyHex:'11'.repeat(32)},{id:'native-test-previous',keyHex:'22'.repeat(32)}]},accountBootstrap:true,financeJournalReads:seedHoldings.map(holding=>({holdingId:holding.holdingId,companyId:holding.companyId})),operationsCompanies:seedHoldings.map(holding=>({holdingId:holding.holdingId,companyId:holding.companyId})),maintenanceCompanies:seedHoldings.map(holding=>({holdingId:holding.holdingId,companyId:holding.companyId}))};
+ const seedConfigPath=join(directory,'browser-seed-native.json');await writePrivate(seedConfigPath,seedConfig);
+ await env.CONTROL_DB.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h001','simulation','Browser simulation','H001_DB','H001_READ_DB','H001_FILES','active')").run();
+ await env.CONTROL_DB.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h002','riverside-lantern','Riverside Lantern Hotel & Kitchen','H002_DB','H002_READ_DB','H002_FILES','active')").run();
+ await env.CONTROL_DB.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h003','erpx','ERPX browser realm','H003_DB','H003_READ_DB','H003_FILES','active') ON CONFLICT(holding_id) DO UPDATE SET slug=excluded.slug,display_name=excluded.display_name,write_binding=excluded.write_binding,read_binding=excluded.read_binding,files_binding=excluded.files_binding,status='active'").run();
+ let seedNativeStderr='';
+ const seedNativeChild=spawn(seedNativeBin,['private-api','--development-config',seedConfigPath],{cwd:root,env:{...process.env,ERPX_PROCESS_ROLE:'app',ERPX_BROWSER_SIMULATION_RUN_ID:run},stdio:['ignore','ignore','pipe']});
+ seedNativeChild.stderr.on('data',chunk=>{seedNativeStderr=(seedNativeStderr+String(chunk)).slice(-16384);});
+ const seedProxyPort=await ephemeralPort();
+ const seedProxy=createHttpServer((incoming,outgoing)=>{void(async()=>{try{const target=new URL(incoming.url??'/',`http://127.0.0.1:${seedNativePort}`),headers={...incoming.headers};if(target.pathname.includes('/workflow/wave3-command')||target.pathname.includes('/workflow/wave3-execute')||target.pathname.includes('/finance/owner-write')||target.pathname.includes('/finance/native-lane-4')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';}if(target.pathname.includes('/commerce/read-execute')||target.pathname.includes('/commerce/owner-write')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-company']??=seedCompanies[0];}if(target.pathname.includes('/pos/owner-write')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';}if(target.pathname.includes('/crm/leads')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-company']??=seedCompanies[0];headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';headers['x-erpx-context-revision']??='1';headers['x-erpx-context-assignment-version']??='1';}if(target.pathname.includes('/inventory/command-plan')||target.pathname.includes('/inventory/guard-plan')||target.pathname.includes('/inventory/lock-plan')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';headers['x-erpx-context-revision']??='1';headers['x-erpx-context-assignment-version']??='1';headers['x-erpx-context-permissions']??='inventory.read,inventory.write,inventory.prepare';headers['x-erpx-context-modules']??='inventory';}if(target.pathname.includes('/files/command-plan')||target.pathname.includes('/files/commands')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';}if(headers.host===`127.0.0.1:${seedProxyPort}`){let originHost:string|undefined;try{originHost=new URL(String(headers.origin)).host;}catch{}headers.host=originHost??`127.0.0.1:${seedNativePort}`;}const upstream=httpRequest(target,{method:incoming.method,headers},response=>{outgoing.writeHead(response.statusCode??502,response.headers);response.pipe(outgoing);});upstream.once('error',()=>{if(!outgoing.headersSent)outgoing.writeHead(503,{'content-type':'application/json'});outgoing.end(JSON.stringify({error:{code:'BROWSER_SEED_NATIVE_UNAVAILABLE',message:'The native seed service is unavailable.'}}));});incoming.pipe(upstream);}catch{if(!outgoing.headersSent)outgoing.writeHead(503,{'content-type':'application/json'});outgoing.end(JSON.stringify({error:{code:'BROWSER_SEED_NATIVE_UNAVAILABLE',message:'The native seed service is unavailable.'}}));}})();});
+ await new Promise<void>((ok,no)=>{seedProxy.once('error',no);seedProxy.listen(seedProxyPort,'127.0.0.1',()=>ok());});
+ stopSeedNative=async()=>{await new Promise<void>(done=>seedProxy.close(()=>done()));if(seedNativeChild.exitCode===null){seedNativeChild.kill('SIGTERM');await new Promise<void>(done=>{const timer=setTimeout(()=>{seedNativeChild.kill('SIGKILL');done();},5000);seedNativeChild.once('exit',()=>{clearTimeout(timer);done();});});}};
+ let seedNativeReady=false;
+ for(let attempt=0;attempt<300&&!seedNativeReady;attempt++){if(seedNativeChild.exitCode!==null)break;try{const response=await fetch(`http://127.0.0.1:${seedNativePort}/api/health`,{redirect:'manual',signal:AbortSignal.timeout(2000)});void response;seedNativeReady=true;}catch{await new Promise(done=>setTimeout(done,100));}}
+ if(!seedNativeReady){const detail=seedNativeStderr.split('\n')[0]??'';await stopSeedNative();throw new Error(`BROWSER_SEED_NATIVE_SERVER_UNREADY:${detail}`);}
+ const seedBase=`http://127.0.0.1:${seedProxyPort}`;
+ const seedRows=seedHoldings.map(holding=>({holdingId:holding.holdingId,holdingSlug:holding.holdingSlug,host:holding.host,origin:`https://${holding.host}`}));
+ const seedCompanyRows=seedHoldings.map(holding=>({holdingId:holding.holdingId,holdingSlug:holding.holdingSlug,host:holding.host,origin:`https://${holding.host}`,companyId:holding.companyId}));
+ const seedLead=seedRows[0]!;
+ const seedSingular={privateBaseUrl:seedBase,host:seedLead.host,holdingSlug:seedLead.holdingSlug,origin:seedLead.origin,timeoutMs:10000};
+ Object.assign(process.env,{
+ ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,systemHoldingId:'h001',holdings:seedRows}),
+ ERPX_NATIVE_ORGANIZATION_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_IDENTITY_ACCESS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_PEOPLE_PAYROLL_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
+ ERPX_NATIVE_PEOPLE_PAYROLL_LANE7_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
+ ERPX_NATIVE_IDENTITY_ACCESS_LANE_11_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedRows,{...seedLead,holdingSlug:'test'}]}),
+ ERPX_NATIVE_RECORDS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),...seedCompanyRows]}),
+ ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedRows,{...seedLead,holdingSlug:'test'}]}),
+ ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,host:seedLead.host,holdingSlug:seedLead.holdingSlug,origin:seedLead.origin,holdings:[...seedCompanies.map(companyId=>({holdingId:seedLead.holdingId,holdingSlug:seedLead.holdingSlug,host:seedLead.host,origin:seedLead.origin,companyId})),...seedCompanyRows.slice(1).map(row=>({holdingId:row.holdingId,holdingSlug:row.holdingSlug,host:row.host,origin:row.origin,companyId:row.companyId}))]}),
+ ERPX_NATIVE_COMMERCE_WAVE2_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows.map(row=>({holdingId:row.holdingId,holdingSlug:row.holdingSlug,host:row.host,origin:row.origin}))}),
+ ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_MARKETING_WAVE2_CONFIG:JSON.stringify(seedSingular),
+ERPX_NATIVE_MARKETING_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),...seedCompanyRows]}),
+ERPX_NATIVE_MARKETING_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),...seedCompanyRows]}),
+ERPX_NATIVE_MARKETING_LANE40_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),...seedCompanyRows]}),
+ ERPX_NATIVE_COMMERCE_LANE14_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_COMMERCIAL_OWNER_WRITE_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_LANE37_COMMERCIAL_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_LANE_21_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_AGENT_OWNER_WRITE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,holdingSlug:seedLead.holdingSlug,holdingId:seedLead.holdingId,origin:seedLead.origin,timeoutMs:10000}),
+ ERPX_NATIVE_MANUFACTURING_OWNER_WRITE_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_FINANCE_OWNER_WRITE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[seedLead,{...seedRows[1]!,companyId:'riverside-co'}]}),
+ ERPX_NATIVE_FINANCE_LANE4_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[seedLead,{...seedRows[1]!,companyId:'riverside-co'},seedRows[2]!]}),
+ ERPX_NATIVE_FINANCE_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),{...seedRows[1]!,companyId:'riverside-co'}]}),
+ ERPX_NATIVE_PMS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows.map(row=>({holdingId:row.holdingId,holdingSlug:row.holdingSlug,origin:row.origin}))}),
+ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000}),
+ ERPX_NATIVE_FINANCE_COMPANY_MONEY_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000}),
+ ERPX_NATIVE_CRM_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[{...seedLead,companyId:seedCompanies[0]}]}),
+ ERPX_NATIVE_INVENTORY_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
+ ERPX_NATIVE_INVENTORY_COUNT_COMMAND_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_COLLABORATION_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_FILES_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanyRows.map(row=>({...row,...ephemeralFilesActor})),...seedCompanies.map(companyId=>({...seedLead,companyId,...ephemeralFilesActor})),{...seedRows[2]!,companyId:'browser-erpx-realm',...ephemeralFilesActor}]}),
+ ERPX_NATIVE_OPERATIONS_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[{...seedLead,companyId:'acme-co'}]}),
+ ERPX_NATIVE_OPERATIONS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_OPERATIONS_LANE28_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),...seedCompanyRows]}),
+ ERPX_NATIVE_PROJECTS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_MAINTENANCE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_ACCOUNT_PROFILE_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_PROVIDER_CONTEXT_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_IDENTITY_WRITE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
+ ERPX_NATIVE_IDENTITY_CONTROL_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,origin:seedLead.origin,timeoutMs:10000,holdings:[{holdingSlug:seedLead.holdingSlug}]}),
+ ERPX_NATIVE_ACCOUNT_SESSION_CONFIG:JSON.stringify({privateBaseUrl:seedBase,accountOrigin:'https://account.erpxbrowser.test',holdingOrigins:seedRows.map(holding=>holding.origin),timeoutMs:10000}),
+ ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows,products:[]}),
+ ERPX_NATIVE_ASSETS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_ASSETS_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_LEGAL_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_LEGAL_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdingSlug:seedLead.holdingSlug,holdingId:seedLead.holdingId,origin:seedLead.origin}),
+ ERPX_NATIVE_BENEFITS_OWNER_READ_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_LEARNING_OWNER_READ_CONFIG:JSON.stringify(seedSingular),
+ ERPX_NATIVE_MANUFACTURING_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[seedLead]}),
+ ERPX_NATIVE_MANUFACTURING_WAVE3_CONFIG:JSON.stringify({baseUrl:seedBase,host:seedLead.host,origin:seedLead.origin,timeoutMs:10000}),
+ ERPX_NATIVE_SUPPORT_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,production:false,holdings:seedRows}),
+ ERPX_NATIVE_SUPPORT_PLAN_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
+ });
  try{
   if(['local-seed','staff-work','expense','work-cards','messaging','services','executive-work','booking'].includes(profile)){
    const {prepareModuleBrowser}=await import("../../fixtures/shared/builders/module-browser");
    state.fixture=await prepareModuleBrowser(profile,env,directory);await writePrivate(statePath,state);
   }else{
-  await env.CONTROL_DB.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h001','simulation','Browser simulation','H001_DB','H001_READ_DB','H001_FILES','active')").run();
-  await env.CONTROL_DB.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h002','riverside-lantern','Riverside Lantern Hotel & Kitchen','H002_DB','H002_READ_DB','H002_FILES','active')").run();
   const {seedExpenseCompany}=await import('../../fixtures/expenses/company'),{mapSpendingOrganization}=await import("../../tests/support/helpers/spending-organization");
   const f=await seedExpenseCompany(env.H001_DB,env.H001_FILES);await mapSpendingOrganization(f);
   await env.H001_DB.prepare('UPDATE organization_nodes SET display_name=? WHERE id=?').bind(oasisInterview?'Andaman Kitchen Demo':'Isolated browser simulation',f.company).run();
@@ -489,8 +578,8 @@ if(mode==='prepare'||diagnostic){
     // its fictional academy package. Other profiles retain the full cohort.
     const foundationOnly=workspaceApps?.every(id=>['account','apps','admin','portal','legal-portal','forms'].includes(id));
     const academyOnly=workspaceApps?.includes('learn')&&workspaceApps.every(id=>['account','apps','learn'].includes(id));
-    const productApps=workspaceApps?.filter(id=>['apps','people','recruit'].includes(id))??[];
-    const productOnly=productApps.length>0&&workspaceApps?.every(id=>['account','apps','apps','people','recruit'].includes(id))||workspaceConsoleRetired&&workspaceApps?.every(id=>['account','apps',...productIds].includes(id));
+    const productApps=workspaceApps?.filter(id=>['apps','people','recruit','service'].includes(id))??[];
+    const productOnly=productApps.length>0&&workspaceApps?.every(id=>['account','apps','apps','people','recruit','service'].includes(id))||workspaceConsoleRetired&&workspaceApps?.every(id=>['account','apps',...productIds].includes(id));
     if(academyOnly){
      const {seedLearningWorkspacePackages}=await import('../../fixtures/learning/builders/workspace-browser');
      await seedLearningWorkspacePackages({run,db:env.H001_DB as PostgresDatabase,academy:JSON.parse(await readFile(join(directory,'engineering-money-people.json'),'utf8'))});
@@ -519,25 +608,39 @@ if(mode==='prepare'||diagnostic){
   }
   }
   }
- }finally{await closeRuntime();}
- // Fixture diagnostics never become a runnable cohort or release evidence.
- // They exercise every native seed while implementation continues, avoiding
- // an expensive app copy and a misleading ready flag on changing source.
- if(diagnostic){state.ready=false;state.diagnostic=true;await writePrivate(statePath,state);console.log(JSON.stringify({run,origin,statePath,ready:false,diagnostic:true,nativeSeedsCompleted:true}));process.exit(0);}
- if(localAttachmentMode){
+ if(localAttachmentMode&&!diagnostic){
+  const baselineHoldingIds=profile==='booking'?['h001']:['h001','h002','h003'];
+  const baselineCompanyIds:Record<string,string[]>={};
+  for(const [holdingId,db] of [['h001',env.H001_DB],['h002',env.H002_DB],['h003',env.H003_DB]] as const){
+   if(!baselineHoldingIds.includes(holdingId))continue;
+   baselineCompanyIds[holdingId]=[seedCompanyRows.find(row=>row.holdingId===holdingId)!.companyId];
+   const rows=(await db.prepare("SELECT id FROM organization_nodes WHERE kind='company' ORDER BY id").all<{id:string}>()).results;
+   for(const row of rows)if(typeof row.id==='string'&&row.id&&!baselineCompanyIds[holdingId]!.includes(row.id))baselineCompanyIds[holdingId]!.push(row.id);
+  }
+  const baselineFilesConfig=validatedOfflineFilesConfig(process.env.ERPX_NATIVE_FILES_CONFIG,baselineCompanyIds,{allowEphemeralStub:true});
   // Establish actual scanner/checksum/quota receipts once before freezing the
   // template. Each isolated case inherits only this prerequisite evidence.
+  // The baseline runs while the seed native service is alive and uses the
+  // same validated enrolled scope as the offline path; it never inherits an
+  // ambient Files config bound to another Holding.
   const resultLog=await open(join(directory,'attachment-baseline.json'),'w',0o600),errorLog=await open(join(directory,'attachment-baseline-error.log'),'w',0o600);
   try{
-   const reconciliation=Bun.spawn([process.execPath,'--env-file=/dev/null',join(root,'scripts/local/run-server-script.ts'),join(root,'scripts/local/reconcile-attachments.ts'),'--apply','--checksum','--scan','--final'],{
-    cwd:root,env:{...process.env,...safeEnv(secret),ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdout:resultLog.fd,stderr:errorLog.fd,
+   const reconciliation=Bun.spawn([process.execPath,'--env-file=/dev/null',join(root,'scripts/local/run-server-script.ts'),join(root,'scripts/local/reconcile-attachments.ts'),'--apply','--checksum','--scan','--final',`--holdings=${baselineHoldingIds.join(',')}`],{
+    cwd:root,env:{...process.env,...safeEnv(secret),ERPX_NATIVE_FILES_CONFIG:baselineFilesConfig,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdout:resultLog.fd,stderr:errorLog.fd,
    });
    if(await reconciliation.exited!==0)throw new Error('BROWSER_BASELINE_RECONCILIATION_FAILED');
   }finally{await resultLog.close();await errorLog.close();}
   const receipt=JSON.parse(await readFile(join(directory,'attachment-baseline.json'),'utf8'));
   if(receipt.gateReady!==true||receipt.sourceFingerprint!==sourceFingerprint)throw new Error('BROWSER_BASELINE_ATTACHMENT_GATE_NOT_READY');
+  const baselineResultIds=[...new Set((receipt.results as Array<{holdingId:string}>).map(result=>result.holdingId))].sort();
+  if(JSON.stringify(baselineResultIds)!==JSON.stringify([...baselineHoldingIds].sort()))throw new Error('BROWSER_BASELINE_RECONCILIATION_SCOPE_MISMATCH');
  }
- await mkdir(app,{recursive:true});for(const name of ['apps','modules','products','platform','public','scripts','fixtures','migrations/postgres','tests/support','tests/catalogue','tests/config','ops/macos/clamav','ops/macos/install-attachment-runtime.py','ops/macos/attachment-rollout.md','ops/macos/erpxctl.py','ops/macos/offsite.py','ops/macos/recovery_status.py','package.json','bun.lock','next.config.ts','tsconfig.json','tsconfig.base.json','next-env.d.ts','postcss.config.mjs','Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','NOTICE','docs/community/LICENSING.md','CONTRIBUTING.md','.github/SECURITY.md','.github/CODE_OF_CONDUCT.md','docs/community/GOVERNANCE.md','node_modules'])await copyWorkspaceSnapshot(join(root,name),join(app,name),path=>workspaceCopyInput(root,path));
+ }finally{await closeRuntime();await stopSeedNative();}
+ // Fixture diagnostics never become a runnable cohort or release evidence.
+ // They exercise every native seed while implementation continues, avoiding
+ // an expensive app copy and a misleading ready flag on changing source.
+ if(diagnostic){state.ready=false;state.diagnostic=true;await writePrivate(statePath,state);console.log(JSON.stringify({run,origin,statePath,ready:false,diagnostic:true,nativeSeedsCompleted:true}));process.exit(0);}
+ await mkdir(app,{recursive:true});for(const name of ['apps','modules','products','platform','public','scripts','fixtures','migrations/postgres','tests/support','tests/catalogue','tests/config','ops/macos/clamav','ops/macos/install-attachment-runtime.py','ops/macos/attachment-rollout.md','ops/macos/erpxctl.py','ops/macos/offsite.py','ops/macos/recovery_status.py','package.json','bun.lock','next.config.ts','tsconfig.json','tsconfig.base.json','next-env.d.ts','postcss.config.mjs','Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','NOTICE','docs/community/LICENSING.md','CONTRIBUTING.md','SECURITY.md','CODE_OF_CONDUCT.md','.github/SECURITY.md','.github/CODE_OF_CONDUCT.md','docs/community/GOVERNANCE.md','node_modules'])await copyWorkspaceSnapshot(join(root,name),join(app,name),path=>workspaceCopyInput(root,path));for(const name of ['LICENSING.md','GOVERNANCE.md'])if(existsSync(join(root,name)))await copyWorkspaceSnapshot(join(root,name),join(app,name),path=>workspaceCopyInput(root,path));
  await assertPreparationSource(root,app,sourceFingerprint);
  state.softwareVersion=`release-${sourceFingerprint}`;
  await writeFile(join(app,'platform/catalogue/src/release-artifact.json'),JSON.stringify({softwareVersion:state.softwareVersion})+'\n');
@@ -621,6 +724,9 @@ if(mode==='prepare'||diagnostic){
   if(!bookingFixture&&!completeNormalAccountCohort&&(!moduleCompanyIds||productHosts))throw new Error('COMPLETE_NORMAL_ACCOUNT_COHORT_REQUIRED');
   const enrollment={run,sourceFingerprint:release.sourceFingerprint,softwareVersion:release.softwareVersion,fileManifestSha256:release.fileManifestSha256};
   const first=new PostgresDatabase({connectionString:urls.H001_DB,max:1}),second=new PostgresDatabase({connectionString:urls.H002_DB,max:1}),third=new PostgresDatabase({connectionString:urls.H003_DB,max:1});
+  const enrolledCompanyIds:Record<string,string[]>={};
+  const offlineCompanyIds:Record<string,string[]>={};
+  const reconcileHoldingIds=bookingFixture||(moduleCompanyIds&&!completeNormalAccountCohort)?['h001']:['h001','h002','h003'];
   try{
    let attestation;
    if(bookingFixture){
@@ -628,30 +734,46 @@ if(mode==='prepare'||diagnostic){
     // arbitrary IDs from metadata or reuse the broad normal-account cohort.
     const hotel=await first.prepare('SELECT id FROM pms_properties WHERE id=? AND company_id=?').bind(state.fixture!.propertyId,company).first();
     if(!hotel)throw new Error('EXACT_BOOKING_PROPERTY_REQUIRED');
+    enrolledCompanyIds.h001=[company];
     attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:[company]});
    }else if(moduleCompanyIds&&!completeNormalAccountCohort){
     // General module suites exercise their exact native Company fixture. They
     // need the isolated compiled-runtime attestation, but must not inherit the
     // unrelated all-product engineering cohort or its Company grants.
+    enrolledCompanyIds.h001=[...moduleCompanyIds];
     attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:moduleCompanyIds});
    }else{
-    attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:[company,...moneyPeople!.companyIds,...thaiPayroll!.companyIds,...financeClose!.companyIds,workplace!.companyId,...(legal?.companies?.A?[legal.companies.A.id]:[])],disabledCompanyIds:legal?.companies?.B?[legal.companies.B.id]:[]});
-    await enrollEngineeringVerification(second,{...enrollment,companyIds:[hospitality.companyId,...(legal?.companies?.C?[legal.companies.C.id]:[])]});
-    await enrollEngineeringVerification(third,{...enrollment,companyIds:[workplace!.realmCompanyId]});
+    enrolledCompanyIds.h001=[company,...moneyPeople!.companyIds,...thaiPayroll!.companyIds,...financeClose!.companyIds,workplace!.companyId,...(legal?.companies?.A?[legal.companies.A.id]:[])];
+    enrolledCompanyIds.h002=[hospitality.companyId,...(legal?.companies?.C?[legal.companies.C.id]:[])];
+    enrolledCompanyIds.h003=[workplace!.realmCompanyId];
+    attestation=await enrollEngineeringVerification(first,{...enrollment,companyIds:enrolledCompanyIds.h001,disabledCompanyIds:legal?.companies?.B?[legal.companies.B.id]:[]});
+    await enrollEngineeringVerification(second,{...enrollment,companyIds:enrolledCompanyIds.h002});
+    await enrollEngineeringVerification(third,{...enrollment,companyIds:enrolledCompanyIds.h003});
    }
    await writePrivate(join(directory,'engineering-attestation.json'),attestation);
+   for(const [holdingId,db] of [['h001',first],['h002',second],['h003',third]] as const){
+    if(!reconcileHoldingIds.includes(holdingId))continue;
+    offlineCompanyIds[holdingId]=[...(enrolledCompanyIds[holdingId]??[])];
+    const rows=(await db.prepare("SELECT id FROM organization_nodes WHERE kind='company' ORDER BY id").all<{id:string}>()).results;
+    for(const row of rows)if(typeof row.id==='string'&&row.id&&!offlineCompanyIds[holdingId]!.includes(row.id))offlineCompanyIds[holdingId]!.push(row.id);
+   }
   }finally{await first.close();await second.close();await third.close();}
   // Establish real scan, ownership, checksum and quota receipts before the
   // isolated gate is opened. No web/jobs process can upload during this pass.
+  const offlineFilesConfig=validatedOfflineFilesConfig(environment.ERPX_NATIVE_FILES_CONFIG,offlineCompanyIds);
+  const offlineHoldingIds=[...new Set((JSON.parse(offlineFilesConfig).holdings as Array<{holdingId:string}>).map(entry=>entry.holdingId))].sort();
+  if(JSON.stringify(offlineHoldingIds)!==JSON.stringify([...reconcileHoldingIds].sort()))throw new Error('OFFLINE_FILES_SPAWN_SCOPE_MISMATCH');
   const reconcileLog=await open(join(directory,'attachment-final.json'),'w',0o600);
-  const reconciliation=spawn(node,[join(workingDirectory,'tools/reconcile-attachments.mjs'),'--apply','--checksum','--scan','--final'],{
-   cwd:workingDirectory,env:{...environment,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdio:['ignore',reconcileLog.fd,reconcileLog.fd],
+  const reconciliation=spawn(node,[join(workingDirectory,'tools/reconcile-attachments.mjs'),'--apply','--checksum','--scan','--final',`--holdings=${reconcileHoldingIds.join(',')}`],{
+   cwd:workingDirectory,env:{...environment,ERPX_NATIVE_FILES_CONFIG:offlineFilesConfig,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdio:['ignore',reconcileLog.fd,reconcileLog.fd],
   });
   const reconciliationExit=await new Promise<number|null>((ok,no)=>{reconciliation.once('error',no);reconciliation.once('exit',ok);});
   await reconcileLog.close();
   if(reconciliationExit!==0)throw new Error('BROWSER_FINAL_ATTACHMENT_RECONCILIATION_FAILED');
   const receipt=JSON.parse(await readFile(join(directory,'attachment-final.json'),'utf8'));
   if(receipt.gateReady!==true)throw new Error('BROWSER_FINAL_ATTACHMENT_GATE_NOT_READY');
+  const finalResultIds=[...new Set((receipt.results as Array<{holdingId:string}>).map(result=>result.holdingId))].sort();
+  if(JSON.stringify(finalResultIds)!==JSON.stringify([...reconcileHoldingIds].sort()))throw new Error('OFFLINE_FILES_FINAL_SCOPE_MISMATCH');
  }
  if(localJobsEnabled&&!suppliedRelease){
   const outdir=join(app,'.runtime/jobs');await mkdir(outdir,{recursive:true});
@@ -671,8 +793,8 @@ if(mode==='prepare'||diagnostic){
   template.listen=`127.0.0.1:${servicePort}`;
   template.accountHost='account.erpxbrowser.test:3102';
   template.holdings=[0,1,2].map((i:number)=>({...template.holdings[Math.min(i,template.holdings.length-1)],
-   holdingId:`h00${i+1}`,slug:i===0?'acme':i===1?'northstar':'erpx',
-   host:i===0?'holding.erpxbrowser.test:3102':i===1?'holding2.erpxbrowser.test:3104':'holding3.erpxbrowser.test:3105',
+   holdingId:`h00${i+1}`,slug:i===0?'simulation':i===1?'riverside-lantern':'erpx',
+   host:i===0?'holding.erpxbrowser.test':i===1?'holding2.erpxbrowser.test':'holding3.erpxbrowser.test',
    writeBinding:`H00${i+1}_DB`,readBinding:`H00${i+1}_READ_DB`,filesBinding:`H00${i+1}_FILES`,
    database:{url:databases[`H00${i+1}_DB`],browser:true},
    readDatabase:{url:databases[`H00${i+1}_READ_DB`],browser:true}}));

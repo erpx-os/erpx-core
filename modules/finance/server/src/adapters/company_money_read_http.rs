@@ -131,7 +131,7 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn percent_decode(value: &str) -> Result<String, BusinessError> {

@@ -153,7 +153,7 @@ fn positive_money(value: &str) -> Result<BigInt, FinancePolicyError> {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || value.contains('.') && (fraction.is_empty() || fraction.len() > 2)
+        || value.contains('.') && (fraction.is_empty() || fraction.chars().count() > 2)
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
         return Err(

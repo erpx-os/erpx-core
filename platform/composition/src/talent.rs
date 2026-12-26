@@ -4,7 +4,7 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -446,22 +446,20 @@ impl<C: Clock + Send + Sync + 'static> TalentBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
+        mutation: bool,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        let selection = if mutation {
+            captured.resolve()?
+        } else {
+            captured.resolve_read(self.service.company().clone())?
+        };
+        Ok((inbound.into_proof(), selection))
     }
 }
 
@@ -471,7 +469,12 @@ impl<C: Clock + Send + Sync + 'static> TalentRequisitionHttpBackend for TalentBa
         request: TalentRequisitionHttpRequest<'a>,
     ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let mutation = matches!(
+                request.command,
+                TalentRequisitionHttpCommand::Create { .. }
+                    | TalentRequisitionHttpCommand::Change { .. }
+            );
+            let (proof, selection) = self.context(request.headers, mutation)?;
             match request.command {
                 TalentRequisitionHttpCommand::Workspace => self
                     .service

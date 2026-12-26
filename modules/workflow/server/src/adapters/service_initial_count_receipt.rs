@@ -36,7 +36,7 @@ pub struct ServiceInitialCountReceiptFacts {
     pub company_id: String,
     pub request_hash: String,
     pub proof_json: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Image {
@@ -97,7 +97,7 @@ async fn capture(
     company: &str,
     count: &str,
 ) -> Result<Image, Error> {
-    let row=sqlx::query("SELECT CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 THEN record_id END record_id,CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 THEN actor_id END actor_id,CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 THEN request_hash END request_hash,CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 THEN (result_json::jsonb->'_serviceInitialPhysicalStockCount')::text END proof,CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 THEN result_json END result_json,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') digest,octet_length(to_jsonb(r)::text)<=2097152 AND operation='inventory.count.create' AND record_id=$2 AND authority_json::jsonb->>'companyId'=$3 AND result_json::jsonb->>'id'=$2 AND result_json::jsonb->>'status'='draft' AND result_json::jsonb->>'version'='1' AND NOT jsonb_exists(result_json::jsonb,'_initialPhysicalStockCount') AND NOT jsonb_exists(result_json::jsonb,'_manufacturingInitialPhysicalStockCount') AND NOT jsonb_exists(result_json::jsonb,'_posInitialPhysicalStockCount') valid FROM command_receipts r WHERE command_id=$1").bind(command).bind(count).bind(company).fetch_optional(c).await?;
+    let row=sqlx::query("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 THEN record_id END record_id,CASE WHEN char_length(to_jsonb(r)::text)<=2097152 THEN actor_id END actor_id,CASE WHEN char_length(to_jsonb(r)::text)<=2097152 THEN request_hash END request_hash,CASE WHEN char_length(to_jsonb(r)::text)<=2097152 THEN (result_json::jsonb->'_serviceInitialPhysicalStockCount')::text END proof,CASE WHEN char_length(to_jsonb(r)::text)<=2097152 THEN result_json END result_json,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') digest,char_length(to_jsonb(r)::text)<=2097152 AND operation='inventory.count.create' AND record_id=$2 AND authority_json::jsonb->>'companyId'=$3 AND result_json::jsonb->>'id'=$2 AND result_json::jsonb->>'status'='draft' AND result_json::jsonb->>'version'='1' AND NOT jsonb_exists(result_json::jsonb,'_initialPhysicalStockCount') AND NOT jsonb_exists(result_json::jsonb,'_manufacturingInitialPhysicalStockCount') AND NOT jsonb_exists(result_json::jsonb,'_posInitialPhysicalStockCount') valid FROM command_receipts r WHERE command_id=$1").bind(command).bind(count).bind(company).fetch_optional(c).await?;
     let Some(r) = row else {
         return Ok(Image {
             facts: None,
@@ -145,7 +145,7 @@ pub async fn read_service_count_generic_audit(
         return Err(invalid());
     }
     let value = serde_json::Value::Array(rows.into_iter().map(|(id,action,created_at,actor_id)| serde_json::json!({"id":id,"action":action,"created_at":created_at,"actor_id":actor_id})).collect());
-    if value.to_string().len() > 2 * 1024 * 1024 {
+    if value.to_string().chars().count() > 2 * 1024 * 1024 {
         return Err(invalid());
     }
     receipt.require_current(c).await?;

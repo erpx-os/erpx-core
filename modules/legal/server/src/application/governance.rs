@@ -139,6 +139,7 @@ pub struct GovernanceCommand {
 pub trait LegalGovernancePorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -344,7 +345,7 @@ fn valid_field_key(key: &str) -> bool {
         Some(first) if first.is_ascii_alphabetic() => {}
         _ => return false,
     }
-    key.len() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    key.chars().count() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Parse and shape-check one governance command body against the retained
@@ -356,11 +357,10 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
     let action = GovernanceAction::parse(&wire.action)
         .ok_or_else(|| invalid("Use a current Legal governance action."))?;
     let reason = validate_reason(wire.reason.as_deref().unwrap_or_default())?;
-    if let Some(expected) = wire.expected_version {
-        if expected <= 0 {
+    if let Some(expected) = wire.expected_version
+        && expected <= 0 {
             return Err(invalid("Use a current Legal governance version."));
         }
-    }
     let mut command = GovernanceCommand {
         action,
         id: wire.id.clone(),
@@ -430,7 +430,7 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
             required_string(wire.user_id.as_ref())?;
             required_string(wire.document_id.as_ref())?;
             let currency = wire.currency.as_deref().unwrap_or_default();
-            if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
+            if currency.chars().count() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
                 return Err(invalid("Use a three-letter currency code."));
             }
             let limit_minor = wire
@@ -451,8 +451,8 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
             positive(wire.authority_version)?;
         }
     }
-    if !action.is_form() {
-        if wire
+    if !action.is_form()
+        && wire
             .id
             .as_deref()
             .map(str::trim)
@@ -461,7 +461,6 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
         {
             return Err(invalid("Choose the current Legal record."));
         }
-    }
     Ok(command)
 }
 
@@ -535,7 +534,7 @@ pub async fn execute_governance_command<P: LegalGovernancePorts>(
         actor.company_id.as_str().to_owned()
     };
     if let Some(prior) = ports
-        .replay(key, request_hash, operation, &aggregate, raw)
+        .replay(actor, key, request_hash, operation, &aggregate, raw)
         .await?
     {
         return Ok(prior);
@@ -622,11 +621,10 @@ pub async fn execute_governance_command<P: LegalGovernancePorts>(
                     return Err(legal_invalid("Use a valid number for the intake field.").into());
                 }
             }
-            if let Some(owner) = &command.escalation_owner {
-                if !ports.escalation_member(&item_id, owner).await? {
+            if let Some(owner) = &command.escalation_owner
+                && !ports.escalation_member(&item_id, owner).await? {
                     return Err(legal_invalid("Escalation owner needs explicit access.").into());
                 }
-            }
             let answers_json = serde_json::to_string(answers)
                 .map_err(|_| invalid("Supply the intake answers."))?;
             ports
@@ -766,6 +764,10 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         replay: Option<Value>,
+        replay_owner: Option<(String, String, String)>,
+        seen_replay: Option<(String, String, String, String, String)>,
+        committed_op: Option<(String, String)>,
+        committed_event: Option<String>,
         item: Option<GovernanceItemRow>,
         form: Option<GovernanceFormRow>,
         approved: Option<GovernanceApprovedForm>,
@@ -787,13 +789,32 @@ mod tests {
     impl LegalGovernancePorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _a: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _r: &'a Value,
         ) -> GovernanceFuture<'a, Option<Value>> {
-            ok!(self.replay.clone())
+            let owner = (
+                actor.company_id.as_str().to_owned(),
+                actor.user_id.as_str().to_owned(),
+                actor.assignment_id.as_str().to_owned(),
+            );
+            self.seen_replay = Some((
+                owner.0.clone(),
+                owner.1.clone(),
+                owner.2.clone(),
+                operation.to_owned(),
+                aggregate.to_owned(),
+            ));
+            if self.replay_owner.as_ref() == Some(&owner) {
+                ok!(self.replay.clone())
+            } else if self.replay_owner.is_some() {
+                ok!(None)
+            } else {
+                ok!(self.replay.clone())
+            }
         }
         fn item<'a>(
             &'a mut self,
@@ -917,16 +938,18 @@ mod tests {
             _a: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _ag: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _v: i64,
             _e: Option<i64>,
             _i: Option<&'a str>,
-            _ev: &'a str,
+            event_id: &'a str,
             _n: &'a str,
             result: Value,
             _now: i64,
         ) -> GovernanceFuture<'a, Value> {
+            self.committed_op = Some((operation.to_owned(), aggregate.to_owned()));
+            self.committed_event = Some(event_id.to_owned());
             self.committed = Some(result.clone());
             ok!(result)
         }
@@ -1110,5 +1133,111 @@ mod tests {
         assert_eq!(out["version"], 1);
         assert!(!fake.applied);
         assert!(fake.committed.is_none());
+    }
+
+    #[test]
+    fn replay_is_actor_scoped_and_retry_preserved() {
+        let owner = actor(&["legal.edit", "legal.read"]);
+        let prior = json!({"id": "item-one", "version": 3});
+        let mut fake = Fake {
+            replay: Some(prior.clone()),
+            replay_owner: Some((
+                owner.company_id.as_str().to_owned(),
+                owner.user_id.as_str().to_owned(),
+                owner.assignment_id.as_str().to_owned(),
+            )),
+            item: Some(GovernanceItemRow {
+                kind: "request".into(),
+                state: "draft".into(),
+                version: 3,
+            }),
+            approved: Some(GovernanceApprovedForm {
+                fields: r#"[{"key":"vendor","label":"Vendor","required":true,"type":"text"}]"#
+                    .into(),
+                sla_days: 7,
+            }),
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"intake.apply","id":"item-one","expectedVersion":3,
+            "reason":"Apply vendor intake","formId":"form-one",
+            "answers":{"vendor":"Acme"}
+        });
+        let out = run(&mut fake, &owner, raw.clone()).unwrap();
+        assert_eq!(out, prior);
+        assert!(!fake.applied);
+        assert!(fake.committed.is_none());
+        let seen = fake.seen_replay.clone().unwrap();
+        assert_eq!(seen.0, "company-one");
+        assert_eq!(seen.1, "user-one");
+        assert_eq!(seen.2, "assignment-one");
+        assert_eq!(seen.3, "intake.apply");
+        assert_eq!(seen.4, "item-one");
+        let mut foreign = actor(&["legal.edit", "legal.read"]);
+        foreign.company_id = CompanyId::new("company-two").unwrap();
+        let out = run(&mut fake, &foreign, raw).unwrap();
+        assert_ne!(out, prior);
+        assert_eq!(out["version"], 4);
+        assert!(fake.applied);
+        let seen = fake.seen_replay.clone().unwrap();
+        assert_eq!(seen.0, "company-two");
+        assert_eq!(seen.3, "intake.apply");
+        assert_eq!(seen.4, "item-one");
+        assert_eq!(
+            fake.committed_op,
+            Some(("intake.apply".to_owned(), "item-one".to_owned()))
+        );
+        assert_eq!(fake.committed_event.as_deref(), Some("event-one"));
+    }
+
+    #[test]
+    fn replay_operation_and_aggregate_match_commit() {
+        let mut fake = Fake {
+            item: Some(GovernanceItemRow {
+                kind: "request".into(),
+                state: "draft".into(),
+                version: 3,
+            }),
+            approved: Some(GovernanceApprovedForm {
+                fields: r#"[{"key":"vendor","label":"Vendor","required":true,"type":"text"}]"#
+                    .into(),
+                sla_days: 7,
+            }),
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"intake.apply","id":"item-one","expectedVersion":3,
+            "reason":"Apply vendor intake","formId":"form-one",
+            "answers":{"vendor":"Acme"}
+        });
+        assert!(run(&mut fake, &actor(&["legal.edit", "legal.read"]), raw).is_ok());
+        let seen = fake.seen_replay.clone().unwrap();
+        assert_eq!(seen.3, "intake.apply");
+        assert_eq!(seen.4, "item-one");
+        assert_eq!(
+            fake.committed_op,
+            Some(("intake.apply".to_owned(), "item-one".to_owned()))
+        );
+        assert_eq!(fake.committed_event.as_deref(), Some("event-one"));
+        assert_eq!(fake.committed, Some(json!({"id": "item-one", "version": 4})));
+        let mut fake = Fake::default();
+        let raw = json!({
+            "action":"form.create","reason":"Onboard vendor requests",
+            "name":"Vendor intake","slaDays":5,
+            "fields":[{"key":"vendor","label":"Vendor","required":true,"type":"text"}]
+        });
+        assert!(run(&mut fake, &actor(&["legal.manage", "legal.read"]), raw).is_ok());
+        let seen = fake.seen_replay.clone().unwrap();
+        assert_eq!(seen.3, "form.create");
+        assert_eq!(seen.4, "company-one");
+        assert_eq!(
+            fake.committed_op,
+            Some(("form.create".to_owned(), "company-one".to_owned()))
+        );
+        assert_eq!(fake.committed_event.as_deref(), Some(""));
+        assert_eq!(
+            fake.committed,
+            Some(json!({"id": "company-one", "version": 1}))
+        );
     }
 }

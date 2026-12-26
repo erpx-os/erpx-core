@@ -30,39 +30,31 @@ const LOT_SERIALIZABLE_REQUIRED: &str = "MANUFACTURING_LOT_SERIALIZABLE_REQUIRED
 
 const MATERIAL_LOT_ISSUES_SQL: &str = "SELECT id,quantity_milli FROM manufacturing_material_lot_issues \
                  WHERE order_id=$1 ORDER BY id";
-const MATERIAL_BALANCE_CAS_SQL: &str =
-    "UPDATE inventory_lot_balances SET quantity_milli=quantity_milli-$1,\
+const MATERIAL_BALANCE_CAS_SQL: &str = "UPDATE inventory_lot_balances SET quantity_milli=quantity_milli-$1,\
                      value_minor=value_minor-$2,version=version+1 \
                      WHERE lot_id=$3 AND warehouse_id=$4 AND quantity_milli>=$1 \
                      AND value_minor>=$2 AND version=$5";
 const LOT_DEPLETE_SQL: &str = "UPDATE inventory_lots SET status='depleted' WHERE id=$1 \
                      AND NOT EXISTS(SELECT 1 FROM inventory_lot_balances \
                        WHERE lot_id=$1 AND quantity_milli>0)";
-const MATERIAL_ISSUE_INSERT_SQL: &str =
-    "INSERT INTO manufacturing_material_lot_issues(id,order_id,\
+const MATERIAL_ISSUE_INSERT_SQL: &str = "INSERT INTO manufacturing_material_lot_issues(id,order_id,\
                      source_order_version,product_id,lot_id,quantity_milli,value_minor,\
                      created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)";
-const MATERIAL_MOVE_INSERT_SQL: &str =
-    "INSERT INTO inventory_lot_moves(id,lot_id,warehouse_id,source_type,\
+const MATERIAL_MOVE_INSERT_SQL: &str = "INSERT INTO inventory_lot_moves(id,lot_id,warehouse_id,source_type,\
                      source_id,quantity_milli,value_minor,movement_date,created_by,created_at) \
                      VALUES($1,$2,$3,'manufacturing_issue',$4,$5,$6,$7,$8,$9)";
-const OUTPUT_LOT_INSERT_SQL: &str =
-    "INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,\
+const OUTPUT_LOT_INSERT_SQL: &str = "INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,\
                      lot_code,serial_number,manufactured_date,expiry_date,created_by,created_at) \
                      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)";
-const OUTPUT_BALANCE_INSERT_SQL: &str =
-    "INSERT INTO inventory_lot_balances(lot_id,warehouse_id,quantity_milli,\
+const OUTPUT_BALANCE_INSERT_SQL: &str = "INSERT INTO inventory_lot_balances(lot_id,warehouse_id,quantity_milli,\
                      value_minor) VALUES($1,$2,$3,$4)";
-const OUTPUT_EVIDENCE_INSERT_SQL: &str =
-    "INSERT INTO manufacturing_output_lots(id,order_id,source_order_version,\
+const OUTPUT_EVIDENCE_INSERT_SQL: &str = "INSERT INTO manufacturing_output_lots(id,order_id,source_order_version,\
                      lot_id,quantity_milli,value_minor,created_by,created_at) \
                      VALUES($1,$2,$3,$4,$5,$6,$7,$8)";
-const OUTPUT_MOVE_INSERT_SQL: &str =
-    "INSERT INTO inventory_lot_moves(id,lot_id,warehouse_id,source_type,\
+const OUTPUT_MOVE_INSERT_SQL: &str = "INSERT INTO inventory_lot_moves(id,lot_id,warehouse_id,source_type,\
                      source_id,quantity_milli,value_minor,movement_date,created_by,created_at) \
                      VALUES($1,$2,$3,'manufacturing_output',$4,$5,$6,$7,$8,$9)";
-const GENEALOGY_INSERT_SQL: &str =
-    "INSERT INTO manufacturing_lot_genealogy(id,order_id,input_issue_id,\
+const GENEALOGY_INSERT_SQL: &str = "INSERT INTO manufacturing_lot_genealogy(id,order_id,input_issue_id,\
                      output_lot_id,input_quantity_milli,source_order_version,created_at) \
                      VALUES($1,$2,$3,$4,$5,$6,$7)";
 
@@ -137,12 +129,12 @@ impl ManufacturingLotRepository for PgManufacturingLots<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(AssertSqlSafe(material_lot_sql()))
-            .bind(lot_id)
-            .bind(company_id)
-            .bind(product_id)
-            .bind(warehouse_id)
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(lot_id)
+                .bind(company_id)
+                .bind(product_id)
+                .bind(warehouse_id)
+                .fetch_optional(&mut *self.connection)
+                .await?;
             row.map(|row| {
                 Ok::<_, Error>(MaterialLotFacts {
                     status: row.try_get("status")?,
@@ -164,9 +156,9 @@ impl ManufacturingLotRepository for PgManufacturingLots<'_> {
         Box::pin(async move {
             self.ready().await?;
             let rows = sqlx::query(MATERIAL_LOT_ISSUES_SQL)
-            .bind(order_id)
-            .fetch_all(&mut *self.connection)
-            .await?;
+                .bind(order_id)
+                .fetch_all(&mut *self.connection)
+                .await?;
             rows.into_iter()
                 .map(|row| {
                     Ok::<_, Error>(MaterialIssueRow {
@@ -189,32 +181,32 @@ impl ManufacturingLotRepository for PgManufacturingLots<'_> {
             // before the first Inventory write.
             for issue in &plan.issues {
                 let available: bool = sqlx::query_scalar(AssertSqlSafe(lot_available_sql()))
-                .bind(&issue.lot_id)
-                .bind(posting.warehouse_id)
-                .bind(issue.quantity_milli)
-                .bind(issue.value_minor)
-                .bind(posting.entry_date)
-                .fetch_one(&mut *self.connection)
-                .await?;
+                    .bind(&issue.lot_id)
+                    .bind(posting.warehouse_id)
+                    .bind(issue.quantity_milli)
+                    .bind(issue.value_minor)
+                    .bind(posting.entry_date)
+                    .fetch_one(&mut *self.connection)
+                    .await?;
                 if !available {
                     return Err(lot_unavailable().into());
                 }
                 let changed = sqlx::query(MATERIAL_BALANCE_CAS_SQL)
-                .bind(issue.quantity_milli)
-                .bind(issue.value_minor)
-                .bind(&issue.lot_id)
-                .bind(posting.warehouse_id)
-                .bind(issue.balance_version)
-                .execute(&mut *self.connection)
-                .await?
-                .rows_affected();
+                    .bind(issue.quantity_milli)
+                    .bind(issue.value_minor)
+                    .bind(&issue.lot_id)
+                    .bind(posting.warehouse_id)
+                    .bind(issue.balance_version)
+                    .execute(&mut *self.connection)
+                    .await?
+                    .rows_affected();
                 if changed != 1 {
                     return Err(lot_unavailable().into());
                 }
                 sqlx::query(LOT_DEPLETE_SQL)
-                .bind(&issue.lot_id)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&issue.lot_id)
+                    .execute(&mut *self.connection)
+                    .await?;
                 let ids = material_ids(
                     posting.key,
                     posting.order_id,
@@ -223,29 +215,29 @@ impl ManufacturingLotRepository for PgManufacturingLots<'_> {
                     issue.ordinal,
                 );
                 sqlx::query(MATERIAL_ISSUE_INSERT_SQL)
-                .bind(&ids.issue_id)
-                .bind(posting.order_id)
-                .bind(posting.order_version)
-                .bind(posting.product_id)
-                .bind(&issue.lot_id)
-                .bind(issue.quantity_milli)
-                .bind(issue.value_minor)
-                .bind(posting.user_id)
-                .bind(posting.now)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&ids.issue_id)
+                    .bind(posting.order_id)
+                    .bind(posting.order_version)
+                    .bind(posting.product_id)
+                    .bind(&issue.lot_id)
+                    .bind(issue.quantity_milli)
+                    .bind(issue.value_minor)
+                    .bind(posting.user_id)
+                    .bind(posting.now)
+                    .execute(&mut *self.connection)
+                    .await?;
                 sqlx::query(MATERIAL_MOVE_INSERT_SQL)
-                .bind(&ids.move_id)
-                .bind(&issue.lot_id)
-                .bind(posting.warehouse_id)
-                .bind(&ids.move_source_id)
-                .bind(-issue.quantity_milli)
-                .bind(-issue.value_minor)
-                .bind(posting.entry_date)
-                .bind(posting.user_id)
-                .bind(posting.now)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&ids.move_id)
+                    .bind(&issue.lot_id)
+                    .bind(posting.warehouse_id)
+                    .bind(&ids.move_source_id)
+                    .bind(-issue.quantity_milli)
+                    .bind(-issue.value_minor)
+                    .bind(posting.entry_date)
+                    .bind(posting.user_id)
+                    .bind(posting.now)
+                    .execute(&mut *self.connection)
+                    .await?;
             }
             Ok(())
         })
@@ -260,60 +252,60 @@ impl ManufacturingLotRepository for PgManufacturingLots<'_> {
             self.ready().await?;
             for lot in &plan.lots {
                 sqlx::query(OUTPUT_LOT_INSERT_SQL)
-                .bind(&lot.lot_id)
-                .bind(posting.company_id)
-                .bind(posting.product_id)
-                .bind(output_tracking_mode(lot.serial_number.as_deref()))
-                .bind(&lot.lot_code)
-                .bind(&lot.serial_number)
-                .bind(posting.entry_date)
-                .bind(&lot.expiry_date)
-                .bind(posting.user_id)
-                .bind(posting.now)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&lot.lot_id)
+                    .bind(posting.company_id)
+                    .bind(posting.product_id)
+                    .bind(output_tracking_mode(lot.serial_number.as_deref()))
+                    .bind(&lot.lot_code)
+                    .bind(&lot.serial_number)
+                    .bind(posting.entry_date)
+                    .bind(&lot.expiry_date)
+                    .bind(posting.user_id)
+                    .bind(posting.now)
+                    .execute(&mut *self.connection)
+                    .await?;
                 sqlx::query(OUTPUT_BALANCE_INSERT_SQL)
-                .bind(&lot.lot_id)
-                .bind(posting.warehouse_id)
-                .bind(lot.quantity_milli)
-                .bind(lot.value_minor)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&lot.lot_id)
+                    .bind(posting.warehouse_id)
+                    .bind(lot.quantity_milli)
+                    .bind(lot.value_minor)
+                    .execute(&mut *self.connection)
+                    .await?;
                 sqlx::query(OUTPUT_EVIDENCE_INSERT_SQL)
-                .bind(&lot.output_id)
-                .bind(posting.order_id)
-                .bind(posting.order_version)
-                .bind(&lot.lot_id)
-                .bind(lot.quantity_milli)
-                .bind(lot.value_minor)
-                .bind(posting.user_id)
-                .bind(posting.now)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&lot.output_id)
+                    .bind(posting.order_id)
+                    .bind(posting.order_version)
+                    .bind(&lot.lot_id)
+                    .bind(lot.quantity_milli)
+                    .bind(lot.value_minor)
+                    .bind(posting.user_id)
+                    .bind(posting.now)
+                    .execute(&mut *self.connection)
+                    .await?;
                 sqlx::query(OUTPUT_MOVE_INSERT_SQL)
-                .bind(&lot.move_id)
-                .bind(&lot.lot_id)
-                .bind(posting.warehouse_id)
-                .bind(format!("{}:v{}", posting.order_id, posting.order_version))
-                .bind(lot.quantity_milli)
-                .bind(lot.value_minor)
-                .bind(posting.entry_date)
-                .bind(posting.user_id)
-                .bind(posting.now)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&lot.move_id)
+                    .bind(&lot.lot_id)
+                    .bind(posting.warehouse_id)
+                    .bind(format!("{}:v{}", posting.order_id, posting.order_version))
+                    .bind(lot.quantity_milli)
+                    .bind(lot.value_minor)
+                    .bind(posting.entry_date)
+                    .bind(posting.user_id)
+                    .bind(posting.now)
+                    .execute(&mut *self.connection)
+                    .await?;
             }
             for row in &plan.genealogy {
                 sqlx::query(GENEALOGY_INSERT_SQL)
-                .bind(&row.id)
-                .bind(posting.order_id)
-                .bind(&row.issue_id)
-                .bind(&row.output_id)
-                .bind(row.input_quantity_milli)
-                .bind(posting.order_version)
-                .bind(posting.now)
-                .execute(&mut *self.connection)
-                .await?;
+                    .bind(&row.id)
+                    .bind(posting.order_id)
+                    .bind(&row.issue_id)
+                    .bind(&row.output_id)
+                    .bind(row.input_quantity_milli)
+                    .bind(posting.order_version)
+                    .bind(posting.now)
+                    .execute(&mut *self.connection)
+                    .await?;
             }
             Ok(())
         })
@@ -326,7 +318,10 @@ mod tests {
 
     #[test]
     fn transaction_guards_have_exact_codes() {
-        assert_eq!(LOT_TRANSACTION_REQUIRED, "MANUFACTURING_LOT_TRANSACTION_REQUIRED");
+        assert_eq!(
+            LOT_TRANSACTION_REQUIRED,
+            "MANUFACTURING_LOT_TRANSACTION_REQUIRED"
+        );
         assert_eq!(
             LOT_SERIALIZABLE_REQUIRED,
             "MANUFACTURING_LOT_SERIALIZABLE_REQUIRED"
@@ -350,9 +345,10 @@ mod tests {
         let read = material_lot_sql();
         assert!(read.contains("AND h.lot_id=l.id"), "{read}");
         assert!(!read.contains("h.product_id"), "{read}");
-        assert!(lot_available_sql().contains(
-            "(h.lot_id=l.id OR (h.lot_id IS NULL AND h.product_id=l.product_id))"
-        ));
+        assert!(
+            lot_available_sql()
+                .contains("(h.lot_id=l.id OR (h.lot_id IS NULL AND h.product_id=l.product_id))")
+        );
     }
 
     #[test]
@@ -371,9 +367,10 @@ mod tests {
 
     #[test]
     fn issues_read_is_stable_ordered_evidence() {
-        assert!(MATERIAL_LOT_ISSUES_SQL.contains(
-            "FROM manufacturing_material_lot_issues WHERE order_id=$1 ORDER BY id"
-        ));
+        assert!(
+            MATERIAL_LOT_ISSUES_SQL
+                .contains("FROM manufacturing_material_lot_issues WHERE order_id=$1 ORDER BY id")
+        );
     }
 
     #[test]
@@ -413,9 +410,11 @@ mod tests {
         ));
         assert!(MATERIAL_MOVE_INSERT_SQL.contains("'manufacturing_issue'"));
         assert!(OUTPUT_MOVE_INSERT_SQL.contains("'manufacturing_output'"));
-        assert!(OUTPUT_EVIDENCE_INSERT_SQL.starts_with(
-            "INSERT INTO manufacturing_output_lots(id,order_id,source_order_version"
-        ));
+        assert!(
+            OUTPUT_EVIDENCE_INSERT_SQL.starts_with(
+                "INSERT INTO manufacturing_output_lots(id,order_id,source_order_version"
+            )
+        );
         assert!(GENEALOGY_INSERT_SQL.starts_with(
             "INSERT INTO manufacturing_lot_genealogy(id,order_id,input_issue_id,output_lot_id"
         ));

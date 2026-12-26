@@ -244,7 +244,7 @@ fn safe_nonnegative(value: i64) -> Result<i64, BusinessError> {
 }
 
 fn positive_version(value: i64) -> Result<i64, BusinessError> {
-    if value >= 1 && value <= MAX_SAFE {
+    if (1..=MAX_SAFE).contains(&value) {
         Ok(value)
     } else {
         Err(invalid("Expected version must be a positive integer."))
@@ -480,10 +480,8 @@ impl PostInput {
         if accounts.iter().any(|value| value.as_deref() == Some("")) {
             return Err(invalid("Account identifiers must not be empty."));
         }
-        if let Some(date) = &self.entry_date {
-            if !valid_date(date) {
-                return Err(invalid("Entry date must be a valid date."));
-            }
+        if let Some(date) = &self.entry_date && !valid_date(date) {
+            return Err(invalid("Entry date must be a valid date."));
         }
         let mut out = self.clone();
         out.expected_version = positive_version(self.expected_version)?;

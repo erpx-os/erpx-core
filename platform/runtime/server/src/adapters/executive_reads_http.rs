@@ -56,11 +56,12 @@ pub trait ExecutiveReadsHttpBackend: Send + Sync {
 pub struct ExecutiveReadsHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company: String,
     pub backend: Arc<dyn ExecutiveReadsHttpBackend>,
 }
 
 struct ExecutiveReadsHttpState {
-    targets: BTreeMap<(String, String), ExecutiveReadsHttpTarget>,
+    targets: BTreeMap<(String, String, String), ExecutiveReadsHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -72,6 +73,14 @@ fn unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "EXECUTIVE_READS_UNAVAILABLE",
         "The native Executive reads are unavailable.",
+    )
+}
+
+fn company_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_COMPANY_REQUIRED",
+        "Select the Company before reading this Holding workspace.",
     )
 }
 
@@ -125,10 +134,7 @@ fn bounded(reply: ExecutiveReadsHttpReply) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -147,10 +153,23 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    if let Some(company) =
+        unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?
+    {
+        return state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+            .ok_or_else(missing);
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, found) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(company_required());
+    }
+    Ok(found)
 }
 
 /// Build the owner router bound to the supplied registered Holding targets.
@@ -162,8 +181,16 @@ pub fn executive_reads_http_router(
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
+            || target.company.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(unavailable());
@@ -294,12 +321,91 @@ mod tests {
         }
     }
 
+    struct Hit(&'static str);
+
+    impl ExecutiveReadsHttpBackend for Hit {
+        fn ezze_metrics<'a>(
+            &'a self,
+            _: ExecutiveReadsHttpRequest<'a>,
+        ) -> ExecutiveReadsHttpFuture<'a> {
+            let label = self.0;
+            Box::pin(async move {
+                Ok(ExecutiveReadsHttpReply {
+                    data: json!({"target": label}),
+                    context: json!({}),
+                })
+            })
+        }
+        fn ezze_documents<'a>(
+            &'a self,
+            _: ExecutiveReadsHttpRequest<'a>,
+        ) -> ExecutiveReadsHttpFuture<'a> {
+            Box::pin(async { Err(missing()) })
+        }
+        fn ezze_narrative<'a>(
+            &'a self,
+            _: ExecutiveReadsHttpRequest<'a>,
+            _: &'a EzzeMetrics,
+        ) -> ExecutiveReadsHttpFuture<'a> {
+            Box::pin(async { Err(missing()) })
+        }
+    }
+
+    fn hit(company: &'static str, label: &'static str) -> ExecutiveReadsHttpTarget {
+        ExecutiveReadsHttpTarget {
+            host: "ezze-dev.jesadakorn.com".into(),
+            holding_slug: "ezze".into(),
+            company: company.into(),
+            backend: Arc::new(Hit(label)),
+        }
+    }
+
+    async fn start(
+        targets: Vec<ExecutiveReadsHttpTarget>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let router = executive_reads_http_router(targets).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = crate::public::http_support::serve(listener, router).await;
+        });
+        (addr, server)
+    }
+
+    async fn get_metrics(
+        addr: std::net::SocketAddr,
+        company: Option<&str>,
+    ) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let company_line = company
+            .map(|value| format!("X-Erpx-Context-Company: {value}\r\n"))
+            .unwrap_or_default();
+        let raw = format!(
+            "GET /api/v1/holdings/ezze/executive/ezze-demo/metrics HTTP/1.1\r\nHost: ezze-dev.jesadakorn.com\r\n{company_line}Connection: close\r\n\r\n"
+        );
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        (status, parsed)
+    }
+
     #[test]
     fn target_configuration_requires_distinct_exact_holdings() {
         let backend = Arc::new(Noop);
         let target = || ExecutiveReadsHttpTarget {
             host: "ezze-dev.jesadakorn.com".into(),
             holding_slug: "ezze".into(),
+            company: "co-1".into(),
             backend: backend.clone(),
         };
         assert!(executive_reads_http_router(vec![target()]).is_ok());
@@ -311,5 +417,40 @@ mod tests {
             }])
             .is_err()
         );
+        assert!(
+            executive_reads_http_router(vec![ExecutiveReadsHttpTarget {
+                company: String::new(),
+                ..target()
+            }])
+            .is_err()
+        );
+        let other = ExecutiveReadsHttpTarget {
+            company: "co-2".into(),
+            ..target()
+        };
+        assert!(executive_reads_http_router(vec![target(), other]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn two_companies_one_holding_select_by_context_company() {
+        let (addr, server) = start(vec![hit("co-1", "co-1"), hit("co-2", "co-2")]).await;
+        let (status, body) = get_metrics(addr, Some("co-2")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["target"], json!("co-2"));
+        let (status, body) = get_metrics(addr, Some("co-1")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["target"], json!("co-1"));
+        let (status, body) = get_metrics(addr, Some("co-9")).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        let (status, body) = get_metrics(addr, None).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], json!("WORK_COMPANY_REQUIRED"));
+        server.abort();
+        let (addr, server) = start(vec![hit("co-1", "co-1")]).await;
+        let (status, body) = get_metrics(addr, None).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["target"], json!("co-1"));
+        server.abort();
     }
 }

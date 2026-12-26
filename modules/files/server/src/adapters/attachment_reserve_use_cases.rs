@@ -414,8 +414,8 @@ where
     assert_attachment_media(policy, &input.media_type, input.bytes)?;
     assert_reserve_metadata(&filename, caption.as_deref())?;
     assert_sanitized_evidence_metadata(&set.target_type, &filename, caption.as_deref())?;
-    if let Some(supersedes) = input.supersedes_link_id.as_deref() {
-        if !ports
+    if let Some(supersedes) = input.supersedes_link_id.as_deref()
+        && !ports
             .supersedes_prior_exists(
                 c,
                 supersedes,
@@ -432,7 +432,6 @@ where
             )
             .into());
         }
-    }
 
     ports.advisory_lock(c, &lock_key).await?;
     ports.legacy_writer_guard(c, set_id).await?;

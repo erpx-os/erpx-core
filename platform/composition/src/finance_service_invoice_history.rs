@@ -16,6 +16,12 @@ fn changed() -> BusinessError {
         "Journal not found.",
     )
 }
+fn require_same_actor(current: &FinanceActor, expected: &FinanceActor) -> Result<(), BusinessError> {
+    if current != expected {
+        return Err(changed());
+    }
+    Ok(())
+}
 pub(crate) async fn lock_service_invoice_history_sources(
     c: &mut PgConnection,
 ) -> Result<(), Error> {
@@ -52,6 +58,7 @@ fn actor<C: Clock>(ctx: &SourceRecordContext<'_, C>) -> Result<FinanceActor, Bus
     })
 }
 pub(crate) struct CurrentServiceInvoiceHistory {
+    actor: FinanceActor,
     finance: CurrentFinanceServiceInvoiceWorkspace,
     lineage: CurrentFieldServiceInvoiceFinanceLineage,
     base: PurchaseWitness,
@@ -70,7 +77,7 @@ impl CurrentServiceInvoiceHistory {
         c: &mut PgConnection,
         ctx: &SourceRecordContext<'_, C>,
     ) -> Result<(), Error> {
-        actor(ctx)?;
+        require_same_actor(&actor(ctx)?, &self.actor)?;
         require_selected_actor_current(c, ctx.actor, ctx.clock.now().get()).await?;
         self.finance.require_current(c).await?;
         self.lineage.require_current(c).await?;
@@ -96,7 +103,8 @@ pub(crate) async fn read_service_invoice_history<C: Clock>(
     ctx: &SourceRecordContext<'_, C>,
     id: &str,
 ) -> Result<CurrentServiceInvoiceHistory, Error> {
-    let finance = read_service_invoice_workspace(c, &actor(ctx)?, id).await?;
+    let actor = actor(ctx)?;
+    let finance = read_service_invoice_workspace(c, &actor, id).await?;
     let data = finance.data();
     let src = &data.source;
     let text = |key| {
@@ -142,6 +150,7 @@ pub(crate) async fn read_service_invoice_history<C: Clock>(
         base.witness.clone()
     };
     let result = CurrentServiceInvoiceHistory {
+        actor,
         finance,
         lineage,
         base: base.witness,
@@ -150,4 +159,32 @@ pub(crate) async fn read_service_invoice_history<C: Clock>(
     };
     result.require_current(c, ctx).await?;
     Ok(result)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+
+    fn finance_actor(company: &str, user: &str) -> FinanceActor {
+        FinanceActor {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new(company).unwrap(),
+            user_id: UserId::new(user).unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+        }
+    }
+
+    #[test]
+    fn service_invoice_history_actor_binding_rejects_other_company_and_user() {
+        let expected = finance_actor("company-a", "user-1");
+        assert!(require_same_actor(&expected, &expected).is_ok());
+        for other in [
+            finance_actor("company-b", "user-1"),
+            finance_actor("company-a", "user-2"),
+        ] {
+            let error = require_same_actor(&other, &expected).unwrap_err();
+            assert_eq!(error.kind, FailureKind::NotFound);
+            assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+        }
+    }
 }

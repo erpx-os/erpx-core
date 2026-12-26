@@ -4,8 +4,8 @@ pub mod native_handover_ack;
 use crate::business_http::BusinessScopeSlugs;
 use erpx_assets_server::public::record_source as asset_source;
 use erpx_collaboration_server::public::social_source_policy::{
-    SourceItem, into_business as social_source_error, read_published_post, source_guard,
-    source_hash,
+    PostRead, SourceGuard, SourceItem, into_business as social_source_error, read_published_post,
+    source_guard, source_hash,
 };
 use erpx_collaboration_server::public::staff_facts::readable_post;
 use erpx_collaboration_server::public::task_source_origin::{
@@ -46,25 +46,30 @@ use erpx_operations_server::public::operations_http::{
     OperationsHttpResponse, OperationsHttpTarget,
 };
 use erpx_operations_server::public::queue_read::{
-    OperationsPeopleDirectory, OperationsReadActor, OperationsSourceVisibility, PersonOption,
-    QueueException, SourceView, operations_detail, operations_workspace,
+    OperationsPeopleDirectory, OperationsReadActor, PersonOption, operations_detail, operations_workspace,
 };
 use erpx_operations_server::public::staff_tasks::{
-    ApprovalView, AttachmentRow, DecisionFact, PgStaffTaskSources, PgStaffTasks, PostFact,
-    ProjectFact, RouteFact, StaffFact, StaffTaskActor, StaffTaskFactDelegates, StaffTaskFuture,
-    TaskRow, TaskScope, delegate_task, list_tasks, lock_staff_task_sources,
-    notify_staff_task_approval, revoke_task_delegation, save_task, task_detail, transition_task,
+    ApprovalView, AttachmentRow, DecisionFact, NotifyStaffTaskApproval, PgStaffTaskSources,
+    PgStaffTasks, PostFact, ProjectFact, RouteFact, StaffFact, StaffTaskActor,
+    StaffTaskFactDelegates, StaffTaskFuture, StaffTaskRepository, StoredTaskReceipt, TaskAction,
+    TaskDetail,
+    TaskReceipt, TaskRow, TaskScope, delegate_task, list_tasks, lock_staff_task_sources,
+    notify_staff_task_approval, revoke_task_delegation, save_task, task_detail, task_record_id,
+    transition_task,
 };
 use erpx_operations_server::public::staff_work_http::{
     StaffWorkHttpBackend, StaffWorkHttpCommand, StaffWorkHttpCommandRequest, StaffWorkHttpFuture,
     StaffWorkHttpReadKind, StaffWorkHttpReadRequest, StaffWorkHttpResponse,
 };
+use erpx_organization_server::public::sql_for as organization_sql_for;
 use erpx_organization_server::public::staff_department_route::{
-    DepartmentPersonFact, staff_department_route,
+    DepartmentPersonFact, DepartmentRouteCheckFact, staff_department_route,
 };
 use erpx_people_payroll_server::public::staff_facts as people_staff_facts;
 use erpx_pos_server::public::record_source as pos_source;
-use erpx_projects_server::public::staff_facts::staff_project;
+use erpx_projects_server::public::staff_facts::{
+    SocialProjectAccess, social_project_reference, staff_project,
+};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::record_source_contract::{
@@ -78,9 +83,17 @@ use erpx_workflow_server::public::commands::{
     CommandActor as WorkflowCommandActor, CommandDisposition, CommandField,
     CommandJson as WorkflowCommandJson, PgCommandAuthority, WorkAuthority, WorkflowRequest,
 };
+use erpx_workflow_server::public::approval_decision_guards::ApprovalDecisionGuardFacts;
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+use erpx_workflow_server::public::approval_decision_guards::stage_and_execute_decision_guards;
+use erpx_workflow_server::public::approval_open_guards::{ApprovalOpenGuardFacts, RouteGuardCheck};
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+use erpx_workflow_server::public::approval_open_guards::stage_and_execute_open_guards;
+use erpx_workflow_server::public::approval_planning::current_approval;
 use erpx_workflow_server::public::staff_approval::{
-    OpenStaffApproval, StaffApprovalStep, close_staff_approvals, open_staff_approval,
-    prepare_staff_decision, staff_approval_view,
+    CloseStaffApprovals, OpenStaffApproval, PrepareStaffDecision, StaffApprovalStep,
+    ViewStaffApproval, close_staff_approvals, open_staff_approval, prepare_staff_decision,
+    staff_approval_view,
 };
 use erpx_workflow_server::public::task_reroute::{
     TaskRerouteEligibility, TaskRerouteTaskRow, execute_task_reroute,
@@ -91,6 +104,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
+type ReceiptRow = (String, String, String, Option<String>, String, Option<String>);
 
 fn scope() -> BusinessError {
     BusinessError::new(
@@ -109,14 +123,6 @@ fn unavailable() -> BusinessError {
         FailureKind::Unavailable,
         "OPERATIONS_UNAVAILABLE",
         "The Operations workspace is unavailable.",
-    )
-}
-
-fn command_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "OPERATIONS_COMMAND_UNAVAILABLE",
-        "Native Operations commands are not enabled yet.",
     )
 }
 
@@ -251,7 +257,7 @@ impl erpx_operations_server::public::queue_read::OperationsAssignmentGrant
                         "Operations source visibility requires the current assignment-grant port, which composition has not mounted.",
                     )
                 })?;
-            let row = sqlx::query(sqlx::AssertSqlSafe(operations_renumber(&statement.sql)))
+            let row = sqlx::query(sqlx::AssertSqlSafe(operations_renumber(statement.sql)))
                 .bind(assignment_id)
                 .bind(company_id)
                 .bind(user_id)
@@ -275,18 +281,18 @@ pub(crate) struct OperationsPurchaseHistoryAdapter {
 }
 
 impl OperationsPurchaseHistoryAdapter {
-    async fn history(
+    async fn axes_for(
         connection: &mut PgConnection,
         holding: &HoldingId,
         company_id: &str,
-        capability: &str,
+        capabilities: &[&str],
         env_key: &str,
         now: i64,
-    ) -> Result<bool, BusinessError> {
+    ) -> Result<Option<std::collections::BTreeMap<String, (bool, bool, bool)>>, BusinessError> {
         use erpx_commercial_server::public::purchases::CompanyPurchaseReadPort as _;
         let mode = crate::work_probe::package_mode(env_key)?;
         if mode == erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled {
-            return Ok(true);
+            return Ok(None);
         }
         let catalogue = erpx_commercial_server::public::purchases::current_package_catalogue()?;
         let company = CompanyId::new(company_id.to_owned()).map_err(|_| {
@@ -305,18 +311,104 @@ impl OperationsPurchaseHistoryAdapter {
         .read(&company)
         .await
         .map_err(crate::operations::business)?;
+        let owned: Vec<String> = capabilities
+            .iter()
+            .map(|capability| capability.to_string())
+            .collect();
         let accesses = erpx_commercial_server::public::capability_decision::purchased_accesses(
             &catalogue,
             &facts,
             company_id,
-            &[capability.to_owned()],
+            &owned,
             mode,
             TimestampMillis::new(now),
         )?;
-        Ok(accesses
-            .get(capability)
-            .map(|access| access.history)
-            .unwrap_or(false))
+        Ok(Some(
+            accesses
+                .into_iter()
+                .map(|(capability, access)| {
+                    (capability, (access.history, access.new_work, access.settle_existing))
+                })
+                .collect(),
+        ))
+    }
+
+    async fn axes(
+        connection: &mut PgConnection,
+        holding: &HoldingId,
+        company_id: &str,
+        capability: &str,
+        env_key: &str,
+        now: i64,
+    ) -> Result<Option<(bool, bool, bool)>, BusinessError> {
+        Ok(
+            Self::axes_for(connection, holding, company_id, &[capability], env_key, now)
+                .await?
+                .map(|map| map.get(capability).copied().unwrap_or((false, false, false))),
+        )
+    }
+
+    async fn history(
+        connection: &mut PgConnection,
+        holding: &HoldingId,
+        company_id: &str,
+        capability: &str,
+        env_key: &str,
+        now: i64,
+    ) -> Result<bool, BusinessError> {
+        Ok(
+            match Self::axes(connection, holding, company_id, capability, env_key, now).await? {
+                None => true,
+                Some((history, _, _)) => history,
+            },
+        )
+    }
+
+    pub(crate) async fn project_task_axes(
+        connection: &mut PgConnection,
+        holding: &HoldingId,
+        company_id: &str,
+        now: i64,
+    ) -> Result<Option<(bool, bool, bool)>, BusinessError> {
+        Self::axes(
+            connection,
+            holding,
+            company_id,
+            erpx_operations_server::public::queue_read::PROJECT_TASK_CAPABILITY,
+            "ERPX_PROJECTS_PACKAGE_ENFORCEMENT",
+            now,
+        )
+        .await
+    }
+
+    pub(crate) async fn project_command_axes(
+        connection: &mut PgConnection,
+        holding: &HoldingId,
+        company_id: &str,
+        now: i64,
+    ) -> Result<Option<((bool, bool, bool), (bool, bool, bool))>, BusinessError> {
+        let Some(map) = Self::axes_for(
+            connection,
+            holding,
+            company_id,
+            &[
+                erpx_operations_server::public::queue_read::PROJECT_TASK_CAPABILITY,
+                "projects.wbs",
+            ],
+            "ERPX_PROJECTS_PACKAGE_ENFORCEMENT",
+            now,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let zero = (false, false, false);
+        Ok(Some((
+            map.get(erpx_operations_server::public::queue_read::PROJECT_TASK_CAPABILITY)
+                .copied()
+                .unwrap_or(zero),
+            map.get("projects.wbs").copied().unwrap_or(zero),
+        )))
     }
 }
 
@@ -1274,7 +1366,7 @@ impl<'a> OperationsCommandRepository for PgOperationsCommandRepository<'a> {
             erpx_operations_server::public::queue_read::lock_operations_read_sources(connection)
                 .await
                 .map_err(|_| unavailable())?;
-            let row: Option<(String, String, String, Option<String>, String, Option<String>)> = sqlx::query_as(
+            let row: Option<ReceiptRow> = sqlx::query_as(
                 "SELECT operation, record_id, request_hash, result_json, actor_id, authority_json FROM command_receipts WHERE command_id=$1",
             )
             .bind(key)
@@ -1727,18 +1819,115 @@ fn staff_source_required(code: &'static str, message: &'static str) -> BusinessE
 pub(crate) struct StaffWorkFactDelegates {
     pub(crate) now: i64,
     pub(crate) actor_user_id: String,
-    pub(crate) actor_assignment_id: String,
     pub(crate) actor_company_id: String,
+    pub(crate) actor_assignment_id: String,
+    pub(crate) actor_role: String,
+}
+
+fn decision_step_candidates(pool_json: &Option<String>, approver_user_id: &str) -> Vec<String> {
+    pool_json
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+        .filter(|candidates| !candidates.is_empty())
+        .unwrap_or_else(|| vec![approver_user_id.to_owned()])
+}
+
+fn decision_guard_facts_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "TASK_WORKFLOW_DECISION_GUARD_FACTS_UNAVAILABLE",
+        "Staff Work requires the current Workflow decision guards, which are unavailable for this actor.",
+    )
+}
+
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+async fn run_decision_guards(
+    connection: &mut PgConnection,
+    facts: &ApprovalDecisionGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    stage_and_execute_decision_guards(
+        connection,
+        &crate::approval_open_policy::OwnerPolicy,
+        &crate::approval_decision_policy::OwnerPolicy,
+        facts,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(not(any(feature = "existing-business", feature = "field-service")))]
+async fn run_decision_guards(
+    _connection: &mut PgConnection,
+    _facts: &ApprovalDecisionGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    Err(decision_guard_facts_unavailable())
+}
+
+fn open_guard_facts_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "TASK_WORKFLOW_OPEN_GUARD_FACTS_UNAVAILABLE",
+        "Staff Work requires the current Workflow open guards, which are unavailable for this actor.",
+    )
+}
+
+#[cfg(any(feature = "existing-business", feature = "field-service"))]
+async fn run_open_guards(
+    connection: &mut PgConnection,
+    facts: &ApprovalOpenGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    stage_and_execute_open_guards(
+        connection,
+        &crate::approval_open_policy::OwnerPolicy,
+        facts,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(not(any(feature = "existing-business", feature = "field-service")))]
+async fn run_open_guards(
+    _connection: &mut PgConnection,
+    _facts: &ApprovalOpenGuardFacts<'_>,
+) -> Result<(), BusinessError> {
+    Err(open_guard_facts_unavailable())
+}
+
+fn route_guard_checks(
+    facts: &[DepartmentRouteCheckFact],
+) -> Result<Vec<RouteGuardCheck>, BusinessError> {
+    facts
+        .iter()
+        .map(|fact| {
+            let kind = match fact.kind.as_str() {
+                "department-policy" => "dept_auth_read_policy_check",
+                "staff-engagement" => "dept_auth_read_engagement_check",
+                _ => return Err(open_guard_facts_unavailable()),
+            };
+            let query =
+                organization_sql_for(kind, &[]).ok_or_else(open_guard_facts_unavailable)?;
+            Ok(RouteGuardCheck {
+                query,
+                args: vec![
+                    Value::String(fact.id.clone()),
+                    Value::String(fact.company_id.clone()),
+                    Value::Number(fact.version.into()),
+                ],
+            })
+        })
+        .collect()
 }
 
 struct ComputedRoute {
     steps: Vec<StaffApprovalStep>,
+    checks: Vec<RouteGuardCheck>,
     blocked_reason: Option<String>,
 }
 
 fn blocked_route(reason: impl Into<String>) -> ComputedRoute {
     ComputedRoute {
         steps: Vec::new(),
+        checks: Vec::new(),
         blocked_reason: Some(reason.into()),
     }
 }
@@ -1783,6 +1972,7 @@ async fn compute_staff_route(
         }
     }
     let mut steps = Vec::new();
+    let mut checks = Vec::new();
     if !approvers.is_empty()
         && creator_user_id == assignee_user_id
         && scope.department_id.is_some()
@@ -1807,6 +1997,7 @@ async fn compute_staff_route(
         if let Some(reason) = route.blocked_reason {
             return Ok(blocked_route(reason));
         }
+        checks = route_guard_checks(&route.checks)?;
         steps.extend(route.steps.into_iter().map(|step| StaffApprovalStep {
             user_id: step.user_id,
             authority: step.authority,
@@ -1826,6 +2017,7 @@ async fn compute_staff_route(
     }));
     Ok(ComputedRoute {
         steps,
+        checks,
         blocked_reason: None,
     })
 }
@@ -1926,13 +2118,15 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             };
             let post = read_published_post(
                 connection,
-                &actor.company_id,
-                &actor.user_id,
-                actor.branch_id.as_deref(),
-                actor.department_id.as_deref(),
-                Some(&actor.assignment_id),
-                &witness.post_id,
-                self.now,
+                PostRead {
+                    company_id: &actor.company_id,
+                    user_id: &actor.user_id,
+                    branch_id: actor.branch_id.as_deref(),
+                    department_id: actor.department_id.as_deref(),
+                    assignment_id: Some(&actor.assignment_id),
+                    post_id: &witness.post_id,
+                    now: self.now,
+                },
             )
             .await
             .map_err(social_source_error)?;
@@ -1958,14 +2152,16 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             }
             source_guard(
                 connection,
-                key,
-                "source-participant-0",
-                &post.id,
-                &actor.company_id,
-                post.version,
-                &actor.user_id,
-                Some(&actor.assignment_id),
-                self.now,
+                SourceGuard {
+                    key,
+                    step: "source-participant-0",
+                    post_id: &post.id,
+                    company_id: &actor.company_id,
+                    version: post.version,
+                    user_id: &actor.user_id,
+                    assignment_id: Some(&actor.assignment_id),
+                    now: self.now,
+                },
             )
             .await
             .map_err(social_source_error)?;
@@ -2099,12 +2295,12 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             };
             let view = staff_approval_view(
                 connection,
-                &actor.company_id,
-                &actor.user_id,
-                &actor.assignment_id,
-                "",
-                &task.id,
-                self.now,
+                ViewStaffApproval {
+                    company_id: &actor.company_id,
+                    user_id: &actor.user_id,
+                    role: "",
+                    task_id: &task.id,
+                },
             )
             .await?;
             Ok(ApprovalView {
@@ -2158,6 +2354,27 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                     "The approval route is invalid for the selected scope.",
                 ));
             }
+            if !computed.steps.is_empty() {
+                let replayed = current_approval(connection, &task.company_id, "task", &task.id)
+                    .await?
+                    .is_some_and(|instance| instance.id == format!("approval-{key}"));
+                if !replayed {
+                    let facts = ApprovalOpenGuardFacts {
+                        key,
+                        company_id: &task.company_id,
+                        branch_id: task.branch_id.as_deref(),
+                        department_id: task.department_id.as_deref(),
+                        kind: "task",
+                        record_id: &task.id,
+                        phase,
+                        record_version: version,
+                        now: self.now,
+                        checks: &computed.checks,
+                        steps: &computed.steps,
+                    };
+                    run_open_guards(connection, &facts).await?;
+                }
+            }
             open_staff_approval(
                 connection,
                 OpenStaffApproval {
@@ -2185,13 +2402,15 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                 for user in users {
                     notify_staff_task_approval(
                         connection,
-                        key,
-                        &task.company_id,
-                        &user,
-                        &task.id,
-                        version,
-                        phase,
-                        self.now,
+                        NotifyStaffTaskApproval {
+                            key,
+                            company_id: &task.company_id,
+                            user_id: &user,
+                            task_id: &task.id,
+                            version,
+                            phase,
+                            now: self.now,
+                        },
                     )
                     .await?;
                 }
@@ -2216,18 +2435,102 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                     "Staff Work requires the current Workflow decision port, which composition has not mounted.",
                 ));
             };
+            let replayed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM approval_decisions d JOIN approval_instances i ON i.id=d.instance_id WHERE d.command_id=$1 AND i.company_id=$2 AND i.record_type='task' AND i.record_id=$3)",
+            )
+            .bind(key)
+            .bind(&task.company_id)
+            .bind(&task.id)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|error| business(PgTransactionError::from(error)))?;
+            if !replayed
+                && let Some(instance) =
+                    current_approval(connection, &task.company_id, "task", &task.id)
+                        .await?
+                        .filter(|instance| instance.state == "pending")
+            {
+                let rows: Vec<(
+                    String,
+                    i64,
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                )> = sqlx::query_as(
+                    "SELECT id,ordinal,approver_user_id,authority,state,approver_pool_json,required_role,stage,route_snapshot_json FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal LIMIT 100",
+                )
+                .bind(&instance.id)
+                .fetch_all(&mut *connection)
+                .await
+                .map_err(|error| business(PgTransactionError::from(error)))?;
+                if let Some(current) = rows
+                    .iter()
+                    .find(|row| row.1 == instance.current_step && row.4 == "pending")
+                {
+                    if self.actor_assignment_id.is_empty() || self.actor_role.is_empty() {
+                        return Err(decision_guard_facts_unavailable());
+                    }
+                    let step = StaffApprovalStep {
+                        user_id: current.2.clone(),
+                        authority: current.3.clone(),
+                        candidate_user_ids: decision_step_candidates(&current.5, &current.2),
+                        required_role: current.6.clone(),
+                        stage: current.7.clone(),
+                        snapshot_json: current.8.clone(),
+                    };
+                    let next = rows
+                        .iter()
+                        .filter(|row| row.1 > current.1 && row.4 == "pending")
+                        .min_by_key(|row| row.1);
+                    let next_recipients: Vec<String> = next
+                        .map(|row| decision_step_candidates(&row.5, &row.2))
+                        .unwrap_or_default();
+                    let facts = ApprovalDecisionGuardFacts {
+                        key,
+                        company_id: &task.company_id,
+                        kind: "task",
+                        record_id: &task.id,
+                        actor_user_id: &self.actor_user_id,
+                        actor_assignment_id: &self.actor_assignment_id,
+                        actor_role: &self.actor_role,
+                        approve,
+                        is_override: false,
+                        instance_id: &instance.id,
+                        instance_version: instance.version,
+                        instance_requester_user_id: &instance.requester_user_id,
+                        instance_assignee_user_id: instance.assignee_user_id.as_deref(),
+                        instance_branch_id: instance.branch_id.as_deref(),
+                        instance_department_id: instance.department_id.as_deref(),
+                        step: &step,
+                        step_id: &current.0,
+                        step_ordinal: current.1,
+                        step_pool_present: current.5.is_some(),
+                        record_version: expected_version,
+                        now: self.now,
+                        authority_snapshot_guard: None,
+                        has_next: next.is_some(),
+                        next_recipients: &next_recipients,
+                    };
+                    run_decision_guards(connection, &facts).await?;
+                }
+            }
             let decision = prepare_staff_decision(
                 connection,
-                &task.company_id,
-                &self.actor_user_id,
-                &self.actor_assignment_id,
-                "",
-                key,
-                &task.id,
-                approve,
-                note,
-                expected_version,
-                self.now,
+                PrepareStaffDecision {
+                    company_id: &task.company_id,
+                    user_id: &self.actor_user_id,
+                    role: &self.actor_role,
+                    key,
+                    task_id: &task.id,
+                    approve,
+                    note,
+                    expected_version,
+                    now: self.now,
+                },
             )
             .await?;
             Ok(DecisionFact {
@@ -2254,13 +2557,15 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
             };
             close_staff_approvals(
                 connection,
-                &self.actor_company_id,
-                key,
-                task_id,
-                &self.actor_user_id,
-                reason,
-                expected_version,
-                self.now,
+                CloseStaffApprovals {
+                    company_id: &self.actor_company_id,
+                    key,
+                    task_id,
+                    user_id: &self.actor_user_id,
+                    reason,
+                    expected_version,
+                    now: self.now,
+                },
             )
             .await
         })
@@ -2317,6 +2622,623 @@ pub(crate) fn current_staff_actor(current: &AuthorizedWorkContext) -> StaffTaskA
         current.command_iam_metadata().permissions.clone(),
         current.modules().to_vec(),
         current.expires_at(),
+    )
+}
+
+fn apply_project_task_detail(
+    detail: &mut TaskDetail,
+    axes: Option<(bool, bool, bool)>,
+) -> Result<(), BusinessError> {
+    if detail.task.project_id.is_none() {
+        return Ok(());
+    }
+    let Some((history, new_work, settle_existing)) = axes else {
+        return Ok(());
+    };
+    if !history {
+        return Err(crate::project_read::package_required());
+    }
+    let before = detail.permitted_actions.len();
+    detail
+        .permitted_actions
+        .retain(|action| project_action_qualifies(action, new_work, settle_existing));
+    if detail.blocked_reason.is_none() && detail.permitted_actions.is_empty() && before > 0 {
+        detail.blocked_reason =
+            Some("This retained Project task is available for history.".to_owned());
+    }
+    Ok(())
+}
+
+pub(crate) fn project_list_include(axes: Option<(bool, bool, bool)>) -> bool {
+    axes.map(|(history, _, _)| history).unwrap_or(true)
+}
+
+pub(crate) fn project_action_qualifies(
+    action: &str,
+    new_work: bool,
+    settle_existing: bool,
+) -> bool {
+    if matches!(action, "edit" | "revise" | "submit") {
+        new_work
+    } else {
+        settle_existing
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectPurpose {
+    NewWork,
+    SettleExisting,
+    History,
+}
+
+fn project_axis(axes: (bool, bool, bool), purpose: ProjectPurpose) -> bool {
+    match purpose {
+        ProjectPurpose::History => axes.0,
+        ProjectPurpose::NewWork => axes.1,
+        ProjectPurpose::SettleExisting => axes.2,
+    }
+}
+
+fn project_purchase_denied(
+    tasks: (bool, bool, bool),
+    wbs: (bool, bool, bool),
+    purpose: ProjectPurpose,
+) -> bool {
+    !project_axis(tasks, purpose) || !project_axis(wbs, purpose)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StoredTaskSource {
+    id: String,
+    company_id: String,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+    creator_user_id: String,
+    assignee_user_id: String,
+    project_id: Option<String>,
+    template_id: Option<String>,
+    schedule_id: Option<String>,
+    state: String,
+    version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProjectSnapshot {
+    id: String,
+    company_id: String,
+    branch_id: Option<String>,
+    department_id: Option<String>,
+    owner_user_id: String,
+}
+
+fn project_snapshot_changed(before: &ProjectSnapshot, after: Option<&ProjectSnapshot>) -> bool {
+    let Some(after) = after else {
+        return true;
+    };
+    before.id != after.id
+        || before.company_id != after.company_id
+        || before.branch_id != after.branch_id
+        || before.department_id != after.department_id
+        || before.owner_user_id != after.owner_user_id
+}
+
+fn revoke_record_id(id: &str, delegation_id: &str) -> String {
+    format!("{}:{}", id, delegation_id)
+}
+
+fn project_replay(
+    stored: Option<&StoredTaskReceipt>,
+    operations: &[&str],
+    actor_id: &str,
+    company_id: &str,
+    record_id: &str,
+) -> bool {
+    let Some(stored) = stored else {
+        return false;
+    };
+    operations.contains(&stored.operation.as_str())
+        && stored.actor_id == actor_id
+        && stored.company_id == company_id
+        && stored.record_id == record_id
+}
+
+struct ProjectGate {
+    task_id: String,
+    before: Option<StoredTaskSource>,
+    expected_project: Option<String>,
+    expected_assignee: Option<String>,
+    projects: Vec<ProjectSnapshot>,
+    purpose: ProjectPurpose,
+    replay: bool,
+    ack_state: bool,
+}
+
+fn project_gate_plan(
+    before: &Option<StoredTaskSource>,
+    replay: bool,
+    requested: Option<(Option<String>, String)>,
+    purpose: ProjectPurpose,
+) -> (Option<String>, Option<String>, Vec<String>, ProjectPurpose) {
+    let before_project = before.as_ref().and_then(|row| row.project_id.clone());
+    let before_assignee = before.as_ref().map(|row| row.assignee_user_id.clone());
+    let (expected_project, expected_assignee) = if replay {
+        (before_project.clone(), before_assignee)
+    } else if let Some((project, assignee)) = requested {
+        (project, Some(assignee))
+    } else {
+        (before_project.clone(), before_assignee)
+    };
+    let mut projects = Vec::new();
+    for project in [before_project, expected_project.clone()]
+        .into_iter()
+        .flatten()
+    {
+        if !projects.contains(&project) {
+            projects.push(project);
+        }
+    }
+    (
+        expected_project,
+        expected_assignee,
+        projects,
+        if replay {
+            ProjectPurpose::History
+        } else {
+            purpose
+        },
+    )
+}
+
+fn project_source_changed(
+    before: &Option<StoredTaskSource>,
+    after: &Option<StoredTaskSource>,
+    expected_project: &Option<String>,
+    expected_assignee: Option<&str>,
+    actor_user_id: &str,
+) -> bool {
+    let Some(after) = after else {
+        return true;
+    };
+    if after.project_id != *expected_project {
+        return true;
+    }
+    if let Some(expected) = expected_assignee && after.assignee_user_id != expected {
+        return true;
+    }
+    match before {
+        Some(before) => {
+            before.id != after.id
+                || before.company_id != after.company_id
+                || before.branch_id != after.branch_id
+                || before.department_id != after.department_id
+                || before.creator_user_id != after.creator_user_id
+                || before.template_id != after.template_id
+                || before.schedule_id != after.schedule_id
+        }
+        None => after.creator_user_id != actor_user_id,
+    }
+}
+
+fn project_ack_changed(
+    after: &StoredTaskSource,
+    receipt: &TaskReceipt,
+    task_id: &str,
+    replay: bool,
+    check_state: bool,
+) -> bool {
+    if replay || receipt.id != task_id {
+        return false;
+    }
+    after.version != receipt.version || (check_state && after.state != receipt.state)
+}
+
+fn project_source_error() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PROJECT_TASK_SOURCE_CHANGED",
+        "The original Project task workspace or owner changed.",
+    )
+}
+
+async fn stored_task_source(
+    connection: &mut PgConnection,
+    company_id: &str,
+    task_id: &str,
+) -> Result<Option<StoredTaskSource>, BusinessError> {
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            String,
+            i64,
+        ),
+    >(
+        "SELECT id,company_id,branch_id,department_id,creator_user_id,assignee_user_id,project_id,template_id,schedule_id,state,version FROM staff_tasks WHERE id=$1 AND company_id=$2",
+    )
+    .bind(task_id)
+    .bind(company_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| business(PgTransactionError::from(error)))?;
+    Ok(row.map(
+        |(
+            id,
+            company_id,
+            branch_id,
+            department_id,
+            creator_user_id,
+            assignee_user_id,
+            project_id,
+            template_id,
+            schedule_id,
+            state,
+            version,
+        )| StoredTaskSource {
+            id,
+            company_id,
+            branch_id,
+            department_id,
+            creator_user_id,
+            assignee_user_id,
+            project_id,
+            template_id,
+            schedule_id,
+            state,
+            version,
+        },
+    ))
+}
+
+async fn project_snapshot(
+    connection: &mut PgConnection,
+    company_id: &str,
+    project_id: &str,
+) -> Result<Option<ProjectSnapshot>, BusinessError> {
+    let row = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+        ),
+    >(
+        "SELECT id,company_id,branch_id,department_id,owner_user_id FROM staff_projects WHERE id=$1 AND company_id=$2",
+    )
+    .bind(project_id)
+    .bind(company_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| business(PgTransactionError::from(error)))?;
+    Ok(row.map(
+        |(id, company_id, branch_id, department_id, owner_user_id)| ProjectSnapshot {
+            id,
+            company_id,
+            branch_id,
+            department_id,
+            owner_user_id,
+        },
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn project_gate_pre(
+    repository: &mut PgStaffTasks<'_>,
+    current: &AuthorizedWorkContext,
+    actor: &StaffTaskActor,
+    holding: &HoldingId,
+    key: &str,
+    task_id: &str,
+    record_id: &str,
+    operations: &[&str],
+    requested: Option<(Option<String>, String)>,
+    purpose: ProjectPurpose,
+    ack_state: bool,
+    now: i64,
+) -> Result<Option<ProjectGate>, BusinessError> {
+    let axes = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        OperationsPurchaseHistoryAdapter::project_command_axes(
+            connection,
+            holding,
+            &actor.company_id,
+            now,
+        )
+        .await?
+    };
+    let Some((tasks, wbs)) = axes else {
+        return Ok(None);
+    };
+    let stored = repository
+        .stored_receipt(key)
+        .await
+        .map_err(business)?;
+    let replay = project_replay(
+        stored.as_ref(),
+        operations,
+        &actor.user_id,
+        &actor.company_id,
+        record_id,
+    );
+    let before = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        stored_task_source(connection, &actor.company_id, task_id).await?
+    };
+    let (expected_project, expected_assignee, projects, effective) =
+        project_gate_plan(&before, replay, requested, purpose);
+    if projects.is_empty() {
+        return Ok(None);
+    }
+    let mut snapshots = Vec::with_capacity(projects.len());
+    for project in &projects {
+        let found = {
+            let connection = repository.connection().ok_or_else(unavailable)?;
+            project_snapshot(connection, &actor.company_id, project).await?
+        };
+        let Some(found) = found else {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "PROJECT_NOT_FOUND",
+                "Project not found in the current workspace.",
+            ));
+        };
+        snapshots.push(found);
+    }
+    if project_purchase_denied(tasks, wbs, effective) {
+        return Err(crate::project_read::package_required());
+    }
+    {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        require_selected_actor_current(connection, current, now)
+            .await
+            .map_err(business)?;
+    }
+    Ok(Some(ProjectGate {
+        task_id: task_id.to_owned(),
+        before,
+        expected_project,
+        expected_assignee,
+        projects: snapshots,
+        purpose: effective,
+        replay,
+        ack_state,
+    }))
+}
+
+async fn project_gate_post(
+    repository: &mut PgStaffTasks<'_>,
+    current: &AuthorizedWorkContext,
+    actor: &StaffTaskActor,
+    holding: &HoldingId,
+    gate: &ProjectGate,
+    receipt: &TaskReceipt,
+    now: i64,
+) -> Result<(), BusinessError> {
+    let after = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        stored_task_source(connection, &actor.company_id, &gate.task_id).await?
+    };
+    if project_source_changed(
+        &gate.before,
+        &after,
+        &gate.expected_project,
+        gate.expected_assignee.as_deref(),
+        &actor.user_id,
+    ) {
+        return Err(project_source_error());
+    }
+    for before in &gate.projects {
+        let current = {
+            let connection = repository.connection().ok_or_else(unavailable)?;
+            project_snapshot(connection, &before.company_id, &before.id).await?
+        };
+        if project_snapshot_changed(before, current.as_ref()) {
+            return Err(project_source_error());
+        }
+    }
+    if let Some(after) = after.as_ref()
+        && project_ack_changed(after, receipt, &gate.task_id, gate.replay, gate.ack_state)
+    {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "PROJECT_TASK_SOURCE_CHANGED",
+            "The completed Project task changed after its owner receipt.",
+        ));
+    }
+    {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        require_selected_actor_current(connection, current, now)
+            .await
+            .map_err(business)?;
+    }
+    let axes = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        OperationsPurchaseHistoryAdapter::project_command_axes(
+            connection,
+            holding,
+            &actor.company_id,
+            now,
+        )
+        .await?
+    };
+    if let Some((tasks, wbs)) = axes && project_purchase_denied(tasks, wbs, gate.purpose) {
+        return Err(crate::project_read::package_required());
+    }
+    Ok(())
+}
+
+async fn reroute_task_id(
+    connection: &mut PgConnection,
+    company_id: &str,
+    instance_id: &str,
+) -> Result<Option<String>, BusinessError> {
+    sqlx::query_scalar(
+        "SELECT record_id FROM approval_instances WHERE id=$1 AND company_id=$2 AND record_type='task'",
+    )
+    .bind(instance_id)
+    .bind(company_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| business(PgTransactionError::from(error)))
+}
+
+async fn reroute_gate_pre(
+    repository: &mut PgStaffTasks<'_>,
+    current: &AuthorizedWorkContext,
+    actor: &StaffTaskActor,
+    holding: &HoldingId,
+    key: &str,
+    instance_id: &str,
+    now: i64,
+) -> Result<Option<ProjectGate>, BusinessError> {
+    let task_id = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        reroute_task_id(connection, &actor.company_id, instance_id).await?
+    };
+    let Some(task_id) = task_id else {
+        return Ok(None);
+    };
+    project_gate_pre(
+        repository,
+        current,
+        actor,
+        holding,
+        key,
+        &task_id,
+        instance_id,
+        &["task.approval.reroute"],
+        None,
+        ProjectPurpose::SettleExisting,
+        false,
+        now,
+    )
+    .await
+}
+
+async fn reroute_gate_post(
+    repository: &mut PgStaffTasks<'_>,
+    current: &AuthorizedWorkContext,
+    actor: &StaffTaskActor,
+    holding: &HoldingId,
+    gate: &ProjectGate,
+    instance_id: &str,
+    now: i64,
+) -> Result<(), BusinessError> {
+    let resolved = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        reroute_task_id(connection, &actor.company_id, instance_id).await?
+    };
+    if resolved.as_deref() != Some(gate.task_id.as_str()) {
+        return Err(project_source_error());
+    }
+    let after = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        stored_task_source(connection, &actor.company_id, &gate.task_id).await?
+    };
+    if project_source_changed(
+        &gate.before,
+        &after,
+        &gate.expected_project,
+        gate.expected_assignee.as_deref(),
+        &actor.user_id,
+    ) {
+        return Err(project_source_error());
+    }
+    for before in &gate.projects {
+        let current_snapshot = {
+            let connection = repository.connection().ok_or_else(unavailable)?;
+            project_snapshot(connection, &before.company_id, &before.id).await?
+        };
+        if project_snapshot_changed(before, current_snapshot.as_ref()) {
+            return Err(project_source_error());
+        }
+    }
+    {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        require_selected_actor_current(connection, current, now)
+            .await
+            .map_err(business)?;
+    }
+    let axes = {
+        let connection = repository.connection().ok_or_else(unavailable)?;
+        OperationsPurchaseHistoryAdapter::project_command_axes(
+            connection,
+            holding,
+            &actor.company_id,
+            now,
+        )
+        .await?
+    };
+    if let Some((tasks, wbs)) = axes && project_purchase_denied(tasks, wbs, gate.purpose) {
+        return Err(crate::project_read::package_required());
+    }
+    Ok(())
+}
+
+async fn detail_options(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    actor: &StaffTaskActor,
+    detail: &TaskDetail,
+    now: i64,
+) -> Result<Value, BusinessError> {
+    let empty = crate::project_task_creation::empty_options_value;
+    let Some(project_id) = detail.task.project_id.as_deref() else {
+        return Ok(empty());
+    };
+    let can_manage = actor.has("records.write");
+    if !can_manage
+        || !detail
+            .permitted_actions
+            .iter()
+            .any(|action| action == "edit" || action == "revise")
+    {
+        return Ok(empty());
+    }
+    let visible = social_project_reference(
+        connection,
+        &actor.company_id,
+        &actor.user_id,
+        project_id,
+        SocialProjectAccess::Handover,
+    )
+    .await?
+    .is_some();
+    let linked = crate::project_task_creation::linked_active_staff(
+        connection,
+        &actor.company_id,
+        &actor.user_id,
+        now,
+    )
+    .await?;
+    let current_context = require_selected_actor_current(connection, current, now)
+        .await
+        .is_ok();
+    if !crate::project_task_creation::detail_options_eligible(
+        visible,
+        &detail.permitted_actions,
+        linked,
+        can_manage,
+        current_context,
+    ) {
+        return Ok(empty());
+    }
+    let options = crate::project_task_creation::picker_result_or_empty(
+        crate::project_task_creation::picker_options(connection, &actor.company_id).await,
+    );
+    Ok(
+        crate::project_task_creation::options_value(&options)
+            .unwrap_or_else(|_| empty()),
     )
 }
 
@@ -2541,11 +3463,24 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                         let mut sources = PgStaffTaskSources::new(StaffWorkFactDelegates {
                             now,
                             actor_user_id: actor.user_id.clone(),
-                            actor_assignment_id: actor.assignment_id.clone(),
                             actor_company_id: actor.company_id.clone(),
+                            actor_assignment_id: actor.assignment_id.clone(),
+                            actor_role: current.selection().assignment().role.clone(),
                         });
                         let data = match kind {
                             StaffWorkHttpReadKind::Workspace { project_id } => {
+                                let axes = {
+                                    let connection =
+                                        repository.connection().ok_or_else(unavailable)?;
+                                    OperationsPurchaseHistoryAdapter::project_task_axes(
+                                        connection,
+                                        current.holding_id(),
+                                        &actor.company_id,
+                                        now,
+                                    )
+                                    .await?
+                                };
+                                repository.set_project_history(project_list_include(axes));
                                 serde_json::to_value(
                                     list_tasks(
                                         &actor,
@@ -2558,11 +3493,34 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                 )
                                 .map_err(|_| unavailable())?
                             }
-                            StaffWorkHttpReadKind::Detail(id) => serde_json::to_value(
-                                task_detail(&actor, &mut repository, &mut sources, &id, now)
-                                    .await?,
-                            )
-                            .map_err(|_| unavailable())?,
+                            StaffWorkHttpReadKind::Detail(id) => {
+                                let mut detail =
+                                    task_detail(&actor, &mut repository, &mut sources, &id, now)
+                                        .await?;
+                                let connection =
+                                    repository.connection().ok_or_else(unavailable)?;
+                                let axes = if detail.task.project_id.is_some() {
+                                    OperationsPurchaseHistoryAdapter::project_task_axes(
+                                        connection,
+                                        current.holding_id(),
+                                        &actor.company_id,
+                                        now,
+                                    )
+                                    .await?
+                                } else {
+                                    None
+                                };
+                                apply_project_task_detail(&mut detail, axes)?;
+                                let mut data =
+                                    serde_json::to_value(&detail).map_err(|_| unavailable())?;
+                                let options =
+                                    detail_options(connection, current, &actor, &detail, now)
+                                        .await?;
+                                if let Some(object) = data.as_object_mut() {
+                                    object.insert("options".to_owned(), options);
+                                }
+                                data
+                            }
                         };
                         Ok(StaffWorkHttpResponse {
                             data,
@@ -2614,8 +3572,9 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                         let mut sources = PgStaffTaskSources::new(StaffWorkFactDelegates {
                             now,
                             actor_user_id: actor.user_id.clone(),
-                            actor_assignment_id: actor.assignment_id.clone(),
                             actor_company_id: actor.company_id.clone(),
+                            actor_assignment_id: actor.assignment_id.clone(),
+                            actor_role: current.selection().assignment().role.clone(),
                         });
                         let receipt: serde_json::Value = match command {
                             StaffWorkHttpCommand::Save {
@@ -2623,6 +3582,33 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                 revision,
                                 command,
                             } => {
+                                let task_id =
+                                    task_record_id(&command, key.as_str(), id.as_deref());
+                                let operation = if revision {
+                                    "task.revise"
+                                } else if id.is_some() {
+                                    "task.update"
+                                } else {
+                                    "task.create"
+                                };
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &task_id,
+                                    &task_id,
+                                    &[operation],
+                                    Some((
+                                        command.project_id.clone(),
+                                        command.assignee_user_id.clone(),
+                                    )),
+                                    ProjectPurpose::NewWork,
+                                    true,
+                                    now,
+                                )
+                                .await?;
                                 let value = save_task(
                                     &actor,
                                     &mut repository,
@@ -2634,9 +3620,43 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                     now,
                                 )
                                 .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
                                 serde_json::to_value(value).map_err(|_| unavailable())?
                             }
                             StaffWorkHttpCommand::Transition { id, command } => {
+                                let operation =
+                                    format!("task.{}", command.action.as_str());
+                                let purpose = if command.action == TaskAction::Submit {
+                                    ProjectPurpose::NewWork
+                                } else {
+                                    ProjectPurpose::SettleExisting
+                                };
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &id,
+                                    &[operation.as_str()],
+                                    None,
+                                    purpose,
+                                    true,
+                                    now,
+                                )
+                                .await?;
                                 let value = transition_task(
                                     &actor,
                                     &mut repository,
@@ -2647,9 +3667,36 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                     now,
                                 )
                                 .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
                                 serde_json::to_value(value).map_err(|_| unavailable())?
                             }
                             StaffWorkHttpCommand::Delegate { id, command } => {
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &id,
+                                    &["task.delegate"],
+                                    None,
+                                    ProjectPurpose::SettleExisting,
+                                    false,
+                                    now,
+                                )
+                                .await?;
                                 let value = delegate_task(
                                     &actor,
                                     &mut repository,
@@ -2660,9 +3707,37 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                     now,
                                 )
                                 .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
                                 serde_json::to_value(value).map_err(|_| unavailable())?
                             }
                             StaffWorkHttpCommand::Revoke { id, command, .. } => {
+                                let record_id = revoke_record_id(&id, &command.delegation_id);
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &record_id,
+                                    &["task.delegate-revoke"],
+                                    None,
+                                    ProjectPurpose::SettleExisting,
+                                    false,
+                                    now,
+                                )
+                                .await?;
                                 let value = revoke_task_delegation(
                                     &actor,
                                     &mut repository,
@@ -2673,15 +3748,37 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                     now,
                                 )
                                 .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
                                 serde_json::to_value(value).map_err(|_| unavailable())?
                             }
                             StaffWorkHttpCommand::Reroute { id, command } => {
                                 let request = WorkflowRequest {
                                     key: key.as_str().to_owned(),
                                     operation: "task.approval.reroute".to_owned(),
-                                    record_id: id,
+                                    record_id: id.clone(),
                                     input: WorkflowCommandJson::from_serializable(&command)?,
                                 };
+                                let gate = reroute_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    now,
+                                )
+                                .await?;
                                 let mut authority = RerouteAuthority {
                                     current,
                                     clock: clock.as_ref(),
@@ -2691,7 +3788,7 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                 let mut ids = RerouteIds;
                                 let outcome = execute_task_reroute(
                                     current.selection().workspace().company_id.clone(),
-                                    connection,
+                                    repository.connection().ok_or_else(unavailable)?,
                                     &mut authority,
                                     clock.as_ref(),
                                     &mut ids,
@@ -2699,6 +3796,18 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                     &request,
                                 )
                                 .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    reroute_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &id,
+                                        now,
+                                    )
+                                    .await?;
+                                }
                                 serde_json::from_str::<serde_json::Value>(outcome.result.as_str())
                                     .map_err(|_| unavailable())?
                             }
@@ -2839,6 +3948,609 @@ mod staff_work_tests {
         }
     }
 
+    fn detail_row(
+        project_id: Option<&str>,
+        actions: &[&str],
+        blocked: Option<&str>,
+    ) -> TaskDetail {
+        TaskDetail {
+            task: TaskRow {
+                id: "task-1".into(),
+                company_id: "company".into(),
+                branch_id: None,
+                department_id: None,
+                title: "Task".into(),
+                description: String::new(),
+                creator_user_id: "creator".into(),
+                assignee_user_id: "assignee".into(),
+                due_at: None,
+                project_id: project_id.map(|value| value.to_owned()),
+                source_post_id: None,
+                start_approvers_json: "[]".into(),
+                completion_approvers_json: "[]".into(),
+                state: "in_progress".into(),
+                blocked_reason: None,
+                revision: 1,
+                version: 1,
+                template_id: None,
+                template_version: None,
+                schedule_id: None,
+                occurrence_at: None,
+                completion_note: String::new(),
+                active_delegation_id: None,
+                active_delegate_user_id: None,
+                active_delegate_name: None,
+                active_delegate_expires_at: None,
+                active_delegate_reason: None,
+                active_delegate_version: None,
+                created_at: 0,
+                updated_at: 0,
+            },
+            approval: ApprovalView {
+                state: "in_progress".into(),
+                phase: None,
+                can_decide: false,
+                blocked_reason: None,
+                steps: Value::Null,
+            },
+            permitted_actions: actions.iter().map(|action| action.to_string()).collect(),
+            blocked_reason: blocked.map(|value| value.to_owned()),
+            delegation: None,
+            delegation_history: Vec::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn project_detail_preserves_non_project_and_disabled() {
+        let mut plain = detail_row(None, &["edit", "start"], None);
+        apply_project_task_detail(&mut plain, Some((false, false, false)))
+            .expect("non-project preserved");
+        assert_eq!(plain.permitted_actions, ["edit", "start"]);
+        assert_eq!(plain.blocked_reason, None);
+
+        let mut disabled = detail_row(Some("project-1"), &["edit", "start"], None);
+        apply_project_task_detail(&mut disabled, None).expect("disabled preserved");
+        assert_eq!(disabled.permitted_actions, ["edit", "start"]);
+        assert_eq!(disabled.blocked_reason, None);
+    }
+
+    #[test]
+    fn project_detail_requires_history() {
+        let mut detail = detail_row(Some("project-1"), &["edit"], None);
+        let error = apply_project_task_detail(&mut detail, Some((false, true, true)))
+            .expect_err("history denied must refuse");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
+    }
+
+    #[test]
+    fn project_detail_filters_actions_by_purchase_axes() {
+        let mut detail = detail_row(
+            Some("project-1"),
+            &["edit", "revise", "submit", "start", "complete"],
+            None,
+        );
+        apply_project_task_detail(&mut detail, Some((true, false, true)))
+            .expect("history granted");
+        assert_eq!(detail.permitted_actions, ["start", "complete"]);
+        assert_eq!(detail.blocked_reason, None);
+
+        let mut detail = detail_row(
+            Some("project-1"),
+            &["edit", "revise", "submit", "start", "complete"],
+            None,
+        );
+        apply_project_task_detail(&mut detail, Some((true, true, false)))
+            .expect("history granted");
+        assert_eq!(detail.permitted_actions, ["edit", "revise", "submit"]);
+
+        let mut detail = detail_row(Some("project-1"), &["edit", "start"], None);
+        apply_project_task_detail(&mut detail, Some((true, true, true)))
+            .expect("shadow axes preserve");
+        assert_eq!(detail.permitted_actions, ["edit", "start"]);
+        assert_eq!(detail.blocked_reason, None);
+    }
+
+    #[test]
+    fn project_detail_blocked_reason_follows_legacy_shape() {
+        let mut emptied = detail_row(Some("project-1"), &["edit", "start"], None);
+        apply_project_task_detail(&mut emptied, Some((true, false, false)))
+            .expect("history granted");
+        assert!(emptied.permitted_actions.is_empty());
+        assert_eq!(
+            emptied.blocked_reason.as_deref(),
+            Some("This retained Project task is available for history.")
+        );
+
+        let mut blocked =
+            detail_row(Some("project-1"), &["edit", "start"], Some("Route blocked"));
+        apply_project_task_detail(&mut blocked, Some((true, false, false)))
+            .expect("history granted");
+        assert!(blocked.permitted_actions.is_empty());
+        assert_eq!(blocked.blocked_reason.as_deref(), Some("Route blocked"));
+
+        let mut already_empty = detail_row(Some("project-1"), &[], None);
+        apply_project_task_detail(&mut already_empty, Some((true, false, false)))
+            .expect("history granted");
+        assert_eq!(already_empty.blocked_reason, None);
+    }
+
+    #[test]
+    fn project_list_preserves_disabled() {
+        assert!(project_list_include(None));
+    }
+
+    #[test]
+    fn project_list_requires_history() {
+        assert!(!project_list_include(Some((false, true, true))));
+        assert!(!project_list_include(Some((false, false, false))));
+        assert!(project_list_include(Some((true, false, false))));
+        assert!(project_list_include(Some((true, true, true))));
+    }
+
+    #[test]
+    fn project_action_new_work_mapping() {
+        for action in ["edit", "revise", "submit"] {
+            assert!(project_action_qualifies(action, true, false));
+            assert!(!project_action_qualifies(action, false, true));
+            assert!(project_action_qualifies(action, true, true));
+            assert!(!project_action_qualifies(action, false, false));
+        }
+    }
+
+    #[test]
+    fn project_action_settle_existing_mapping() {
+        for action in ["start", "complete", "approve", "delegate", "other"] {
+            assert!(!project_action_qualifies(action, true, false));
+            assert!(project_action_qualifies(action, false, true));
+            assert!(project_action_qualifies(action, true, true));
+            assert!(!project_action_qualifies(action, false, false));
+        }
+    }
+
+    fn stored(project_id: Option<&str>, assignee_user_id: &str) -> StoredTaskSource {
+        StoredTaskSource {
+            id: "task-1".into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            department_id: Some("department".into()),
+            creator_user_id: "creator".into(),
+            assignee_user_id: assignee_user_id.into(),
+            project_id: project_id.map(|value| value.to_owned()),
+            template_id: None,
+            schedule_id: None,
+            state: "ready".into(),
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn gate_plan_preserves_ordinary_tasks() {
+        let (project, assignee, projects, purpose) = project_gate_plan(
+            &None,
+            false,
+            Some((None, "assignee".into())),
+            ProjectPurpose::NewWork,
+        );
+        assert_eq!(project, None);
+        assert_eq!(assignee.as_deref(), Some("assignee"));
+        assert!(projects.is_empty());
+        assert_eq!(purpose, ProjectPurpose::NewWork);
+
+        let before = stored(None, "assignee");
+        let (_, _, projects, purpose) = project_gate_plan(
+            &Some(before),
+            false,
+            None,
+            ProjectPurpose::SettleExisting,
+        );
+        assert!(projects.is_empty());
+        assert_eq!(purpose, ProjectPurpose::SettleExisting);
+    }
+
+    #[test]
+    fn gate_plan_move_out_checks_the_stored_project() {
+        let before = stored(Some("project-1"), "assignee");
+        let (project, assignee, projects, _) = project_gate_plan(
+            &Some(before),
+            false,
+            Some((None, "next".into())),
+            ProjectPurpose::NewWork,
+        );
+        assert_eq!(project, None);
+        assert_eq!(assignee.as_deref(), Some("next"));
+        assert_eq!(projects, ["project-1"]);
+    }
+
+    #[test]
+    fn gate_plan_replay_resolves_the_stored_task() {
+        let before = stored(Some("project-1"), "assignee");
+        let (project, assignee, projects, purpose) = project_gate_plan(
+            &Some(before),
+            true,
+            Some((Some("project-2".into()), "next".into())),
+            ProjectPurpose::NewWork,
+        );
+        assert_eq!(project.as_deref(), Some("project-1"));
+        assert_eq!(assignee.as_deref(), Some("assignee"));
+        assert_eq!(projects, ["project-1"]);
+        assert_eq!(purpose, ProjectPurpose::History);
+    }
+
+    #[test]
+    fn gate_plan_move_in_and_across_dedupe_projects() {
+        let before = stored(None, "assignee");
+        let (project, _, projects, _) = project_gate_plan(
+            &Some(before),
+            false,
+            Some((Some("project-2".into()), "assignee".into())),
+            ProjectPurpose::NewWork,
+        );
+        assert_eq!(project.as_deref(), Some("project-2"));
+        assert_eq!(projects, ["project-2"]);
+
+        let before = stored(Some("project-1"), "assignee");
+        let (_, _, projects, _) = project_gate_plan(
+            &Some(before),
+            false,
+            Some((Some("project-2".into()), "assignee".into())),
+            ProjectPurpose::NewWork,
+        );
+        assert_eq!(projects, ["project-1", "project-2"]);
+
+        let before = stored(Some("project-1"), "assignee");
+        let (_, _, projects, _) = project_gate_plan(
+            &Some(before),
+            false,
+            Some((Some("project-1".into()), "assignee".into())),
+            ProjectPurpose::NewWork,
+        );
+        assert_eq!(projects, ["project-1"]);
+    }
+
+    #[test]
+    fn gate_purchase_requires_tasks_and_companion_wbs() {
+        assert!(!project_purchase_denied(
+            (true, true, true),
+            (true, true, true),
+            ProjectPurpose::NewWork
+        ));
+        assert!(project_purchase_denied(
+            (true, true, true),
+            (true, false, true),
+            ProjectPurpose::NewWork
+        ));
+        assert!(!project_purchase_denied(
+            (true, true, true),
+            (true, false, true),
+            ProjectPurpose::SettleExisting
+        ));
+        assert!(project_purchase_denied(
+            (false, true, true),
+            (true, true, true),
+            ProjectPurpose::History
+        ));
+        assert!(project_purchase_denied(
+            (true, false, true),
+            (true, true, true),
+            ProjectPurpose::NewWork
+        ));
+    }
+
+    #[test]
+    fn gate_source_changed_covers_immutable_fields() {
+        let before = stored(Some("project-1"), "assignee");
+        let after = before.clone();
+        assert!(!project_source_changed(
+            &Some(before.clone()),
+            &Some(after),
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+
+        let mut moved = before.clone();
+        moved.project_id = None;
+        assert!(project_source_changed(
+            &Some(before.clone()),
+            &Some(moved),
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+
+        let mut templated = before.clone();
+        templated.template_id = Some("template".into());
+        assert!(project_source_changed(
+            &Some(before.clone()),
+            &Some(templated),
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+
+        let mut created = before.clone();
+        created.creator_user_id = "other".into();
+        assert!(project_source_changed(
+            &None,
+            &Some(created),
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+
+        assert!(project_source_changed(
+            &Some(before),
+            &None,
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+    }
+
+    #[test]
+    fn gate_ack_changed_skips_replay_and_delegate_state() {
+        let after = stored(Some("project-1"), "assignee");
+        let receipt = TaskReceipt::new("task-1", "ready", 1);
+        assert!(!project_ack_changed(&after, &receipt, "task-1", false, true));
+
+        let mut advanced = after.clone();
+        advanced.version = 2;
+        assert!(project_ack_changed(&advanced, &receipt, "task-1", false, true));
+        assert!(!project_ack_changed(&advanced, &receipt, "task-1", true, true));
+
+        let delegated = TaskReceipt::new("task-1", "delegated", 1);
+        assert!(!project_ack_changed(&after, &delegated, "task-1", false, false));
+        assert!(project_ack_changed(&after, &delegated, "task-1", false, true));
+        assert!(!project_ack_changed(
+            &advanced,
+            &TaskReceipt::new("other", "ready", 9),
+            "task-1",
+            false,
+            true
+        ));
+    }
+
+    fn receipt(operation: &str, actor_id: &str, company_id: &str, record_id: &str) -> StoredTaskReceipt {
+        StoredTaskReceipt {
+            operation: operation.into(),
+            record_id: record_id.into(),
+            request_fingerprint: "fingerprint".into(),
+            result_json: None,
+            company_id: company_id.into(),
+            branch_id: None,
+            department_id: None,
+            actor_id: actor_id.into(),
+        }
+    }
+
+    #[test]
+    fn gate_replay_requires_actor_company_record_and_operation() {
+        let stored = receipt("task.update", "actor", "company", "task-1");
+        assert!(project_replay(
+            Some(&stored),
+            &["task.update"],
+            "actor",
+            "company",
+            "task-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.create"],
+            "actor",
+            "company",
+            "task-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.update"],
+            "other",
+            "company",
+            "task-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.update"],
+            "actor",
+            "other-company",
+            "task-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.update"],
+            "actor",
+            "company",
+            "task-2",
+        ));
+        assert!(!project_replay(None, &["task.update"], "actor", "company", "task-1"));
+    }
+
+    #[test]
+    fn revoke_replay_uses_the_owner_record_identity() {
+        let record_id = revoke_record_id("task-1", "delegation-1");
+        assert_eq!(record_id, "task-1:delegation-1");
+        let stored = receipt("task.delegate-revoke", "actor", "company", &record_id);
+        assert!(project_replay(
+            Some(&stored),
+            &["task.delegate-revoke"],
+            "actor",
+            "company",
+            &record_id,
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.delegate-revoke"],
+            "actor",
+            "company",
+            "task-1",
+        ));
+    }
+
+    #[test]
+    fn reroute_replay_uses_the_workflow_instance_identity() {
+        let stored = receipt("task.approval.reroute", "actor", "company", "instance-1");
+        assert!(project_replay(
+            Some(&stored),
+            &["task.approval.reroute"],
+            "actor",
+            "company",
+            "instance-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.approval.reroute"],
+            "actor",
+            "company",
+            "task-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.update"],
+            "actor",
+            "company",
+            "instance-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.approval.reroute"],
+            "other",
+            "company",
+            "instance-1",
+        ));
+        assert!(!project_replay(
+            Some(&stored),
+            &["task.approval.reroute"],
+            "actor",
+            "other-company",
+            "instance-1",
+        ));
+    }
+
+    #[test]
+    fn reroute_gate_plan_settles_existing_from_the_stored_task() {
+        let before = stored(Some("project-1"), "assignee");
+        let (project, assignee, projects, purpose) = project_gate_plan(
+            &Some(before.clone()),
+            false,
+            None,
+            ProjectPurpose::SettleExisting,
+        );
+        assert_eq!(project.as_deref(), Some("project-1"));
+        assert_eq!(assignee.as_deref(), Some("assignee"));
+        assert_eq!(projects, ["project-1"]);
+        assert_eq!(purpose, ProjectPurpose::SettleExisting);
+
+        let (_, _, _, purpose) = project_gate_plan(
+            &Some(before),
+            true,
+            None,
+            ProjectPurpose::SettleExisting,
+        );
+        assert_eq!(purpose, ProjectPurpose::History);
+    }
+
+    #[test]
+    fn reroute_source_allows_version_advance_only() {
+        let before = stored(Some("project-1"), "assignee");
+        let mut advanced = before.clone();
+        advanced.version = 2;
+        advanced.state = "start_approval".into();
+        assert!(!project_source_changed(
+            &Some(before.clone()),
+            &Some(advanced),
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+
+        let mut reassigned = before.clone();
+        reassigned.assignee_user_id = "other".into();
+        assert!(project_source_changed(
+            &Some(before.clone()),
+            &Some(reassigned),
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+
+        let mut moved = before.clone();
+        moved.project_id = None;
+        assert!(project_source_changed(
+            &Some(before),
+            &Some(moved),
+            &Some("project-1".into()),
+            Some("assignee"),
+            "creator",
+        ));
+    }
+
+    #[test]
+    fn reroute_purchase_requires_settle_tasks_and_companion_wbs() {
+        assert!(!project_purchase_denied(
+            (false, false, true),
+            (true, true, true),
+            ProjectPurpose::SettleExisting
+        ));
+        assert!(project_purchase_denied(
+            (true, true, false),
+            (true, true, true),
+            ProjectPurpose::SettleExisting
+        ));
+        assert!(project_purchase_denied(
+            (true, true, true),
+            (true, true, false),
+            ProjectPurpose::SettleExisting
+        ));
+        assert!(!project_purchase_denied(
+            (true, false, false),
+            (true, false, false),
+            ProjectPurpose::History
+        ));
+        assert!(project_purchase_denied(
+            (false, true, true),
+            (true, true, true),
+            ProjectPurpose::History
+        ));
+    }
+
+    fn snapshot(owner_user_id: &str) -> ProjectSnapshot {
+        ProjectSnapshot {
+            id: "project-1".into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            department_id: Some("department".into()),
+            owner_user_id: owner_user_id.into(),
+        }
+    }
+
+    #[test]
+    fn gate_snapshot_changed_covers_owner_company_branch_department() {
+        let before = snapshot("owner");
+        assert!(!project_snapshot_changed(&before, Some(&before.clone())));
+        assert!(project_snapshot_changed(&before, None));
+
+        let mut owner = before.clone();
+        owner.owner_user_id = "other".into();
+        assert!(project_snapshot_changed(&before, Some(&owner)));
+
+        let mut company = before.clone();
+        company.company_id = "other-company".into();
+        assert!(project_snapshot_changed(&before, Some(&company)));
+
+        let mut branch = before.clone();
+        branch.branch_id = Some("other-branch".into());
+        assert!(project_snapshot_changed(&before, Some(&branch)));
+
+        let mut department = before.clone();
+        department.department_id = None;
+        assert!(project_snapshot_changed(&before, Some(&department)));
+
+        let mut moved = before.clone();
+        moved.id = "project-2".into();
+        assert!(project_snapshot_changed(&before, Some(&moved)));
+    }
+
     #[test]
     fn actor_carries_the_selected_context_facts() {
         let actor = staff_work_actor(
@@ -2863,8 +4575,9 @@ mod staff_work_tests {
         let mut delegates = StaffWorkFactDelegates {
             now: 9_999_999_999_999,
             actor_user_id: "user".into(),
-            actor_assignment_id: "assignment".into(),
             actor_company_id: "company".into(),
+            actor_assignment_id: "assignment".into(),
+            actor_role: "manager".into(),
         };
         let actor = staff_work_actor(
             "user",
@@ -2941,5 +4654,139 @@ mod staff_work_tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "TASK_PMS_FEATURE_SOURCE_REQUIRED");
+    }
+
+    #[test]
+    fn decision_step_candidates_parse_pool_or_fall_back_to_approver() {
+        assert_eq!(
+            decision_step_candidates(&Some("[\"alice\",\"bob\"]".into()), "alice"),
+            ["alice", "bob"]
+        );
+        assert_eq!(decision_step_candidates(&None, "alice"), ["alice"]);
+        assert_eq!(
+            decision_step_candidates(&Some("[]".into()), "alice"),
+            ["alice"]
+        );
+        assert_eq!(
+            decision_step_candidates(&Some("not-json".into()), "alice"),
+            ["alice"]
+        );
+    }
+
+    #[test]
+    fn decision_guard_facts_unavailable_is_typed_unavailable() {
+        let error = decision_guard_facts_unavailable();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "TASK_WORKFLOW_DECISION_GUARD_FACTS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn open_guard_facts_unavailable_is_typed_unavailable() {
+        let error = open_guard_facts_unavailable();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "TASK_WORKFLOW_OPEN_GUARD_FACTS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn route_guard_checks_render_owner_conditions_in_fact_order() {
+        let facts = vec![
+            DepartmentRouteCheckFact {
+                kind: "department-policy".into(),
+                id: "policy-1".into(),
+                company_id: "company".into(),
+                version: 7,
+            },
+            DepartmentRouteCheckFact {
+                kind: "staff-engagement".into(),
+                id: "engagement-1".into(),
+                company_id: "company".into(),
+                version: 3,
+            },
+        ];
+        let checks = route_guard_checks(&facts).expect("owner check facts");
+        assert_eq!(checks.len(), 2);
+        assert!(
+            checks[0].query.contains("department_flow_versions"),
+            "{}",
+            checks[0].query
+        );
+        assert_eq!(
+            checks[0].args,
+            vec![
+                Value::String("policy-1".into()),
+                Value::String("company".into()),
+                Value::Number(7.into()),
+            ]
+        );
+        assert!(checks[1].query.contains("hr_engagements"), "{}", checks[1].query);
+        assert!(checks[1].query.contains("status='active'"), "{}", checks[1].query);
+        assert_eq!(
+            checks[1].args,
+            vec![
+                Value::String("engagement-1".into()),
+                Value::String("company".into()),
+                Value::Number(3.into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn route_guard_checks_refuse_unknown_kind() {
+        let facts = vec![DepartmentRouteCheckFact {
+            kind: "unknown".into(),
+            id: "fact-1".into(),
+            company_id: "company".into(),
+            version: 1,
+        }];
+        let error = route_guard_checks(&facts).expect_err("unknown check kind must refuse");
+        assert_eq!(error.code, "TASK_WORKFLOW_OPEN_GUARD_FACTS_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn prepare_decision_refuses_without_the_owner_unit_before_guards() {
+        let mut delegates = StaffWorkFactDelegates {
+            now: 0,
+            actor_user_id: "user".into(),
+            actor_company_id: "company".into(),
+            actor_assignment_id: "assignment".into(),
+            actor_role: "manager".into(),
+        };
+        let task = TaskRow {
+            id: "task-1".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            title: "Task".into(),
+            description: String::new(),
+            creator_user_id: "creator".into(),
+            assignee_user_id: "assignee".into(),
+            due_at: None,
+            project_id: None,
+            source_post_id: None,
+            start_approvers_json: "[]".into(),
+            completion_approvers_json: "[]".into(),
+            state: "in_progress".into(),
+            blocked_reason: None,
+            revision: 1,
+            version: 1,
+            template_id: None,
+            template_version: None,
+            schedule_id: None,
+            occurrence_at: None,
+            completion_note: String::new(),
+            active_delegation_id: None,
+            active_delegate_user_id: None,
+            active_delegate_name: None,
+            active_delegate_expires_at: None,
+            active_delegate_reason: None,
+            active_delegate_version: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let error = delegates
+            .prepare_decision(None::<&mut PgConnection>, "key", &task, true, "", 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "TASK_WORKFLOW_DECISION_SOURCE_REQUIRED");
     }
 }

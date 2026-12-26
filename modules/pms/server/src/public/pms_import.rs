@@ -7,7 +7,12 @@ pub use crate::adapters::pms_import_http::{
     PmsImportHttpBackend, PmsImportHttpCommandRequest, PmsImportHttpContext, PmsImportHttpFuture,
     PmsImportHttpResponse, PmsImportHttpTarget, pms_import_router,
 };
-pub use crate::adapters::pms_import_postgres::PgPmsImportCommand;
+pub use crate::adapters::pms_import_postgres::{PgPmsImportCommand, PmsImportFinanceOpeningPort};
+
+pub type PmsImportFinanceOpeningError =
+    erpx_platform_runtime_server::public::postgres::PgTransactionError<
+        erpx_platform_shared_server::public::BusinessError,
+    >;
 pub use crate::application::pms_import::{
     PartyWrite, PaymentWrite, PersistRecordsWrite, PmsImportActor, PmsImportCommandFuture,
     PmsImportCommandRepository, StoredImportReceipt, applied, approve, balance, document, preview,

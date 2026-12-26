@@ -40,16 +40,13 @@ pub enum ReadKind {
 /// carries a table or column name; only these two closed variants are accepted.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ConflictScope {
+    #[default]
     Participant,
     Attendee,
 }
 
-impl Default for ConflictScope {
-    fn default() -> Self {
-        Self::Participant
-    }
-}
 
 impl ReadKind {
     pub fn as_str(self) -> &'static str {
@@ -213,7 +210,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -221,7 +218,7 @@ pub fn valid_id(value: &str) -> bool {
 
 fn valid_occurrence_key(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_OCCURRENCE_KEY
+        && value.chars().count() <= MAX_OCCURRENCE_KEY
         && !value.chars().any(char::is_control)
         && value.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'+' | b'/')

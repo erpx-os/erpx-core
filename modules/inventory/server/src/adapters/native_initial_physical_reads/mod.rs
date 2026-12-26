@@ -16,8 +16,9 @@ pub mod postgres;
 
 pub use application::{
     FinanceFacts, InitialChoices, InitialFlowReadPort, InitialPhysicalSourcePort, SelectionFacts,
+    WorkspacePorts, WorkspaceShape,
     UnavailableInitialFlowReadPort, UnavailableInitialPhysicalSourcePort, assert_selection,
-    assert_selection_mfg, assert_selection_pos, build_seed, build_seed_mfg, build_seed_pos,
+    assert_selection_mfg, build_seed, build_seed_mfg,
     capture_initial_physical_seed_pg, capture_manufacturing_initial_physical_seed_pg,
     capture_pos_initial_physical_seed_pg, read_initial_physical_flow_pg,
     read_initial_physical_workspace_pg, read_manufacturing_initial_physical_flow_pg,
@@ -27,12 +28,10 @@ pub use application::{
 };
 pub use domain::{
     CAPABILITIES, FLOW_PATH, InitialPhysicalActor, InitialSelection, InitialView, MfgInitialView,
-    MfgSeedProof, POS_CAPABILITIES, PosInitialView, PosSeedProof, RECORD_PATH, SeedInput,
+    MfgSeedProof, POS_CAPABILITIES, PosInitialView, RECORD_PATH, SeedInput,
     SeedProof, WORKSPACE_PATH, context_changed, context_key, flow_query_invalid,
     mfg_context_changed, mfg_prior_history, mfg_selection_unavailable, mfg_setup_required,
-    minor_to_decimal, parse_seed_input, parse_selection_query, period_unavailable,
-    pos_accounting_required, pos_context_changed, pos_prior_history, pos_schema_required,
-    pos_selection_unavailable, pos_setup_required, prior_history, record_flags, record_unavailable,
+    minor_to_decimal, parse_seed_input, parse_selection_query, period_unavailable, prior_history, record_flags, record_unavailable,
     route_not_found, selection_context_invalid, selection_image, selection_unavailable,
     setup_required, source_unavailable, unavailable, valid_id, valid_slug, variance_required,
 };

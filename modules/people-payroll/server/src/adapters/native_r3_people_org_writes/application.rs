@@ -43,6 +43,27 @@ pub trait OrgReads: Send + Sync {
     ) -> OrgFuture<'a, Option<AcceptanceRow>>;
 }
 
+pub struct LeaveCommit<'a> {
+    pub actor: &'a OrgActor,
+    pub level_id: &'a str,
+    pub input: &'a LeaveInput,
+    pub level_number: i64,
+    pub types: &'a [(String, String)],
+    pub today: &'a str,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct ReviewCommit<'a> {
+    pub actor: &'a OrgActor,
+    pub input: &'a DecisionInput,
+    pub requested_by: &'a str,
+    pub version: i64,
+    pub status: &'a str,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
 /// One-transaction staged commits with workflow-ledger replay.
 pub trait OrgUnit: Send + Sync {
     fn replay<'a>(
@@ -52,17 +73,7 @@ pub trait OrgUnit: Send + Sync {
         record_id: &'a str,
         hash: &str,
     ) -> OrgFuture<'a, Option<Value>>;
-    fn commit_leave<'a>(
-        &'a self,
-        actor: &'a OrgActor,
-        level_id: &'a str,
-        input: &'a LeaveInput,
-        level_number: i64,
-        types: &'a [(String, String)],
-        today: &'a str,
-        key: &'a str,
-        now_ms: i64,
-    ) -> OrgFuture<'a, Value>;
+    fn commit_leave<'a>(&'a self, commit: LeaveCommit<'a>) -> OrgFuture<'a, Value>;
     fn commit_submit<'a>(
         &'a self,
         actor: &'a OrgActor,
@@ -72,16 +83,7 @@ pub trait OrgUnit: Send + Sync {
         key: &'a str,
         now_ms: i64,
     ) -> OrgFuture<'a, Value>;
-    fn commit_review<'a>(
-        &'a self,
-        actor: &'a OrgActor,
-        input: &'a DecisionInput,
-        requested_by: &'a str,
-        version: i64,
-        status: &'a str,
-        key: &'a str,
-        now_ms: i64,
-    ) -> OrgFuture<'a, Value>;
+    fn commit_review<'a>(&'a self, commit: ReviewCommit<'a>) -> OrgFuture<'a, Value>;
     fn commit_revoke<'a>(
         &'a self,
         actor: &'a OrgActor,
@@ -210,16 +212,16 @@ pub async fn save_level_leave(
     let today = today_utc(now_ms);
     ports
         .unit
-        .commit_leave(
+        .commit_leave(LeaveCommit {
             actor,
             level_id,
             input,
             level_number,
-            &types,
-            &today,
+            types: &types,
+            today: &today,
             key,
             now_ms,
-        )
+        })
         .await
 }
 
@@ -349,15 +351,15 @@ pub async fn review_acceptance(
     };
     ports
         .unit
-        .commit_review(
+        .commit_review(ReviewCommit {
             actor,
             input,
-            &current.requested_by,
+            requested_by: &current.requested_by,
             version,
             status,
             key,
             now_ms,
-        )
+        })
         .await
 }
 
@@ -488,18 +490,8 @@ mod tests {
             let value = self.prior.clone();
             Box::pin(async move { Ok(value) })
         }
-        fn commit_leave<'a>(
-            &'a self,
-            _actor: &'a OrgActor,
-            _level_id: &'a str,
-            input: &'a LeaveInput,
-            _level_number: i64,
-            _types: &'a [(String, String)],
-            _today: &'a str,
-            _key: &'a str,
-            _now_ms: i64,
-        ) -> OrgFuture<'a, Value> {
-            let version = input.expected_version + 1;
+        fn commit_leave<'a>(&'a self, commit: LeaveCommit<'a>) -> OrgFuture<'a, Value> {
+            let version = commit.input.expected_version + 1;
             Box::pin(async move {
                 Ok(
                     json!({"id": "level-leave-k", "version": version, "policyVersionId": "policy-k"}),
@@ -520,16 +512,8 @@ mod tests {
                 Ok(json!({"companyId": company, "status": "submitted", "version": record_version}))
             })
         }
-        fn commit_review<'a>(
-            &'a self,
-            actor: &'a OrgActor,
-            _input: &'a DecisionInput,
-            _requested_by: &'a str,
-            version: i64,
-            status: &'a str,
-            _key: &'a str,
-            _now_ms: i64,
-        ) -> OrgFuture<'a, Value> {
+        fn commit_review<'a>(&'a self, commit: ReviewCommit<'a>) -> OrgFuture<'a, Value> {
+            let ReviewCommit { actor, version, status, .. } = commit;
             let company = actor.company_id.clone();
             let status = status.to_owned();
             Box::pin(async move {

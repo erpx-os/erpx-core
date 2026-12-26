@@ -465,9 +465,10 @@ async fn exception_owner_denial_collapses_but_unavailable_propagates() {
 async fn staff_task_exception_stays_on_the_task_proof() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
-        // A bound post policy re-proves the linked task; the (empty)
-        // exception-source policy is never consulted for `staff_task`, so
-        // the participant still resolves and the stranger still drops.
+        // The `staff_task` kind alone selects the task re-proof, with or
+        // without a bound post policy; the (empty) exception-source policy
+        // is never consulted, so the participant still resolves and the
+        // stranger still drops.
         let posts: Arc<dyn InboxPostPolicy> = Arc::new(AllowPosts);
         let no_sources: Arc<dyn ExceptionSourcePolicy> = Arc::new(StubSources(Vec::new()));
         let target = exception_with(
@@ -493,7 +494,56 @@ async fn staff_task_exception_stays_on_the_task_proof() {
                 )
                 .await
             ),
-            ("TASK_NOT_FOUND", "Task not found.")
+            (
+                "OPERATIONS_EXCEPTION_NOT_FOUND",
+                "Exception or source is unavailable in this scope."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn staff_task_exception_hides_after_transfer_and_assignment_revocation() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = exception_with(pool.clone(), "user-1", "exc-1", None, None)
+            .await
+            .unwrap()
+            .expect("creator resolves the task-linked exception without a post policy");
+        assert_eq!(target.href.as_deref(), Some("/operations/exc-1"));
+        let transferred = sqlx::query(
+            "UPDATE staff_tasks SET creator_user_id='user-9',assignee_user_id='user-9',version=version+1 WHERE id='t-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transferred.rows_affected(), 1);
+        let target = visible(pool.clone(), "user-9", "task", "t-1")
+            .await
+            .expect("new assignee resolves the transferred task directly");
+        assert_eq!(target.href.as_deref(), Some("/staff-tasks/t-1"));
+        assert_eq!(
+            denied(&exception_with(pool.clone(), "user-1", "exc-1", None, None).await),
+            (
+                "OPERATIONS_EXCEPTION_NOT_FOUND",
+                "Exception or source is unavailable in this scope."
+            ),
+            "former participant must lose the task-linked exception after transfer"
+        );
+        let revoked =
+            sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        assert_eq!(
+            denied(&exception_with(pool.clone(), "user-1", "exc-1", None, None).await),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            ),
+            "revoking the reader assignment must hide the same delivery"
         );
     })
     .await;
@@ -694,7 +744,7 @@ async fn enforced_authority_denies_before_the_purchase_gate() {
             ),
             (
                 "WORK_TASK_AUTHORITY_CHANGED",
-                "Choose the current task account and Company role."
+                "Choose the current original task account and Company role."
             )
         );
     })

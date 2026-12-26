@@ -20,12 +20,16 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
-const MAX_STORED_JSON_BYTES: usize = 1_048_576;
+const MAX_STORED_JSON_SCALARS: usize = 1_048_576;
+
+fn stored_json_within(value: &str) -> bool {
+    value.chars().count() <= MAX_STORED_JSON_SCALARS
+}
 
 /// Parse the owner-authored shortages JSON without accepting unknown fields,
 /// strings, unsafe numbers or a shortage that disagrees with its own inputs.
 pub fn parse_shortages(value: &str) -> Result<Vec<PlanningShortage>, BusinessError> {
-    if value.len() > MAX_STORED_JSON_BYTES {
+    if !stored_json_within(value) {
         return Err(source_invalid());
     }
     let shortages: Vec<PlanningShortage> =
@@ -39,7 +43,7 @@ pub fn parse_shortages(value: &str) -> Result<Vec<PlanningShortage>, BusinessErr
 
 /// Parse the owner-authored scenario context into its exact typed shape.
 pub fn parse_context(value: &str) -> Result<PlanningContext, BusinessError> {
-    if value.len() > MAX_STORED_JSON_BYTES {
+    if !stored_json_within(value) {
         return Err(source_invalid());
     }
     let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -50,7 +54,7 @@ pub fn parse_context(value: &str) -> Result<PlanningContext, BusinessError> {
 }
 
 pub fn parse_work_weekdays(value: &str) -> Result<Vec<i64>, BusinessError> {
-    if value.len() > MAX_STORED_JSON_BYTES {
+    if !stored_json_within(value) {
         return Err(source_invalid());
     }
     serde_json::from_str(value).map_err(|_| source_invalid())
@@ -274,5 +278,29 @@ impl PlanningWorkspaceRepository for PgPlanningWorkspaceRead<'_> {
         actor: &'a PlanningActor,
     ) -> PlanningReadFuture<'a, PlanningWorkspace, Self::Error> {
         Box::pin(async move { PgPlanningWorkspaceRead::workspace(self, actor).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_json_bound_counts_unicode_scalars_not_bytes() {
+        let at_limit = "ก".repeat(MAX_STORED_JSON_SCALARS);
+        assert!(at_limit.len() > MAX_STORED_JSON_SCALARS);
+        assert!(stored_json_within(&at_limit));
+        let over_limit = "ก".repeat(MAX_STORED_JSON_SCALARS + 1);
+        assert!(!stored_json_within(&over_limit));
+    }
+
+    #[test]
+    fn parse_shortages_rejects_stored_json_over_the_scalar_bound() {
+        let product = "ก".repeat(MAX_STORED_JSON_SCALARS + 1);
+        let value = format!(
+            "[{{\"productId\":\"{product}\",\"requiredMilli\":1,\"availableMilli\":0,\"incomingMilli\":0,\"shortageMilli\":1}}]"
+        );
+        let error = parse_shortages(&value).unwrap_err();
+        assert_eq!(error.code, source_invalid().code);
     }
 }

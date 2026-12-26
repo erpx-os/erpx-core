@@ -114,6 +114,47 @@ async fn serial(c: &mut PgConnection) {
         .unwrap();
 }
 
+async fn assert_unbound(c: &mut PgConnection) {
+    let sets: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id,state,bound_command_id FROM attachment_sets \
+         WHERE id IN ('set-1','set-2','set-foreign') ORDER BY id",
+    )
+    .fetch_all(&mut *c)
+    .await
+    .unwrap();
+    assert_eq!(
+        sets,
+        [
+            ("set-1".into(), "draft".into(), None),
+            ("set-2".into(), "draft".into(), None),
+            ("set-foreign".into(), "draft".into(), None)
+        ]
+    );
+    let links: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id,state,binding_type,binding_id FROM attachment_links \
+         WHERE id IN ('link-1','link-2','link-foreign') ORDER BY id",
+    )
+    .fetch_all(&mut *c)
+    .await
+    .unwrap();
+    assert_eq!(
+        links,
+        [
+            ("link-1".into(), "draft".into(), None, None),
+            ("link-2".into(), "draft".into(), None, None),
+            ("link-foreign".into(), "draft".into(), None, None)
+        ]
+    );
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM attachment_events \
+         WHERE set_id IN ('set-1','set-2','set-foreign')",
+    )
+    .fetch_one(&mut *c)
+    .await
+    .unwrap();
+    assert_eq!(events, 0);
+}
+
 fn request(target: &str, version: i64, sets: &[&str]) -> BusinessEvidenceRequest {
     BusinessEvidenceRequest {
         attachment_set_ids: sets.iter().map(|value| (*value).to_string()).collect(),
@@ -226,6 +267,15 @@ async fn rejects_foreign_scope_wrong_target_missing_context_and_short_sets() {
             .execute(pool.raw())
             .await
             .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-foreign','foreign',NULL,NULL,'commerce_order_delivery','delivery-1','action','delivery','proof_of_delivery',1,1,'internal','[]',1,2,'draft','fixture',0,0);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) \
+             VALUES('link-foreign','set-foreign',NULL,'draft','fixture',0,4102444800000);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
         let mut tx = pool.raw().begin().await.unwrap();
         serial(&mut tx).await;
         let mut foreign = PgBusinessEvidenceFiles::new(
@@ -237,11 +287,13 @@ async fn rejects_foreign_scope_wrong_target_missing_context_and_short_sets() {
             policies(),
             TimestampMillis::new(NOW),
         );
-        assert!(
-            prepare_business_evidence(&mut foreign, request("delivery-1", 1, &["set-1"]))
-                .await
-                .is_err()
-        );
+        match prepare_business_evidence(&mut foreign, request("delivery-1", 1, &["set-1"])).await {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "ATTACHMENT_SET_NOT_FOUND")
+            }
+            _ => panic!("expected foreign-scope not-found conflict"),
+        }
+        assert_unbound(&mut *tx).await;
         tx.rollback().await.unwrap();
         let mut tx = pool.raw().begin().await.unwrap();
         serial(&mut tx).await;
@@ -254,11 +306,13 @@ async fn rejects_foreign_scope_wrong_target_missing_context_and_short_sets() {
             policies(),
             TimestampMillis::new(NOW),
         );
-        assert!(
-            prepare_business_evidence(&mut port, request("delivery-other", 1, &["set-1"]))
-                .await
-                .is_err()
-        );
+        match prepare_business_evidence(&mut port, request("delivery-other", 1, &["set-1"])).await {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "ATTACHMENT_SET_TARGET")
+            }
+            _ => panic!("expected wrong-target conflict"),
+        }
+        assert_unbound(&mut *tx).await;
         tx.rollback().await.unwrap();
         let mut tx = pool.raw().begin().await.unwrap();
         serial(&mut tx).await;
@@ -278,7 +332,29 @@ async fn rejects_foreign_scope_wrong_target_missing_context_and_short_sets() {
             }
             _ => panic!("expected insufficient-link conflict"),
         }
+        assert_unbound(&mut *tx).await;
         tx.rollback().await.unwrap();
+        for spoofed in [&["set-foreign"][..], &["set-1", "set-foreign"][..]] {
+            let mut tx = pool.raw().begin().await.unwrap();
+            serial(&mut tx).await;
+            let mut port = PgBusinessEvidenceFiles::new(
+                &mut tx,
+                company(),
+                "fixture".into(),
+                None,
+                None,
+                policies(),
+                TimestampMillis::new(NOW),
+            );
+            match prepare_business_evidence(&mut port, request("delivery-1", 1, spoofed)).await {
+                Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                    assert_eq!(error.code, "ATTACHMENT_SET_NOT_FOUND")
+                }
+                _ => panic!("expected spoofed foreign set not-found conflict"),
+            }
+            assert_unbound(&mut *tx).await;
+            tx.rollback().await.unwrap();
+        }
     })
     .await;
 }
@@ -378,6 +454,13 @@ async fn require_current_rejects_binding_drift_and_keeps_unit_guards() {
             tx.rollback().await.unwrap();
         }
 
+        sqlx::query(
+            "INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-foreign','foreign',NULL,NULL,'commerce_order_delivery','delivery-1','action','delivery','proof_of_delivery',1,1,'internal','[]',1,2,'draft','fixture',0,0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
         // The retained witness must keep matching every re-read fact.
         for stale in [
             PreparedBusinessEvidence {
@@ -405,16 +488,88 @@ async fn require_current_rejects_binding_drift_and_keeps_unit_guards() {
                 ..prepared.clone()
             },
             PreparedBusinessEvidence {
+                policy_version: 2,
+                ..prepared.clone()
+            },
+            PreparedBusinessEvidence {
                 set_ids: vec!["set-1".into()],
+                ..prepared.clone()
+            },
+            PreparedBusinessEvidence {
+                set_ids: vec!["set-1".into(), "set-foreign".into()],
                 ..prepared.clone()
             },
             PreparedBusinessEvidence {
                 link_ids: vec!["link-1".into()],
                 ..prepared.clone()
             },
+            PreparedBusinessEvidence {
+                link_ids: vec!["link-1".into(), "link-foreign".into()],
+                ..prepared.clone()
+            },
         ] {
             assert_binding_changed(&pool, &stale).await;
         }
+        for stale in [
+            {
+                let mut stale = prepared.clone();
+                stale.manifest[0].checksum_sha256 = "c".repeat(64);
+                stale
+            },
+            {
+                let mut stale = prepared.clone();
+                stale.manifest[0].source_id = "attachment-other".into();
+                stale
+            },
+            {
+                let mut stale = prepared.clone();
+                stale.manifest[0].media_type = "text/plain".into();
+                stale
+            },
+            {
+                let mut stale = prepared.clone();
+                stale.manifest[0].bytes = 11;
+                stale
+            },
+            {
+                let mut stale = prepared.clone();
+                stale.manifest[0].purpose_key = "other_proof".into();
+                stale
+            },
+            {
+                let mut stale = prepared.clone();
+                stale.manifest[0].component_kind = "record".into();
+                stale
+            },
+            {
+                let mut stale = prepared.clone();
+                stale.manifest[0].component_ref = Some("delivery-extra".into());
+                stale
+            },
+        ] {
+            assert_binding_changed(&pool, &stale).await;
+        }
+        let bound: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id,state,bound_command_id FROM attachment_sets \
+             WHERE id IN ('set-1','set-2') ORDER BY id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            bound,
+            [
+                ("set-1".into(), "bound".into(), Some("commerce-delivery-0001".into())),
+                ("set-2".into(), "bound".into(), Some("commerce-delivery-0001".into()))
+            ]
+        );
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM attachment_events WHERE set_id IN ('set-1','set-2')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(events, 2);
 
         // A foreign Company cannot revalidate the retained binding.
         {

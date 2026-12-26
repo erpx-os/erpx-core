@@ -497,7 +497,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -527,7 +527,7 @@ fn valid_decimal(value: &str, max_fraction: usize, signed: bool) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=max_fraction).contains(&fraction.len())
+            (1..=max_fraction).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
@@ -549,7 +549,7 @@ fn decimal_to_minor(value: &str) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > 2 && fraction[2..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > 2 && fraction[2..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             "Money supports at most 2 decimal places.",
@@ -856,7 +856,7 @@ pub fn validate_bank_evidence_input(
         .closing_fx_rate
         .as_ref()
         .is_none_or(|value| valid_decimal(value, 2, false));
-    let source_ok = input.source_hash.len() == 64
+    let source_ok = input.source_hash.chars().count() == 64
         && input
             .source_hash
             .bytes()
@@ -1131,12 +1131,22 @@ async fn commerce_json_rows(
         .collect()
 }
 
+fn guard_sql(condition: &str) -> String {
+    let sql = postgres_sql(condition);
+    let trimmed = sql.trim_start();
+    if trimmed.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("select")) {
+        sql
+    } else {
+        format!("SELECT ({})", sql)
+    }
+}
+
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -1153,7 +1163,7 @@ async fn commerce_guard_ok(
     if plan.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(plan.sql);
+    let sql = guard_sql(plan.sql);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -1215,24 +1225,41 @@ fn value_json(row: &Value, column: &str) -> String {
         .map_or_else(|| "null".to_owned(), |value| value.to_string())
 }
 
+struct RefundCommit<'a, T> {
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 async fn commit<T>(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &T,
+    arg: RefundCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let RefundCommit {
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -1250,26 +1277,52 @@ where
     Ok(result.clone())
 }
 
-/// Write the single workflow receipt for a multi-step commit through the
-/// ledger-only `finance_command_receipt` kind (ninth bind empty; ledger
-/// identity comes from the envelope).
+struct RefundReceipt<'a, T> {
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    arg: RefundReceipt<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let RefundReceipt {
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -1280,17 +1333,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -1611,8 +1654,9 @@ pub async fn approve_refund_obligation(
     commit(
         c,
         actor,
-        APPROVE_KIND,
-        vec![
+        RefundCommit {
+            kind: APPROVE_KIND,
+            values: vec![
             json!(prepared.beneficiary_name),
             json!(prepared.beneficiary_account),
             json!(prepared.reason),
@@ -1620,13 +1664,14 @@ pub async fn approve_refund_obligation(
             json!(now),
             json!(now),
             json!(obligation_id),
-        ],
-        command,
-        now,
-        "finance.refund.approve",
-        obligation_id,
-        &request_hash,
-        &result,
+            ],
+            key: command,
+            now,
+            operation: "finance.refund.approve",
+            record_id: obligation_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1758,8 +1803,9 @@ pub async fn prepare_refund_instruction(
     commit(
         c,
         actor,
-        PREPARE_KIND,
-        vec![
+        RefundCommit {
+            kind: PREPARE_KIND,
+            values: vec![
             json!(instruction_id),
             json!(obligation_id),
             json!(actor.company_id),
@@ -1774,13 +1820,14 @@ pub async fn prepare_refund_instruction(
             json!(now),
             json!(now),
             json!(obligation_id),
-        ],
-        command,
-        now,
-        "finance.refund.prepare",
-        &instruction_id,
-        &request_hash,
-        &result,
+            ],
+            key: command,
+            now,
+            operation: "finance.refund.prepare",
+            record_id: &instruction_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1982,14 +2029,16 @@ pub async fn export_refund_instructions(
     commit(
         c,
         actor,
-        EXPORT_KIND,
-        values,
-        command,
-        now,
-        "finance.refund.export",
-        command.as_str(),
-        &request_hash,
-        &result,
+        RefundCommit {
+            kind: EXPORT_KIND,
+            values,
+            key: command,
+            now,
+            operation: "finance.refund.export",
+            record_id: command.as_str(),
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -2100,8 +2149,9 @@ pub async fn record_refund_exception(
     commit(
         c,
         actor,
-        EXCEPTION_KIND,
-        vec![
+        RefundCommit {
+            kind: EXCEPTION_KIND,
+            values: vec![
             json!(prepared.outcome),
             json!(prepared.evidence),
             json!(actor.user_id),
@@ -2109,13 +2159,14 @@ pub async fn record_refund_exception(
             json!(instruction_id),
             json!(now),
             json!(text(&owner, "id")?),
-        ],
-        command,
-        now,
-        "finance.refund.exception",
-        instruction_id,
-        &request_hash,
-        &result,
+            ],
+            key: command,
+            now,
+            operation: "finance.refund.exception",
+            record_id: instruction_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -2172,13 +2223,13 @@ fn parse_csv(content: &str) -> Result<Vec<Vec<String>>, Error> {
     Ok(rows)
 }
 
-struct SourceProof {
-    row: Value,
-    owner: Value,
-    account: Value,
-    chart: Value,
-    receipt: Value,
-    fingerprint: String,
+pub(super) struct SourceProof {
+    pub(super) row: Value,
+    pub(super) owner: Value,
+    pub(super) account: Value,
+    pub(super) chart: Value,
+    pub(super) receipt: Value,
+    pub(super) fingerprint: String,
 }
 
 fn business_instruction_json(row: &Value) -> String {
@@ -2257,7 +2308,7 @@ fn parsed_object(raw: &Value, column: &str) -> Option<Value> {
 /// Verified source bundle for the marked-evidence paths (retained
 /// `source()`): instruction + obligation evidence + cash account + chart
 /// + retained export receipt, with the source fingerprint.
-async fn source_proof(
+pub(super) async fn source_proof(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     instruction_id: &str,
@@ -2282,10 +2333,11 @@ async fn source_proof(
     )
     .await?
     .ok_or_else(|| not_found("REFUND_NOT_FOUND", "Refund obligation not found."))?;
+    let cash_account_id = opt_text(&row, "cash_account_id").ok_or_else(source_changed)?;
     let account = json_row(
         c,
         RD_REFUND_BANK_ACCOUNT_ROW,
-        &[&text(&row, "bank_account")?, &actor.company_id],
+        &[&cash_account_id, &actor.company_id],
     )
     .await?
     .ok_or_else(source_changed)?;
@@ -2304,6 +2356,13 @@ async fn source_proof(
     )
     .await?
     .ok_or_else(source_changed)?;
+    if opt_text(&receipt, "record_id").as_deref() != Some(export_command_id.as_str())
+        || opt_text(&row, "bank_account") != opt_text(&row, "cash_account_id")
+        || opt_text(&account, "chart_id") != opt_text(&owner, "chart_id")
+        || opt_text(&account, "currency") != opt_text(&owner, "currency")
+    {
+        return Err(source_changed());
+    }
     let authority = parsed_object(&receipt, "authority_json").ok_or_else(source_changed)?;
     let exported = parsed_object(&receipt, "result_json").ok_or_else(source_changed)?;
     let content = exported
@@ -2418,16 +2477,16 @@ fn row_image_json(row: &Value) -> String {
     format!("[{}]", parts.join(","))
 }
 
-struct RetainedProof {
-    row: Value,
-    statement: Value,
-    fingerprint: String,
+pub(super) struct RetainedProof {
+    pub(super) row: Value,
+    pub(super) statement: Value,
+    pub(super) fingerprint: String,
 }
 
 /// Retained scoped-import proof for one bank transaction (retained
 /// `retained()`): marker, authority, image fingerprints and the
 /// single-transaction statement count must all agree.
-async fn retained_proof(
+pub(super) async fn retained_proof(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     original: &SourceProof,
@@ -2460,6 +2519,10 @@ async fn retained_proof(
         statement_image_json(&statement),
         row_image_json(&movement)
     ));
+    let command_link = opt_text(&found, "command_id").is_some_and(|command_id| {
+        opt_text(&found, "record_id") == Some(format!("statement-{command_id}"))
+            && opt_text(&movement, "id") == Some(format!("bankrow-{command_id}-0"))
+    });
     let valid = marker.is_some_and(|marker| {
         marker.get("format").and_then(Value::as_str) == Some("refund-instruction-bank-evidence/v1")
             && marker.get("companyId").and_then(Value::as_str) == Some(actor.company_id.as_str())
@@ -2471,7 +2534,18 @@ async fn retained_proof(
             && marker.get("bankFingerprint").and_then(Value::as_str)
                 == Some(bank_fingerprint.as_str())
     }) && authority.get("companyId").and_then(Value::as_str)
-        == Some(actor.company_id.as_str());
+        == Some(actor.company_id.as_str())
+        && authority.get("branchId").is_some_and(Value::is_null)
+        && authority.get("departmentId").is_some_and(Value::is_null)
+        && command_link
+        && result.get("refundInstructionId").and_then(Value::as_str)
+            == Some(instruction_id.as_str())
+        && result.get("refundObligationId").and_then(Value::as_str) == Some(owner_id.as_str())
+        && result.get("bankTransactionId").and_then(Value::as_str)
+            == movement.get("id").and_then(Value::as_str)
+        && result.get("id").and_then(Value::as_str) == statement.get("id").and_then(Value::as_str)
+        && result.get("imported").and_then(Value::as_i64) == Some(1)
+        && result.get("status").and_then(Value::as_str) == Some("imported");
     if !valid {
         return Ok(None);
     }
@@ -2522,12 +2596,12 @@ async fn reference_image(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum MarkedInstruction {
+pub(super) enum MarkedInstruction {
     Unmarked,
     Marked(Option<String>),
 }
 
-async fn marked_instruction(
+pub(super) async fn marked_instruction(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     bank_transaction_id: &str,
@@ -2569,6 +2643,14 @@ fn proportional_carrying(base: i64, outstanding: i64, amount: i64) -> Result<i64
     )
 }
 
+struct ConfirmCore<'a> {
+    command: &'a CommandKey,
+    instruction_id: &'a str,
+    prepared: &'a PreparedRefundConfirmation,
+    strict: bool,
+    now: i64,
+}
+
 /// Confirm core (retained `confirmRefundInstruction`): treasury replay,
 /// bank evidence checks, optional proof binding, posted journals, money
 /// snapshot, row lock, guards, payment/bank/instruction/settlement/
@@ -2578,12 +2660,15 @@ async fn confirm_core(
     actor: &RefundCommandActor,
     facts: &RefundCommandFacts,
     ports: &RefundCommandPorts<'_>,
-    command: &CommandKey,
-    instruction_id: &str,
-    prepared: &PreparedRefundConfirmation,
-    strict: bool,
-    now: i64,
+    arg: ConfirmCore<'_>,
 ) -> Result<RefundConfirmResult, Error> {
+    let ConfirmCore {
+        command,
+        instruction_id,
+        prepared,
+        strict,
+        now,
+    } = arg;
     authorize_purchase(facts, strict)?;
     if !facts.has_read_permission {
         return Err(permission_required());
@@ -3020,13 +3105,15 @@ async fn confirm_core(
     commit_receipt(
         c,
         actor,
-        command,
-        now,
-        "finance.refund.confirm",
-        instruction_id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        RefundReceipt {
+            key: command,
+            now,
+            operation: "finance.refund.confirm",
+            record_id: instruction_id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -3035,16 +3122,26 @@ async fn confirm_core(
 /// take the retained fallback core; scoped rows take the strict marked
 /// path (provenance, retained proof, reference image, authority and
 /// post-state rechecks) exactly like the TS wrapper.
+pub struct RefundConfirm<'a> {
+    pub command: &'a CommandKey,
+    pub instruction_id: &'a str,
+    pub input: &'a RefundConfirmationInput,
+    pub now: i64,
+}
+
 pub async fn confirm_refund_instruction(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     facts: &RefundCommandFacts,
     ports: &RefundCommandPorts<'_>,
-    command: &CommandKey,
-    instruction_id: &str,
-    input: &RefundConfirmationInput,
-    now: i64,
+    arg: RefundConfirm<'_>,
 ) -> Result<RefundConfirmResult, Error> {
+    let RefundConfirm {
+        command,
+        instruction_id,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3061,11 +3158,13 @@ pub async fn confirm_refund_instruction(
                 actor,
                 facts,
                 ports,
-                command,
-                instruction_id,
-                &prepared,
-                false,
-                now,
+                ConfirmCore {
+                    command,
+                    instruction_id,
+                    prepared: &prepared,
+                    strict: false,
+                    now,
+                },
             )
             .await
         }
@@ -3087,11 +3186,13 @@ pub async fn confirm_refund_instruction(
                 actor,
                 facts,
                 ports,
-                command,
-                instruction_id,
-                &prepared,
-                true,
-                now,
+                ConfirmCore {
+                    command,
+                    instruction_id,
+                    prepared: &prepared,
+                    strict: true,
+                    now,
+                },
             )
             .await?;
             let after = source_proof(c, actor, instruction_id).await?;
@@ -3245,16 +3346,26 @@ fn bank_evidence_command_input_json(
 /// bank input, evidence validation, duplicate-marker refusal, port
 /// import, source/reference/retained/authority post-checks, then the
 /// public receipt shape (marker stripped).
+pub struct RefundEvidence<'a> {
+    pub command: &'a CommandKey,
+    pub instruction_id: &'a str,
+    pub input: &'a RefundBankEvidenceInput,
+    pub now: i64,
+}
+
 pub async fn import_refund_bank_evidence(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
     facts: &RefundCommandFacts,
     ports: &RefundCommandPorts<'_>,
-    command: &CommandKey,
-    instruction_id: &str,
-    input: &RefundBankEvidenceInput,
-    now: i64,
+    arg: RefundEvidence<'_>,
 ) -> Result<Value, Error> {
+    let RefundEvidence {
+        command,
+        instruction_id,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3359,15 +3470,14 @@ pub async fn import_refund_bank_evidence(
         && opt_text(&after.account, "control_kind").as_deref() == Some("bank")
         && opt_num(&after.account, "version") == opt_num(&before.account, "version").map(|v| v + 1)
         && opt_num(&after.account, "is_control") == Some(1);
-    if promoted {
-        if let Value::Object(map) = &mut account_before {
+    if promoted
+        && let Value::Object(map) = &mut account_before {
             for field in ["control_kind", "is_control", "version", "updated_at"] {
                 if let Some(value) = after.account.get(field) {
                     map.insert(field.to_owned(), value.clone());
                 }
             }
         }
-    }
     let digest_before = digest_parts(&[
         &row_digest(&before.row),
         &row_digest(&before.owner),
@@ -3440,7 +3550,6 @@ mod tests {
             approval_input_json(&approval),
             "{\"expectedVersion\":1,\"reason\":\"Confirmed with beneficiary\",\
              \"beneficiaryName\":\"Somsri\",\"beneficiaryAccount\":\"123-456\"}"
-                .replace(" ", "")
         );
         assert!(
             validate_approval_input(&RefundApprovalInput {
@@ -3502,5 +3611,62 @@ mod tests {
                 vec!["d".to_owned(), "e\nf".to_owned()]
             ]
         );
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.refund.confirm",
+            "instruction-1",
+            2,
+            "fixture-a",
+            123,
+            "refund-key-0001",
+        );
+        let sql = crate::adapters::finance_owner_write::statement_sql(
+            "finance_command_receipt",
+            values.len(),
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=? AND company_id=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=$1 AND company_id=$2))"
+        );
+        assert_eq!(
+            guard_sql("(SELECT image FROM t WHERE company_id=?)=?"),
+            "SELECT ((SELECT image FROM t WHERE company_id=$1)=$2)"
+        );
+        assert_eq!(
+            guard_sql("SELECT EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=?)"),
+            "SELECT EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=$1)"
+        );
+    }
+
+    #[test]
+    fn commit_and_receipt_bind_authenticated_actor() {
+        let source = include_str!("finance_refund_command.rs");
+        let needle = ".set_actor(&actor.user_id, &actor.assignment_id)";
+        let commit = source
+            .split("async fn commit<T>(")
+            .nth(1)
+            .unwrap()
+            .split("struct RefundReceipt")
+            .next()
+            .unwrap();
+        assert!(commit.contains(needle));
+        let receipt = source
+            .split("async fn commit_receipt<T>(")
+            .nth(1)
+            .unwrap()
+            .split("struct FixedClock")
+            .next()
+            .unwrap();
+        assert!(receipt.contains(needle));
     }
 }

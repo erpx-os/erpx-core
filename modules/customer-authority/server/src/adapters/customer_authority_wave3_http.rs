@@ -39,11 +39,21 @@ pub struct CustomerAuthorityWave3Request<'a> {
     pub key: &'a str,
 }
 
+pub type CustomerAuthorityWave3ExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Value>, BusinessError>> + Send + 'a>>;
+
 pub trait CustomerAuthorityWave3Backend: Send + Sync {
     fn statement<'a>(
         &'a self,
         request: CustomerAuthorityWave3Request<'a>,
     ) -> CustomerAuthorityWave3Future<'a>;
+
+    fn execute_plan<'a>(
+        &'a self,
+        _request: CustomerAuthorityWave3Request<'a>,
+    ) -> CustomerAuthorityWave3ExecuteFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 #[derive(Clone)]
@@ -94,7 +104,7 @@ fn unique_header(
 }
 fn valid_origin(value: &str) -> bool {
     value.starts_with("https://")
-        && value.len() <= 512
+        && value.chars().count() <= 512
         && !value
             .bytes()
             .any(|byte| matches!(byte, b' ' | b'<' | b'>' | b'\r' | b'\n'))
@@ -124,9 +134,8 @@ fn error_response(error: BusinessError) -> Response {
     )
         .into_response()
 }
-fn success(statement: CustomerAuthorityWave3Statement) -> Response {
-    let mut response =
-        (StatusCode::OK, Json(serde_json::json!({"data": statement}))).into_response();
+fn success(value: Value) -> Response {
+    let mut response = (StatusCode::OK, Json(serde_json::json!({"data": value}))).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -174,14 +183,26 @@ async fn browser_write(
     let result = async {
         let target = browser_target(&state, &headers, &slug)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)
                 .await
                 .map_err(|_| invalid())?,
         )?;
-        target
+        let request = CustomerAuthorityWave3Request {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            kind: &command.kind,
+            values: &command.values,
+            now: command.now,
+            key,
+        };
+        if let Some(value) = target.backend.execute_plan(request).await? {
+            return Ok(value);
+        }
+        let statement = target
             .backend
             .statement(CustomerAuthorityWave3Request {
                 host: &target.host,
@@ -192,11 +213,12 @@ async fn browser_write(
                 now: command.now,
                 key,
             })
-            .await
+            .await?;
+        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
     }
     .await;
     match result {
-        Ok(statement) => success(statement),
+        Ok(value) => success(value),
         Err(error) => error_response(error),
     }
 }
@@ -208,20 +230,41 @@ async fn company_write(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
+        let authenticated = unique_header(
+            &headers,
+            header::HeaderName::from_static("x-erpx-context-company"),
+        )?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(invalid)?;
+        if authenticated != company_id.as_str() {
+            Err::<(), BusinessError>(invalid())?;
+        }
         let backend = state
             .company_targets
             .get(&company_id)
             .or(state.default_company.as_ref())
             .ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = decode(
             &to_bytes(request.into_body(), BODY_LIMIT)
                 .await
                 .map_err(|_| invalid())?,
         )?;
-        backend
+        let request = CustomerAuthorityWave3Request {
+            host: "",
+            holding_slug: "",
+            headers: &headers,
+            kind: &command.kind,
+            values: &command.values,
+            now: command.now,
+            key,
+        };
+        if let Some(value) = backend.execute_plan(request).await? {
+            return Ok(value);
+        }
+        let statement = backend
             .statement(CustomerAuthorityWave3Request {
                 host: "",
                 holding_slug: "",
@@ -231,11 +274,12 @@ async fn company_write(
                 now: command.now,
                 key,
             })
-            .await
+            .await?;
+        Ok(serde_json::to_value(statement).map_err(|_| invalid())?)
     }
     .await;
     match result {
-        Ok(statement) => success(statement),
+        Ok(value) => success(value),
         Err(error) => error_response(error),
     }
 }
@@ -326,5 +370,330 @@ mod tests {
                 })
             })
         }
+    }
+
+    struct ExecutingBackend {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        statements: Arc<std::sync::Mutex<usize>>,
+    }
+
+    impl CustomerAuthorityWave3Backend for ExecutingBackend {
+        fn statement<'a>(
+            &'a self,
+            _request: CustomerAuthorityWave3Request<'a>,
+        ) -> CustomerAuthorityWave3Future<'a> {
+            let statements = self.statements.clone();
+            Box::pin(async move {
+                *statements.lock().unwrap() += 1;
+                Ok(CustomerAuthorityWave3Statement {
+                    sql: "planned".to_owned(),
+                    values: vec![],
+                })
+            })
+        }
+
+        fn execute_plan<'a>(
+            &'a self,
+            request: CustomerAuthorityWave3Request<'a>,
+        ) -> CustomerAuthorityWave3ExecuteFuture<'a> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap(),
+                    request.now,
+                    request.key
+                ));
+                Ok(Some(serde_json::json!({
+                    "sql": "INSERT INTO customer_access_events VALUES(?,?,?,?,?,?)",
+                    "values": request.values,
+                    "rowsAffected": 1
+                })))
+            })
+        }
+    }
+
+    struct DenyingBackend {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        statements: Arc<std::sync::Mutex<usize>>,
+    }
+
+    impl CustomerAuthorityWave3Backend for DenyingBackend {
+        fn statement<'a>(
+            &'a self,
+            _request: CustomerAuthorityWave3Request<'a>,
+        ) -> CustomerAuthorityWave3Future<'a> {
+            let statements = self.statements.clone();
+            Box::pin(async move {
+                *statements.lock().unwrap() += 1;
+                Ok(CustomerAuthorityWave3Statement {
+                    sql: "planned".to_owned(),
+                    values: vec![],
+                })
+            })
+        }
+
+        fn execute_plan<'a>(
+            &'a self,
+            _request: CustomerAuthorityWave3Request<'a>,
+        ) -> CustomerAuthorityWave3ExecuteFuture<'a> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push("execute".to_owned());
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "WRITE_DENIED",
+                    "Denied.",
+                ))
+            })
+        }
+    }
+
+    fn wave3_router(backend: Arc<dyn CustomerAuthorityWave3Backend>) -> Router {
+        customer_authority_wave3_browser_router(vec![CustomerAuthorityWave3Target {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }])
+        .unwrap()
+    }
+
+    async fn post_wave3(router: Router, path: &str, host: &str, origin: &str) -> (u16, String) {
+        post_wave3_as(router, path, host, origin, None).await
+    }
+
+    async fn post_wave3_as(
+        router: Router,
+        path: &str,
+        host: &str,
+        origin: &str,
+        company: Option<&str>,
+    ) -> (u16, String) {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let body = "{\"kind\":\"portal_evidence_event\",\"values\":[1,2,3,4,5,6],\"now\":7}";
+        let company_header = company
+            .map(|value| format!("x-erpx-context-company: {value}\r\n"))
+            .unwrap_or_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n{company_header}Idempotency-Key: key-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).await.unwrap();
+        server.abort();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        (status, text)
+    }
+
+    #[tokio::test]
+    async fn browser_write_executes_full_payload_without_planning() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let statements = Arc::new(std::sync::Mutex::new(0));
+        let router = wave3_router(Arc::new(ExecutingBackend {
+            seen: seen.clone(),
+            statements: statements.clone(),
+        }));
+        let (status, text) = post_wave3(
+            router.clone(),
+            "/api/v1/holdings/acme/customer-authority/wave3-command",
+            "acme.example.test",
+            "https://acme.example.test",
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["data"]["rowsAffected"], serde_json::json!(1));
+        assert_eq!(
+            value["data"]["values"],
+            serde_json::json!([1, 2, 3, 4, 5, 6])
+        );
+        assert!(
+            value["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.starts_with("INSERT INTO customer_access_events")),
+            "{value}"
+        );
+        assert_eq!(*statements.lock().unwrap(), 0);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme|portal_evidence_event|[1,2,3,4,5,6]|7|key-1"]
+        );
+        let (status, _) = post_wave3(
+            router.clone(),
+            "/api/v1/holdings/acme/customer-authority/wave3-command",
+            "unknown.example.test",
+            "https://acme.example.test",
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = post_wave3(
+            router,
+            "/api/v1/holdings/acme/customer-authority/wave3-command",
+            "acme.example.test",
+            "https://other.example.test",
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(*statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn company_write_executes_full_payload_without_planning() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let statements = Arc::new(std::sync::Mutex::new(0));
+        let backend: Arc<dyn CustomerAuthorityWave3Backend> = Arc::new(ExecutingBackend {
+            seen: seen.clone(),
+            statements: statements.clone(),
+        });
+        let router =
+            customer_authority_wave3_company_router(vec![("company-1".into(), backend)]).unwrap();
+        let (status, text) = post_wave3_as(
+            router,
+            "/api/v1/companies/company-1/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            Some("company-1"),
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["data"]["rowsAffected"], serde_json::json!(1));
+        assert_eq!(*statements.lock().unwrap(), 0);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["||portal_evidence_event|[1,2,3,4,5,6]|7|key-1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn company_write_rejects_uri_header_company_mismatch() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let statements = Arc::new(std::sync::Mutex::new(0));
+        let backend: Arc<dyn CustomerAuthorityWave3Backend> = Arc::new(ExecutingBackend {
+            seen: seen.clone(),
+            statements: statements.clone(),
+        });
+        let router =
+            customer_authority_wave3_company_router(vec![("company-1".into(), backend)]).unwrap();
+        let (status, text) = post_wave3_as(
+            router.clone(),
+            "/api/v1/companies/company-1/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            Some("company-2"),
+        )
+        .await;
+        assert_eq!(status, 422, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            value["error"]["code"],
+            serde_json::json!("CUSTOMER_AUTHORITY_WAVE3_REQUEST_INVALID")
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(*statements.lock().unwrap(), 0);
+        let (status, text) = post_wave3_as(
+            router.clone(),
+            "/api/v1/companies/wrong-id/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            Some("company-1"),
+        )
+        .await;
+        assert_eq!(status, 422, "{text}");
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(*statements.lock().unwrap(), 0);
+        let (status, _) = post_wave3_as(
+            router.clone(),
+            "/api/v1/companies/company-1/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            None,
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(*statements.lock().unwrap(), 0);
+        let (status, text) = post_wave3_as(
+            router,
+            "/api/v1/companies/company-1/customer-authority/wave3-command",
+            "127.0.0.1",
+            "https://acme.example.test",
+            Some("company-1"),
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(*statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn denied_write_fails_closed_without_planning() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let statements = Arc::new(std::sync::Mutex::new(0));
+        let router = wave3_router(Arc::new(DenyingBackend {
+            seen: seen.clone(),
+            statements: statements.clone(),
+        }));
+        let (status, text) = post_wave3(
+            router,
+            "/api/v1/holdings/acme/customer-authority/wave3-command",
+            "acme.example.test",
+            "https://acme.example.test",
+        )
+        .await;
+        assert_eq!(status, 403, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["error"]["code"], serde_json::json!("WRITE_DENIED"));
+        assert!(value["data"].is_null(), "{value}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(*statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn planning_backend_keeps_statement_reply() {
+        let router = wave3_router(Arc::new(FakeBackend));
+        let (status, text) = post_wave3(
+            router,
+            "/api/v1/holdings/acme/customer-authority/wave3-command",
+            "acme.example.test",
+            "https://acme.example.test",
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            value["data"]["sql"],
+            serde_json::json!("UPDATE customer_access_bindings SET version=version+1")
+        );
+        assert!(value["data"].get("rowsAffected").is_none(), "{value}");
     }
 }

@@ -90,10 +90,8 @@ fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", message)
 }
 
-/// JS string length (UTF-16 code units), matching Zod `.max()` and the TS
-/// service `.length` checks; astral characters count twice.
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+fn scalars(value: &str) -> usize {
+    value.chars().count()
 }
 
 fn text<'a>(
@@ -105,7 +103,7 @@ fn text<'a>(
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("Invalid publication."))?;
-    if value.is_empty() || js_len(value) > max {
+    if value.is_empty() || scalars(value) > max {
         return Err(invalid("Invalid publication."));
     }
     Ok(value)
@@ -138,7 +136,7 @@ impl CreatePublicationInput {
         if alt_text.is_empty() {
             return Err(invalid("Provide concise alt text."));
         }
-        if js_len(&alt_text) > 500 {
+        if scalars(&alt_text) > 500 {
             return Err(invalid("Invalid publication."));
         }
         // Zod `z.number().int()` accepts integral JSON numbers spelled
@@ -313,18 +311,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_counts_js_utf16_length_for_alt_text() {
-        // 251 astral characters are 251 Rust chars but 502 JS UTF-16 units,
-        // over the Zod/TS 500 limit.
-        let alt = "\u{1f600}".repeat(251);
-        let raw = serde_json::json!({
-            "sourceLinkId": "link-1",
-            "targetType": "holding_brand",
-            "targetId": "acme",
-            "altText": alt,
-        });
+    fn parse_counts_unicode_scalars_for_alt_text() {
+        let raw = |alt_text: String| {
+            serde_json::json!({
+                "sourceLinkId": "link-1",
+                "targetType": "holding_brand",
+                "targetId": "acme",
+                "altText": alt_text,
+            })
+        };
+        assert!(CreatePublicationInput::parse(&raw("\u{1f600}".repeat(500))).is_ok());
         assert_eq!(
-            CreatePublicationInput::parse(&raw).unwrap_err().code,
+            CreatePublicationInput::parse(&raw("ก".repeat(501)))
+                .unwrap_err()
+                .code,
             "VALIDATION_FAILED"
         );
     }

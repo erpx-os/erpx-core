@@ -174,7 +174,7 @@ async function nativeExpenseHttp(base: string, path: string, opts: { method?: st
   });
   if (opts.jar) nativeCaptureCookies(response.setCookie, opts.jar);
   let json: { data?: unknown; error?: { code?: unknown; message?: unknown } } | null = null;
-  try { json = JSON.parse(response.raw.toString()) as typeof json; } catch { /* surfaced by caller status handling */ }
+  try { json = JSON.parse(response.raw.toString()); } catch { /* surfaced by caller status handling */ }
   return { status: response.status, json };
 }
 function nativeContextFrom(facts: Record<string, unknown>): Record<string, string> {

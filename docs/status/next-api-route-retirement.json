@@ -1107,7 +1107,7 @@
         "apps/finance/src/app/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts"
       ],
       "blockers": [
-        "WAIVER W-REFUND-SEAM: refund workspace + export-recovery facts ports fail closed (503 FINANCE_REFUND_WORKSPACE_UNAVAILABLE / FINANCE_REFUND_EXPORT_HISTORY_UNAVAILABLE) until the document-history + bank-evidence scope bind lands; refund command router (create/decide/post) is mounted real. No TS execution path remains.",
+        "WAIVER W-REFUND-SEAM (export-recovery only): refund export-recovery facts port remains fail closed (503 FINANCE_REFUND_EXPORT_HISTORY_UNAVAILABLE) until its document-history bind lands; refund workspace port is bound live (LiveRefundWorkspaceFacts: document-history + bank-evidence scope) and refund command router (create/decide/post) is mounted real; HTTP lease-leg proof still owed before Done. No TS execution path remains.",
         "WAIVER W-STARTER-ORG: starter organization port fail-closed (FINANCE_STARTER_ORGANIZATION_UNAVAILABLE) until the Organization lock/statement-registry bind lands; no TS execution path remains.",
         "WAIVER W-TAX-SIGNATURE: tax-identity Files signature port unset (None); decisions carrying a signature link fail closed until the Files signature bind lands.",
         "WAIVER W-UNPINNED: unported families stay unpinned with no native claim \u2014 first-segments ai, project-cost-allocations, thai-document-changes, withholding-remittances; classifier-only subpaths journals/{id}/{edit,create,reversal}-workspace and bare GET invoices/{id}, payments/{id} (served workspace variants pinned). Several DG command routers are mounted plan-only behind their pre-existing pins.",
@@ -4516,7 +4516,7 @@
         "WAIVER W3/W4: provider/stripe-authority bare operations (stay.replace, booking.cancellation_fee, payment.stripe*, payment.stripe_*refund, refund reserve/liability/settle/unallocated) exact-reject 409 PMS_PROVIDER_AUTHORITY at composition \u2014 parity with TS (staff bare-path calls always refused; live paths are provider sibling services).",
         "WAIVER NotYetNative (18): stay.upgrade/change_dates, guest_account.close/credit/merge, payment.receive/deposit/apply_deposit (cashier settle via existing arm), refund.request/approve/reject/pay, payment.request_transfer/cancel_transfer/verify_transfer, charge.correction.request/review, ota.settle fail closed 503 PMS_WORKSPACE_COMMAND_UNAVAILABLE until family lanes land; no TS execution path remains.",
         "WAIVER W-PARITY: authenticated browser + disposable-Holding parity probes owed post-cutover (all GET views/sections, POST families incl. records stock effects posting downstream via outbox payload, property bootstrap chart creation). Route-gone witnesses green (pms-bare-route-gone + pms-action-route-gone, 7/7).",
-        "WAIVER D9: folio vocabulary canonicalization is owner-decoder-local (bare shape follow); D8 attachment gate: bare commands carrying attachmentSetIds fail closed at composition dispatch prologue (HEAD precedent retained)."
+        "WAIVER D9: guest-account vocabulary canonicalization is owner-decoder-local (bare shape follow); D8 attachment gate: bare commands carrying attachmentSetIds fail closed at composition dispatch prologue (HEAD precedent retained)."
       ],
       "gatewayEntries": [
         "acme.jesadakorn.com|GET|/api/v1/holdings/{holdingSlug}/pms",

@@ -312,9 +312,11 @@ async fn registration_is_scoped_uses_the_cost_handoff_and_persists_direct_readba
                     &mut ledger,
                     &mut cost,
                     &FinanceCurrencyCatalogue,
-                    &input,
-                    "create-key",
-                    500,
+                    CreateAssetInput {
+                        raw: &input,
+                        key: "create-key",
+                        at: 500,
+                    },
                 )
                 .await?;
                 assert_eq!(outcome.result.version, 1);
@@ -1345,9 +1347,11 @@ async fn registration_refuses_foreign_company_sources_and_unscoped_users() {
                     &mut ledger,
                     &mut cost,
                     &FinanceCurrencyCatalogue,
-                    &input,
-                    "foreign-finance-key",
-                    100,
+                    CreateAssetInput {
+                        raw: &input,
+                        key: "foreign-finance-key",
+                        at: 100,
+                    },
                 )
                 .await?;
                 Ok(())
@@ -1461,7 +1465,7 @@ async fn asset_unicode_owner_rows_events_and_invalid_rollback() {
             let mut input=json!({"branchId":"branch","code":key,"name":"Unknown currency","category":"equipment","currency":"ZZZ","acquiredDate":"2026-01-01"});
             input.as_object_mut().unwrap().extend(cost.as_object().unwrap().clone());
             let cost_calls=Arc::new(AtomicUsize::new(0));let observed=cost_calls.clone();
-            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost{calls:cost_calls};create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await;
+            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost{calls:cost_calls};create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="VALIDATION_FAILED"));
             assert_eq!(observed.load(Ordering::SeqCst),0);
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM operational_assets WHERE id=$1").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();assert_eq!(count,0);
@@ -1469,12 +1473,12 @@ async fn asset_unicode_owner_rows_events_and_invalid_rollback() {
         let title="😀".repeat(160);let category="🧭".repeat(80);let placement="📍".repeat(200);let reason="🛠".repeat(2000);
         for (key,name) in [("unicode-asset-too-long","😀".repeat(161)),("unicode-asset-too-short","😀".to_owned())] {
             let input=json!({"branchId":"branch","code":format!("BAD-{key}"),"name":name,"category":"equipment","currency":"THB","costMinor":0,"acquiredDate":"2026-01-01"});
-            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await;
+            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="VALIDATION_FAILED"));
             let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM operational_assets WHERE id=$1),(SELECT count(*) FROM operational_asset_events WHERE asset_id=$1)").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();assert_eq!(counts,(0,0));
         }
         let input=json!({"branchId":"branch","code":"unicode-asset","name":format!("\u{feff}{title}\u{feff}"),"category":category,"currency":"uſd","costMinor":0,"acquiredDate":"2026-01-01"});
-        command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,"unicode-asset-create",500).await?;Ok(())})).await.unwrap();
+        command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key:"unicode-asset-create",at:500}).await?;Ok(())})).await.unwrap();
         let before:(String,String,i64)=sqlx::query_as("SELECT name,category,version FROM operational_assets WHERE id='asset-unicode-asset-create'").fetch_one(pool.raw()).await.unwrap();assert_eq!(before,(title.clone(),category.clone(),1));
         let currency:String=sqlx::query_scalar("SELECT currency FROM operational_assets WHERE id='asset-unicode-asset-create'").fetch_one(pool.raw()).await.unwrap();assert_eq!(currency,"USD");
         let input=json!({"action":"place","expectedVersion":1,"placement":placement,"custodianId":"user-1","reason":reason});
@@ -1498,7 +1502,7 @@ async fn asset_request_ids_obey_selected_scope_and_foreign_sources_do_not_write(
             command(&pool,|c|Box::pin(async move {
                 let a=actor("user-1","company",Some("branch"),Some("department"));
                 let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();
-                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())
+                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())
             })).await.unwrap();
             let scope:(String,Option<String>)=sqlx::query_as("SELECT branch_id,department_id FROM operational_assets WHERE id=$1").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();
             assert_eq!(scope,("branch".into(),Some("department".into())));
@@ -1507,7 +1511,7 @@ async fn asset_request_ids_obey_selected_scope_and_foreign_sources_do_not_write(
             let input=json!({"branchId":"branch","code":key,"name":"Invalid Finance","category":"equipment","currency":"THB","costMinor":1000,"acquiredDate":"2026-01-01","financeAssetId":finance,"financeAssetVersion":1});
             let result=command(&pool,|c|Box::pin(async move {
                 let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();
-                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())
+                create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())
             })).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="CONFLICT"),"Finance source {key}: {result:?}");
             let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM operational_assets WHERE id=$1),(SELECT count(*) FROM operational_asset_events WHERE asset_id=$1)").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();
@@ -1535,15 +1539,15 @@ async fn registration_uses_iso_scale_and_replays_before_current_scale_lookup() {
         sqlx::query("INSERT INTO company_currency_scales(company_id,currency,scale,configured_by,configured_at) VALUES('company','THB',4,'fixture',0),('company','XAG',3,'fixture',0)").execute(pool.raw()).await.unwrap();
         for (key,currency,cost,expected) in [("fixed-usd","USD","1.23",123_i64),("fixed-thb","THB","1.23",123),("custom-xag","XAG","1.234",1234)] {
             let input=json!({"branchId":"branch","code":key,"name":"Scale Asset","category":"equipment","currency":currency,"cost":cost,"acquiredDate":"2026-01-01"});
-            command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await.unwrap();
+            command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await.unwrap();
             let actual:i64=sqlx::query_scalar("SELECT cost_minor FROM operational_assets WHERE id=$1").bind(format!("asset-{key}")).fetch_one(pool.raw()).await.unwrap();assert_eq!(actual,expected,"{key}");
         }
         let too_precise=json!({"branchId":"branch","code":"precise","name":"Precise Asset","category":"equipment","currency":"XAG","cost":"1.2345","acquiredDate":"2026-01-01"});
-        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&too_precise,"too-precise",500).await?;Ok(())})).await;
+        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&too_precise,key:"too-precise",at:500}).await?;Ok(())})).await;
         assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="MONEY_PRECISION_EXCEEDED"));
         for (key,amount) in [("unsafe-decimal","90071992547409.92".to_owned()),("huge-decimal","9".repeat(100))] {
             let input=json!({"branchId":"branch","code":key,"name":"Scale Asset","category":"equipment","currency":"USD","cost":amount,"acquiredDate":"2026-01-01"});
-            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,key,500).await?;Ok(())})).await;
+            let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key,at:500}).await?;Ok(())})).await;
             assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="MONEY_OVERFLOW"));
         }
         sqlx::query("DELETE FROM company_currency_scales WHERE company_id='company' AND currency='XAG'").execute(pool.raw()).await.unwrap();
@@ -1561,13 +1565,13 @@ async fn registration_uses_iso_scale_and_replays_before_current_scale_lookup() {
         }
         let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
         let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(&mut tx,a.clone());let mut ledger=MatchingLedger{expected:input.clone()};let mut cost=RecordingCost::default();
-        let replay=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&input,"custom-xag",600).await.unwrap();assert_eq!(replay.result.version,1);assert!(replay.receipt.is_none());assert_eq!(cost.calls.load(Ordering::SeqCst),0);
-        let mut changed=input.clone();changed["cost"]=json!("1.235");let conflict=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&changed,"custom-xag",600).await;
+        let replay=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&input,key:"custom-xag",at:600}).await.unwrap();assert_eq!(replay.result.version,1);assert!(replay.receipt.is_none());assert_eq!(cost.calls.load(Ordering::SeqCst),0);
+        let mut changed=input.clone();changed["cost"]=json!("1.235");let conflict=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&changed,key:"custom-xag",at:600}).await;
         assert!(matches!(conflict,Err(PgTransactionError::Business(ref e)) if e.code=="IDEMPOTENCY_CONFLICT"));
-        let mut malformed=input.clone();malformed["cost"]=json!("1.2x");let rejected=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&malformed,"custom-xag",600).await;
+        let mut malformed=input.clone();malformed["cost"]=json!("1.2x");let rejected=create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&malformed,key:"custom-xag",at:600}).await;
         assert!(matches!(rejected,Err(PgTransactionError::Business(ref e)) if e.code=="VALIDATION_FAILED"));drop(repo);tx.rollback().await.unwrap();
         let missing=json!({"branchId":"branch","code":"missing-scale","name":"Scale Asset","category":"equipment","currency":"XAG","cost":"1.234","acquiredDate":"2026-01-01"});
-        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,&missing,"missing-scale",500).await?;Ok(())})).await;
+        let result=command(&pool,|c|Box::pin(async move {let a=actor("user-1","company",None,None);let mut repo=PgAssetRegister::new(c,a.clone());let mut ledger=NoCommandLedger::<Error>::default();let mut cost=RecordingCost::default();create_asset(&a,&mut repo,&mut ledger,&mut cost,&FinanceCurrencyCatalogue,CreateAssetInput{raw:&missing,key:"missing-scale",at:500}).await?;Ok(())})).await;
         assert!(matches!(result,Err(PgTransactionError::Business(ref e)) if e.code=="ASSET_CURRENCY_SCALE_REQUIRED"));
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM operational_assets WHERE id IN ('asset-too-precise','asset-missing-scale','asset-unsafe-decimal','asset-huge-decimal')").fetch_one(pool.raw()).await.unwrap();assert_eq!(count,0);
     }).await;
@@ -1712,6 +1716,48 @@ async fn typed_acquisition_cost_preserves_real_lock_conflict_without_legacy_fall
     }).await;
 }
 
+const FROZEN_WORK_FILE_SOURCE: &str = "SELECT jsonb_build_object('record',to_jsonb(r)-'version'-'updated_at','asset',to_jsonb(a),'ownerEligible',EXISTS(SELECT 1 FROM assignments assignment JOIN hr_people person ON person.user_id=assignment.user_id AND person.company_id=assignment.company_id JOIN hr_engagements engagement ON engagement.person_id=person.id AND engagement.company_id=person.company_id WHERE assignment.company_id=r.company_id AND assignment.user_id=r.owner_id AND iam_assignment_active(assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(assignment.user_id,assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(assignment.role,assignment.company_id,'records.write') AND (assignment.scope_kind='holding' OR assignment.scope_kind='branch' AND assignment.scope_node_id=r.branch_id OR assignment.scope_kind='department' AND assignment.scope_node_id=r.department_id) AND person.status='active' AND person.merged_into_id IS NULL AND engagement.status='active' AND engagement.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (engagement.end_date IS NULL OR engagement.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))))::text image FROM maintenance_work_orders r JOIN operational_assets a ON a.id=r.asset_id AND a.company_id=r.company_id AND a.branch_id=r.branch_id AND a.department_id IS NOT DISTINCT FROM r.department_id WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
+const FROZEN_OWNER_SOURCE: &str = "SELECT jsonb_build_object('asset',to_jsonb(r),'finance',to_jsonb(f),'links',(SELECT jsonb_agg(to_jsonb(link) ORDER BY link.id) FROM operational_asset_finance_links link WHERE link.asset_id=r.id))::text image FROM operational_assets r LEFT JOIN finance_assets f ON f.id=r.finance_asset_id AND f.company_id=r.company_id WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
+const FROZEN_OWNER_FILE_SOURCE: &str = "SELECT jsonb_build_object('asset',to_jsonb(r)-'version'-'updated_at','finance',to_jsonb(f),'links',(SELECT jsonb_agg(to_jsonb(link) ORDER BY link.id) FROM operational_asset_finance_links link WHERE link.asset_id=r.id))::text image FROM operational_assets r LEFT JOIN finance_assets f ON f.id=r.finance_asset_id AND f.company_id=r.company_id WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)";
+const FROZEN_ATTACHMENT_DESCRIPTOR: &str = "SELECT company_id,branch_id AS branch_id,department_id AS department_id,version AS version FROM operational_assets WHERE id=? AND company_id=?";
+
+fn dollar_sql(sql: &str) -> String {
+    let mut out = String::new();
+    for (index, chunk) in sql.split('?').enumerate() {
+        if index > 0 {
+            out.push_str(&format!("${index}"));
+        }
+        out.push_str(chunk);
+    }
+    out
+}
+
+#[test]
+fn frozen_purchase_oracles_match_registered_native_plans() {
+    use erpx_assets_server::public::native_read::{
+        BindField, RD_ATTACHMENT_DESCRIPTOR, RD_OWNER_FILE_SOURCE, RD_OWNER_SOURCE,
+        RD_WORK_OWNER_FILE_SOURCE, plan,
+    };
+    assert_eq!(
+        plan(RD_WORK_OWNER_FILE_SOURCE).expect("work file plan").sql,
+        FROZEN_WORK_FILE_SOURCE
+    );
+    assert_eq!(
+        plan(RD_OWNER_SOURCE).expect("owner plan").sql,
+        FROZEN_OWNER_SOURCE
+    );
+    assert_eq!(
+        plan(RD_OWNER_FILE_SOURCE).expect("owner file plan").sql,
+        FROZEN_OWNER_FILE_SOURCE
+    );
+    let descriptor = plan(RD_ATTACHMENT_DESCRIPTOR).expect("descriptor plan");
+    assert_eq!(descriptor.sql, FROZEN_ATTACHMENT_DESCRIPTOR);
+    assert_eq!(
+        descriptor.binds,
+        [BindField::TargetId, BindField::CompanyId]
+    );
+}
+
 #[tokio::test]
 async fn asset_maintenance_join_matches_actual_ts_asset_image() {
     use erpx_assets_server::public::asset_purchase_source::{inspect_asset_maintenance_join,lock_asset_purchase_sources};
@@ -1719,12 +1765,7 @@ async fn asset_maintenance_join_matches_actual_ts_asset_image() {
         setup(&pool).await;
         insert_asset(&pool,"asset-join-source","company","branch",Some("department"),1000,None).await;
         sqlx::query("INSERT INTO public.maintenance_work_orders(id,company_id,branch_id,department_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at) VALUES('asset-join-work','company','branch','department','asset-join-source','Inspect asset','normal','open','user-1','user-1',1,1)").execute(pool.raw()).await.unwrap();
-        let oracle=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
-            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"),"/../../.."))
-            .args(["--conditions=react-server","-e","import {maintenancePurchaseSourceQuery as q} from './modules/maintenance/server/src/adapters/purchase-sources.ts'; let n=0; process.stdout.write(q('work',true).replace(/\\?/g,()=>'$'+(++n)))"])
-            .output().unwrap();
-        assert!(oracle.status.success(),"actual Maintenance TS source unavailable");
-        let legacy=String::from_utf8(oracle.stdout).unwrap();
+        let legacy=dollar_sql(FROZEN_WORK_FILE_SOURCE);
         let rewritten=legacy.replace("FROM maintenance_work_orders r JOIN operational_assets a", "FROM maintenance_asset_purchase_source r JOIN asset_maintenance_source a");
         assert_ne!(legacy,rewritten,"actual Maintenance source shape changed");
         let mut unlocked=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *unlocked).await.unwrap();
@@ -1767,13 +1808,7 @@ async fn selected_asset_purchase_ctes_match_actual_ts_source_query() {
         setup(&pool).await;
         insert_asset(&pool,"selected-asset","company","branch",Some("department"),1000,None).await;
         insert_asset(&pool,"other-asset","company","branch",Some("department"),1000,None).await;
-        // Capture only the query from the actual TS owner function; execution
-        // and all data below are real PostgreSQL in the original fenced unit.
-        let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const db={prepare(sql){return {bind(){return {async first(){return sql}}}}}};const actor={companyId:'company',branchId:'branch',departmentId:'department'};let sqls=[];for(const file of [false,true]){let n=0;const sql=await m.assetOwnerSourceImage(db,actor,{kind:'asset',id:'selected-asset'},file);sqls.push(sql.replace(/\?/g,()=>'$'+(++n)))}process.stdout.write(JSON.stringify(sqls));"#;
-        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/purchases.ts");
-        let out=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).args(["--conditions=react-server","-e",script]).arg(path).output().unwrap();
-        assert!(out.status.success(),"actual Assets TS query unavailable");
-        let legacy:Vec<String>=serde_json::from_slice(&out.stdout).unwrap();
+        let legacy:Vec<String>=vec![dollar_sql(FROZEN_OWNER_SOURCE),dollar_sql(FROZEN_OWNER_FILE_SOURCE)];
         let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
         sqlx::query("SET LOCAL search_path TO pg_catalog, public, pg_temp").execute(&mut *tx).await.unwrap();
         lock_asset_purchase_sources(&mut tx).await.unwrap();
@@ -1807,9 +1842,7 @@ async fn asset_files_descriptor_matches_actual_typescript_owner_sql() {
         for (id,company,department,code) in [(long_id.as_str(),"company",Some("department"),"DESC-LONG"),("descriptor-null","company",None,"DESC-NULL"),("descriptor-foreign","foreign",None,"DESC-FOREIGN")] {
             sqlx::query("INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,created_by,created_at,updated_at) VALUES($1,$2,'branch',$3,$4,'Synthetic','equipment','THB','fixture',0,0)").bind(id).bind(company).bind(department).bind(code).execute(pool.raw()).await.unwrap();
         }
-        // Call actual TS owner adapter to get its fixed SQL and binding order.
-        let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const db={prepare(sql){return {bind(...args){return {async first(){return {sql,args}}}}}}};const r=await m.OperationalAttachmentAssetsFacts(db).readModuleScoped({targetId:'sample',companyId:'company',targetType:'asset'});let n=0;process.stdout.write(JSON.stringify({sql:r.sql.replace(/\?/g,()=>'$'+(++n)),args:r.args}));"#;
-        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/attachments-operational-facts.ts");let output=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).arg("--conditions=react-server").arg("-e").arg(script).arg(path).output().unwrap();assert!(output.status.success(),"actual Assets operational descriptor oracle unavailable");let oracle:Value=serde_json::from_slice(&output.stdout).unwrap();assert_eq!(oracle["args"],json!(["sample","company"]));let sql=format!("SELECT row_to_json(d) FROM ({}) d",oracle["sql"].as_str().unwrap());
+        let sql=format!("SELECT row_to_json(d) FROM ({}) d",dollar_sql(FROZEN_ATTACHMENT_DESCRIPTOR));
         let company=CompanyId::new("company").unwrap();let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();lock_asset_purchase_sources(&mut tx).await.unwrap();
         for id in [long_id.as_str(),"descriptor-null","descriptor-foreign","descriptor-missing"] {
             let source=observe_asset_attachment_descriptor(&mut tx,&company,id).await.unwrap();let expected:Option<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(id).bind("company").fetch_optional(&mut *tx).await.unwrap();

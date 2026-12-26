@@ -256,6 +256,16 @@ pub struct WsState {
     pub marked: bool,
 }
 
+pub struct WsDirectoryRequest<'a> {
+    pub actor: &'a LearningWorkerStartupActor,
+    pub consumer: WsConsumer,
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub input: &'a Value,
+    pub proof: &'a Value,
+    pub person_id: Option<&'a str>,
+}
+
 /// The retained unit primitives behind the shared engine
 /// (`worker-startup.ts` over `project-worker-startup-unit.ts`,
 /// `project-worker-startup-state.ts`, `people-directory.ts:128-129`
@@ -339,13 +349,7 @@ pub trait WsBackend: Send + Sync {
     /// the link/`update` arm): `{id, version}`.
     fn directory<'a>(
         &'a self,
-        actor: &'a LearningWorkerStartupActor,
-        consumer: WsConsumer,
-        key: &'a str,
-        operation: &'a str,
-        input: &'a Value,
-        proof: &'a Value,
-        person_id: Option<&'a str>,
+        request: &'a WsDirectoryRequest<'a>,
     ) -> LearningWorkerStartupFuture<'a, Value>;
 
     /// `readProjectWorkerDirectoryOwned`: the existing directory row
@@ -410,4 +414,52 @@ pub trait LearningWorkerStartupStorePort: Send + Sync {
         statement: &'a str,
         binds: &'a [Value],
     ) -> LearningWorkerStartupFuture<'a, u64>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_fields_match_the_ts_source_policy() {
+        let learn = ws_policy(WsConsumer::Learn);
+        assert_eq!(
+            learn.capabilities,
+            ["learn.assignments", "people.learner-reference"]
+        );
+        assert_eq!(learn.starter_table, "people_learning_worker_starters");
+        assert_eq!(learn.placement_table, "people_learning_worker_placements");
+        assert_eq!(learn.startup_kind, "learning-worker-startup");
+        assert_eq!(learn.placement_kind, "learning-worker-placement");
+        assert_eq!(learn.startup_marker, "_learningWorkerStartup");
+        assert_eq!(learn.placement_marker, "_learningWorkerPlacement");
+        assert_eq!(learn.error_prefix, "LEARNING_WORKER_");
+        let projects = ws_policy(WsConsumer::Projects);
+        assert_eq!(
+            projects.capabilities,
+            ["projects.wbs", "people.worker-reference"]
+        );
+        assert_eq!(projects.starter_table, "people_project_worker_starters");
+        assert_eq!(projects.placement_table, "people_project_worker_placements");
+        assert_eq!(projects.startup_kind, "project-worker-startup");
+        assert_eq!(projects.placement_kind, "project-worker-placement");
+        assert_eq!(projects.startup_marker, "_projectWorkerStartup");
+        assert_eq!(projects.placement_marker, "_projectWorkerPlacement");
+        assert_eq!(projects.error_prefix, "PROJECT_WORKER_");
+        assert_ne!(learn.capabilities, projects.capabilities);
+        assert_ne!(learn.starter_table, projects.starter_table);
+        assert_ne!(learn.placement_table, projects.placement_table);
+        assert_ne!(learn.startup_kind, projects.startup_kind);
+        assert_ne!(learn.placement_kind, projects.placement_kind);
+        assert_ne!(learn.startup_marker, projects.startup_marker);
+        assert_ne!(learn.placement_marker, projects.placement_marker);
+        assert_ne!(learn.error_prefix, projects.error_prefix);
+    }
+
+    #[test]
+    fn purpose_wire_values_match_the_capability_purpose() {
+        assert_eq!(WsPurpose::History.as_str(), "history");
+        assert_eq!(WsPurpose::NewWork.as_str(), "new-work");
+        assert_eq!(WsPurpose::SettleExisting.as_str(), "settle-existing");
+    }
 }

@@ -38,6 +38,7 @@ pub struct ReadScope<'a> {
     pub from_ms: Option<i64>,
     /// Executive engagement range upper bound (exclusive), epoch milliseconds.
     pub to_ms: Option<i64>,
+    pub now_ms: Option<i64>,
 }
 
 /// A plan ready for the caller to run on its existing SQL snapshot.
@@ -66,16 +67,18 @@ fn scope_required(field: BindField) -> BusinessError {
         BindField::WorkIds => "The Marketing read needs the work ids.",
         BindField::FromMs => "The Marketing read needs the range lower bound.",
         BindField::ToMs => "The Marketing read needs the range upper bound.",
+        BindField::NowMs => "The Marketing read needs the current time.",
         BindField::BranchId | BindField::DepartmentId => unreachable!("nullable scope node"),
     };
     BusinessError::invalid("MARKETING_READ_SCOPE_REQUIRED", message)
 }
 
-/// Bind `kind` using `scope`, preserving the exact registered SQL and order.
-pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessError> {
-    let plan: &'static ReadPlan = native_read::plan(kind).ok_or_else(native_read::invalid)?;
-    let mut binds = Vec::with_capacity(plan.binds.len());
-    for &field in plan.binds {
+pub(crate) fn bind_fields(
+    fields: &[BindField],
+    scope: &ReadScope<'_>,
+) -> Result<Vec<Option<String>>, BusinessError> {
+    let mut binds = Vec::with_capacity(fields.len());
+    for &field in fields {
         let required = |value: Option<&str>| {
             value
                 .map(str::to_owned)
@@ -115,13 +118,24 @@ pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessErro
                     .map(|value| value.to_string())
                     .ok_or_else(|| scope_required(field))?,
             ),
+            BindField::NowMs => Some(
+                scope
+                    .now_ms
+                    .map(|value| value.to_string())
+                    .ok_or_else(|| scope_required(field))?,
+            ),
         };
         binds.push(value);
     }
+    Ok(binds)
+}
+
+pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessError> {
+    let plan: &'static ReadPlan = native_read::plan(kind).ok_or_else(native_read::invalid)?;
     Ok(BoundPlan {
         kind: plan.kind,
         sql: plan.sql,
-        binds,
+        binds: bind_fields(plan.binds, scope)?,
     })
 }
 
@@ -149,6 +163,7 @@ mod tests {
             work_ids: Some("[\"candidate-1\"]"),
             from_ms: Some(1_704_067_200_000),
             to_ms: Some(1_735_689_600_000),
+            now_ms: Some(1_704_067_200_000),
         }
     }
 

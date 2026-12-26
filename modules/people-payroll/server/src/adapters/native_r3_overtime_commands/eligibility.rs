@@ -73,6 +73,7 @@ fn quoted(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
+#[cfg(test)]
 pub(crate) fn map_err(error: TxError) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -270,16 +271,29 @@ fn result_json(id: &str, version: i64) -> String {
     format!("{{\"id\":{},\"version\":{}}}", quoted(id), version)
 }
 
-async fn insert_eligibility_ledger(
-    connection: &mut PgConnection,
-    actor: &OvertimeActor,
-    key: &str,
-    id: &str,
-    request_hash: &str,
-    result: &Value,
+struct Ledger<'a> {
+    actor: &'a OvertimeActor,
+    key: &'a str,
+    id: &'a str,
+    hash: &'a str,
+    result: &'a Value,
     version: i64,
     now: TimestampMillis,
+}
+
+async fn insert_eligibility_ledger(
+    connection: &mut PgConnection,
+    ledger: Ledger<'_>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        actor,
+        key,
+        id,
+        hash: request_hash,
+        result,
+        version,
+        now,
+    } = ledger;
     let authority = serde_json::json!({
         "role": "",
         "assignmentId": actor.assignment_id,
@@ -374,12 +388,34 @@ pub(crate) async fn run_eligibility(
     // receipt with a matching fingerprint returns before the
     // authority gate, the lock, or any write — including when the
     // authority has been revoked since the original write.
-    let prior =
-        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
-            .bind(key)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(|_| biz(unavailable()))?;
+    let prior = sqlx::query(
+        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND \
+         operation=$2 AND actor_id=$3 AND record_id=$4 AND \
+         authority_json::jsonb->>'companyId'=$5 AND \
+         authority_json::jsonb->>'assignmentId'=$6 AND \
+         authority_json::jsonb->>'userId'=$7",
+    )
+    .bind(key)
+    .bind("overtime.eligibility")
+    .bind(&actor.user_id)
+    .bind(&input.engagement_id)
+    .bind(&actor.company_id)
+    .bind(&actor.assignment_id)
+    .bind(&actor.user_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| biz(unavailable()))?;
+    if prior.is_none() {
+        let recalled: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM command_receipts WHERE command_id=$1")
+                .bind(key)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| biz(unavailable()))?;
+        if recalled.is_some() {
+            return Err(biz(conflict()));
+        }
+    }
     if let Some(row) = prior {
         let stored: String = row
             .try_get("request_hash")
@@ -473,13 +509,15 @@ pub(crate) async fn run_eligibility(
         .map_err(|_| biz(unavailable()))?;
     insert_eligibility_ledger(
         &mut *connection,
-        actor,
-        key,
-        &input.engagement_id,
-        &hash,
-        &result,
-        version,
-        now,
+        Ledger {
+            actor,
+            key,
+            id: &input.engagement_id,
+            hash: &hash,
+            result: &result,
+            version,
+            now,
+        },
     )
     .await?;
     Ok(result)
@@ -783,9 +821,11 @@ mod tests {
             .unwrap();
             assert_eq!(receipt.try_get::<String, _>("operation").unwrap(), "overtime.eligibility");
             assert_eq!(receipt.try_get::<String, _>("record_id").unwrap(), "e-req");
-            let stored: Value =
-                serde_json::from_str(&receipt.try_get::<String, _>("result_json").unwrap())
-                    .unwrap();
+            let stored_raw = receipt
+                .try_get::<Option<String>, _>("result_json")
+                .unwrap()
+                .unwrap();
+            let stored: Value = serde_json::from_str(&stored_raw).unwrap();
             assert_eq!(stored, result);
             assert_eq!(count(&pool, format!("SELECT count(*) FROM audit_events WHERE command_id='{key}'")).await, 1);
             assert_eq!(count(&pool, format!("SELECT count(*) FROM outbox_events WHERE command_id='{key}'")).await, 1);
@@ -812,6 +852,67 @@ mod tests {
             assert_eq!(error.kind, FailureKind::Conflict);
             assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
             assert_eq!(error.message, "This command key belongs to a different request.");
+
+            let seeded_hash = request_hash(&who, &eligibility_input(&first).unwrap());
+            let authority = "{\"role\":\"\",\"assignmentId\":\"a-hr\",\
+                \"companyId\":\"company\",\"branchId\":null,\"departmentId\":null,\
+                \"userId\":\"hr-user\"}";
+            let foreign_authority = "{\"role\":\"\",\"assignmentId\":\"a-hr\",\
+                \"companyId\":\"other-co\",\"branchId\":null,\"departmentId\":null,\
+                \"userId\":\"hr-user\"}";
+            let foreign_user_authority = "{\"role\":\"\",\"assignmentId\":\"a-hr\",\
+                \"companyId\":\"company\",\"branchId\":null,\"departmentId\":null,\
+                \"userId\":\"other-user\"}";
+            for (foreign_key, operation, actor_id, authority_json) in [
+                (
+                    "eligibility-key-foreign-op",
+                    "overtime.save",
+                    "hr-user",
+                    authority,
+                ),
+                (
+                    "eligibility-key-foreign-user",
+                    "overtime.eligibility",
+                    "other-user",
+                    foreign_user_authority,
+                ),
+                (
+                    "eligibility-key-foreign-co",
+                    "overtime.eligibility",
+                    "hr-user",
+                    foreign_authority,
+                ),
+            ] {
+                sqlx::query(
+                    "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,\
+                     record_id,result_json,created_at,authority_json) \
+                     VALUES($1,$2,$3,$4,'e-req','{\"id\":\"e-req\",\"version\":99}',$5,$6)",
+                )
+                .bind(foreign_key)
+                .bind(operation)
+                .bind(actor_id)
+                .bind(&seeded_hash)
+                .bind(NOW)
+                .bind(authority_json)
+                .execute(pool.raw())
+                .await
+                .unwrap();
+                let error = run(&pool, granted.clone(), &who, &first, foreign_key)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.kind, FailureKind::Conflict);
+                assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+                assert_eq!(error.message, "This command key belongs to a different request.");
+                assert_eq!(
+                    count(
+                        &pool,
+                        format!("SELECT count(*) FROM command_receipts WHERE command_id='{foreign_key}'")
+                    )
+                    .await,
+                    1
+                );
+            }
+            assert_eq!(fake.calls().len(), 1);
 
             // Replay precedes the authority gate: revoked authority
             // still replays the prior result.

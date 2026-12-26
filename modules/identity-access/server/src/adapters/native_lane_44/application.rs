@@ -72,7 +72,7 @@ pub fn missing_key() -> BusinessError {
 
 /// Owner-owned key shape, identical across the IAM and active Company routes.
 pub fn valid_key(key: &str) -> bool {
-    (8..=180).contains(&key.len())
+    (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))

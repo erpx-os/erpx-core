@@ -164,7 +164,7 @@ impl CustomerTimelineQuery {
     pub fn validate(&self) -> Result<(), BusinessError> {
         self.normalized_limit()?;
         if self.cursor.as_deref().is_some_and(|value| {
-            value.is_empty() || value.len() > CURSOR_LIMIT || value.chars().any(char::is_control)
+            value.is_empty() || value.chars().count() > CURSOR_LIMIT || value.chars().any(char::is_control)
         }) {
             return Err(cursor_invalid());
         }
@@ -173,7 +173,7 @@ impl CustomerTimelineQuery {
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
-    !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= limit && !value.chars().any(char::is_control)
 }
 
 fn valid_href(value: &str) -> bool {
@@ -236,7 +236,7 @@ impl CustomerTimelineItem {
         };
         if !valid_source_pair(&self.source_type, prefix)
             || RecordId::new(suffix).is_err()
-            || self.id.len() > ID_LIMIT
+            || self.id.chars().count() > ID_LIMIT
             || RecordId::new(self.source_id.clone()).is_err()
             || !valid_text(&self.title, TITLE_LIMIT)
             || !valid_text(&self.status, STATUS_LIMIT)
@@ -322,7 +322,7 @@ impl ExecutiveCustomerActivityQuery {
         if self
             .query
             .as_deref()
-            .is_some_and(|value| value.len() > 200 || value.chars().any(char::is_control))
+            .is_some_and(|value| value.chars().count() > 200 || value.chars().any(char::is_control))
         {
             return Err(BusinessError::invalid(
                 "CUSTOMER_ACTIVITY_QUERY_INVALID",
@@ -336,10 +336,10 @@ impl ExecutiveCustomerActivityQuery {
         {
             return Err(source_invalid());
         }
-        if let Some(cursor) = &self.cursor {
-            if cursor.at < 0 || !valid_text(&cursor.id, ID_LIMIT) {
-                return Err(cursor_invalid());
-            }
+        if let Some(cursor) = &self.cursor
+            && (cursor.at < 0 || !valid_text(&cursor.id, ID_LIMIT))
+        {
+            return Err(cursor_invalid());
         }
         Ok(())
     }
@@ -392,7 +392,7 @@ fn base64url_value(byte: u8) -> Option<u8> {
 }
 
 fn base64url_decode(value: &str) -> Option<Vec<u8>> {
-    if value.is_empty() || value.len() % 4 == 1 {
+    if value.is_empty() || value.chars().count() % 4 == 1 {
         return None;
     }
     let bytes = value.as_bytes();
@@ -449,7 +449,7 @@ pub(crate) fn encode_cursor(
     };
     let value = serde_json::to_vec(&wire).map_err(|_| cursor_invalid())?;
     let encoded = base64url_encode(&value);
-    if encoded.len() > CURSOR_LIMIT {
+    if encoded.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     Ok(encoded)
@@ -459,7 +459,7 @@ pub(crate) fn decode_cursor(
     value: &str,
     scope: &str,
 ) -> Result<CustomerTimelineCursor, BusinessError> {
-    if value.is_empty() || value.len() > CURSOR_LIMIT {
+    if value.is_empty() || value.chars().count() > CURSOR_LIMIT {
         return Err(cursor_invalid());
     }
     let bytes = base64url_decode(value).ok_or_else(cursor_invalid)?;
@@ -553,4 +553,79 @@ pub struct CustomerTimelinePage {
     pub next_cursor: Option<String>,
     pub coverage: Vec<&'static str>,
     pub limitations: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(name: String, code: String) -> CustomerAccount {
+        CustomerAccount {
+            id: "customer-1".into(),
+            name,
+            code,
+        }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(
+            account("ก".repeat(300), "C-001".into())
+                .validate("customer-1")
+                .is_ok()
+        );
+        assert!(
+            account("ก".repeat(301), "C-001".into())
+                .validate("customer-1")
+                .is_err()
+        );
+        assert!(
+            account("Acme".into(), "ก".repeat(200))
+                .validate("customer-1")
+                .is_ok()
+        );
+        assert!(
+            account("Acme".into(), "ก".repeat(201))
+                .validate("customer-1")
+                .is_err()
+        );
+        let mut item = CustomerTimelineItem {
+            id: "order:source-1".into(),
+            source_id: "source-1".into(),
+            source_type: "order".into(),
+            title: "ก".repeat(500),
+            status: "😀".repeat(200),
+            version: 1,
+            at: 1,
+            href: "/commerce/orders/source-1".into(),
+        };
+        assert!(item.validate().is_ok());
+        item.title = "ก".repeat(501);
+        assert!(item.validate().is_err());
+        item.title = "recorded".into();
+        item.status = "ก".repeat(201);
+        assert!(item.validate().is_err());
+    }
+
+    #[test]
+    fn cursor_bounds_count_unicode_scalars() {
+        let mut query = CustomerTimelineQuery {
+            cursor: Some("é".repeat(1000)),
+            limit: None,
+        };
+        assert!(query.validate().is_ok());
+        query.cursor = Some("é".repeat(1001));
+        assert!(query.validate().is_err());
+        assert!(decode_cursor(&"é".repeat(5), "scope").is_err());
+        assert!(decode_cursor(&"😀".repeat(1000), "scope").is_err());
+        let encoded = encode_cursor(
+            "scope",
+            &CustomerTimelineCursor {
+                at: 7,
+                id: "order:one".into(),
+            },
+        )
+        .expect("encoded");
+        assert_eq!(decode_cursor(&encoded, "scope").expect("decoded").at, 7);
+    }
 }

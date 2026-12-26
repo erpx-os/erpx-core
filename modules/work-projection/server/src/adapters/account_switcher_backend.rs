@@ -20,8 +20,8 @@
 //! - `product_handoff`: configured product origin (platform product-hosts
 //!   rules stay platform-owned; the SSO wrap lives in the application fn).
 use crate::adapters::account_switcher_http::{
-    AccountSwitcherBackend, AccountSwitcherFuture, FrontRoleScope, ProviderContext, SwitcherRoles,
-    SwitcherUser, SwitcherWorkspace, SwitcherWorkspaceKind,
+    AccountSwitcherBackend, AccountSwitcherFuture, FrontRoleScope, ProviderContext,
+    SwitcherPageAccess, SwitcherRoles, SwitcherUser, SwitcherWorkspace, SwitcherWorkspaceKind,
 };
 use crate::application::account_switcher::{
     FrontRoleSelection, FrontSelection, front_role_selection, front_role_state, product_handoff,
@@ -29,7 +29,7 @@ use crate::application::account_switcher::{
 };
 use crate::domain::account_switcher::{
     AdminLaunchChoice, FrontRoleOption, ProductLaunchChoice, SessionActor, WorkRoleOption,
-    switcher_workspaces, work_roles,
+    form_encode, switcher_workspaces, work_roles,
 };
 use erpx_identity_access_server::public::provider_context::{
     ProviderContextSeed, ProviderContextSelection,
@@ -111,6 +111,81 @@ pub trait SwitcherWorkRolePort: Send + Sync {
         revision: i64,
         version: i64,
     ) -> AccountSwitcherFuture<'a, ()>;
+    fn product_page_access<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+        Box::pin(async move {
+            let mut scoped = workspace.clone();
+            scoped.target = path.to_owned();
+            let raw = self.work_roles(headers, &scoped).await?;
+            Ok(SwitcherPageAccess {
+                target: raw.selected_id.map(|_| path.to_owned()),
+                choose_role: format!(
+                    "/choose-work-role?companyId={}&next={}",
+                    workspace.company_id,
+                    form_encode(path)
+                ),
+            })
+        })
+    }
+    fn admin_page_access<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+        Box::pin(async move {
+            let mut scoped = workspace.clone();
+            scoped.target = path.to_owned();
+            let raw = self.work_roles(headers, &scoped).await?;
+            Ok(SwitcherPageAccess {
+                target: raw.selected_id.map(|_| path.to_owned()),
+                choose_role: format!(
+                    "/admin/choose-work-role?companyId={}&next={}",
+                    workspace.company_id,
+                    form_encode(path)
+                ),
+            })
+        })
+    }
+}
+
+fn value_pathname(value: &str) -> &str {
+    let path = value.split(['?', '#']).next().unwrap_or_default();
+    match path.split_once("://") {
+        Some((_, rest)) => match rest.find('/') {
+            Some(index) => &rest[index..],
+            None => "/",
+        },
+        None => path,
+    }
+}
+
+fn holdings_value_slug(value: &str) -> String {
+    let segments: Vec<&str> = value_pathname(value)
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if segments.first() == Some(&"holdings") {
+        segments.get(1).copied().unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn front_value_slug(value: &str) -> String {
+    let mut segments = value_pathname(value)
+        .split('/')
+        .filter(|part| !part.is_empty());
+    let first = segments.next().unwrap_or_default();
+    if first == "front" {
+        segments.next().unwrap_or_default().to_owned()
+    } else {
+        first.to_owned()
+    }
 }
 
 pub trait SwitcherProviderPort: Send + Sync {
@@ -306,6 +381,63 @@ impl AccountSwitcherBackend for LocalAccountSwitcherBackend {
     fn product_handoff(&self, product_id: &str, path: &str) -> Option<String> {
         let origin = self.origins.product_origin(product_id);
         product_handoff(origin.as_deref(), product_id, path)
+    }
+
+    fn product_page_access<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+        self.work_roles.product_page_access(headers, workspace, path)
+    }
+
+    fn admin_page_access<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+        self.work_roles.admin_page_access(headers, workspace, path)
+    }
+
+    fn holding_host_for_host(&self, host: &str) -> Option<String> {
+        if crate::adapters::account_switcher_launcher_ports::holding_routing_enabled() {
+            crate::adapters::account_switcher_launcher_ports::holding_slug_for_host(host)
+                .map(str::to_owned)
+        } else {
+            None
+        }
+    }
+
+    fn parse_holding_route(&self, holding_slug: &str, pathname: &str) -> Option<String> {
+        crate::adapters::account_switcher_launcher_ports::parse_holding_route_internal(
+            holding_slug,
+            pathname,
+            crate::adapters::account_switcher_launcher_ports::company_address_routing(
+                holding_slug,
+            ),
+        )
+    }
+
+    fn holding_ui_url(&self, value: &str, company: Option<&str>) -> Option<String> {
+        crate::adapters::account_switcher_launcher_ports::holding_ui_url(
+            value,
+            company,
+            crate::adapters::account_switcher_launcher_ports::company_address_routing(
+                &holdings_value_slug(value),
+            ),
+        )
+    }
+
+    fn holding_front_ui_url(&self, value: &str, app: &str) -> Option<String> {
+        crate::adapters::account_switcher_launcher_ports::holding_front_ui_url(
+            value,
+            app,
+            crate::adapters::account_switcher_launcher_ports::company_address_routing(
+                &front_value_slug(value),
+            ),
+        )
     }
 }
 

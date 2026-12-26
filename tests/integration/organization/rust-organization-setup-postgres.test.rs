@@ -570,6 +570,102 @@ async fn apply_template_persists_positions_replays_and_refuses_stale_or_foreign_
         })
         .await;
         business(foreign, "TEMPLATE_NOT_FOUND");
+
+        let cross_tenant_replay = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationSetup::new(connection);
+                apply_template(
+                    &mut ports,
+                    actor(
+                        "foreign",
+                        "foreign-owner",
+                        "assignment-foreign",
+                        &["organization.manage"],
+                        None,
+                        None,
+                    ),
+                    "organization-apply-0001",
+                    template_id,
+                    ApplyTemplateInput {
+                        expected_version: 1,
+                        branch_id: Some("branch".into()),
+                        department_id: Some("department".into()),
+                        reason: "Apply the reviewed organization template".to_owned(),
+                    },
+                    &clock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await;
+        business(cross_tenant_replay, "IDEMPOTENCY_CONFLICT");
+
+        let cross_user_replay = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationSetup::new(connection);
+                apply_template(
+                    &mut ports,
+                    actor(
+                        "company",
+                        "limited",
+                        "assignment-limited",
+                        &["organization.manage"],
+                        None,
+                        None,
+                    ),
+                    "organization-apply-0001",
+                    template_id,
+                    ApplyTemplateInput {
+                        expected_version: 1,
+                        branch_id: Some("branch".into()),
+                        department_id: Some("department".into()),
+                        reason: "Apply the reviewed organization template".to_owned(),
+                    },
+                    &clock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await;
+        business(cross_user_replay, "IDEMPOTENCY_CONFLICT");
+
+        let effects: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM organization_positions WHERE company_id='company'), \
+             (SELECT count(*) FROM organization_positions WHERE company_id='foreign'), \
+             (SELECT count(*) FROM command_receipts WHERE command_id='organization-apply-0001'), \
+             (SELECT count(*) FROM audit_events WHERE command_id='organization-apply-0001'), \
+             (SELECT count(*) FROM outbox_events WHERE command_id='organization-apply-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(effects, (3, 0, 1, 1, 1));
+
+        let preserved = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationSetup::new(connection);
+                apply_template(
+                    &mut ports,
+                    owner(),
+                    "organization-apply-0001",
+                    template_id,
+                    ApplyTemplateInput {
+                        expected_version: 1,
+                        branch_id: Some("branch".into()),
+                        department_id: Some("department".into()),
+                        reason: "Apply the reviewed organization template".to_owned(),
+                    },
+                    &clock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(preserved, applied);
     })
     .await;
 }
@@ -737,12 +833,12 @@ async fn records_department_head_preserves_actual_typescript_seat_and_legacy_pre
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("src/adapters/department-authority-reads.ts"),
         ).unwrap();
-        let seat_prefix = "seat:(kind,scope)=>db.prepare('";
-        let legacy_prefix = "legacyHead:async(id)=>(await db.prepare('";
-        assert_eq!(source.matches(seat_prefix).count(), 1);
-        assert_eq!(source.matches(legacy_prefix).count(), 1);
-        let seat_sql = source.split_once(seat_prefix).unwrap().1.split_once('\'').unwrap().0;
-        let legacy_sql = source.split_once(legacy_prefix).unwrap().1.split_once('\'').unwrap().0;
+        assert_eq!(source.matches("'dept_auth_read_seat'").count(), 1);
+        assert_eq!(source.matches("'dept_auth_read_legacy_head'").count(), 1);
+        assert!(!source.contains("seat:(kind,scope)=>db.prepare('"));
+        assert!(!source.contains("legacyHead:async(id)=>(await db.prepare('"));
+        let seat_sql = erpx_organization_server::public::organization_owner_write::owner_statement("dept_auth_read_seat", &[serde_json::Value::from("company"), serde_json::Value::from("head"), serde_json::Value::from("department")]).unwrap().0;
+        let legacy_sql = erpx_organization_server::public::organization_owner_write::owner_statement("dept_auth_read_legacy_head", &[serde_json::Value::from("company"), serde_json::Value::from("department")]).unwrap().0;
         assert_eq!(seat_sql.matches('?').count(), 3);
         assert_eq!(legacy_sql.matches('?').count(), 2);
         let mut seat_index = 0;

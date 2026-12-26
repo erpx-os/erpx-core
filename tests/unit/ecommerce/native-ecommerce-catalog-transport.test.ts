@@ -160,6 +160,7 @@ describe('native Ecommerce catalog transport',()=>{
  });
 });
 
+import {readFileSync} from 'node:fs';
 import {nativeEcommerceOwnerWrite} from '../../../modules/ecommerce/server/src/adapters/native-wave2';
 
 describe('native ecommerce wave2 transport context',()=>{
@@ -191,5 +192,29 @@ describe('native ecommerce wave2 transport context',()=>{
    if(previous===undefined)delete process.env.ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG;
    else process.env.ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG=previous;
   }
+ });
+ it('accepts the bare owner acknowledgement the checkout-wave2 router returns',async()=>{
+  const previous=process.env.ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG;
+  process.env.ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG=JSON.stringify({
+   privateBaseUrl:'http://127.0.0.1:44994',host:'acme.example.com',
+   holdingSlug:'acme',origin:'https://acme.example.com',timeoutMs:1000,
+  });
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({id:'record',kind:'channel.create'}),{
+   status:200,headers:{'content-type':'application/json'},
+  })));
+  try{
+   await expect(nativeEcommerceOwnerWrite('channel.create',[],'record',{
+    userId:'user',companyId:'company',
+   },'wave2-key-12345678')).resolves.toEqual({id:'record',kind:'channel.create'});
+  }finally{
+   vi.unstubAllGlobals();
+   if(previous===undefined)delete process.env.ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG;
+   else process.env.ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG=previous;
+  }
+ });
+ it('browser simulation seeding emits the wave2 config the transport requires',()=>{
+  const source=readFileSync(new URL('../../../scripts/local/browser-simulation.ts',import.meta.url),'utf8');
+  expect(source).toContain('ERPX_NATIVE_ECOMMERCE_WAVE2_CONFIG:JSON.stringify(seedSingular)');
+  expect(source).toContain("const seedSingular={privateBaseUrl:seedBase,host:seedLead.host,holdingSlug:seedLead.holdingSlug,origin:seedLead.origin,timeoutMs:10000};");
  });
 });

@@ -2,11 +2,16 @@
 //!
 //! Storage text follows Node/PostgreSQL's UTF-8 replacement behavior; receipt
 //! identity retains the original UTF-16 units after the legacy Zod transforms.
+#[cfg(test)]
 use erpx_assets_server::public::asset_http::normalized_asset_command_input;
+#[cfg(test)]
 use erpx_platform_shared_server::public::BusinessError;
+#[cfg(test)]
 use erpx_workflow_server::public::commands::CommandJson;
+#[cfg(test)]
 use serde_json::{Map, Value};
 
+#[cfg(test)]
 const CREATE: &[&str] = &[
     "id",
     "branchId",
@@ -22,6 +27,7 @@ const CREATE: &[&str] = &[
     "financeAssetId",
     "financeAssetVersion",
 ];
+#[cfg(test)]
 const PLACE: &[&str] = &[
     "id",
     "action",
@@ -30,8 +36,11 @@ const PLACE: &[&str] = &[
     "custodianId",
     "reason",
 ];
+#[cfg(test)]
 const CONDITION: &[&str] = &["id", "action", "expectedVersion", "condition", "reason"];
+#[cfg(test)]
 const RETIRE: &[&str] = &["id", "action", "expectedVersion", "reason"];
+#[cfg(test)]
 const LINK: &[&str] = &[
     "id",
     "action",
@@ -40,6 +49,7 @@ const LINK: &[&str] = &[
     "financeAssetVersion",
     "reason",
 ];
+#[cfg(test)]
 const IDENTITIES: &[&str] = &[
     "id",
     "branchId",
@@ -48,11 +58,14 @@ const IDENTITIES: &[&str] = &[
     "financeAssetId",
     "custodianId",
 ];
+#[cfg(test)]
 const TRIMMED: &[&str] = &["code", "name", "category", "placement", "reason"];
 
+#[cfg(test)]
 fn invalid() -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", "Review the requested Asset command.")
 }
+#[cfg(test)]
 fn trimmed(units: &[u16]) -> &[u16] {
     let white = |c: &u16| matches!(*c, 0x0009..=0x000d | 0x0020 | 0x00a0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff);
     let first = units.iter().position(|c| !white(c)).unwrap_or(units.len());
@@ -63,6 +76,7 @@ fn trimmed(units: &[u16]) -> &[u16] {
     &units[first..end]
 }
 
+#[cfg(test)]
 pub(crate) struct AssetCommandWire {
     pub storage: Value,
     pub input: CommandJson,
@@ -70,6 +84,7 @@ pub(crate) struct AssetCommandWire {
     pub unsafe_identity: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn parse_asset_command_wire(body: &[u8]) -> Result<AssetCommandWire, BusinessError> {
     let text = std::str::from_utf8(body).map_err(|_| invalid())?;
     let source = CommandJson::parse(text)?;

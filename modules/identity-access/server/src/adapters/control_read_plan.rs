@@ -1,9 +1,6 @@
-//! Owner-local read-plan registry for identity_access statements retired from
-//! TypeScript. A closed discriminator resolves to a byte-pinned statement; the
-//! TS caller executes the reply on its own already-open Control or Holding
-//! transaction, so the caller's lease/snapshot semantics are preserved and no
-//! SQL literal remains in the TypeScript owner. No SQL is accepted from the
-//! wire and no business authority is minted here.
+use crate::adapters::control_read_plan_execute::{
+    ControlReadExecutePort, ControlReadExecuteRequest,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, routing::post,
@@ -265,6 +262,7 @@ pub const PC_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD: &str = "pc_guard_messaging_act
 pub const PC_GUARD_SOCIAL_ASSIGNMENT_HEAD: &str = "pc_guard_social_assignment_head";
 pub const PC_GUARD_PMS_SOURCE_READABLE_HEAD: &str = "pc_guard_pms_source_readable_head";
 pub const PC_GUARD_ORG_CHANNEL_ASSIGNMENT: &str = "pc_guard_org_channel_assignment";
+pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";
 pub const PC_GUARD_REVOKED_SESSION_PROBE_HEAD: &str = "pc_guard_revoked_session_probe_head";
 pub const PC_TAIL_R34_MEMBER_VERSION_CAST: &str = "pc_tail_r34_member_version_cast";
 pub const PC_TAIL_R34_MEMBER_VERSION_PLAIN: &str = "pc_tail_r34_member_version_plain";
@@ -1421,11 +1419,11 @@ pub const SQL_FINANCE_ATTACHMENT_REVIEW_GUARD: &str = r#"EXISTS(SELECT 1 FROM ia
 pub const SQL_FINANCE_ATTACHMENT_MIGRATION_GUARD: &str = r#"EXISTS(SELECT 1 FROM iam_migrations WHERE id=? AND company_id=? AND version=?)"#;
 pub const SQL_PEOPLE_DIRECTORY_MEMBER_LINK_GUARD: &str = r#"EXISTS(SELECT 1 FROM assignments WHERE user_id=? AND company_id=? AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?) AND NOT EXISTS(SELECT 1 FROM (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) hr_people WHERE user_id=? AND company_id=? AND id!=? AND merged_into_id IS NULL)"#;
 pub const SQL_GRANT_SCOPE_NODE: &str = r#"SELECT * FROM (SELECT "id", "kind", "slug", "display_name", "parent_id", "company_id", "branch_id", "status", "hierarchy_revision" FROM organization_nodes) organization_nodes WHERE id=$1 AND company_id=$2 AND kind=$3 AND status='active'"#;
-pub const SQL_ADMIN_WORKSPACE_ACTOR_SCOPE: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+pub const SQL_ADMIN_WORKSPACE_ACTOR_SCOPE: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM assignments WHERE id=? AND company_id=? AND version=?)"#;
-pub const SQL_ADMIN_WORKSPACE_ACTOR_SCOPE_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+pub const SQL_ADMIN_WORKSPACE_ACTOR_SCOPE_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id)) AND EXISTS(SELECT 1 FROM assignments WHERE id=? AND company_id=? AND version=?)"#;
@@ -1435,23 +1433,23 @@ pub const SQL_QUEUED_PERMISSION_AUTHORITY: &str = r#"SELECT EXISTS(SELECT 1 FROM
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,?)
-    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=queued_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=queued_scope.department_id)) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=queued_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) queued_scope"#;
-pub const SQL_QUEUED_ACCOUNT_AUTHORITY: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=queued_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=queued_scope.department_id)) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=queued_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?::bigint)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) queued_scope"#;
+pub const SQL_QUEUED_ACCOUNT_AUTHORITY: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
- AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
-pub const SQL_QUEUED_ACCOUNT_AUTHORITY_CONTEXT: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+ AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?::bigint)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
+pub const SQL_QUEUED_ACCOUNT_AUTHORITY_CONTEXT: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
- AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
-pub const SQL_QUEUED_ACCOUNT_HR: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+ AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?::bigint)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
+pub const SQL_QUEUED_ACCOUNT_HR: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
- AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id)) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
-pub const SQL_QUEUED_ACCOUNT_CONTEXT_HR: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+ AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id)) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?::bigint)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
+pub const SQL_QUEUED_ACCOUNT_CONTEXT_HR: &str = r#"SELECT EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
- AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id)) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
+ AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id)) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions r WHERE r.company_id=workforce_actor_scope.company_id AND r.user_id=? AND r.session_id=?) AND (?::bigint IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=? AND a.version=?::bigint)) allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) workforce_actor_scope"#;
 pub const SQL_ATTACHMENT_REVIEW_VERSION_STEP: &str = r#"UPDATE iam_reviews SET version=version+1 WHERE id=? AND version=?"#;
 pub const SQL_ATTACHMENT_MIGRATION_VERSION_STEP: &str = r#"UPDATE iam_migrations SET version=version+1 WHERE id=? AND version=?"#;
 pub const SQL_PMS_ASSIGNEE_SCOPE: &str = r#"SELECT 1 FROM assignments WHERE user_id=? AND company_id=? AND revoked_at IS NULL AND valid_from<=? AND valid_until>? AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=?))"#;
@@ -1558,9 +1556,9 @@ pub const SQL_PROTECTED_PERSON_GUARD: &str =
 /// order, and executes the reply there; the FOR SHARE lock travels with
 /// its statement.
 pub const SQL_POS_ASSIGNMENT_LOCK: &str =
-    "SELECT id FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3 AND role=$4 AND revoked_at IS NULL AND valid_from<=$5 AND valid_until>$6 AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=$7)) FOR SHARE";
+    "SELECT id FROM assignments WHERE id=? AND user_id=? AND company_id=? AND role=? AND revoked_at IS NULL AND valid_from<=? AND valid_until>? AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=?)) FOR SHARE";
 pub const SQL_PMS_HOSPITALITY_ROLES: &str =
-    "SELECT DISTINCT role,user_id FROM assignments WHERE company_id=$1 AND revoked_at IS NULL AND valid_from<=$2 AND valid_until>$3 AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=$4))";
+    "SELECT DISTINCT role,user_id FROM assignments WHERE company_id=? AND revoked_at IS NULL AND valid_from<=? AND valid_until>? AND (scope_kind='holding' OR (scope_kind='branch' AND scope_node_id=?))";
 /// r36 read-tail retirement: complete fixed SELECTs whose TypeScript literals
 /// were deleted. Each caller still opens its own unit, binds in the original
 /// order, and executes the reply there; locks travel with their statement.
@@ -1673,7 +1671,7 @@ pub const SQL_SRC_IAM_REVIEWS: &str =
 pub const SQL_GUARD_ASSIGNMENT_READ_HEAD: &str =
     "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=";
 pub const SQL_GUARD_ACTOR_SCOPE_BASE: &str =
-    "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?))";
+    "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint))";
 pub const SQL_GUARD_ACTOR_SCOPE_AUTHORITY: &str =
     "EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 pub const SQL_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD: &str =
@@ -1684,6 +1682,8 @@ pub const SQL_GUARD_PMS_SOURCE_READABLE_HEAD: &str =
     "EXISTS(SELECT 1 FROM assignments pa WHERE pa.user_id=";
 pub const SQL_GUARD_ORG_CHANNEL_ASSIGNMENT: &str =
     "EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
+pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =
+    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?";
 pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =
     "SELECT 1 FROM iam_revoked_sessions WHERE session_id=";
 pub const SQL_TAIL_R34_MEMBER_VERSION_CAST: &str =
@@ -2043,31 +2043,52 @@ pub const SQL_EXEC_PENDING_METRIC_DEPARTMENT_DEPARTMENT: &str = r#"SELECT CASE W
 /// base, active authority, HR appointment, or both. Binds are Company, branch,
 /// department followed by the exact scope-helper order (19/25/23/29 total).
 pub const IA_WORKFORCE_ACTOR_SCOPE_BASE: &str = "identity_access_workforce_actor_scope_base";
-pub const SQL_WORKFORCE_ACTOR_SCOPE_BASE: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+pub const SQL_WORKFORCE_ACTOR_SCOPE_BASE: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
 
 pub const IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY: &str = "identity_access_workforce_actor_scope_authority";
-pub const SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+pub const SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
 
 pub const IA_WORKFORCE_ACTOR_SCOPE_HR: &str = "identity_access_workforce_actor_scope_hr";
-pub const SQL_WORKFORCE_ACTOR_SCOPE_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+pub const SQL_WORKFORCE_ACTOR_SCOPE_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
 
 pub const IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR: &str = "identity_access_workforce_actor_scope_authority_hr";
-pub const SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+pub const SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
 
 const BODY_LIMIT: usize = 8 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+
+pub fn plan_ref(kind: &str, values: &[Value]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let canonical = format!("{kind}\n{}", serde_json::to_string(values).unwrap_or_default());
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(canonical.as_bytes()) {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn valid_actor(value: &str) -> bool {
+    RecordId::new(value).is_ok()
+        && !value.is_empty()
+        && value.chars().count() <= 200
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'@'))
+}
 
 /// A planned Control read. `sql` is a byte-pinned owner constant; `values` is
 /// the positional payload in the statement's bind order.
@@ -2097,13 +2118,45 @@ enum Bind {
 fn valid_text(value: &Value) -> bool {
     value
         .as_str()
-        .is_some_and(|text| !text.is_empty() && text.len() <= 512)
+        .is_some_and(|text| !text.is_empty() && text.chars().count() <= 512)
 }
 
 fn valid_json(value: &Value) -> bool {
     value
         .as_str()
-        .is_some_and(|text| !text.is_empty() && text.len() <= 4_096)
+        .is_some_and(|text| !text.is_empty() && text.chars().count() <= 4_096)
+}
+
+fn with_executed(mut data: Value, executed: Value) -> Result<Value, BusinessError> {
+    let Value::Object(values) = executed else {
+        return Err(crate::adapters::control_read_plan_execute::unavailable());
+    };
+    if values
+        .keys()
+        .any(|key| !matches!(key.as_str(), "rows" | "affected"))
+    {
+        return Err(crate::adapters::control_read_plan_execute::unavailable());
+    }
+    if let Some(rows) = values.get("rows") {
+        let valid = rows.as_array().is_some_and(|items| {
+            items.len() <= crate::adapters::control_read_plan_execute::MAX_ROWS
+                && items.iter().all(Value::is_object)
+        });
+        if !valid {
+            return Err(crate::adapters::control_read_plan_execute::unavailable());
+        }
+    }
+    if let Some(affected) = values.get("affected") {
+        if !affected.is_number() {
+            return Err(crate::adapters::control_read_plan_execute::unavailable());
+        }
+    }
+    if let Value::Object(object) = &mut data {
+        if let Some(inner) = object.get_mut("data").and_then(Value::as_object_mut) {
+            inner.extend(values);
+        }
+    }
+    Ok(data)
 }
 
 fn valid_value(bind: Bind, value: &Value) -> bool {
@@ -2732,6 +2785,7 @@ pub fn plan(kind: &str, values: &[Value]) -> Result<ControlReadPlan, BusinessErr
         PC_GUARD_SOCIAL_ASSIGNMENT_HEAD => (SQL_GUARD_SOCIAL_ASSIGNMENT_HEAD, &[]),
         PC_GUARD_PMS_SOURCE_READABLE_HEAD => (SQL_GUARD_PMS_SOURCE_READABLE_HEAD, &[]),
         PC_GUARD_ORG_CHANNEL_ASSIGNMENT => (SQL_GUARD_ORG_CHANNEL_ASSIGNMENT, &[]),
+        PC_GUARD_REVOKED_SESSION_PROBE => (SQL_GUARD_REVOKED_SESSION_PROBE, &[]),
         PC_GUARD_REVOKED_SESSION_PROBE_HEAD => (SQL_GUARD_REVOKED_SESSION_PROBE_HEAD, &[]),
         PC_TAIL_R34_MEMBER_VERSION_CAST => (SQL_TAIL_R34_MEMBER_VERSION_CAST, &[]),
         PC_TAIL_R34_MEMBER_VERSION_PLAIN => (SQL_TAIL_R34_MEMBER_VERSION_PLAIN, &[]),
@@ -3417,6 +3471,7 @@ pub struct ControlReadTarget {
 
 struct StateData {
     targets: BTreeMap<(String, String), ControlReadTarget>,
+    executor: Option<Arc<dyn ControlReadExecutePort>>,
 }
 
 fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -3439,7 +3494,7 @@ fn valid_origin(value: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -3448,7 +3503,7 @@ fn valid_origin(value: &str) -> bool {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
@@ -3462,7 +3517,7 @@ fn decode(body: &[u8]) -> Result<(String, Vec<Value>), BusinessError> {
         values: Vec<Value>,
     }
     let wire: Wire = serde_json::from_slice(body).map_err(|_| invalid())?;
-    if wire.kind.is_empty() || wire.kind.len() > 160 || wire.values.len() > 64 {
+    if wire.kind.is_empty() || wire.kind.chars().count() > 160 || wire.values.len() > 64 {
         return Err(invalid());
     }
     Ok((wire.kind, wire.values))
@@ -3481,12 +3536,26 @@ async fn read_plan(
         let target = state
             .targets
             .get(&(host.to_owned(), slug.clone()))
-            .ok_or_else(invalid)?;
-        if unique(&headers, ORIGIN_HEADER)?.is_some_and(|value| value != target.origin) {
+            .ok_or_else(invalid)?
+            .clone();
+        match unique(&headers, ORIGIN_HEADER)? {
+            Some(value) if value == target.origin => {}
+            _ => {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "ORIGIN_FORBIDDEN",
+                    "Use the application origin.",
+                ));
+            }
+        }
+        let actor = unique(&headers, CONTEXT_USER)?
+            .filter(|value| valid_actor(value))
+            .unwrap_or_default();
+        if state.executor.is_some() && actor.is_empty() {
             return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ORIGIN_FORBIDDEN",
-                "Use the application origin.",
+                FailureKind::Unauthenticated,
+                "SIGN_IN_REQUIRED",
+                "Sign in to read this plan.",
             ));
         }
         if request.uri().query().is_some() {
@@ -3497,7 +3566,23 @@ async fn read_plan(
             .map_err(|_| invalid())?;
         let (kind, values) = decode(&body)?;
         let planned = plan(&kind, &values)?;
-        Ok(json!({"data":{"sql":planned.sql,"values":planned.values}}))
+        let mut data = json!({"data":{"kind":kind,"planRef":plan_ref(&kind,&values),"sql":planned.sql,"values":planned.values}});
+        if let Some(executor) = &state.executor {
+            if let Some(executed) = executor
+                .execute_read(ControlReadExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    actor,
+                    kind: &kind,
+                    values: &values,
+                })
+                .await?
+            {
+                data = with_executed(data, executed)?;
+            }
+        }
+        Ok(data)
     }
     .await;
     match result {
@@ -3517,11 +3602,15 @@ async fn read_plan(
     }
 }
 
-/// Composition-owned mount point. Targets are exact `(host, holding_slug)`
-/// pairs with a matching application origin; duplicates and malformed targets
-/// fail closed before any route is built.
 pub fn router_for_holdings(
     targets: Vec<ControlReadTarget>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings_with_executor(targets, None)
+}
+
+pub fn router_for_holdings_with_executor(
+    targets: Vec<ControlReadTarget>,
+    executor: Option<Arc<dyn ControlReadExecutePort>>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -3546,12 +3635,19 @@ pub fn router_for_holdings(
             "/api/v1/holdings/{holding_slug}/identity-access/control-read-plan",
             post(read_plan),
         )
-        .with_state(Arc::new(StateData { targets: configured })))
+        .with_state(Arc::new(StateData {
+            targets: configured,
+            executor,
+        })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::control_read_plan_execute::{
+        ControlReadExecuteFuture, ControlReadExecutePort, ControlReadExecuteRequest,
+        MAX_ROWS as EXEC_MAX_ROWS,
+    };
     use erpx_platform_runtime_server::public::http_support::serve;
     use std::net::SocketAddr;
 
@@ -3950,8 +4046,8 @@ mod tests {
             (
                 PC_POS_ASSIGNMENT_LOCK,
                 SQL_POS_ASSIGNMENT_LOCK,
-                "eb6a07880e0f49c5671b0d17b5c1213bcfdfa004cefa70dd9e8cdac8f0cf4b3f",
-                227,
+                "1701e6f22570c8e6c6b6672339926a6f4468ade54add55e2fdce7d277b4c0186",
+                220,
                 vec![
                     Value::from("assignment-1"),
                     Value::from("user-1"),
@@ -3965,8 +4061,8 @@ mod tests {
             (
                 PC_PMS_HOSPITALITY_ROLES,
                 SQL_PMS_HOSPITALITY_ROLES,
-                "1f977359d6f36d2e068fcea4a110f093e53af4bce1e16ca8c35797b05ae2261b",
-                199,
+                "da8d61de024f0dc9f14151721318d37c268dd86a317d350c07f2e25245e74bde",
+                195,
                 vec![
                     Value::from("company-1"),
                     Value::from(1_700_000_000_000_i64),
@@ -4389,7 +4485,7 @@ mod tests {
     fn next_read_family_six_pins_guard_head_statements() {
         let cases: [(&str, &str, &str, usize, Vec<Value>); 8] = [
             (PC_GUARD_ASSIGNMENT_READ_HEAD, SQL_GUARD_ASSIGNMENT_READ_HEAD, "240450e785a4c47ac5bd1fb51a7bc54c9de9290fac17b80769b7f6db1a60cfb8", 94, vec![]),
-            (PC_GUARD_ACTOR_SCOPE_BASE, SQL_GUARD_ACTOR_SCOPE_BASE, "5b1fc501ffb9058639cfa8212826b9a06e55bb743cb8b4cadd94d58351e60ec9", 737, vec![]),
+            (PC_GUARD_ACTOR_SCOPE_BASE, SQL_GUARD_ACTOR_SCOPE_BASE, "05f6794477d56af58d51b6c81ebf65ec975a01c43b3261558d6a79910e7c1902", 753, vec![]),
             (PC_GUARD_ACTOR_SCOPE_AUTHORITY, SQL_GUARD_ACTOR_SCOPE_AUTHORITY, "7f7c38c484af990c3e047e6c2473d13437739720155b5a1e3a3be6b94693f28a", 241, vec![]),
             (PC_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD, SQL_GUARD_MESSAGING_ACTIVE_ACCOUNT_HEAD, "62d32f97b3c3353c344f57a31866affedf5eacbf1652d0ccc1c5c93be2c7df63", 54, vec![]),
             (PC_GUARD_SOCIAL_ASSIGNMENT_HEAD, SQL_GUARD_SOCIAL_ASSIGNMENT_HEAD, "b8b18ae14a3b947bae0ec80c3c39da0b87028bba1fe3de07c486184c804c3c82", 51, vec![]),
@@ -4408,6 +4504,14 @@ mod tests {
             );
         }
         assert!(plan(PC_GUARD_ASSIGNMENT_READ_HEAD, &[Value::from("company-1")]).is_err());
+    }
+
+    #[test]
+    fn revocation_fragment_preserves_the_session_company_user_order() {
+        let fragment = plan(PC_GUARD_REVOKED_SESSION_PROBE, &[]).unwrap();
+        assert_eq!(fragment.sql, SQL_REVOKED_SESSION_QUERY.replace("$1", "?").replace("$2", "?").replace("$3", "?"));
+        assert_eq!(sha256(fragment.sql), "e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13");
+        assert!(plan(PC_GUARD_REVOKED_SESSION_PROBE, &[Value::from("session")]).is_err());
     }
 
     #[test]
@@ -5158,15 +5262,15 @@ mod tests {
             (PC_FINANCE_ATTACHMENT_MIGRATION_GUARD, SQL_FINANCE_ATTACHMENT_MIGRATION_GUARD, "ad252408d6f2e54ffc290b8e798594586718554b9b7f9b4f1c47baea8c4350fd", 78, vec![Value::from("a1"), Value::from("c1"), Value::from(1_i64)]),
             (PC_PEOPLE_DIRECTORY_MEMBER_LINK_GUARD, SQL_PEOPLE_DIRECTORY_MEMBER_LINK_GUARD, "381e3265c06f92ae3120b995f4319cd786b82faf43d044c6809d0b75f1a5c62f", 655, vec![Value::from("u1"), Value::from("c1"), Value::from(1_i64), Value::from(2_i64), Value::from("u2"), Value::from("c2"), Value::from("u3")]),
             (PC_GRANT_SCOPE_NODE, SQL_GRANT_SCOPE_NODE, "b28f88b4e3072633caadb83422d4c63404e9100f7cf88dde515749ce94451ee6", 236, vec![Value::from("n1"), Value::from("c1"), Value::from("branch")]),
-            (PC_ADMIN_WORKSPACE_ACTOR_SCOPE, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE, "090077de35175483e6a14e7eff25d2a81885d4c611f65c01f7d01855798b585c", 1234, vec![Value::from("c1"), Value::from("b1"), Value::Null, Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("a1"), Value::from("c1"), Value::from(4_i64)]),
-            (PC_ADMIN_WORKSPACE_ACTOR_SCOPE_HR, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE_HR, "bebafc56ec2b7a9e17c107767c5f328a86b7f57451837d52db5ab5e524a6c0ae", 2313, vec![Value::from("c1"), Value::from("b1"), Value::Null, Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("c1"), Value::from("c1"), Value::from(7_i64), Value::from("u1"), Value::from("a1"), Value::from("c1"), Value::from(4_i64)]),
+            (PC_ADMIN_WORKSPACE_ACTOR_SCOPE, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE, "976e47ef0410ad447e3a4926e51a25a1746f0cc2b86e2cf69f322475e137cedc", 1250, vec![Value::from("c1"), Value::from("b1"), Value::Null, Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("a1"), Value::from("c1"), Value::from(4_i64)]),
+            (PC_ADMIN_WORKSPACE_ACTOR_SCOPE_HR, SQL_ADMIN_WORKSPACE_ACTOR_SCOPE_HR, "11b1bf62f4257e823e14f19ed1b7e76d7e2808c8dd3bec9188c26f4d3b29d676", 2329, vec![Value::from("c1"), Value::from("b1"), Value::Null, Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("c1"), Value::from("c1"), Value::from(7_i64), Value::from("u1"), Value::from("a1"), Value::from("c1"), Value::from(4_i64)]),
             (PC_BETA_TEAM_INVITATION_ACTIVE, SQL_BETA_TEAM_INVITATION_ACTIVE, "57c266c631a97fd28a8d3b0ddb9ef8b0be4178c7fd7da9faa565c68a5ab49d3e", 465, vec![Value::from("i1"), Value::from("c1"), Value::from(1_700_000_000_000_i64)]),
             (PC_KNOWN_DIRECTORY_GROUP, SQL_KNOWN_DIRECTORY_GROUP, "b97b69d490be997d2199a586967330d4965c628dec210d224d7d13967a19f00c", 128, vec![Value::from("c1"), Value::from("conn1"), Value::from("g1")]),
-            (PC_QUEUED_PERMISSION_AUTHORITY, SQL_QUEUED_PERMISSION_AUTHORITY, "49b5edd508eb66a6d1f6367787a5699edac457bc954fe738e5d467c9536d741d", 871, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::from("commerce.read"), Value::from("u1"), Value::from("s1"), Value::from(3_i64), Value::from("a1"), Value::from(3_i64), Value::from("c1"), Value::from("b1"), Value::from("d1")]),
-            (PC_QUEUED_ACCOUNT_AUTHORITY, SQL_QUEUED_ACCOUNT_AUTHORITY, "c646584e87d269f844fbdc0604ac47e151406862216b588f745405bab2771982", 1388, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("u1"), Value::Null, Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
-            (PC_QUEUED_ACCOUNT_AUTHORITY_CONTEXT, SQL_QUEUED_ACCOUNT_AUTHORITY_CONTEXT, "68fb8757aac494d72e3fa1ad26d48f8c500fe1540fcee2b994a74be371226e16", 1634, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::from(4_i64), Value::from(4_i64), Value::from(5_i64), Value::from(5_i64), Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from("a1"), Value::from(2_i64), Value::from(4_i64), Value::from("u1"), Value::from("s1"), Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
-            (PC_QUEUED_ACCOUNT_HR, SQL_QUEUED_ACCOUNT_HR, "f49c12884ad9a3acfa72587521cf4477d86b4ba8288ee7d015992018b5b0fe4a", 2467, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("c1"), Value::from("c1"), Value::from(7_i64), Value::from("u1"), Value::from("u1"), Value::Null, Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
-            (PC_QUEUED_ACCOUNT_CONTEXT_HR, SQL_QUEUED_ACCOUNT_CONTEXT_HR, "0d69cffd44eacd8dcade348e0c513524d9c52e24afe5c77ab42ced9f63064fb0", 2713, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::from(4_i64), Value::from(4_i64), Value::from(5_i64), Value::from(5_i64), Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from("a1"), Value::from(2_i64), Value::from(4_i64), Value::from("c1"), Value::from("c1"), Value::from(7_i64), Value::from("u1"), Value::from("u1"), Value::from("s1"), Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
+            (PC_QUEUED_PERMISSION_AUTHORITY, SQL_QUEUED_PERMISSION_AUTHORITY, "0f792c329086f5d1e4c233dcc672b2a95df45d0ff776b731d66c64d74d4a6659", 879, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::from("commerce.read"), Value::from("u1"), Value::from("s1"), Value::from(3_i64), Value::from("a1"), Value::from(3_i64), Value::from("c1"), Value::from("b1"), Value::from("d1")]),
+            (PC_QUEUED_ACCOUNT_AUTHORITY, SQL_QUEUED_ACCOUNT_AUTHORITY, "eb5be50a60325fb0723defa76a56ae210be5383672bdbad38b366f4e4c95a351", 1412, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("u1"), Value::Null, Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
+            (PC_QUEUED_ACCOUNT_AUTHORITY_CONTEXT, SQL_QUEUED_ACCOUNT_AUTHORITY_CONTEXT, "cfd00d9577a016ba579a81a0bfe91a012df0cf7c0580cf0cb00b9f3b7465c664", 1658, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::from(4_i64), Value::from(4_i64), Value::from(5_i64), Value::from(5_i64), Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from("a1"), Value::from(2_i64), Value::from(4_i64), Value::from("u1"), Value::from("s1"), Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
+            (PC_QUEUED_ACCOUNT_HR, SQL_QUEUED_ACCOUNT_HR, "1057bf7ba8bf66c737d6255fd66d91f7e06ed6711b27cdefb149ef3b876b115f", 2491, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::Null, Value::Null, Value::from(5_i64), Value::from(5_i64), Value::Null, Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("c1"), Value::from("c1"), Value::from(7_i64), Value::from("u1"), Value::from("u1"), Value::Null, Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
+            (PC_QUEUED_ACCOUNT_CONTEXT_HR, SQL_QUEUED_ACCOUNT_CONTEXT_HR, "241dc4db9aa0278501ff145da5422aa7a2d85f9982182120aa5b25c95286223b", 2737, vec![Value::from("a1"), Value::from("u1"), Value::from("admin"), Value::from(4_i64), Value::from(4_i64), Value::from(5_i64), Value::from(5_i64), Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::from("c1"), Value::from("u1"), Value::from(3_i64), Value::Null, Value::Null, Value::from("s1"), Value::from("c1"), Value::from("u1"), Value::from("a1"), Value::from(2_i64), Value::from(4_i64), Value::from("c1"), Value::from("c1"), Value::from(7_i64), Value::from("u1"), Value::from("u1"), Value::from("s1"), Value::Null, Value::from("a1"), Value::Null, Value::from("c1"), Value::from("b1"), Value::from("d1")]),
             (PC_PMS_ASSIGNEE_SCOPE, SQL_PMS_ASSIGNEE_SCOPE, "e58479f2bf8d662fca7f25f0f45b1a9b3517cb413361b21e97a5cc94fa663806", 189, vec![Value::from("u1"), Value::from("c1"), Value::from(1_700_000_000_000_i64), Value::from(1_700_000_000_000_i64), Value::from("b1")]),
             (PC_MESSAGING_PEOPLE, SQL_MESSAGING_PEOPLE, "4ccf9f1afc552d78f20722a82b511b2f478a75bab5fef1caad274a4cede43562", 131, vec![Value::from("c1"), Value::from(1_700_000_000_000_i64), Value::from(1_700_000_000_000_i64)]),
             (PC_MESSAGING_PEOPLE_TEAM, SQL_MESSAGING_PEOPLE_TEAM, "4bcb91f2f612a281a69fd9b51040adf493e974159045645dce7eb5f5520fd0bb", 226, vec![Value::from("c1"), Value::from(1_700_000_000_000_i64), Value::from(1_700_000_000_000_i64), Value::from("t1")]),
@@ -5225,11 +5329,10 @@ mod tests {
     }
 
     fn post(path: &str, host: &str, origin: Option<&str>, body: &str) -> String {
-        let origin = origin
-            .map(|value| format!("Origin: {value}\r\n"))
-            .unwrap_or_default();
+        let origin_value = origin.unwrap_or("https://acme.example.test");
+        let origin = format!("Origin: {origin_value}\r\n");
         format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{origin}x-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     }
@@ -5267,8 +5370,17 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(reply["data"]["sql"], SQL_CONTEXT_RECEIPT);
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]).unwrap().sql),
+            "{reply}"
+        );
         assert_eq!(reply["data"]["values"], json!(["key-1"]));
+        assert_eq!(
+            reply["data"]["planRef"],
+            plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-1")])
+        );
+        assert_eq!(reply["data"]["kind"], PC_CONTEXT_RECEIPT);
 
         let (status, reply) = http(
             addr,
@@ -5299,6 +5411,341 @@ mod tests {
         .await;
         assert_eq!(status, 422);
         assert_eq!(reply["error"]["code"], "IDENTITY_CONTROL_READ_PLAN_INVALID");
+
+        let no_origin = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, reply) = http(addr, no_origin).await;
+        assert_eq!(status, 422);
+        assert_eq!(reply["error"]["code"], "ORIGIN_FORBIDDEN");
+
+        let no_actor = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, reply) = http(addr, no_actor).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]).unwrap().sql),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["key-1"]));
+    }
+
+    #[test]
+    fn plan_ref_is_stable_and_value_bound() {
+        let first = plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]);
+        assert_eq!(first, plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]));
+        assert_ne!(first, plan_ref(PC_CONTEXT_RECEIPT, &[Value::from("key-2")]));
+        assert_ne!(first, plan_ref(PC_MFA_ENABLED, &[Value::from("key-1")]));
+        assert_eq!(first.len(), 64);
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        outcome: Value,
+        deny: bool,
+        skip: bool,
+    }
+
+    impl ControlReadExecutePort for ProbeExecutor {
+        fn execute_read<'a>(
+            &'a self,
+            request: ControlReadExecuteRequest<'a>,
+        ) -> ControlReadExecuteFuture<'a> {
+            let seen = self.seen.clone();
+            let outcome = self.outcome.clone();
+            let deny = self.deny;
+            let skip = self.skip;
+            Box::pin(async move {
+                let proof = request
+                    .headers
+                    .get("x-test-proof")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap(),
+                    proof,
+                    request.actor
+                ));
+                if deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                if skip {
+                    return Ok(None);
+                }
+                Ok(Some(outcome))
+            })
+        }
+    }
+
+    fn post_proof(path: &str, host: &str, body: &str, proof: &str) -> String {
+        let proof_header = if proof.is_empty() {
+            String::new()
+        } else {
+            format!("x-test-proof: {proof}\r\n")
+        };
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://acme.example.test\r\nx-erpx-context-user: user-1\r\n{proof_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    async fn executed_addr(executor: Arc<dyn ControlReadExecutePort>) -> SocketAddr {
+        let router =
+            router_for_holdings_with_executor(vec![target("acme.example.test")], Some(executor))
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        addr
+    }
+
+    fn probe(outcome: Value, deny: bool, skip: bool) -> (Arc<ProbeExecutor>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            Arc::new(ProbeExecutor {
+                seen: seen.clone(),
+                outcome,
+                deny,
+                skip,
+            }),
+            seen,
+        )
+    }
+
+    #[tokio::test]
+    async fn executed_read_returns_rows_with_full_payload() {
+        let (executor, seen) = probe(json!({"rows": [{"company_id": "c1"}]}), false, false);
+        let addr = executed_addr(executor).await;
+        let body = json!({"kind": PC_CONTEXT_RECEIPT, "values": ["key-1"]}).to_string();
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let (status, reply) = http(
+            addr,
+            post_proof(path, "acme.example.test", &body, "proof-1"),
+        )
+        .await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_CONTEXT_RECEIPT, &[Value::from("key-1")]).unwrap().sql),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["key-1"]));
+        assert_eq!(reply["data"]["rows"][0]["company_id"], "c1");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme|pc_context_receipt|[\"key-1\"]|proof-1|user-1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn executed_guard_and_write_return_outcomes() {
+        let (executor, seen) = probe(json!({"rows": [{"allowed": true}]}), false, false);
+        let addr = executed_addr(executor).await;
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let body = json!({"kind": PC_APPROVAL_DECISION_ROLE, "values": ["a1", "c1"]}).to_string();
+        let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply["data"]["rows"][0]["allowed"], true);
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(
+                plan(PC_APPROVAL_DECISION_ROLE, &[Value::from("a1"), Value::from("c1")])
+                    .unwrap()
+                    .sql
+            ),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["a1", "c1"]));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (executor, seen) = probe(json!({"affected": 1}), false, false);
+        let addr = executed_addr(executor).await;
+        let body =
+            json!({"kind": PC_ATTACHMENT_REVIEW_VERSION_STEP, "values": ["a1", 3]}).to_string();
+        let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply["data"]["affected"], 1);
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(
+                plan(
+                    PC_ATTACHMENT_REVIEW_VERSION_STEP,
+                    &[Value::from("a1"), Value::from(3)]
+                )
+                .unwrap()
+                .sql
+            ),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!(["a1", 3]));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn caller_unit_outcome_keeps_plan_only_payload() {
+        let (executor, seen) = probe(json!({"rows": [{"id": "x"}]}), false, true);
+        let addr = executed_addr(executor).await;
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let body = json!({"kind": PC_LOCK_IAM_PERMISSIONS_SHARE, "values": []}).to_string();
+        let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["data"]["sql"].as_str(),
+            Some(plan(PC_LOCK_IAM_PERMISSIONS_SHARE, &[]).unwrap().sql),
+            "{reply}"
+        );
+        assert_eq!(reply["data"]["values"], json!([]));
+        assert_eq!(
+            reply["data"]["planRef"],
+            plan_ref(PC_LOCK_IAM_PERMISSIONS_SHARE, &[])
+        );
+        assert!(reply["data"]["rows"].is_null());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn executor_requires_actor() {
+        let (executor, seen) = probe(json!({"rows": [{"id": "x"}]}), false, false);
+        let addr = executed_addr(executor).await;
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let body = json!({"kind": PC_CONTEXT_RECEIPT, "values": ["key-1"]}).to_string();
+        let no_actor = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (status, reply) = http(addr, no_actor).await;
+        assert_eq!(status, 422, "{reply}");
+        assert_eq!(reply["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(reply["data"].is_null());
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn authorization_and_invalid_kinds_never_execute() {
+        let (executor, seen) = probe(json!({"rows": [{"id": "x"}]}), false, false);
+        let addr = executed_addr(executor).await;
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let body = json!({"kind": PC_CONTEXT_RECEIPT, "values": ["key-1"]}).to_string();
+        let (status, _) = http(addr, post(path, "other.example.test", None, &body)).await;
+        assert_eq!(status, 422);
+        let (status, reply) = http(
+            addr,
+            post(
+                path,
+                "acme.example.test",
+                Some("https://other.example.test"),
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(status, 422, "{reply}");
+        assert_eq!(reply["error"]["code"], "ORIGIN_FORBIDDEN");
+        let bad = json!({"kind": "arbitrary_sql", "values": ["x"]}).to_string();
+        let (status, _) = http(addr, post(path, "acme.example.test", None, &bad)).await;
+        assert_eq!(status, 422);
+        let wrong = json!({"kind": PC_CONTEXT_RECEIPT, "values": ["a", "b"]}).to_string();
+        let (status, _) = http(addr, post(path, "acme.example.test", None, &wrong)).await;
+        assert_eq!(status, 422);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_denial_and_invalid_rows_fail_closed() {
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let body = json!({"kind": PC_CONTEXT_RECEIPT, "values": ["key-1"]}).to_string();
+        let (executor, seen) = probe(json!({"rows": []}), true, false);
+        let addr = executed_addr(executor).await;
+        let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
+        assert_eq!(status, 422, "{reply}");
+        assert_eq!(reply["error"]["code"], "PLAN_DENIED");
+        assert!(reply["data"].is_null());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (executor, _) = probe(json!({"rows": [1, 2]}), false, false);
+        let addr = executed_addr(executor).await;
+        let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
+        assert_eq!(status, 422, "{reply}");
+        assert_eq!(reply["error"]["code"], "IDENTITY_CONTROL_READ_EXECUTE_UNAVAILABLE");
+        let oversized = Value::Array(vec![json!({"id": 1}); EXEC_MAX_ROWS + 1]);
+        let (executor, _) = probe(json!({"rows": oversized}), false, false);
+        let addr = executed_addr(executor).await;
+        let (status, _) = http(addr, post(path, "acme.example.test", None, &body)).await;
+        assert_eq!(status, 422);
+        let (executor, _) = probe(json!({"affected": "x"}), false, false);
+        let addr = executed_addr(executor).await;
+        let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
+        assert_eq!(status, 422, "{reply}");
+        assert_eq!(reply["error"]["code"], "IDENTITY_CONTROL_READ_EXECUTE_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn executor_cannot_overwrite_plan_payload() {
+        let path = "/api/v1/holdings/acme/identity-access/control-read-plan";
+        let body = json!({"kind": PC_CONTEXT_RECEIPT, "values": ["key-1"]}).to_string();
+        for outcome in [
+            json!({"sql": "SELECT 1"}),
+            json!({"values": ["other"]}),
+            json!({"rows": [{"id": 1}], "extra": true}),
+        ] {
+            let (executor, _) = probe(outcome.clone(), false, false);
+            let addr = executed_addr(executor).await;
+            let (status, reply) = http(addr, post(path, "acme.example.test", None, &body)).await;
+            assert_eq!(status, 422, "{outcome} -> {reply}");
+            assert_eq!(reply["error"]["code"], "IDENTITY_CONTROL_READ_EXECUTE_UNAVAILABLE");
+            assert!(reply["data"].is_null());
+        }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(plan(PC_CONTEXT_RECEIPT, &[json!("\u{00e9}".repeat(512))]).is_ok());
+        assert!(plan(PC_CONTEXT_RECEIPT, &[json!("\u{1f600}".repeat(512))]).is_ok());
+        assert!(plan(PC_CONTEXT_RECEIPT, &[json!("\u{00e9}".repeat(513))]).is_err());
+        assert!(
+            plan(
+                PC_FINANCE_SETUP_INDEPENDENT,
+                &[
+                    json!("\u{00e9}".repeat(4_096)),
+                    json!("{}"),
+                    json!("company-1"),
+                ],
+            )
+            .is_ok()
+        );
+        assert!(
+            plan(
+                PC_FINANCE_SETUP_INDEPENDENT,
+                &[
+                    json!("\u{00e9}".repeat(4_097)),
+                    json!("{}"),
+                    json!("company-1"),
+                ],
+            )
+            .is_err()
+        );
+        let kind_ok = json!({"kind": "\u{00e9}".repeat(160), "values": []}).to_string();
+        assert!(decode(kind_ok.as_bytes()).is_ok());
+        let kind_bad = json!({"kind": "\u{00e9}".repeat(161), "values": []}).to_string();
+        assert!(decode(kind_bad.as_bytes()).is_err());
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(!valid_slug(&"\u{00e9}".repeat(128)));
+        assert!(valid_origin("https://acme.example.test:8443"));
+        assert!(!valid_origin("https://acme.example.test:\u{00e9}1234"));
+        assert!(!valid_origin("https://acme.example.test:123456"));
     }
 
     fn workforce_scope_values(authority: bool, hr: bool) -> Vec<Value> {
@@ -5350,36 +5797,36 @@ mod tests {
             (
                 IA_WORKFORCE_ACTOR_SCOPE_BASE,
                 SQL_WORKFORCE_ACTOR_SCOPE_BASE,
-                "16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb",
+                "c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6",
                 19,
-                1154,
+                1170,
                 false,
                 false,
             ),
             (
                 IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY,
                 SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY,
-                "044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291",
+                "9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25",
                 25,
-                1400,
+                1416,
                 true,
                 false,
             ),
             (
                 IA_WORKFORCE_ACTOR_SCOPE_HR,
                 SQL_WORKFORCE_ACTOR_SCOPE_HR,
-                "0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8",
+                "9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b",
                 23,
-                2233,
+                2249,
                 false,
                 true,
             ),
             (
                 IA_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR,
                 SQL_WORKFORCE_ACTOR_SCOPE_AUTHORITY_HR,
-                "5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149",
+                "e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147",
                 29,
-                2479,
+                2495,
                 true,
                 true,
             ),

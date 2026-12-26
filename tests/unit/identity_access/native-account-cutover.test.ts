@@ -1,6 +1,6 @@
 import { createServer, request } from 'node:http';
 import { expect, it } from 'vitest';
-import { accountNativeRoute, proxyNativeAccount } from '../../../scripts/local/native-account-cutover';
+import { accountGatewayRoute, accountNativeRoute, proxyNativeAccount } from '../../../scripts/local/native-account-cutover';
 
 const accountOrigin = 'https://account-dev-erpx.jesadakorn.com';
 const accountHost = new URL(accountOrigin).host;
@@ -19,16 +19,52 @@ async function listen(server: ReturnType<typeof createServer>) {
   return new URL(`http://127.0.0.1:${address.port}`);
 }
 
-it('selects only the exact public Device Accounts, Invitation and Security paths', () => {
+it('selects only the exact public Device Accounts, Invitation, Security, Launch and Device Return paths', () => {
   expect(accountNativeRoute(invitations + '?token=opaque%2Bproof')).toBe('invitation');
   expect(accountNativeRoute(devices)).toBe('device-read');
   expect(accountNativeRoute(security)).toBe('security');
+  expect(accountNativeRoute('/account/launch?next=%2Fsecurity')).toBe('account-launch');
+  expect(accountNativeRoute('/account/device-return?app=finance&next=%2F')).toBe('device-return');
   for (const action of ['initialize', 'active', 'sign-in']) {
     expect(accountNativeRoute(`${devices}/${action}`)).toBe('device-write');
   }
   for (const path of [devices + '/unknown', devices + '/initialize/extra', invitations + '/',
-    security + '/', security + '/other', '/__erpx/account' + invitations, '/__erpx/account' + security]) {
+    security + '/', security + '/other', '/__erpx/account' + invitations, '/__erpx/account' + security,
+    '/account/launch/', '/account/launch/extra', '/account/device-return/', '/account/device-returnx',
+    '/%61ccount/launch', '/account/launchx']) {
     expect(accountNativeRoute(path)).toBeUndefined();
+  }
+});
+
+it('gates only exact browser returns behind ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS=1 in the gateway selector', () => {
+  const enabled = { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '1' };
+  const disabled = [{}, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '0' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'true' },
+    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'TRUE' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'yes' },
+    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: ' 1' },
+    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '1 ' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '01' }];
+  for (const [path, route] of [['/account/device-return?app=finance&next=%2F', 'device-return'],
+    ['/account/device-return', 'device-return'], ['/account/launch?next=%2Fsecurity', 'account-launch'],
+    ['/account/launch', 'account-launch']] as const) {
+    expect(accountGatewayRoute(path, enabled)).toBe(route);
+    for (const environment of disabled) expect(accountGatewayRoute(path, environment)).toBeUndefined();
+  }
+  const other = [[invitations + '?token=opaque%2Bproof', 'invitation'], [devices, 'device-read'],
+    [`${devices}/initialize`, 'device-write'], [`${devices}/active`, 'device-write'],
+    [`${devices}/sign-in`, 'device-write'], [security, 'security'], ['/api/auth/sign-in/email', 'auth-write'],
+    ['/api/auth/sign-out', 'auth-write'], ['/api/auth/get-session', 'auth-read'],
+    ['/sso/authorize?transaction=t', 'sso-authorize'], ['/sso/start?next=%2F', 'sso-client'],
+    ['/sso/callback?code=x&state=y', 'sso-client']] as const;
+  for (const environment of [enabled, {}, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '0' }]) {
+    for (const [path, route] of other) expect(accountGatewayRoute(path, environment)).toBe(route);
+  }
+  for (const path of ['/account/launch/', '/account/launch/extra?next=%2F', '/account/device-return/',
+    '/account/device-return/extra?app=finance', '/account/launchx', '/account/launchx?next=%2F',
+    '/account/device-returnx', '/%61ccount/launch', '/ACCOUNT/LAUNCH', '/account/Launch', 'account/launch',
+    '//account/launch', '/__erpx/account/account/launch', '/__erpx/account/account/device-return',
+    '/account/launch#frag', '/account/device-return#frag', devices + '/unknown', invitations + '/',
+    security + '/', '/sso/authorize/', '/sso/callback/extra', '', '/']) {
+    expect(accountGatewayRoute(path, enabled)).toBeUndefined();
+    expect(accountGatewayRoute(path, {})).toBeUndefined();
   }
 });
 
@@ -255,6 +291,103 @@ it('maps only the leased synthetic browser authority and keeps replay responses 
     const holdingCall = { host: new URL(syntheticHolding).host, origin: syntheticHolding, cookie: 'sso=opaque' };
     const accountCall = { host: new URL(syntheticAccount).host, origin: syntheticAccount, cookie: 'sso=opaque' };
     expect(seen).toEqual([holdingCall, holdingCall, accountCall, accountCall]);
+  } finally {
+    for (const server of [gateway, owner]) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  }
+});
+
+it('forwards only exact-Account-host GET and HEAD launch/device-return with encoded redirects and no-store', async () => {
+  const launch = '/account/launch?next=%2Fmy-profile%3Ftag%3Done%26tag%3Dtwo%23profile';
+  const deviceReturn = '/account/device-return?app=finance&next=%2Fholdings%2Facme%2Ffinance%2Fdocuments%3Fqueue%3Dopen';
+  const launchLocation = accountOrigin + '/login?next=%2Faccount%2Flaunch%3Fnext%3D%252Fmy-profile%253Ftag%253Done%2526tag%253Dtwo%2523profile';
+  const deviceLocation = accountOrigin + '/login?next=%2Faccount%2Fdevice-return%3Fapp%3Dfinance%26next%3D%252Fholdings%252Facme%252Ffinance%252Fdocuments%253Fqueue%253Dopen';
+  const calls: Array<{ host?: string; method?: string; url?: string; cookie?: string; contextUser: string | string[] | null }> = [];
+  const owner = createServer((req, res) => {
+    calls.push({
+      host: req.headers.host, method: req.method, url: req.url, cookie: req.headers.cookie,
+      contextUser: req.headers['x-erpx-context-user'] ?? null,
+    });
+    const location = req.url?.startsWith('/account/launch') ? launchLocation : deviceLocation;
+    res.writeHead(303, { location, 'cache-control': 'public, max-age=60', 'referrer-policy': 'no-referrer' }).end();
+  });
+  const base = await listen(owner);
+  const gateway = createServer((req, res) => void proxyNativeAccount({
+    base, req, res, accountOrigin, allowedOrigins: [holdingOrigin],
+  }));
+  try {
+    const ingress = await listen(gateway);
+    function send(path: string, method: string, headers: Record<string, string> = {}) {
+      return new Promise<{ status?: number; headers: import('node:http').IncomingHttpHeaders; body: string }>((resolve, reject) => {
+        const req = request(ingress, { path, method, headers: { host: accountHost, ...headers } }, res => {
+          let body = '';
+          res.setEncoding('utf8').on('data', chunk => { body += chunk; });
+          res.once('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        });
+        req.once('error', reject);
+        req.end();
+      });
+    }
+    const holdingHost = new URL(holdingOrigin).host;
+    for (const path of [launch, deviceReturn]) {
+      for (const method of ['GET', 'HEAD']) {
+        const crossHost = await send(path, method, { host: holdingHost });
+        expect(crossHost.status).toBe(404);
+        expect(crossHost.headers['cache-control']).toBe('private, no-store');
+        if (method === 'HEAD') expect(crossHost.body).toBe('');
+        expect((await send(path, method, { host: 'foreign.example.test' })).status).toBe(404);
+      }
+      expect((await send(path, 'GET', { origin: 'https://foreign.example.test' })).status).toBe(403);
+      expect((await send(path, 'HEAD', { origin: 'https://foreign.example.test' })).status).toBe(403);
+    }
+    expect((await send('/account/launch/?next=%2Fsecurity', 'GET')).status).toBe(404);
+    expect((await send('/account/device-return/?app=finance', 'GET')).status).toBe(404);
+    for (const [path, allow] of [[launch, 'GET, HEAD, OPTIONS'], [deviceReturn, 'GET, HEAD, OPTIONS']] as const) {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        const blocked = await send(path, method, { origin: accountOrigin });
+        expect(blocked.status).toBe(405);
+        expect(blocked.headers.allow).toBe(allow);
+        expect(blocked.headers['cache-control']).toBe('private, no-store');
+      }
+      const options = await send(path, 'OPTIONS', { origin: holdingOrigin, 'access-control-request-method': 'GET' });
+      expect(options.status).toBe(204);
+      expect(options.headers.allow).toBe(allow);
+      expect(options.headers['cache-control']).toBe('private, no-store');
+    }
+    expect(calls).toEqual([]);
+
+    const launched = await send(launch, 'GET', { cookie: 'account=signed', 'x-erpx-context-user': 'caller' });
+    expect(launched.status).toBe(303);
+    expect(launched.headers.location).toBe(launchLocation);
+    expect(launched.headers['cache-control']).toBe('private, no-store');
+    expect(launched.headers['referrer-policy']).toBe('no-referrer');
+    expect(launched.body).toBe('');
+    const returned = await send(deviceReturn, 'GET', { cookie: 'account=signed' });
+    expect(returned.status).toBe(303);
+    expect(returned.headers.location).toBe(deviceLocation);
+    expect(returned.headers['cache-control']).toBe('private, no-store');
+    expect(returned.headers['referrer-policy']).toBe('no-referrer');
+    expect(returned.body).toBe('');
+    const head = await send(launch, 'HEAD', { cookie: 'account=signed' });
+    expect(head.status).toBe(303);
+    expect(head.headers.location).toBe(launchLocation);
+    expect(head.headers['cache-control']).toBe('private, no-store');
+    expect(head.headers['referrer-policy']).toBe('no-referrer');
+    expect(head.body).toBe('');
+    const deviceHead = await send(deviceReturn, 'HEAD', { cookie: 'account=signed' });
+    expect(deviceHead.status).toBe(303);
+    expect(deviceHead.headers.location).toBe(deviceLocation);
+    expect(deviceHead.headers['cache-control']).toBe('private, no-store');
+    expect(deviceHead.headers['referrer-policy']).toBe('no-referrer');
+    expect(deviceHead.body).toBe('');
+    expect(calls).toEqual([
+      { host: accountHost, method: 'GET', url: launch, cookie: 'account=signed', contextUser: null },
+      { host: accountHost, method: 'GET', url: deviceReturn, cookie: 'account=signed', contextUser: null },
+      { host: accountHost, method: 'HEAD', url: launch, cookie: 'account=signed', contextUser: null },
+      { host: accountHost, method: 'HEAD', url: deviceReturn, cookie: 'account=signed', contextUser: null },
+    ]);
   } finally {
     for (const server of [gateway, owner]) {
       server.closeAllConnections();

@@ -104,6 +104,34 @@ async fn composed_target(
     .await
 }
 
+async fn selected_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+) -> Option<InboxTarget> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let delegate =
+                GovernanceInboxTargets::new(None, None).assignment(assignment_id.as_deref());
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+    .unwrap()
+}
+
 fn visible(
     pool: DatabasePool,
     user_id: &str,
@@ -372,6 +400,194 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_assignment_hides_same_deliveries_after_visible() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        for (source_type, source_id) in [
+            ("iam_access_review", "camp-1"),
+            ("organization_change", "chg-1"),
+            ("company_business_acceptance", "co"),
+        ] {
+            assert!(
+                visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_some(),
+                "expected {source_type} visible before revocation"
+            );
+        }
+        let revoked =
+            sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        for (source_type, source_id) in [
+            ("iam_access_review", "camp-1"),
+            ("organization_change", "chg-1"),
+            ("company_business_acceptance", "co"),
+        ] {
+            assert!(
+                visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_none(),
+                "expected {source_type} hidden after revocation"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn demoted_role_hides_review_but_keeps_manage_deliveries() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        assert!(
+            visible(pool.clone(), "user-1", "iam_access_review", "camp-1")
+                .await
+                .is_some(),
+            "expected review visible before demotion"
+        );
+        let demoted =
+            sqlx::query("UPDATE assignments SET role='gov_plain',version=version+1 WHERE id='grant-1'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(demoted.rows_affected(), 1);
+        assert!(
+            visible(pool.clone(), "user-1", "iam_access_review", "camp-1")
+                .await
+                .is_none(),
+            "expected review hidden after demotion"
+        );
+        assert!(
+            visible(pool.clone(), "user-1", "organization_change", "chg-1")
+                .await
+                .is_some(),
+            "expected organization change still visible after demotion"
+        );
+        assert!(
+            visible(pool.clone(), "user-1", "company_business_acceptance", "co")
+                .await
+                .is_some(),
+            "expected acceptance still visible after demotion"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_acceptance_status_hides_same_delivery_after_visible() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        assert!(
+            visible(pool.clone(), "user-1", "company_business_acceptance", "co")
+                .await
+                .is_some(),
+            "expected acceptance visible before status revocation"
+        );
+        let revoked = sqlx::query(
+            "UPDATE company_business_acceptance SET status='revoked',version=version+1 WHERE company_id='co'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        assert!(
+            visible(pool.clone(), "user-1", "company_business_acceptance", "co")
+                .await
+                .is_none(),
+            "expected acceptance hidden after status revocation"
+        );
+        assert!(
+            visible(pool.clone(), "user-1", "iam_access_review", "camp-1")
+                .await
+                .is_some(),
+            "expected review still visible after acceptance revocation"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_revocation_denies_despite_active_assignment() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','gov_none','Governance none',false,1,'active') ON CONFLICT DO NOTHING; \
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','gov_none',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0) ON CONFLICT DO NOTHING; \
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+             ('grant-1b','user-1','gov_reader','[]','co',0,9007199254740991,2,'holding',NULL), \
+             ('grant-1c','user-1','gov_none','[]','co',0,9007199254740991,3,'holding',NULL)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let sources = [
+            ("iam_access_review", "camp-1"),
+            ("organization_change", "chg-1"),
+            ("company_business_acceptance", "co"),
+        ];
+        for (source_type, source_id) in sources {
+            assert!(
+                selected_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                    .await
+                    .is_some(),
+                "expected pinned {source_type} visible before revocation"
+            );
+        }
+        for (source_type, source_id) in [
+            ("organization_change", "chg-1"),
+            ("company_business_acceptance", "co"),
+        ] {
+            assert!(
+                visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_none(),
+                "expected unpinned {source_type} hidden at highest non-authorizing assignment"
+            );
+        }
+        let revoked =
+            sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        for (source_type, source_id) in sources {
+            assert!(
+                selected_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                    .await
+                    .is_none(),
+                "expected pinned {source_type} hidden after revocation"
+            );
+        }
+        let revoked = sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1c'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        for (source_type, source_id) in sources {
+            assert!(
+                selected_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                    .await
+                    .is_none(),
+                "expected pinned {source_type} still hidden despite active grant-1b"
+            );
+            assert!(
+                visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_some(),
+                "expected unpinned {source_type} visible via grant-1b"
+            );
+        }
     })
     .await;
 }

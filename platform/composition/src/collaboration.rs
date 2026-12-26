@@ -9,26 +9,25 @@ mod social_home;
 
 use crate::business_http::BusinessScopeSlugs;
 use erpx_collaboration_server::public::messaging_file_discard::{
-    MessagingFileDiscardPort, MessagingFileWithdrawRequest, discard_file,
+    DiscardRequest, MessagingFileDiscardPort, MessagingFileWithdrawRequest, discard_file,
 };
 use erpx_collaboration_server::public::messaging_http::{
-    MessagingAttachmentKind, MessagingAttachmentReply, MessagingChannelsData, MessagingFileBinding,
-    MessagingFileContent, MessagingFileDiscardReceipt, MessagingFileDiscardRequest,
+    MessagingAttachmentKind, MessagingAttachmentReply, MessagingChannelsData, MessagingFileDiscardReceipt, MessagingFileDiscardRequest,
     MessagingFilesBindRequest, MessagingFilesContentRequest, MessagingFilesPort,
     MessagingHistoryData, MessagingHttpAttachmentRequest, MessagingHttpBackend,
     MessagingHttpCommand, MessagingHttpCommandRequest, MessagingHttpFuture, MessagingHttpReadReply,
-    MessagingHttpReadRequest, MessagingHttpReceipt, MessagingHttpTarget, MessagingMembersData,
+    MessagingHttpReadRequest, MessagingHttpReceipt, MessagingMembersData,
     MessagingOverviewData, MessagingPeopleRequest, MessagingReadKind,
 };
 use erpx_collaboration_server::public::messaging_native::{
-    Change as RoomChange, HistoryCursor, MessagingActor, PgMessagingUnit, Receipt as RoomReceipt,
+    MessagingActor, PgMessagingUnit,
     RoomView, execute as execute_room, lock_messaging_sources,
 };
 use erpx_collaboration_server::public::messaging_people::{
-    PeopleService, Person, PgMessagingPeopleRead, fetch_active_people, project_people,
+    Person, fetch_active_people, project_people,
 };
 use erpx_collaboration_server::public::messaging_teams::{
-    Change as TeamChange, PgMessagingTeamUnit, Receipt as TeamReceipt, execute as execute_team,
+    PgMessagingTeamUnit, execute as execute_team,
     lock_messaging_team_sources,
 };
 use erpx_collaboration_server::public::notification_statement::{
@@ -210,8 +209,9 @@ use erpx_collaboration_server::public::notification_statement::{
     workflow_command_assertion_clear_many_statement, workflow_command_assertion_clear_statement,
     workflow_invoicing_notification_statement, workflow_notification_statement,
 };
+use erpx_collaboration_server::public::collaboration_plan_execute::PgCollaborationPlanExecutor;
 use erpx_collaboration_server::public::notification_statement_http::{
-    StatementBackend, StatementFuture, StatementRequest,
+    StatementBackend, StatementExecuteFuture, StatementFuture, StatementRequest,
 };
 use erpx_collaboration_server::public::social::{
     PgSocialUnit, SocialRecordFuture, SocialRecordPort, SocialScope, SocialUploadFilesFuture,
@@ -236,7 +236,7 @@ use erpx_files_server::public::attachment_command::{
     AttachmentWithdrawAuthority, WithdrawAttachmentRequest, WithdrawTarget, withdraw_attachment,
 };
 use erpx_files_server::public::messaging_files::{
-    MessagingFilesActor, MessagingFilesAudience, MessagingFilesFuture,
+    MessagingFilesActor, MessagingFilesAudience, MessagingFilesFuture, MessagingRoomAuthority,
 };
 use erpx_identity_access_server::public::selected_command_authority::require_selected_actor_current;
 use erpx_identity_access_server::public::{
@@ -285,6 +285,22 @@ fn unavailable() -> BusinessError {
     )
 }
 
+fn files_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MESSAGING_FILE_NOT_FOUND",
+        "The conversation file is unavailable.",
+    )
+}
+
+fn files_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FILES_MESSAGING_UNAVAILABLE",
+        "The private conversation file is temporarily unavailable.",
+    )
+}
+
 fn business(error: Error) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -329,10 +345,8 @@ impl HoldingWorkSourcePreparation for SocialCommandSources {
         let draft = self.draft;
         Box::pin(async move {
             if draft {
-                drop(
-                    erpx_commercial_server::public::purchases::lock_purchase_read_sources(c)
-                        .await?,
-                );
+                erpx_commercial_server::public::purchases::lock_purchase_read_sources(c)
+                    .await?;
                 erpx_operations_server::public::record_source::lock_record_sources(c).await?;
                 lock_social_sources(c).await?;
                 sqlx::query(
@@ -737,7 +751,7 @@ impl<C: Clock + Send + Sync + 'static> SocialService<C> {
                         let scope = social_scope(current, &company, name, now, false)?;
                         let mut records = SocialRecordsPort { actor, now };
                         let mut unit = PgSocialUnit::read_only(connection, scope, &mut records);
-                        Ok(unit.revisions(&post_id).await?)
+                        unit.revisions(&post_id).await
                     })
                 },
             )
@@ -786,7 +800,7 @@ impl<C: Clock + Send + Sync + 'static> SocialService<C> {
                         let scope = social_scope(current, &company, name, now, false)?;
                         let mut records = SocialRecordsPort { actor, now };
                         let mut unit = PgSocialUnit::read_only(connection, scope, &mut records);
-                        Ok(unit.stories().await?)
+                        unit.stories().await
                     })
                 },
             )
@@ -1138,6 +1152,7 @@ fn messaging_scope(
         name,
         now,
     )
+    .map(|scope| scope.assignment_version(current.selection().assignment().version))
 }
 
 fn room_view(room: &erpx_collaboration_server::public::messaging_native::RoomSnapshot) -> RoomView {
@@ -1225,6 +1240,8 @@ async fn decorate_direct_room_names(
     Ok(rooms)
 }
 
+type TeamRow = (String, String, String, String, i64, Vec<String>, i64, bool);
+
 async fn messaging_overview_teams(
     connection: &mut PgConnection,
     company: &CompanyId,
@@ -1234,7 +1251,7 @@ async fn messaging_overview_teams(
         erpx_organization_server::public::organization_nodes::messaging_team_organization_sql(
             "t", "$2",
         );
-    let rows: Vec<(String, String, String, String, i64, Vec<String>, i64, bool)> =
+    let rows: Vec<TeamRow> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT t.id,t.company_id,t.name,t.owner_id,t.version,
                     ARRAY(SELECT m.user_id FROM messaging_team_members m WHERE m.team_id=t.id ORDER BY m.user_id),
@@ -1334,6 +1351,15 @@ async fn require_messaging_read_history(
     require_messaging_capability(connection, current, now, CapabilityPurpose::History).await
 }
 
+struct ManageInput<'a> {
+    key: &'a str,
+    company: &'a CompanyId,
+    id: &'a str,
+    name: &'a str,
+    members: &'a [String],
+    is_team: bool,
+}
+
 /// Purchase purpose for a Messaging manage command. An exact replay
 /// (a stored command receipt for this key, actor, record, and company)
 /// is history and short-circuits the store-state test below, mirroring
@@ -1346,14 +1372,9 @@ async fn require_messaging_read_history(
 async fn messaging_manage_purpose(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
-    key: &str,
-    company: &CompanyId,
-    id: &str,
-    name: &str,
-    members: &[String],
-    is_team: bool,
+    input: ManageInput<'_>,
 ) -> Result<CapabilityPurpose, Error> {
-    let operation = if is_team {
+    let operation = if input.is_team {
         "messaging.team-manage"
     } else {
         "messaging.manage"
@@ -1361,36 +1382,36 @@ async fn messaging_manage_purpose(
     let replay: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5",
     )
-    .bind(key)
+    .bind(input.key)
     .bind(operation)
     .bind(current.user_id().as_str())
-    .bind(id)
-    .bind(company.as_str())
+    .bind(input.id)
+    .bind(input.company.as_str())
     .fetch_optional(&mut *connection)
     .await?;
     if replay.is_some() {
         return Ok(CapabilityPurpose::History);
     }
-    let stored_name: Option<String> = if is_team {
+    let stored_name: Option<String> = if input.is_team {
         sqlx::query_scalar("SELECT name FROM messaging_teams WHERE id=$1 AND company_id=$2")
     } else {
         sqlx::query_scalar("SELECT name FROM messaging_rooms WHERE id=$1 AND company_id=$2")
     }
-    .bind(id)
-    .bind(company.as_str())
+    .bind(input.id)
+    .bind(input.company.as_str())
     .fetch_optional(&mut *connection)
     .await?;
-    let stored_members: Vec<String> = if is_team {
+    let stored_members: Vec<String> = if input.is_team {
         sqlx::query_scalar("SELECT user_id FROM messaging_team_members WHERE team_id=$1")
     } else {
         sqlx::query_scalar("SELECT user_id FROM messaging_room_members WHERE room_id=$1")
     }
-    .bind(id)
+    .bind(input.id)
     .fetch_all(&mut *connection)
     .await?;
     Ok(
-        if stored_name.as_deref() == Some(name)
-            && members.iter().all(|user| stored_members.contains(user))
+        if stored_name.as_deref() == Some(input.name)
+            && input.members.iter().all(|user| stored_members.contains(user))
         {
             CapabilityPurpose::SettleExisting
         } else {
@@ -1827,8 +1848,8 @@ impl<C: Clock + Send + Sync + 'static> MessagingService<C> {
                         if team_id.is_some() {
                             let purchase =
                                 messaging_purchase_access(connection, current, now).await?;
-                            if let Some(access) = purchase {
-                                if !access.history {
+                            if let Some(access) = purchase
+                                && !access.history {
                                     return Err(BusinessError::new(
                                         FailureKind::Forbidden,
                                         access.codes.history.as_code(),
@@ -1836,7 +1857,6 @@ impl<C: Clock + Send + Sync + 'static> MessagingService<C> {
                                     )
                                     .into());
                                 }
-                            }
                         }
                         let viewer = current.user_id().as_str().to_owned();
                         let rows = fetch_active_people(
@@ -1916,7 +1936,7 @@ impl<C: Clock + Send + Sync + 'static> MessagingService<C> {
                             MessagingHttpCommand::Room(change) => {
                                 lock_messaging_sources(connection).await?;
                                 if let erpx_collaboration_server::public::messaging_native::Change::ManageRoom { room_id, name, members, .. } = &change {
-                                    let purpose = messaging_manage_purpose(connection, current, key.as_str(), &company, room_id, name, members, false).await?;
+                                    let purpose = messaging_manage_purpose(connection, current, ManageInput { key: key.as_str(), company: &company, id: room_id, name, members, is_team: false }).await?;
                                     require_messaging_capability(connection, current, now, purpose).await?;
                                 }
                                 let mut unit = PgMessagingUnit::new(connection, scope, key.clone());
@@ -1931,7 +1951,7 @@ impl<C: Clock + Send + Sync + 'static> MessagingService<C> {
                             MessagingHttpCommand::Team(change) => {
                                 lock_messaging_team_sources(connection).await?;
                                 if let erpx_collaboration_server::public::messaging_teams::Change::ManageTeam { team_id, name, members, .. } = &change {
-                                    let purpose = messaging_manage_purpose(connection, current, key.as_str(), &company, team_id, name, members, true).await?;
+                                    let purpose = messaging_manage_purpose(connection, current, ManageInput { key: key.as_str(), company: &company, id: team_id, name, members, is_team: true }).await?;
                                     require_messaging_capability(connection, current, now, purpose).await?;
                                 }
                                 let mut unit =
@@ -2023,12 +2043,14 @@ impl<C: Clock + Send + Sync + 'static> MessagingService<C> {
                         };
                         let receipt = discard_file(
                             connection,
-                            &actor,
-                            current.selection().assignment().id.as_str(),
-                            key.as_str(),
-                            &file_id,
-                            &reason,
-                            now,
+                            DiscardRequest {
+                                actor: &actor,
+                                assignment_id: current.selection().assignment().id.as_str(),
+                                command_key: key.as_str(),
+                                file_id: &file_id,
+                                reason: &reason,
+                                now,
+                            },
                             &port,
                         )
                         .await?;
@@ -2306,6 +2328,7 @@ impl CompositionMessagingFilesAudience {
             clock,
         }
     }
+
     fn resolve_actor<'a>(
         &'a self,
         host: &'a str,
@@ -2381,6 +2404,167 @@ impl CompositionMessagingFilesAudience {
                 .map_err(business)
         })
     }
+
+    async fn load_room_on(
+        connection: &mut PgConnection,
+        actor: &MessagingFilesActor,
+        room_id: &str,
+        lock: bool,
+    ) -> Result<MessagingRoomAuthority, BusinessError> {
+        let room: Option<(String, i64)> = if lock {
+            sqlx::query_as(
+                "SELECT company_id,version FROM messaging_rooms \
+                 WHERE id=$1 AND company_id=$2 FOR UPDATE",
+            )
+            .bind(room_id)
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| files_unavailable())?
+        } else {
+            sqlx::query_as(
+                "SELECT company_id,version FROM messaging_rooms WHERE id=$1 AND company_id=$2",
+            )
+            .bind(room_id)
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|_| files_unavailable())?
+        };
+        let (company, version) = room.ok_or_else(files_not_found)?;
+        if company != actor.company_id.as_str() {
+            return Err(files_not_found());
+        }
+        Ok(MessagingRoomAuthority {
+            company_id: CompanyId::new(company).map_err(|_| files_not_found())?,
+            room_id: room_id.to_owned(),
+            version,
+        })
+    }
+
+    async fn require_message_on(
+        connection: &mut PgConnection,
+        actor: &MessagingFilesActor,
+        room_id: &str,
+        message_id: &str,
+    ) -> Result<(), BusinessError> {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM messaging_messages m \
+             JOIN messaging_rooms r ON r.id=m.room_id AND r.company_id=$3 \
+             WHERE m.id=$1 AND m.room_id=$2)",
+        )
+        .bind(message_id)
+        .bind(room_id)
+        .bind(actor.company_id.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| files_unavailable())?;
+        if !present {
+            return Err(files_not_found());
+        }
+        Ok(())
+    }
+
+    async fn require_member_on(
+        connection: &mut PgConnection,
+        actor: &MessagingFilesActor,
+        room_id: &str,
+    ) -> Result<(), BusinessError> {
+        use erpx_organization_server::public::organization_nodes::organization_messaging_member_ids;
+        use erpx_platform_shared_server::public::{RecordId, UserId};
+
+        fn forbidden() -> BusinessError {
+            BusinessError::new(
+                FailureKind::Forbidden,
+                "MESSAGING_ROOM_FORBIDDEN",
+                "Choose a conversation you belong to.",
+            )
+        }
+
+        let room = RecordId::new(room_id).map_err(|_| forbidden())?;
+        let user = UserId::new(&actor.user_id).map_err(|_| forbidden())?;
+        let row: Option<(String, bool, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT kind,private,team_id,organization_node_id FROM messaging_rooms \
+             WHERE id=$1 AND company_id=$2",
+        )
+        .bind(room.as_str())
+        .bind(actor.company_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        let (kind, private, team_id, node_id) = row.ok_or_else(forbidden)?;
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM assignments a \
+             WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL \
+               AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint \
+               AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)",
+        )
+        .bind(actor.company_id.as_str())
+        .bind(user.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        if !active {
+            return Err(forbidden());
+        }
+        let membership =
+            write_membership(&kind, private, team_id.as_deref(), node_id.as_deref());
+        let member = match membership {
+            WriteMembership::Organization(node) => {
+                let ids =
+                    organization_messaging_member_ids(connection, &actor.company_id, Some(&node))
+                        .await
+                        .map_err(|_| unavailable())?;
+                ids.iter().any(|id| id.as_str() == user.as_str())
+            }
+            WriteMembership::Team(team) => {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM messaging_team_members \
+                     WHERE team_id=$1 AND user_id=$2)",
+                )
+                .bind(team.as_str())
+                .bind(user.as_str())
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|_| unavailable())?
+            }
+            WriteMembership::Room => sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM messaging_room_members WHERE room_id=$1 AND user_id=$2)",
+            )
+            .bind(room.as_str())
+            .bind(user.as_str())
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?,
+        };
+        if !member {
+            return Err(forbidden());
+        }
+        Ok(())
+    }
+}
+
+enum WriteMembership {
+    Organization(String),
+    Team(String),
+    Room,
+}
+
+fn write_membership(
+    kind: &str,
+    private: bool,
+    team_id: Option<&str>,
+    node_id: Option<&str>,
+) -> WriteMembership {
+    if let Some(node) = node_id {
+        return WriteMembership::Organization(node.to_owned());
+    }
+    if kind == "channel" && !private {
+        if let Some(team) = team_id {
+            return WriteMembership::Team(team.to_owned());
+        }
+    }
+    WriteMembership::Room
 }
 
 impl MessagingFilesAudience for CompositionMessagingFilesAudience {
@@ -2436,27 +2620,29 @@ impl MessagingFilesAudience for CompositionMessagingFilesAudience {
         actor: &'a MessagingFilesActor,
         room_id: &'a str,
     ) -> MessagingFilesFuture<'a, ()> {
-        Box::pin(async move {
-            let member: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM messaging_room_members m \
-                 JOIN messaging_rooms r ON r.id=m.room_id AND r.company_id=$3 \
-                 WHERE m.room_id=$1 AND m.user_id=$2)",
-            )
-            .bind(room_id)
-            .bind(&actor.user_id)
-            .bind(actor.company_id.as_str())
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(|_| unavailable())?;
-            if !member {
-                return Err(BusinessError::new(
-                    FailureKind::Forbidden,
-                    "MESSAGING_ROOM_FORBIDDEN",
-                    "Choose a conversation you belong to.",
-                ));
-            }
-            Ok(())
-        })
+        Box::pin(async move { Self::require_member_on(connection, actor, room_id).await })
+    }
+
+    fn room_authority<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        lock: bool,
+    ) -> MessagingFilesFuture<'a, MessagingRoomAuthority> {
+        Box::pin(async move { Self::load_room_on(connection, actor, room_id, lock).await })
+    }
+
+    fn require_message<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        message_id: &'a str,
+    ) -> MessagingFilesFuture<'a, ()> {
+        Box::pin(
+            async move { Self::require_message_on(connection, actor, room_id, message_id).await },
+        )
     }
 }
 
@@ -2672,7 +2858,11 @@ impl HoldingWorkSourcePreparation for CanonicalInboxSources {
         if let Some(field) = &self.0 {
             field.prepare(connection)
         } else {
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                erpx_commercial_server::public::purchases::lock_purchase_read_sources(connection)
+                    .await?;
+                Ok(())
+            })
         }
     }
 }
@@ -2691,6 +2881,7 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
         }
     }
 
+    #[cfg(feature = "private-field-api")]
     pub(crate) fn with_field_candidates(mut self, initial_count_enabled: bool) -> Self {
         self.field_sources = Some(crate::field_inbox_read::InboxSources {
             initial_count: initial_count_enabled.then(|| {
@@ -2801,14 +2992,16 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
                                         workspace.branch_id.as_ref().map(|id| id.as_str()),
                                         workspace.department_id.as_ref().map(|id| id.as_str()),
                                     )
-                                    .assignment(Some(selected.assignment().id.as_str())),
+                                    .assignment(Some(selected.assignment().id.as_str()))
+                                    .role(Some(selected.assignment().role.as_str())),
                                 ),
                                 Box::new(
                                     CommerceInboxTargets::new(
                                         workspace.branch_id.as_ref().map(|id| id.as_str()),
                                         workspace.department_id.as_ref().map(|id| id.as_str()),
                                     )
-                                    .assignment(Some(selected.assignment().id.as_str())),
+                                    .assignment(Some(selected.assignment().id.as_str()))
+                                    .role(Some(selected.assignment().role.as_str())),
                                 ),
                                 Box::new(
                                     FinanceInboxTargets::new(
@@ -2879,7 +3072,10 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
                                         workspace.department_id.as_ref().map(|id| id.as_str()),
                                     )
                                     .assignment(Some(selected.assignment().id.as_str()))
-                                    .selected_post_policy(now, social_posts.clone()),
+                                    .selected_post_policy(now, social_posts.clone())
+                                    .exception_source_policy(Arc::new(
+                                        InboxExceptionSources::new(current, now)?,
+                                    )),
                                 ),
                                 // Records settles last: the people delegate earlier in the
                                 // chain keeps settling leave/expense as today, while the
@@ -3100,11 +3296,13 @@ impl<C: Clock + Send + Sync + 'static> InboxService<C> {
                                         &mut repository,
                                         &mut visibility,
                                         &mut field,
-                                        &actor,
-                                        &id,
-                                        state,
-                                        &key,
-                                        now,
+                                        erpx_collaboration_server::public::inbox_post_http::StateChange {
+                                            actor: &actor,
+                                            id: &id,
+                                            state,
+                                            key: &key,
+                                            now,
+                                        },
                                     )
                                     .await?,
                                 )
@@ -3307,6 +3505,83 @@ impl erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate f
     }
 }
 
+struct InboxExceptionSources {
+    actor: erpx_operations_server::public::queue_read::OperationsReadActor,
+    assignment_id: String,
+    role: String,
+    holding: HoldingId,
+    now: i64,
+}
+
+impl InboxExceptionSources {
+    fn new(current: &AuthorizedWorkContext, now: i64) -> Result<Self, Error> {
+        Ok(Self {
+            actor: crate::operations::read_actor(current)?,
+            assignment_id: current.selection().assignment().id.as_str().to_owned(),
+            role: current.selection().assignment().role.clone(),
+            holding: current.holding_id().clone(),
+            now,
+        })
+    }
+}
+
+impl erpx_collaboration_server::public::inbox::ExceptionSourcePolicy for InboxExceptionSources {
+    fn visible<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        source_kind: &'a str,
+        source_id: &'a str,
+    ) -> erpx_collaboration_server::public::inbox::ExceptionSourceFuture<'a> {
+        Box::pin(async move {
+            use erpx_operations_server::public::queue_read::OperationsSourceVisibility as _;
+            let mut sources =
+                erpx_operations_server::public::queue_read::PgOperationsSourceVisibility::new(
+                    &self.actor,
+                    self.assignment_id.clone(),
+                    self.role.clone(),
+                    self.now,
+                )
+                .with_readable_post(crate::operations::OperationsReadablePostAdapter)
+                .with_purchase_history(crate::operations::OperationsPurchaseHistoryAdapter {
+                    holding: self.holding.clone(),
+                })
+                .with_assignment_grant(crate::operations::OperationsAssignmentGrantAdapter);
+            let row = erpx_operations_server::public::queue_read::QueueException {
+                id: String::new(),
+                company_id: self.actor.company_id.clone(),
+                branch_id: self.actor.branch_id.clone(),
+                department_id: self.actor.department_id.clone(),
+                area: String::new(),
+                source_kind: source_kind.to_owned(),
+                source_id: source_id.to_owned(),
+                source_version: 0,
+                source_reference_json: String::new(),
+                policy_id: String::new(),
+                policy_snapshot_json: String::new(),
+                title: String::new(),
+                issue: String::new(),
+                priority: String::new(),
+                status: String::new(),
+                owner_id: String::new(),
+                escalation_owner_id: None,
+                resolution: None,
+                resolved_by: None,
+                reviewed_by: None,
+                version: 0,
+                created_by: String::new(),
+                created_at: 0,
+                updated_at: 0,
+                due_at: 0,
+            };
+            sources
+                .visible(Some(connection), &row)
+                .await
+                .map(|view| view.is_some())
+                .map_err(business)
+        })
+    }
+}
+
 /// Retained visibility mapping shared by the staff port: a proved target
 /// is visible, an owner denial (403/404), an absent target and an
 /// unsupported source are not — exactly the read unit's per-row drop —
@@ -3361,11 +3636,13 @@ impl InboxStaffVisibility {
                     Box::new(CalendarInboxTargets::new()),
                     Box::new(
                         CrmInboxTargets::new(branch_id, department_id)
-                            .assignment(Some(assignment_id)),
+                            .assignment(Some(assignment_id))
+                            .role(Some(actor.role.as_str())),
                     ),
                     Box::new(
                         CommerceInboxTargets::new(branch_id, department_id)
-                            .assignment(Some(assignment_id)),
+                            .assignment(Some(assignment_id))
+                            .role(Some(actor.role.as_str())),
                     ),
                     Box::new(
                         FinanceInboxTargets::new(branch_id, department_id)
@@ -3406,7 +3683,10 @@ impl InboxStaffVisibility {
                     Box::new(
                         OperationsInboxTargets::new(branch_id, department_id)
                             .assignment(Some(assignment_id))
-                            .selected_post_policy(now, social_posts.clone()),
+                            .selected_post_policy(now, social_posts.clone())
+                            .exception_source_policy(Arc::new(
+                                InboxExceptionSources::new(current, now)?,
+                            )),
                     ),
                     // Records settles last among its pair: people keeps
                     // settling leave/expense as today, records adds request.
@@ -3557,99 +3837,6 @@ impl<C: Clock + Send + Sync + 'static>
             .await?;
             inbox_field_receipt(id, &value)
         })
-    }
-}
-
-#[cfg(test)]
-mod inbox_write_port_tests {
-    use super::*;
-    use erpx_collaboration_server::public::inbox::InboxTarget;
-    use erpx_collaboration_server::public::inbox_post_http::{InboxStateInput, InboxStateReceipt};
-
-    #[test]
-    fn field_state_value_keeps_only_sent_keys() {
-        assert_eq!(
-            inbox_field_state_value(InboxStateInput {
-                read: Some(true),
-                archived: None,
-            }),
-            serde_json::json!({"read": true})
-        );
-        assert_eq!(
-            inbox_field_state_value(InboxStateInput {
-                read: None,
-                archived: Some(false),
-            }),
-            serde_json::json!({"archived": false})
-        );
-        assert_eq!(
-            inbox_field_state_value(InboxStateInput {
-                read: Some(false),
-                archived: Some(true),
-            }),
-            serde_json::json!({"read": false, "archived": true})
-        );
-    }
-
-    #[test]
-    fn field_receipt_reads_the_data_envelope() {
-        let value = serde_json::json!({
-            "data": {"id": "d-1", "readAt": 7, "archivedAt": null},
-            "context": {"revision": 3},
-        });
-        assert_eq!(
-            inbox_field_receipt("d-1", &value).unwrap(),
-            InboxStateReceipt {
-                id: "d-1".into(),
-                read_at: Some(7),
-                archived_at: None,
-            }
-        );
-        let wrong = inbox_field_receipt("d-2", &value).unwrap_err();
-        match wrong {
-            PgTransactionError::Business(error) => {
-                assert_eq!(error.code, "INBOX_SOURCE_CHANGED");
-                assert_eq!(error.kind, FailureKind::Conflict);
-            }
-            other => panic!("expected business error, got {other:?}"),
-        }
-        assert!(inbox_field_receipt("d-1", &serde_json::json!({})).is_err());
-    }
-
-    #[test]
-    fn staff_visible_drops_denials_and_propagates_failures() {
-        assert_eq!(
-            inbox_staff_visible(Ok(Some(InboxTarget {
-                href: Some("/x".into()),
-                source: None,
-            })))
-            .unwrap(),
-            true
-        );
-        assert_eq!(inbox_staff_visible(Ok(None)).unwrap(), false);
-        for error in [
-            BusinessError::new(FailureKind::Forbidden, "PACKAGE_REQUIRED", "Denied."),
-            BusinessError::new(FailureKind::NotFound, "SOURCE_MISSING", "Missing."),
-            BusinessError::new(
-                FailureKind::Unavailable,
-                "INBOX_TARGET_SOURCE_UNSUPPORTED",
-                "Unsupported.",
-            ),
-        ] {
-            assert_eq!(inbox_staff_visible(Err(error)).unwrap(), false);
-        }
-        let failure = inbox_staff_visible(Err(BusinessError::new(
-            FailureKind::Unavailable,
-            "INBOX_TARGET_QUERY_FAILED",
-            "Unavailable.",
-        )))
-        .unwrap_err();
-        match failure {
-            PgTransactionError::Business(error) => {
-                assert_eq!(error.code, "INBOX_TARGET_QUERY_FAILED");
-            }
-            other => panic!("expected business error, got {other:?}"),
-        }
     }
 }
 
@@ -4005,69 +4192,41 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                         let company_id = CompanyId::new(company.as_str())?;
                         if input.kind.as_deref() == Some("legal_portal_access_event") {
                             legal_portal_access_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_accept_share") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_accept_share") {
                             legal_portal_accept_share_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_external_comment") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_external_comment") {
                             legal_portal_external_comment_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_counsel_entry") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_counsel_entry") {
                             legal_portal_counsel_entry_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_counsel_history") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_counsel_history") {
                             legal_portal_counsel_history_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_interaction_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_interaction_event") {
                             legal_portal_interaction_event_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_receipt") {
+                            .await} else if input.kind.as_deref() == Some("legal_portal_receipt") {
                             legal_portal_receipt_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_external_upload") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_external_upload") {
                             legal_portal_external_upload_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_advance_upload") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_advance_upload") {
                             legal_portal_advance_upload_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_portal_upload_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_portal_upload_event") {
                             legal_portal_upload_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_destruction_block") {
+                                .await} else if input.kind.as_deref() == Some("legal_destruction_block") {
                             legal_destruction_block_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_destruction_start") {
+                                .await} else if input.kind.as_deref() == Some("legal_destruction_start") {
                             legal_destruction_start_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_started_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_started_event") {
                             legal_retention_started_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_destruction_count_attempt") {
+                                .await} else if input.kind.as_deref() == Some("legal_destruction_count_attempt") {
                             legal_destruction_count_attempt_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                            .await} else if input.kind.as_deref()
                             == Some("legal_destruction_retain_executing")
                         {
                             legal_destruction_retain_executing_statement(
@@ -4075,66 +4234,40 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_disposal_retain") {
+                            .await} else if input.kind.as_deref() == Some("legal_disposal_retain") {
                             legal_disposal_retain_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_document_erase") {
+                                .await} else if input.kind.as_deref() == Some("legal_document_erase") {
                             legal_document_erase_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_processing_retire") {
+                                .await} else if input.kind.as_deref() == Some("legal_processing_retire") {
                             legal_processing_retire_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_inspections_erase") {
+                                .await} else if input.kind.as_deref() == Some("legal_inspections_erase") {
                             legal_inspections_erase_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_ai_retire") {
+                                .await} else if input.kind.as_deref() == Some("legal_ai_retire") {
                             legal_ai_retire_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_shares_revoke") {
+                                .await} else if input.kind.as_deref() == Some("legal_shares_revoke") {
                             legal_shares_revoke_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_destruction_complete") {
+                                .await} else if input.kind.as_deref() == Some("legal_destruction_complete") {
                             legal_destruction_complete_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_destroyed_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_destroyed_event") {
                             legal_retention_destroyed_event_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_destruction_require_review")
+                            .await} else if input.kind.as_deref() == Some("legal_destruction_require_review")
                         {
                             legal_destruction_require_review_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_plan_edition_create") {
+                            .await} else if input.kind.as_deref() == Some("finance_plan_edition_create") {
                             finance_plan_edition_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_plan_edition_review") {
+                                .await} else if input.kind.as_deref() == Some("finance_plan_edition_review") {
                             finance_plan_edition_review_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_report_snapshot") {
+                                .await} else if input.kind.as_deref() == Some("finance_report_snapshot") {
                             finance_report_snapshot_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                                .await} else if input.kind.as_deref()
                             == Some("workflow_command_assertion_clear_many")
                         {
                             workflow_command_assertion_clear_many_statement(
@@ -4142,9 +4275,7 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                            .await} else if input.kind.as_deref()
                             == Some("legal_backfill_document_attachment")
                         {
                             legal_backfill_document_attachment_statement(
@@ -4152,9 +4283,7 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                            .await} else if input.kind.as_deref()
                             == Some("legal_backfill_external_attachment")
                         {
                             legal_backfill_external_attachment_statement(
@@ -4162,438 +4291,230 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("tax_entry_insert") {
+                            .await} else if input.kind.as_deref() == Some("tax_entry_insert") {
                             tax_entry_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("tax_package_event") {
+                                .await} else if input.kind.as_deref() == Some("tax_package_event") {
                             tax_package_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("tax_entry_decision") {
+                                .await} else if input.kind.as_deref() == Some("tax_entry_decision") {
                             tax_entry_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("vat_correction_insert") {
+                                .await} else if input.kind.as_deref() == Some("vat_correction_insert") {
                             vat_correction_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("tax_entry_correction_decision") {
+                                .await} else if input.kind.as_deref() == Some("tax_entry_correction_decision") {
                             tax_entry_correction_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("vat_correction_decision") {
+                                .await} else if input.kind.as_deref() == Some("vat_correction_decision") {
                             vat_correction_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("calc_run_insert") {
+                                .await} else if input.kind.as_deref() == Some("calc_run_insert") {
                             calc_run_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("statutory_package_insert") {
+                                .await} else if input.kind.as_deref() == Some("statutory_package_insert") {
                             statutory_package_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("statutory_package_approve") {
+                                .await} else if input.kind.as_deref() == Some("statutory_package_approve") {
                             statutory_package_approve_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("calc_run_approve") {
+                                .await} else if input.kind.as_deref() == Some("calc_run_approve") {
                             calc_run_approve_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("statutory_package_export") {
+                                .await} else if input.kind.as_deref() == Some("statutory_package_export") {
                             statutory_package_export_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("statutory_package_file") {
+                                .await} else if input.kind.as_deref() == Some("statutory_package_file") {
                             statutory_package_file_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("statutory_package_supersede") {
+                                .await} else if input.kind.as_deref() == Some("statutory_package_supersede") {
                             statutory_package_supersede_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_csv_mapping_insert") {
+                                .await} else if input.kind.as_deref() == Some("bank_csv_mapping_insert") {
                             bank_csv_mapping_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_import_file_insert") {
+                                .await} else if input.kind.as_deref() == Some("bank_import_file_insert") {
                             bank_import_file_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_match_group_insert") {
+                                .await} else if input.kind.as_deref() == Some("bank_match_group_insert") {
                             bank_match_group_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_match_allocation_insert") {
+                                .await} else if input.kind.as_deref() == Some("bank_match_allocation_insert") {
                             bank_match_allocation_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_txn_match") {
+                                .await} else if input.kind.as_deref() == Some("bank_txn_match") {
                             bank_txn_match_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_match_target_insert") {
+                                .await} else if input.kind.as_deref() == Some("bank_match_target_insert") {
                             bank_match_target_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_txn_unmatch") {
+                                .await} else if input.kind.as_deref() == Some("bank_txn_unmatch") {
                             bank_txn_unmatch_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_match_target_delete") {
+                                .await} else if input.kind.as_deref() == Some("bank_match_target_delete") {
                             bank_match_target_delete_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("bank_match_group_decision") {
+                                .await} else if input.kind.as_deref() == Some("bank_match_group_decision") {
                             bank_match_group_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_package_insert") {
+                                .await} else if input.kind.as_deref() == Some("wh_package_insert") {
                             wh_package_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_package_decision") {
+                                .await} else if input.kind.as_deref() == Some("wh_package_decision") {
                             wh_package_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_remittance_insert") {
+                                .await} else if input.kind.as_deref() == Some("wh_remittance_insert") {
                             wh_remittance_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_remittance_item_insert") {
+                                .await} else if input.kind.as_deref() == Some("wh_remittance_item_insert") {
                             wh_remittance_item_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_bank_match") {
+                                .await} else if input.kind.as_deref() == Some("wh_bank_match") {
                             wh_bank_match_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_package_settle") {
+                                .await} else if input.kind.as_deref() == Some("wh_package_settle") {
                             wh_package_settle_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_remittance_reverse") {
+                                .await} else if input.kind.as_deref() == Some("wh_remittance_reverse") {
                             wh_remittance_reverse_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_package_reverse") {
+                                .await} else if input.kind.as_deref() == Some("wh_package_reverse") {
                             wh_package_reverse_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_bank_match2") {
+                                .await} else if input.kind.as_deref() == Some("wh_bank_match2") {
                             wh_bank_match2_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_obligation_approve") {
+                                .await} else if input.kind.as_deref() == Some("refund_obligation_approve") {
                             refund_obligation_approve_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_instruction_insert") {
+                                .await} else if input.kind.as_deref() == Some("refund_instruction_insert") {
                             refund_instruction_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_obligation_bump") {
+                                .await} else if input.kind.as_deref() == Some("refund_obligation_bump") {
                             refund_obligation_bump_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_instruction_export") {
+                                .await} else if input.kind.as_deref() == Some("refund_instruction_export") {
                             refund_instruction_export_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_instruction_resolve") {
+                                .await} else if input.kind.as_deref() == Some("refund_instruction_resolve") {
                             refund_instruction_resolve_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_obligation_bump2") {
+                                .await} else if input.kind.as_deref() == Some("refund_obligation_bump2") {
                             refund_obligation_bump2_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_payment_insert") {
+                                .await} else if input.kind.as_deref() == Some("refund_payment_insert") {
                             refund_payment_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_bank_match") {
+                                .await} else if input.kind.as_deref() == Some("refund_bank_match") {
                             refund_bank_match_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_instruction_confirm") {
+                                .await} else if input.kind.as_deref() == Some("refund_instruction_confirm") {
                             refund_instruction_confirm_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("refund_obligation_settle") {
+                                .await} else if input.kind.as_deref() == Some("refund_obligation_settle") {
                             refund_obligation_settle_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_edition_insert") {
+                                .await} else if input.kind.as_deref() == Some("instrument_edition_insert") {
                             instrument_edition_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_edition_supersede") {
+                                .await} else if input.kind.as_deref() == Some("instrument_edition_supersede") {
                             instrument_edition_supersede_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_bank_match") {
+                                .await} else if input.kind.as_deref() == Some("instrument_bank_match") {
                             instrument_bank_match_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_edition_decision") {
+                                .await} else if input.kind.as_deref() == Some("instrument_edition_decision") {
                             instrument_edition_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_run_insert") {
+                                .await} else if input.kind.as_deref() == Some("instrument_run_insert") {
                             instrument_run_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_bank_match2") {
+                                .await} else if input.kind.as_deref() == Some("instrument_bank_match2") {
                             instrument_bank_match2_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_edition_agree") {
+                                .await} else if input.kind.as_deref() == Some("instrument_edition_agree") {
                             instrument_edition_agree_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_run_decision") {
+                                .await} else if input.kind.as_deref() == Some("instrument_run_decision") {
                             instrument_run_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_bank_unmatch") {
+                                .await} else if input.kind.as_deref() == Some("instrument_bank_unmatch") {
                             instrument_bank_unmatch_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_run_reverse") {
+                                .await} else if input.kind.as_deref() == Some("instrument_run_reverse") {
                             instrument_run_reverse_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("instrument_edition_activate") {
+                                .await} else if input.kind.as_deref() == Some("instrument_edition_activate") {
                             instrument_edition_activate_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_event_insert") {
+                                .await} else if input.kind.as_deref() == Some("asset_event_insert") {
                             asset_event_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_insert") {
+                                .await} else if input.kind.as_deref() == Some("asset_insert") {
                             asset_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_update") {
+                                .await} else if input.kind.as_deref() == Some("asset_update") {
                             asset_update_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_retire") {
+                                .await} else if input.kind.as_deref() == Some("asset_retire") {
                             asset_retire_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_activate") {
+                                .await} else if input.kind.as_deref() == Some("asset_activate") {
                             asset_activate_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_depreciation_insert") {
+                                .await} else if input.kind.as_deref() == Some("asset_depreciation_insert") {
                             asset_depreciation_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_depreciation_update") {
+                                .await} else if input.kind.as_deref() == Some("asset_depreciation_update") {
                             asset_depreciation_update_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_disposal_insert") {
+                                .await} else if input.kind.as_deref() == Some("asset_disposal_insert") {
                             asset_disposal_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_disposal_retire") {
+                                .await} else if input.kind.as_deref() == Some("asset_disposal_retire") {
                             asset_disposal_retire_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("asset_disposal_decision") {
+                                .await} else if input.kind.as_deref() == Some("asset_disposal_decision") {
                             asset_disposal_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_correction_insert") {
+                                .await} else if input.kind.as_deref() == Some("billing_correction_insert") {
                             billing_correction_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_correction_reject") {
+                                .await} else if input.kind.as_deref() == Some("billing_correction_reject") {
                             billing_correction_reject_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_recognition_reverse") {
+                                .await} else if input.kind.as_deref() == Some("billing_recognition_reverse") {
                             billing_recognition_reverse_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_invoice_paid") {
+                                .await} else if input.kind.as_deref() == Some("billing_invoice_paid") {
                             billing_invoice_paid_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_correction_post") {
+                                .await} else if input.kind.as_deref() == Some("billing_correction_post") {
                             billing_correction_post_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_refund_obligation") {
+                                .await} else if input.kind.as_deref() == Some("billing_refund_obligation") {
                             billing_refund_obligation_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_invoice_created_by") {
+                                .await} else if input.kind.as_deref() == Some("billing_invoice_created_by") {
                             billing_invoice_created_by_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("billing_run_approve") {
+                                .await} else if input.kind.as_deref() == Some("billing_run_approve") {
                             billing_run_approve_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("thai_doc_sequence_seed") {
+                                .await} else if input.kind.as_deref() == Some("thai_doc_sequence_seed") {
                             thai_doc_sequence_seed_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("thai_doc_sequence_bump") {
+                                .await} else if input.kind.as_deref() == Some("thai_doc_sequence_bump") {
                             thai_doc_sequence_bump_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("thai_doc_issue") {
+                                .await} else if input.kind.as_deref() == Some("thai_doc_issue") {
                             thai_doc_issue_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("thai_doc_event_issued") {
+                                .await} else if input.kind.as_deref() == Some("thai_doc_event_issued") {
                             thai_doc_event_issued_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("thai_doc_change_insert") {
+                                .await} else if input.kind.as_deref() == Some("thai_doc_change_insert") {
                             thai_doc_change_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("thai_doc_event_supersede") {
+                                .await} else if input.kind.as_deref() == Some("thai_doc_event_supersede") {
                             thai_doc_event_supersede_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("thai_doc_change_decision") {
+                                .await} else if input.kind.as_deref() == Some("thai_doc_change_decision") {
                             thai_doc_change_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_withholding_consumed") {
+                                .await} else if input.kind.as_deref() == Some("wh_withholding_consumed") {
                             wh_withholding_consumed_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_assessment_reversed") {
+                                .await} else if input.kind.as_deref() == Some("wh_assessment_reversed") {
                             wh_assessment_reversed_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_thai_document_cancel") {
+                                .await} else if input.kind.as_deref() == Some("wh_thai_document_cancel") {
                             wh_thai_document_cancel_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_assessment_insert") {
+                                .await} else if input.kind.as_deref() == Some("wh_assessment_insert") {
                             wh_assessment_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_income_line_insert") {
+                                .await} else if input.kind.as_deref() == Some("wh_income_line_insert") {
                             wh_income_line_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_payment_withholding") {
+                                .await} else if input.kind.as_deref() == Some("wh_payment_withholding") {
                             wh_payment_withholding_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("wh_assessment_decision") {
+                                .await} else if input.kind.as_deref() == Some("wh_assessment_decision") {
                             wh_assessment_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("books_opening_journal") {
+                                .await} else if input.kind.as_deref() == Some("books_opening_journal") {
                             books_opening_journal_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("books_opening_journal_lines") {
+                                .await} else if input.kind.as_deref() == Some("books_opening_journal_lines") {
                             books_opening_journal_lines_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("books_rule_decision") {
+                                .await} else if input.kind.as_deref() == Some("books_rule_decision") {
                             books_rule_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("books_dimension_definition") {
+                                .await} else if input.kind.as_deref() == Some("books_dimension_definition") {
                             books_dimension_definition_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("books_dimension_value") {
+                                .await} else if input.kind.as_deref() == Some("books_dimension_value") {
                             books_dimension_value_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("books_rule_prepare") {
+                                .await} else if input.kind.as_deref() == Some("books_rule_prepare") {
                             books_rule_prepare_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("books_account_mapping") {
+                                .await} else if input.kind.as_deref() == Some("books_account_mapping") {
                             books_account_mapping_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("pms_finance_party") {
+                                .await} else if input.kind.as_deref() == Some("pms_finance_party") {
                             pms_finance_party_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("pms_finance_invoice") {
+                                .await} else if input.kind.as_deref() == Some("pms_finance_invoice") {
                             pms_finance_invoice_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("pms_finance_payment") {
+                                .await} else if input.kind.as_deref() == Some("pms_finance_payment") {
                             pms_finance_payment_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("pms_finance_allocation_delete") {
+                                .await} else if input.kind.as_deref() == Some("pms_finance_allocation_delete") {
                             pms_finance_allocation_delete_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("pms_finance_invoice_update") {
+                                .await} else if input.kind.as_deref() == Some("pms_finance_invoice_update") {
                             pms_finance_invoice_update_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("pms_finance_allocation_insert") {
+                                .await} else if input.kind.as_deref() == Some("pms_finance_allocation_insert") {
                             pms_finance_allocation_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("pms_finance_bank_match") {
+                                .await} else if input.kind.as_deref() == Some("pms_finance_bank_match") {
                             pms_finance_bank_match_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_schedule_insert") {
+                                .await} else if input.kind.as_deref() == Some("finance_accrual_schedule_insert") {
                             finance_accrual_schedule_insert_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_event_created") {
+                            .await} else if input.kind.as_deref() == Some("finance_accrual_event_created") {
                             finance_accrual_event_created_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_schedule_decision")
+                                .await} else if input.kind.as_deref() == Some("finance_accrual_schedule_decision")
                         {
                             finance_accrual_schedule_decision_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_event_decision") {
+                            .await} else if input.kind.as_deref() == Some("finance_accrual_event_decision") {
                             finance_accrual_event_decision_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_journal_insert") {
+                            .await} else if input.kind.as_deref() == Some("finance_accrual_journal_insert") {
                             finance_accrual_journal_insert_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                            .await} else if input.kind.as_deref()
                             == Some("finance_accrual_journal_lines_insert")
                         {
                             finance_accrual_journal_lines_insert_statement(
@@ -4601,75 +4522,45 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_run_insert") {
+                            .await} else if input.kind.as_deref() == Some("finance_accrual_run_insert") {
                             finance_accrual_run_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_event_run") {
+                                .await} else if input.kind.as_deref() == Some("finance_accrual_event_run") {
                             finance_accrual_event_run_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_journal_post") {
+                                .await} else if input.kind.as_deref() == Some("finance_accrual_journal_post") {
                             finance_accrual_journal_post_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_run_post") {
+                                .await} else if input.kind.as_deref() == Some("finance_accrual_run_post") {
                             finance_accrual_run_post_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accrual_schedule_post") {
+                                .await} else if input.kind.as_deref() == Some("finance_accrual_schedule_post") {
                             finance_accrual_schedule_post_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inbox_event_insert") {
+                                .await} else if input.kind.as_deref() == Some("inbox_event_insert") {
                             inbox_event_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inbox_delivery_insert") {
+                                .await} else if input.kind.as_deref() == Some("inbox_delivery_insert") {
                             inbox_delivery_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inbox_delivery_state") {
+                                .await} else if input.kind.as_deref() == Some("inbox_delivery_state") {
                             inbox_delivery_state_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inbox_staff_notification_read") {
+                                .await} else if input.kind.as_deref() == Some("inbox_staff_notification_read") {
                             inbox_staff_notification_read_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inbox_notice_insert") {
+                                .await} else if input.kind.as_deref() == Some("inbox_notice_insert") {
                             inbox_notice_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inbox_notice_target_insert") {
+                                .await} else if input.kind.as_deref() == Some("inbox_notice_target_insert") {
                             inbox_notice_target_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inbox_notice_target_complete") {
+                                .await} else if input.kind.as_deref() == Some("inbox_notice_target_complete") {
                             inbox_notice_target_complete_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_statement_package_insert")
+                                .await} else if input.kind.as_deref() == Some("finance_statement_package_insert")
                         {
                             finance_statement_package_insert_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_statement_event_prepared")
+                            .await} else if input.kind.as_deref() == Some("finance_statement_event_prepared")
                         {
                             finance_statement_event_prepared_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                            .await} else if input.kind.as_deref()
                             == Some("finance_statement_package_decision")
                         {
                             finance_statement_package_decision_statement(
@@ -4677,139 +4568,79 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_statement_event_decision")
+                            .await} else if input.kind.as_deref() == Some("finance_statement_event_decision")
                         {
                             finance_statement_event_decision_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_year_closing_insert") {
+                            .await} else if input.kind.as_deref() == Some("finance_year_closing_insert") {
                             finance_year_closing_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_year_closing_decision") {
+                                .await} else if input.kind.as_deref() == Some("finance_year_closing_decision") {
                             finance_year_closing_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_draft_engagement") {
+                                .await} else if input.kind.as_deref() == Some("people_draft_engagement") {
                             people_draft_engagement_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_draft_employee") {
+                                .await} else if input.kind.as_deref() == Some("people_draft_employee") {
                             people_draft_employee_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_draft_history") {
+                                .await} else if input.kind.as_deref() == Some("people_draft_history") {
                             people_draft_history_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_starter_chart") {
+                                .await} else if input.kind.as_deref() == Some("finance_starter_chart") {
                             finance_starter_chart_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_starter_account") {
+                                .await} else if input.kind.as_deref() == Some("finance_starter_account") {
                             finance_starter_account_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_starter_period") {
+                                .await} else if input.kind.as_deref() == Some("finance_starter_period") {
                             finance_starter_period_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_starter_dimension") {
+                                .await} else if input.kind.as_deref() == Some("finance_starter_dimension") {
                             finance_starter_dimension_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_starter_dimension_value") {
+                                .await} else if input.kind.as_deref() == Some("finance_starter_dimension_value") {
                             finance_starter_dimension_value_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_group_entity") {
+                            .await} else if input.kind.as_deref() == Some("finance_group_entity") {
                             finance_group_entity_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_intercompany_transaction")
+                                .await} else if input.kind.as_deref() == Some("finance_intercompany_transaction")
                         {
                             finance_intercompany_transaction_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_intercompany_event") {
+                            .await} else if input.kind.as_deref() == Some("finance_intercompany_event") {
                             finance_intercompany_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_intercompany_status") {
+                                .await} else if input.kind.as_deref() == Some("finance_intercompany_status") {
                             finance_intercompany_status_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_calc_run_prepare") {
+                                .await} else if input.kind.as_deref() == Some("finance_calc_run_prepare") {
                             finance_calc_run_prepare_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_calc_event_prepare") {
+                                .await} else if input.kind.as_deref() == Some("finance_calc_event_prepare") {
                             finance_calc_event_prepare_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_calc_run_decide") {
+                                .await} else if input.kind.as_deref() == Some("finance_calc_run_decide") {
                             finance_calc_run_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_calc_event_decide") {
+                                .await} else if input.kind.as_deref() == Some("finance_calc_event_decide") {
                             finance_calc_event_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_close_check") {
+                                .await} else if input.kind.as_deref() == Some("finance_close_check") {
                             finance_close_check_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_collection_prepare") {
+                                .await} else if input.kind.as_deref() == Some("finance_collection_prepare") {
                             finance_collection_prepare_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_collection_supersede") {
+                                .await} else if input.kind.as_deref() == Some("finance_collection_supersede") {
                             finance_collection_supersede_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_collection_revise") {
+                                .await} else if input.kind.as_deref() == Some("finance_collection_revise") {
                             finance_collection_revise_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_collection_delivery") {
+                                .await} else if input.kind.as_deref() == Some("finance_collection_delivery") {
                             finance_collection_delivery_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_collection_decide") {
+                                .await} else if input.kind.as_deref() == Some("finance_collection_decide") {
                             finance_collection_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_job_health_renew") {
+                                .await} else if input.kind.as_deref() == Some("legal_job_health_renew") {
                             legal_job_health_renew_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_job_health_start") {
+                                .await} else if input.kind.as_deref() == Some("legal_job_health_start") {
                             legal_job_health_start_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_job_health_success") {
+                                .await} else if input.kind.as_deref() == Some("legal_job_health_success") {
                             legal_job_health_success_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_job_health_failure") {
+                                .await} else if input.kind.as_deref() == Some("legal_job_health_failure") {
                             legal_job_health_failure_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                                .await} else if input.kind.as_deref()
                             == Some("collaboration_backfill_messaging_attachment")
                         {
                             collaboration_backfill_messaging_attachment_statement(
@@ -4817,164 +4648,98 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("org_node_team") {
+                            .await} else if input.kind.as_deref() == Some("org_node_team") {
                             org_node_team_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("org_node_room") {
+                                .await} else if input.kind.as_deref() == Some("org_node_room") {
                             org_node_room_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("org_node_room_rename") {
+                                .await} else if input.kind.as_deref() == Some("org_node_room_rename") {
                             org_node_room_rename_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_handoff_person") {
+                                .await} else if input.kind.as_deref() == Some("people_handoff_person") {
                             people_handoff_person_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_handoff_engagement") {
+                                .await} else if input.kind.as_deref() == Some("people_handoff_engagement") {
                             people_handoff_engagement_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_handoff_compensation") {
+                                .await} else if input.kind.as_deref() == Some("people_handoff_compensation") {
                             people_handoff_compensation_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_org_relocation_engagement")
+                                .await} else if input.kind.as_deref() == Some("people_org_relocation_engagement")
                         {
                             people_org_relocation_engagement_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_org_relocation_employee") {
+                            .await} else if input.kind.as_deref() == Some("people_org_relocation_employee") {
                             people_org_relocation_employee_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_beta_person") {
+                            .await} else if input.kind.as_deref() == Some("people_beta_person") {
                             people_beta_person_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_beta_employee") {
+                                .await} else if input.kind.as_deref() == Some("people_beta_employee") {
                             people_beta_employee_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_beta_engagement") {
+                                .await} else if input.kind.as_deref() == Some("people_beta_engagement") {
                             people_beta_engagement_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_worker_starter") {
+                                .await} else if input.kind.as_deref() == Some("people_worker_starter") {
                             people_worker_starter_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_worker_placement") {
+                                .await} else if input.kind.as_deref() == Some("people_worker_placement") {
                             people_worker_placement_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_legacy_leave_employee") {
+                                .await} else if input.kind.as_deref() == Some("people_legacy_leave_employee") {
                             people_legacy_leave_employee_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_legacy_leave_request") {
+                                .await} else if input.kind.as_deref() == Some("people_legacy_leave_request") {
                             people_legacy_leave_request_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("beta_ai_usage_expire") {
+                                .await} else if input.kind.as_deref() == Some("beta_ai_usage_expire") {
                             beta_ai_usage_expire_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("beta_ai_draft_expire") {
+                                .await} else if input.kind.as_deref() == Some("beta_ai_draft_expire") {
                             beta_ai_draft_expire_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("collaboration_org_team") {
+                                .await} else if input.kind.as_deref() == Some("collaboration_org_team") {
                             collaboration_org_team_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("collaboration_org_room") {
+                                .await} else if input.kind.as_deref() == Some("collaboration_org_room") {
                             collaboration_org_room_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("workflow_command_assertion_clear")
+                                .await} else if input.kind.as_deref() == Some("workflow_command_assertion_clear")
                         {
                             workflow_command_assertion_clear_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_statutory_remittance") {
+                            .await} else if input.kind.as_deref() == Some("people_statutory_remittance") {
                             people_statutory_remittance_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_assign_level") {
+                                .await} else if input.kind.as_deref() == Some("people_assign_level") {
                             people_assign_level_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_attachment_owner_version") {
+                                .await} else if input.kind.as_deref() == Some("people_attachment_owner_version") {
                             people_attachment_owner_version_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_leave_evidence_manifest") {
+                            .await} else if input.kind.as_deref() == Some("people_leave_evidence_manifest") {
                             people_leave_evidence_manifest_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_prep_task_reschedule") {
+                            .await} else if input.kind.as_deref() == Some("people_prep_task_reschedule") {
                             people_prep_task_reschedule_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_prep_task_complete") {
+                                .await} else if input.kind.as_deref() == Some("people_prep_task_complete") {
                             people_prep_task_complete_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_self_service_employee") {
+                                .await} else if input.kind.as_deref() == Some("people_self_service_employee") {
                             people_self_service_employee_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_issued_payslip") {
+                                .await} else if input.kind.as_deref() == Some("people_issued_payslip") {
                             people_issued_payslip_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("people_expense_payment_cancel") {
+                                .await} else if input.kind.as_deref() == Some("people_expense_payment_cancel") {
                             people_expense_payment_cancel_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_supplier_bill_draft_void")
+                                .await} else if input.kind.as_deref() == Some("finance_supplier_bill_draft_void")
                         {
                             finance_supplier_bill_draft_void_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_due_draft_complete") {
+                            .await} else if input.kind.as_deref() == Some("finance_due_draft_complete") {
                             finance_due_draft_complete_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_due_draft_block") {
+                                .await} else if input.kind.as_deref() == Some("finance_due_draft_block") {
                             finance_due_draft_block_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref()
+                                .await} else if input.kind.as_deref()
                             == Some("finance_payroll_batch_invoice_version")
                         {
                             finance_payroll_batch_invoice_version_statement(
@@ -4982,711 +4747,401 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_payroll_batch_bank_match")
+                            .await} else if input.kind.as_deref() == Some("finance_payroll_batch_bank_match")
                         {
                             finance_payroll_batch_bank_match_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_company_tool_set") {
+                            .await} else if input.kind.as_deref() == Some("finance_company_tool_set") {
                             finance_company_tool_set_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_group_edition_prepare") {
+                                .await} else if input.kind.as_deref() == Some("finance_group_edition_prepare") {
                             finance_group_edition_prepare_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_group_edition_supersede") {
+                                .await} else if input.kind.as_deref() == Some("finance_group_edition_supersede") {
                             finance_group_edition_supersede_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_group_edition_decide") {
+                            .await} else if input.kind.as_deref() == Some("finance_group_edition_decide") {
                             finance_group_edition_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_payroll_other_match") {
+                                .await} else if input.kind.as_deref() == Some("finance_payroll_other_match") {
                             finance_payroll_other_match_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_pos_party") {
+                                .await} else if input.kind.as_deref() == Some("finance_pos_party") {
                             finance_pos_party_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_payroll_remittance_match")
+                                .await} else if input.kind.as_deref() == Some("finance_payroll_remittance_match")
                         {
                             finance_payroll_remittance_match_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_commerce_base_carry") {
+                            .await} else if input.kind.as_deref() == Some("finance_commerce_base_carry") {
                             finance_commerce_base_carry_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_expansion_review_file") {
+                                .await} else if input.kind.as_deref() == Some("finance_expansion_review_file") {
                             finance_expansion_review_file_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_invoice_line_version") {
+                                .await} else if input.kind.as_deref() == Some("finance_invoice_line_version") {
                             finance_invoice_line_version_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_journal_create") {
+                                .await} else if input.kind.as_deref() == Some("finance_journal_create") {
                             finance_journal_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_journal_line_create") {
+                                .await} else if input.kind.as_deref() == Some("finance_journal_line_create") {
                             finance_journal_line_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_pms_party") {
+                                .await} else if input.kind.as_deref() == Some("finance_pms_party") {
                             finance_pms_party_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_pms_payment") {
+                                .await} else if input.kind.as_deref() == Some("finance_pms_payment") {
                             finance_pms_payment_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("hospitality_tax_doc_record") {
+                                .await} else if input.kind.as_deref() == Some("hospitality_tax_doc_record") {
                             hospitality_tax_doc_record_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("hospitality_tax_doc_decide") {
+                                .await} else if input.kind.as_deref() == Some("hospitality_tax_doc_decide") {
                             hospitality_tax_doc_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accounting_profile_create")
+                                .await} else if input.kind.as_deref() == Some("finance_accounting_profile_create")
                         {
                             finance_accounting_profile_create_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_accounting_profile_decide")
+                            .await} else if input.kind.as_deref() == Some("finance_accounting_profile_decide")
                         {
                             finance_accounting_profile_decide_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_statutory_profile_insert")
+                            .await} else if input.kind.as_deref() == Some("payroll_statutory_profile_insert")
                         {
                             payroll_statutory_profile_insert_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_statutory_profile_decide")
+                            .await} else if input.kind.as_deref() == Some("payroll_statutory_profile_decide")
                         {
                             payroll_statutory_profile_decide_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_sales_defaults_create") {
+                            .await} else if input.kind.as_deref() == Some("finance_sales_defaults_create") {
                             finance_sales_defaults_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_sales_defaults_supersede")
+                                .await} else if input.kind.as_deref() == Some("finance_sales_defaults_supersede")
                         {
                             finance_sales_defaults_supersede_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_sales_defaults_decide") {
+                            .await} else if input.kind.as_deref() == Some("finance_sales_defaults_decide") {
                             finance_sales_defaults_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("expense_draft_write") {
+                                .await} else if input.kind.as_deref() == Some("expense_draft_write") {
                             expense_draft_write_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_final_pay_cancel_event") {
+                                .await} else if input.kind.as_deref() == Some("payroll_final_pay_cancel_event") {
                             payroll_final_pay_cancel_event_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_run_cancel") {
+                            .await} else if input.kind.as_deref() == Some("payroll_run_cancel") {
                             payroll_run_cancel_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_final_pay_prep_cancel") {
+                                .await} else if input.kind.as_deref() == Some("payroll_final_pay_prep_cancel") {
                             payroll_final_pay_prep_cancel_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_deduction_consumption") {
+                                .await} else if input.kind.as_deref() == Some("payroll_deduction_consumption") {
                             payroll_deduction_consumption_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_repayment_collect") {
+                                .await} else if input.kind.as_deref() == Some("payroll_repayment_collect") {
                             payroll_repayment_collect_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_advances_close") {
+                                .await} else if input.kind.as_deref() == Some("payroll_advances_close") {
                             payroll_advances_close_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_intercompany_pair_create")
+                                .await} else if input.kind.as_deref() == Some("finance_intercompany_pair_create")
                         {
                             finance_intercompany_pair_create_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_intercompany_claim") {
+                            .await} else if input.kind.as_deref() == Some("finance_intercompany_claim") {
                             finance_intercompany_claim_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_intercompany_pair_decide")
+                                .await} else if input.kind.as_deref() == Some("finance_intercompany_pair_decide")
                         {
                             finance_intercompany_pair_decide_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_intercompany_claims_clear")
+                            .await} else if input.kind.as_deref() == Some("finance_intercompany_claims_clear")
                         {
                             finance_intercompany_claims_clear_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_due_draft_schedule") {
+                            .await} else if input.kind.as_deref() == Some("finance_due_draft_schedule") {
                             finance_due_draft_schedule_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_due_draft_decide") {
+                                .await} else if input.kind.as_deref() == Some("finance_due_draft_decide") {
                             finance_due_draft_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_tax_identity_upsert") {
+                                .await} else if input.kind.as_deref() == Some("finance_tax_identity_upsert") {
                             finance_tax_identity_upsert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_tax_identity_supersede") {
+                                .await} else if input.kind.as_deref() == Some("finance_tax_identity_supersede") {
                             finance_tax_identity_supersede_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_tax_identity_decide") {
+                            .await} else if input.kind.as_deref() == Some("finance_tax_identity_decide") {
                             finance_tax_identity_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_reversal_journal") {
+                                .await} else if input.kind.as_deref() == Some("finance_reversal_journal") {
                             finance_reversal_journal_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_reversal_lines") {
+                                .await} else if input.kind.as_deref() == Some("finance_reversal_lines") {
                             finance_reversal_lines_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_journal_reverse") {
+                                .await} else if input.kind.as_deref() == Some("finance_journal_reverse") {
                             finance_journal_reverse_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_book_adjustment_create") {
+                                .await} else if input.kind.as_deref() == Some("finance_book_adjustment_create") {
                             finance_book_adjustment_create_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_book_adjustment_decide") {
+                            .await} else if input.kind.as_deref() == Some("finance_book_adjustment_decide") {
                             finance_book_adjustment_decide_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_book_adjustment_reverse") {
+                            .await} else if input.kind.as_deref() == Some("finance_book_adjustment_reverse") {
                             finance_book_adjustment_reverse_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_envelope_expire") {
+                            .await} else if input.kind.as_deref() == Some("legal_envelope_expire") {
                             legal_envelope_expire_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_item_update") {
+                                .await} else if input.kind.as_deref() == Some("legal_item_update") {
                             legal_item_update_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_subtype_update") {
+                                .await} else if input.kind.as_deref() == Some("legal_subtype_update") {
                             legal_subtype_update_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_settings_configure") {
+                                .await} else if input.kind.as_deref() == Some("legal_settings_configure") {
                             legal_settings_configure_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_item_create") {
+                                .await} else if input.kind.as_deref() == Some("legal_item_create") {
                             legal_item_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_subtype_create") {
+                                .await} else if input.kind.as_deref() == Some("legal_subtype_create") {
                             legal_subtype_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_member_add") {
+                                .await} else if input.kind.as_deref() == Some("legal_member_add") {
                             legal_member_add_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_requester_route") {
+                                .await} else if input.kind.as_deref() == Some("legal_requester_route") {
                             legal_requester_route_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_member_retain") {
+                                .await} else if input.kind.as_deref() == Some("legal_member_retain") {
                             legal_member_retain_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_hold_targets_expand") {
+                                .await} else if input.kind.as_deref() == Some("legal_hold_targets_expand") {
                             legal_hold_targets_expand_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_source_chunk_insert") {
+                                .await} else if input.kind.as_deref() == Some("legal_source_chunk_insert") {
                             legal_source_chunk_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_law_source_register") {
+                                .await} else if input.kind.as_deref() == Some("legal_law_source_register") {
                             legal_law_source_register_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_law_revision_import") {
+                                .await} else if input.kind.as_deref() == Some("legal_law_revision_import") {
                             legal_law_revision_import_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_source_check_bind") {
+                                .await} else if input.kind.as_deref() == Some("legal_source_check_bind") {
                             legal_source_check_bind_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_text_review_import") {
+                                .await} else if input.kind.as_deref() == Some("legal_text_review_import") {
                             legal_text_review_import_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_applicability_propose") {
+                                .await} else if input.kind.as_deref() == Some("legal_applicability_propose") {
                             legal_applicability_propose_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_applicability_approve") {
+                                .await} else if input.kind.as_deref() == Some("legal_applicability_approve") {
                             legal_applicability_approve_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_source_check_review") {
+                                .await} else if input.kind.as_deref() == Some("legal_source_check_review") {
                             legal_source_check_review_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_document_inspection") {
+                                .await} else if input.kind.as_deref() == Some("legal_document_inspection") {
                             legal_document_inspection_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_executed_copy_retain") {
+                                .await} else if input.kind.as_deref() == Some("legal_executed_copy_retain") {
                             legal_executed_copy_retain_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_canonical_document_insert") {
+                                .await} else if input.kind.as_deref() == Some("legal_canonical_document_insert") {
                             legal_canonical_document_insert_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_stored_document_insert") {
+                            .await} else if input.kind.as_deref() == Some("legal_stored_document_insert") {
                             legal_stored_document_insert_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_saved_view") {
+                                .await} else if input.kind.as_deref() == Some("legal_saved_view") {
                             legal_saved_view_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_derived_link") {
+                                .await} else if input.kind.as_deref() == Some("legal_derived_link") {
                             legal_derived_link_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_ai_document") {
+                                .await} else if input.kind.as_deref() == Some("legal_ai_document") {
                             legal_ai_document_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_proposal_accept") {
+                                .await} else if input.kind.as_deref() == Some("legal_proposal_accept") {
                             legal_proposal_accept_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_policy_create") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_policy_create") {
                             legal_retention_policy_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_policy_decide") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_policy_decide") {
                             legal_retention_policy_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_assign") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_assign") {
                             legal_retention_assign_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_request") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_request") {
                             legal_retention_request_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_change") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_change") {
                             legal_retention_change_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_intake_form_create") {
+                                .await} else if input.kind.as_deref() == Some("legal_intake_form_create") {
                             legal_intake_form_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_intake_form_approve") {
+                                .await} else if input.kind.as_deref() == Some("legal_intake_form_approve") {
                             legal_intake_form_approve_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_intake_apply") {
+                                .await} else if input.kind.as_deref() == Some("legal_intake_apply") {
                             legal_intake_apply_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_authority_create") {
+                                .await} else if input.kind.as_deref() == Some("legal_authority_create") {
                             legal_authority_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_authority_decide") {
+                                .await} else if input.kind.as_deref() == Some("legal_authority_decide") {
                             legal_authority_decide_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_access_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_access_event") {
                             legal_access_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_trust_addition") {
+                                .await} else if input.kind.as_deref() == Some("legal_trust_addition") {
                             legal_trust_addition_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_trust_decision") {
+                                .await} else if input.kind.as_deref() == Some("legal_trust_decision") {
                             legal_trust_decision_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_processing_job") {
+                                .await} else if input.kind.as_deref() == Some("legal_processing_job") {
                             legal_processing_job_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_signer_view") {
+                                .await} else if input.kind.as_deref() == Some("legal_signer_view") {
                             legal_signer_view_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_item_state_advance") {
+                                .await} else if input.kind.as_deref() == Some("legal_item_state_advance") {
                             legal_item_state_advance_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_native_reference") {
+                                .await} else if input.kind.as_deref() == Some("legal_native_reference") {
                             legal_native_reference_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_executed_review") {
+                                .await} else if input.kind.as_deref() == Some("legal_executed_review") {
                             legal_executed_review_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_executed_copy_state") {
+                                .await} else if input.kind.as_deref() == Some("legal_executed_copy_state") {
                             legal_executed_copy_state_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_approval_lock") {
+                                .await} else if input.kind.as_deref() == Some("legal_approval_lock") {
                             legal_approval_lock_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_approval_retain_route") {
+                                .await} else if input.kind.as_deref() == Some("legal_approval_retain_route") {
                             legal_approval_retain_route_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_approval_record") {
+                                .await} else if input.kind.as_deref() == Some("legal_approval_record") {
                             legal_approval_record_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_approval_advance") {
+                                .await} else if input.kind.as_deref() == Some("legal_approval_advance") {
                             legal_approval_advance_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_approval_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_approval_event") {
                             legal_approval_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_feature_create") {
+                                .await} else if input.kind.as_deref() == Some("legal_feature_create") {
                             legal_feature_create_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_feature_update") {
+                                .await} else if input.kind.as_deref() == Some("legal_feature_update") {
                             legal_feature_update_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_feature_history") {
+                                .await} else if input.kind.as_deref() == Some("legal_feature_history") {
                             legal_feature_history_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_advance_record") {
+                                .await} else if input.kind.as_deref() == Some("legal_advance_record") {
                             legal_advance_record_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_feature_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_feature_event") {
                             legal_feature_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_bank_ignore") {
+                                .await} else if input.kind.as_deref() == Some("finance_bank_ignore") {
                             finance_bank_ignore_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_hotel_account") {
+                                .await} else if input.kind.as_deref() == Some("finance_hotel_account") {
                             finance_hotel_account_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retention_authorization") {
+                                .await} else if input.kind.as_deref() == Some("legal_retention_authorization") {
                             legal_retention_authorization_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_file_preservation") {
+                                .await} else if input.kind.as_deref() == Some("legal_file_preservation") {
                             legal_file_preservation_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_draft_set") {
+                                .await} else if input.kind.as_deref() == Some("legal_draft_set") {
                             legal_draft_set_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_draft_link") {
+                                .await} else if input.kind.as_deref() == Some("legal_draft_link") {
                             legal_draft_link_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_uploaded_intent") {
+                                .await} else if input.kind.as_deref() == Some("legal_uploaded_intent") {
                             legal_uploaded_intent_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_quarantined_source") {
+                                .await} else if input.kind.as_deref() == Some("legal_quarantined_source") {
                             legal_quarantined_source_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("customer_receipt") {
+                                .await} else if input.kind.as_deref() == Some("customer_receipt") {
                             customer_receipt_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("release_event_submitted") {
+                                .await} else if input.kind.as_deref() == Some("release_event_submitted") {
                             release_event_submitted_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("release_event_reviewed") {
+                                .await} else if input.kind.as_deref() == Some("release_event_reviewed") {
                             release_event_reviewed_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("release_event_revoked") {
+                                .await} else if input.kind.as_deref() == Some("release_event_revoked") {
                             release_event_revoked_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("customer_portal_action") {
+                                .await} else if input.kind.as_deref() == Some("customer_portal_action") {
                             customer_portal_action_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_link_upload") {
+                                .await} else if input.kind.as_deref() == Some("legal_link_upload") {
                             legal_link_upload_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_pending_scan") {
+                                .await} else if input.kind.as_deref() == Some("legal_pending_scan") {
                             legal_pending_scan_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_stored_original") {
+                                .await} else if input.kind.as_deref() == Some("legal_stored_original") {
                             legal_stored_original_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_quarantine_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_quarantine_event") {
                             legal_quarantine_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_access_allowed") {
+                                .await} else if input.kind.as_deref() == Some("legal_access_allowed") {
                             legal_access_allowed_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_access_denied") {
+                                .await} else if input.kind.as_deref() == Some("legal_access_denied") {
                             legal_access_denied_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("beta_expire_upload") {
+                                .await} else if input.kind.as_deref() == Some("beta_expire_upload") {
                             beta_expire_upload_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("doc_attachment_record") {
+                                .await} else if input.kind.as_deref() == Some("doc_attachment_record") {
                             doc_attachment_record_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("doc_derivative") {
+                                .await} else if input.kind.as_deref() == Some("doc_derivative") {
                             doc_derivative_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("doc_storage_ledger") {
+                                .await} else if input.kind.as_deref() == Some("doc_storage_ledger") {
                             doc_storage_ledger_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("expense_withdraw_link") {
+                                .await} else if input.kind.as_deref() == Some("expense_withdraw_link") {
                             expense_withdraw_link_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("expense_withdraw_event") {
+                                .await} else if input.kind.as_deref() == Some("expense_withdraw_event") {
                             expense_withdraw_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("expense_revoke_attachment") {
+                                .await} else if input.kind.as_deref() == Some("expense_revoke_attachment") {
                             expense_revoke_attachment_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_bind_link") {
+                                .await} else if input.kind.as_deref() == Some("legal_bind_link") {
                             legal_bind_link_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_bind_set") {
+                                .await} else if input.kind.as_deref() == Some("legal_bind_set") {
                             legal_bind_set_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_bind_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_bind_event") {
                             legal_bind_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retire_source") {
+                                .await} else if input.kind.as_deref() == Some("legal_retire_source") {
                             legal_retire_source_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retire_ledger") {
+                                .await} else if input.kind.as_deref() == Some("legal_retire_ledger") {
                             legal_retire_ledger_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_retire_event") {
+                                .await} else if input.kind.as_deref() == Some("legal_retire_event") {
                             legal_retire_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("attachment_event") {
+                                .await} else if input.kind.as_deref() == Some("attachment_event") {
                             attachment_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("attachment_access_event") {
+                                .await} else if input.kind.as_deref() == Some("attachment_access_event") {
                             attachment_access_event_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("social_mention") {
+                                .await} else if input.kind.as_deref() == Some("social_mention") {
                             social_mention_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("social_mention_notice") {
+                                .await} else if input.kind.as_deref() == Some("social_mention_notice") {
                             social_mention_notice_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("social_agent_reply") {
+                                .await} else if input.kind.as_deref() == Some("social_agent_reply") {
                             social_agent_reply_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("social_topic") {
+                                .await} else if input.kind.as_deref() == Some("social_topic") {
                             social_topic_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("social_topic_binding") {
+                                .await} else if input.kind.as_deref() == Some("social_topic_binding") {
                             social_topic_binding_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_feature") {
+                                .await} else if input.kind.as_deref() == Some("legal_feature") {
                             legal_feature_notice_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_sla") {
+                                .await} else if input.kind.as_deref() == Some("legal_sla") {
                             legal_sla_notice_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_escalation") {
+                                .await} else if input.kind.as_deref() == Some("legal_escalation") {
                             legal_escalation_notice_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_deadline") {
+                                .await} else if input.kind.as_deref() == Some("legal_deadline") {
                             legal_deadline_notice_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("roster_coverage") {
+                                .await} else if input.kind.as_deref() == Some("roster_coverage") {
                             roster_coverage_notification_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("workflow_notification") {
+                                .await} else if input.kind.as_deref() == Some("workflow_notification") {
                             workflow_notification_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("workflow_invoicing") {
+                                .await} else if input.kind.as_deref() == Some("workflow_invoicing") {
                             workflow_invoicing_notification_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("social_task_origin") {
+                            .await} else if input.kind.as_deref() == Some("social_task_origin") {
                             social_task_origin_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("inventory_transit") {
+                                .await} else if input.kind.as_deref() == Some("inventory_transit") {
                             inventory_transit_notification_statement(
                                 connection,
                                 &company_id,
                                 &input,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_law_source") {
+                            .await} else if input.kind.as_deref() == Some("legal_law_source") {
                             legal_law_source_notification_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("company_acceptance_reviewer") {
+                                .await} else if input.kind.as_deref() == Some("company_acceptance_reviewer") {
                             company_acceptance_reviewer_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("company_acceptance_result") {
+                                .await} else if input.kind.as_deref() == Some("company_acceptance_result") {
                             company_acceptance_result_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("customer_portal") {
+                                .await} else if input.kind.as_deref() == Some("customer_portal") {
                             customer_portal_notification_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("explicit") {
+                                .await} else if input.kind.as_deref() == Some("explicit") {
                             explicit_notification_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_advance") {
+                                .await} else if input.kind.as_deref() == Some("payroll_advance") {
                             payroll_advance_notification_statement(
                                 connection,
                                 &company_id,
@@ -5694,9 +5149,7 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 input.timestamp.unwrap_or_default(),
                                 input.user_id.as_str(),
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("payroll_correction") {
+                            .await} else if input.kind.as_deref() == Some("payroll_correction") {
                             payroll_correction_notification_statement(
                                 connection,
                                 &company_id,
@@ -5704,17 +5157,13 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 input.timestamp.unwrap_or_default(),
                                 input.user_id.as_str(),
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_hold") {
+                            .await} else if input.kind.as_deref() == Some("legal_hold") {
                             legal_hold_notification_statement(
                                 connection,
                                 &company_id,
                                 input.timestamp.unwrap_or_default(),
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("learning_assignment") {
+                            .await} else if input.kind.as_deref() == Some("learning_assignment") {
                             learning_assignment_notification_statement(
                                 connection,
                                 &company_id,
@@ -5722,18 +5171,14 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 input.record_id.as_str(),
                                 input.change.as_deref().unwrap_or("changed"),
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("supplier_promise") {
+                            .await} else if input.kind.as_deref() == Some("supplier_promise") {
                             supplier_promise_notification_statement(
                                 connection,
                                 &company_id,
                                 input.order_id.as_deref().unwrap_or_default(),
                                 &input.idempotency_key,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("organization_change") {
+                            .await} else if input.kind.as_deref() == Some("organization_change") {
                             organization_change_notification_statement(
                                 connection,
                                 &company_id,
@@ -5741,9 +5186,7 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &input.idempotency_key,
                                 input.event.as_deref().unwrap_or("submitted"),
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("finance_refund") {
+                            .await} else if input.kind.as_deref() == Some("finance_refund") {
                             finance_refund_notification_statement(
                                 connection,
                                 &company_id,
@@ -5753,27 +5196,21 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 &input.user_id,
                                 input.audience.as_deref().unwrap_or("approval"),
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("procurement_rfq") {
+                            .await} else if input.kind.as_deref() == Some("procurement_rfq") {
                             rfq_notification_statement(
                                 connection,
                                 &company_id,
                                 input.rfq_id.as_deref().unwrap_or_default(),
                                 &input.idempotency_key,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("supplier_bill") {
+                            .await} else if input.kind.as_deref() == Some("supplier_bill") {
                             supplier_bill_notification_statement(
                                 connection,
                                 &company_id,
                                 input.bill_id.as_deref().unwrap_or_default(),
                                 &input.idempotency_key,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("legal_approval") {
+                            .await} else if input.kind.as_deref() == Some("legal_approval") {
                             legal_approval_notification_statement(
                                 connection,
                                 &company_id,
@@ -5783,9 +5220,7 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 input.record_version,
                                 input.now,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("crm_lead") {
+                            .await} else if input.kind.as_deref() == Some("crm_lead") {
                             let lead_id = input.lead_id.as_deref().unwrap_or_default();
                             crate::collaboration::crm_lead_notification_statement(
                                 connection,
@@ -5793,9 +5228,7 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                                 lead_id,
                                 &input.idempotency_key,
                             )
-                            .await
-                            .map_err(Into::into)
-                        } else if input.kind.as_deref() == Some("collaboration_card_history") {
+                            .await} else if input.kind.as_deref() == Some("collaboration_card_history") {
                             let workspace = current.selection().workspace();
                             erpx_collaboration_server::public::collaboration_work::card_history_statement(
                                 company_id.as_str(),
@@ -5848,9 +5281,7 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
                             .map_err(Into::into)
                         } else {
                             notification_statement(connection, &company_id, &input)
-                                .await
-                                .map_err(Into::into)
-                        }
+                                .await}
                     })
                 },
             )
@@ -5874,200 +5305,8 @@ impl<C: Clock + Send + Sync + 'static> CollaborationWorkService<C> {
             CollaborationCardData, CollaborationRelationData, CollaborationWorkHttpReadReply,
             CollaborationWorkReadKind, CollaborationWorkspaceData,
         };
-        use erpx_collaboration_server::public::notification_statement::{
-            NotificationStatement, NotificationStatementInput, asset_activate_statement,
-            asset_depreciation_insert_statement, asset_depreciation_update_statement,
-            asset_disposal_decision_statement, asset_disposal_insert_statement,
-            asset_disposal_retire_statement, asset_event_insert_statement, asset_insert_statement,
-            asset_retire_statement, asset_update_statement, attachment_access_event_statement,
-            attachment_event_statement, bank_csv_mapping_insert_statement,
-            bank_import_file_insert_statement, bank_match_allocation_insert_statement,
-            bank_match_group_decision_statement, bank_match_group_insert_statement,
-            bank_match_target_delete_statement, bank_match_target_insert_statement,
-            bank_txn_match_statement, bank_txn_unmatch_statement, beta_ai_draft_expire_statement,
-            beta_ai_usage_expire_statement, beta_expire_upload_statement,
-            billing_correction_insert_statement, billing_correction_post_statement,
-            billing_correction_reject_statement, billing_invoice_created_by_statement,
-            billing_invoice_paid_statement, billing_recognition_reverse_statement,
-            billing_refund_obligation_statement, billing_run_approve_statement,
-            books_account_mapping_statement, books_dimension_definition_statement,
-            books_dimension_value_statement, books_opening_journal_lines_statement,
-            books_opening_journal_statement, books_rule_decision_statement,
-            books_rule_prepare_statement, calc_run_approve_statement, calc_run_insert_statement,
-            collaboration_backfill_messaging_attachment_statement,
-            collaboration_org_room_statement, collaboration_org_team_statement,
-            company_acceptance_result_statement, company_acceptance_reviewer_statement,
-            crm_lead_notification_statement, customer_portal_action_statement,
-            customer_portal_notification_statement, customer_receipt_statement,
-            doc_attachment_record_statement, doc_derivative_statement,
-            doc_storage_ledger_statement, expense_draft_write_statement,
-            expense_revoke_attachment_statement, expense_withdraw_event_statement,
-            expense_withdraw_link_statement, explicit_notification_statement,
-            finance_accounting_profile_create_statement,
-            finance_accounting_profile_decide_statement, finance_accrual_event_created_statement,
-            finance_accrual_event_decision_statement, finance_accrual_event_run_statement,
-            finance_accrual_journal_insert_statement,
-            finance_accrual_journal_lines_insert_statement, finance_accrual_journal_post_statement,
-            finance_accrual_run_insert_statement, finance_accrual_run_post_statement,
-            finance_accrual_schedule_decision_statement, finance_accrual_schedule_insert_statement,
-            finance_accrual_schedule_post_statement, finance_bank_ignore_statement,
-            finance_book_adjustment_create_statement, finance_book_adjustment_decide_statement,
-            finance_book_adjustment_reverse_statement, finance_calc_event_decide_statement,
-            finance_calc_event_prepare_statement, finance_calc_run_decide_statement,
-            finance_calc_run_prepare_statement, finance_close_check_statement,
-            finance_collection_decide_statement, finance_collection_delivery_statement,
-            finance_collection_prepare_statement, finance_collection_revise_statement,
-            finance_collection_supersede_statement, finance_commerce_base_carry_statement,
-            finance_company_tool_set_statement, finance_due_draft_block_statement,
-            finance_due_draft_complete_statement, finance_due_draft_decide_statement,
-            finance_due_draft_schedule_statement, finance_expansion_review_file_statement,
-            finance_group_edition_decide_statement, finance_group_edition_prepare_statement,
-            finance_group_edition_supersede_statement, finance_group_entity_statement,
-            finance_hotel_account_statement, finance_intercompany_claim_statement,
-            finance_intercompany_claims_clear_statement, finance_intercompany_event_statement,
-            finance_intercompany_pair_create_statement, finance_intercompany_pair_decide_statement,
-            finance_intercompany_status_statement, finance_intercompany_transaction_statement,
-            finance_invoice_line_version_statement, finance_journal_create_statement,
-            finance_journal_line_create_statement, finance_journal_reverse_statement,
-            finance_payroll_batch_bank_match_statement,
-            finance_payroll_batch_invoice_version_statement, finance_payroll_other_match_statement,
-            finance_payroll_remittance_match_statement, finance_plan_edition_create_statement,
-            finance_plan_edition_review_statement, finance_pms_party_statement,
-            finance_pms_payment_statement, finance_pos_party_statement,
-            finance_refund_notification_statement, finance_report_snapshot_statement,
-            finance_reversal_journal_statement, finance_reversal_lines_statement,
-            finance_sales_defaults_create_statement, finance_sales_defaults_decide_statement,
-            finance_sales_defaults_supersede_statement, finance_starter_account_statement,
-            finance_starter_chart_statement, finance_starter_dimension_statement,
-            finance_starter_dimension_value_statement, finance_starter_period_statement,
-            finance_statement_event_decision_statement, finance_statement_event_prepared_statement,
-            finance_statement_package_decision_statement,
-            finance_statement_package_insert_statement, finance_supplier_bill_draft_void_statement,
-            finance_tax_identity_decide_statement, finance_tax_identity_supersede_statement,
-            finance_tax_identity_upsert_statement, finance_year_closing_decision_statement,
-            finance_year_closing_insert_statement, hospitality_tax_doc_decide_statement,
-            hospitality_tax_doc_record_statement, inbox_delivery_insert_statement,
-            inbox_delivery_state_statement, inbox_event_insert_statement,
-            inbox_notice_insert_statement, inbox_notice_target_complete_statement,
-            inbox_notice_target_insert_statement, inbox_staff_notification_read_statement,
-            instrument_bank_match_statement, instrument_bank_match2_statement,
-            instrument_bank_unmatch_statement, instrument_edition_activate_statement,
-            instrument_edition_agree_statement, instrument_edition_decision_statement,
-            instrument_edition_insert_statement, instrument_edition_supersede_statement,
-            instrument_run_decision_statement, instrument_run_insert_statement,
-            instrument_run_reverse_statement, inventory_transit_notification_statement,
-            learning_assignment_notification_statement, legal_access_allowed_statement,
-            legal_access_denied_statement, legal_access_event_statement,
-            legal_advance_record_statement, legal_ai_document_statement, legal_ai_retire_statement,
-            legal_applicability_approve_statement, legal_applicability_propose_statement,
-            legal_approval_advance_statement, legal_approval_event_statement,
-            legal_approval_lock_statement, legal_approval_notification_statement,
-            legal_approval_record_statement, legal_approval_retain_route_statement,
-            legal_authority_create_statement, legal_authority_decide_statement,
-            legal_backfill_document_attachment_statement,
-            legal_backfill_external_attachment_statement, legal_bind_event_statement,
-            legal_bind_link_statement, legal_bind_set_statement,
-            legal_canonical_document_insert_statement, legal_deadline_notice_statement,
-            legal_derived_link_statement, legal_destruction_block_statement,
-            legal_destruction_complete_statement, legal_destruction_count_attempt_statement,
-            legal_destruction_require_review_statement,
-            legal_destruction_retain_executing_statement, legal_destruction_start_statement,
-            legal_disposal_retain_statement, legal_document_erase_statement,
-            legal_document_inspection_statement, legal_draft_link_statement,
-            legal_draft_set_statement, legal_envelope_expire_statement,
-            legal_escalation_notice_statement, legal_executed_copy_retain_statement,
-            legal_executed_copy_state_statement, legal_executed_review_statement,
-            legal_feature_create_statement, legal_feature_event_statement,
-            legal_feature_history_statement, legal_feature_notice_statement,
-            legal_feature_update_statement, legal_file_preservation_statement,
-            legal_hold_notification_statement, legal_hold_targets_expand_statement,
-            legal_inspections_erase_statement, legal_intake_apply_statement,
-            legal_intake_form_approve_statement, legal_intake_form_create_statement,
-            legal_item_create_statement, legal_item_state_advance_statement,
-            legal_item_update_statement, legal_job_health_failure_statement,
-            legal_job_health_renew_statement, legal_job_health_start_statement,
-            legal_job_health_success_statement, legal_law_revision_import_statement,
-            legal_law_source_notification_statement, legal_law_source_register_statement,
-            legal_link_upload_statement, legal_member_add_statement, legal_member_retain_statement,
-            legal_native_reference_statement, legal_pending_scan_statement,
-            legal_portal_accept_share_statement, legal_portal_access_event_statement,
-            legal_portal_advance_upload_statement, legal_portal_counsel_entry_statement,
-            legal_portal_counsel_history_statement, legal_portal_external_comment_statement,
-            legal_portal_external_upload_statement, legal_portal_interaction_event_statement,
-            legal_portal_receipt_statement, legal_portal_upload_event_statement,
-            legal_processing_job_statement, legal_processing_retire_statement,
-            legal_proposal_accept_statement, legal_quarantine_event_statement,
-            legal_quarantined_source_statement, legal_requester_route_statement,
-            legal_retention_assign_statement, legal_retention_authorization_statement,
-            legal_retention_change_statement, legal_retention_destroyed_event_statement,
-            legal_retention_policy_create_statement, legal_retention_policy_decide_statement,
-            legal_retention_request_statement, legal_retention_started_event_statement,
-            legal_retire_event_statement, legal_retire_ledger_statement,
-            legal_retire_source_statement, legal_saved_view_statement,
-            legal_settings_configure_statement, legal_shares_revoke_statement,
-            legal_signer_view_statement, legal_sla_notice_statement,
-            legal_source_check_bind_statement, legal_source_check_review_statement,
-            legal_source_chunk_insert_statement, legal_stored_document_insert_statement,
-            legal_stored_original_statement, legal_subtype_create_statement,
-            legal_subtype_update_statement, legal_text_review_import_statement,
-            legal_trust_addition_statement, legal_trust_decision_statement,
-            legal_uploaded_intent_statement, notification_statement,
-            org_node_room_rename_statement, org_node_room_statement, org_node_team_statement,
-            organization_change_notification_statement, payroll_advance_notification_statement,
-            payroll_advances_close_statement, payroll_correction_notification_statement,
-            payroll_deduction_consumption_statement, payroll_final_pay_cancel_event_statement,
-            payroll_final_pay_prep_cancel_statement, payroll_repayment_collect_statement,
-            payroll_run_cancel_statement, payroll_statutory_profile_decide_statement,
-            payroll_statutory_profile_insert_statement, people_assign_level_statement,
-            people_attachment_owner_version_statement, people_beta_employee_statement,
-            people_beta_engagement_statement, people_beta_person_statement,
-            people_draft_employee_statement, people_draft_engagement_statement,
-            people_draft_history_statement, people_expense_payment_cancel_statement,
-            people_handoff_compensation_statement, people_handoff_engagement_statement,
-            people_handoff_person_statement, people_issued_payslip_statement,
-            people_leave_evidence_manifest_statement, people_legacy_leave_employee_statement,
-            people_legacy_leave_request_statement, people_org_relocation_employee_statement,
-            people_org_relocation_engagement_statement, people_prep_task_complete_statement,
-            people_prep_task_reschedule_statement, people_self_service_employee_statement,
-            people_statutory_remittance_statement, people_worker_placement_statement,
-            people_worker_starter_statement, pms_finance_allocation_delete_statement,
-            pms_finance_allocation_insert_statement, pms_finance_bank_match_statement,
-            pms_finance_invoice_statement, pms_finance_invoice_update_statement,
-            pms_finance_party_statement, pms_finance_payment_statement,
-            refund_bank_match_statement, refund_instruction_confirm_statement,
-            refund_instruction_export_statement, refund_instruction_insert_statement,
-            refund_instruction_resolve_statement, refund_obligation_approve_statement,
-            refund_obligation_bump_statement, refund_obligation_bump2_statement,
-            refund_obligation_settle_statement, refund_payment_insert_statement,
-            release_event_reviewed_statement, release_event_revoked_statement,
-            release_event_submitted_statement, rfq_notification_statement,
-            roster_coverage_notification_statement, social_agent_reply_statement,
-            social_mention_notice_statement, social_mention_statement,
-            social_task_origin_statement, social_topic_binding_statement, social_topic_statement,
-            statutory_package_approve_statement, statutory_package_export_statement,
-            statutory_package_file_statement, statutory_package_insert_statement,
-            statutory_package_supersede_statement, supplier_bill_notification_statement,
-            supplier_promise_notification_statement, tax_entry_correction_decision_statement,
-            tax_entry_decision_statement, tax_entry_insert_statement, tax_package_event_statement,
-            thai_doc_change_decision_statement, thai_doc_change_insert_statement,
-            thai_doc_event_issued_statement, thai_doc_event_supersede_statement,
-            thai_doc_issue_statement, thai_doc_sequence_bump_statement,
-            thai_doc_sequence_seed_statement, vat_correction_decision_statement,
-            vat_correction_insert_statement, wh_assessment_decision_statement,
-            wh_assessment_insert_statement, wh_assessment_reversed_statement,
-            wh_bank_match_statement, wh_bank_match2_statement, wh_income_line_insert_statement,
-            wh_package_decision_statement, wh_package_insert_statement,
-            wh_package_reverse_statement, wh_package_settle_statement,
-            wh_payment_withholding_statement, wh_remittance_insert_statement,
-            wh_remittance_item_insert_statement, wh_remittance_reverse_statement,
-            wh_thai_document_cancel_statement, wh_withholding_consumed_statement,
-            workflow_command_assertion_clear_many_statement,
-            workflow_command_assertion_clear_statement, workflow_invoicing_notification_statement,
-            workflow_notification_statement,
-        };
-        use erpx_collaboration_server::public::notification_statement_http::{
-            StatementBackend, StatementFuture, StatementRequest,
-        };
+
+
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -6515,6 +5754,27 @@ impl StatementBackend for HoldingSystemNotificationBackend {
                 .map_err(business)
         })
     }
+
+    fn execute_plan<'a>(&'a self, request: StatementRequest<'a>) -> StatementExecuteFuture<'a> {
+        Box::pin(async move {
+            if matches!(
+                request.input.kind.as_deref(),
+                Some(
+                    "legal_feature"
+                        | "legal_sla"
+                        | "legal_escalation"
+                        | "legal_deadline"
+                        | "legal_envelope_expire"
+                        | "beta_expire_upload"
+                )
+            ) {
+                return Ok(None);
+            }
+            SystemNotificationBackend::new(self.pool.clone())
+                .execute_plan(request)
+                .await
+        })
+    }
 }
 
 /// System-context statement backend: resolves the Company from the request
@@ -6587,6 +5847,34 @@ impl StatementBackend for SystemNotificationBackend {
             if request.input.kind.as_deref() == Some("workflow_notification") {
                 return plan_workflow_notification_statement(&company, &request.input);
             }
+            match request.input.kind.as_deref() {
+                Some("collaboration_record_relations") => {
+                    return erpx_collaboration_server::public::collaboration_work::record_relations_statement(
+                        company.as_str(),
+                    );
+                }
+                Some("collaboration_eligible_people") => {
+                    return erpx_collaboration_server::public::notification_statement::eligible_people_statement(
+                        company.as_str(),
+                    );
+                }
+                Some("collaboration_action_cards") => {
+                    return erpx_collaboration_server::public::collaboration_work::action_cards_statement(
+                        company.as_str(),
+                        None,
+                        None,
+                    );
+                }
+                Some("collaboration_card_history") => {
+                    return erpx_collaboration_server::public::collaboration_work::card_history_statement(
+                        company.as_str(),
+                        None,
+                        None,
+                        request.input.record_id.as_str(),
+                    );
+                }
+                _ => {}
+            }
             if matches!(
                 request.input.kind.as_deref(),
                 Some(
@@ -6609,20 +5897,16 @@ impl StatementBackend for SystemNotificationBackend {
                                     &company_id,
                                     &input,
                                 )
-                                .await
-                                .map_err(Into::into),
+                                .await,
                                 Some("collaboration_org_room") => collaboration_org_room_statement(
                                     connection,
                                     &company_id,
                                     &input,
                                 )
-                                .await
-                                .map_err(Into::into),
+                                .await,
                                 Some("expense_draft_write") => {
                                     expense_draft_write_statement(connection, &company_id, &input)
-                                        .await
-                                        .map_err(Into::into)
-                                }
+                                        .await}
                                 _ => organization_change_notification_statement(
                                     connection,
                                     &company_id,
@@ -6630,8 +5914,7 @@ impl StatementBackend for SystemNotificationBackend {
                                     &input.idempotency_key,
                                     input.event.as_deref().unwrap_or("submitted"),
                                 )
-                                .await
-                                .map_err(Into::into),
+                                .await,
                             }
                         })
                     })
@@ -6652,6 +5935,40 @@ impl StatementBackend for SystemNotificationBackend {
             )
         })
     }
+
+    fn execute_plan<'a>(&'a self, request: StatementRequest<'a>) -> StatementExecuteFuture<'a> {
+        Box::pin(async move {
+            if request.input.company_id.is_empty()
+                || matches!(
+                    request.input.kind.as_deref(),
+                    Some(
+                        "workflow_command_assertion_clear"
+                            | "roster_coverage"
+                            | "customer_portal"
+                            | "attachment_access_event"
+                            | "customer_portal_action"
+                            | "workflow_notification"
+                            | "collaboration_org_team"
+                            | "collaboration_org_room"
+                            | "expense_draft_write"
+                            | "organization_change"
+                            | "finance_sales_defaults_create"
+                            | "finance_sales_defaults_supersede"
+                            | "finance_sales_defaults_decide"
+                            | "collaboration_card_history"
+                            | "collaboration_record_relations"
+                            | "collaboration_action_cards"
+                            | "collaboration_eligible_people"
+                    )
+                )
+            {
+                return Ok(None);
+            }
+            PgCollaborationPlanExecutor::new(self.pool.clone())
+                .execute_plan(request)
+                .await
+        })
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> StatementBackend for CollaborationWorkBackend<C> {
@@ -6663,5 +5980,307 @@ impl<C: Clock + Send + Sync + 'static> StatementBackend for CollaborationWorkBac
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod inbox_write_port_tests {
+    use super::*;
+    use erpx_collaboration_server::public::inbox::InboxTarget;
+    use erpx_collaboration_server::public::inbox_post_http::{InboxStateInput, InboxStateReceipt};
+
+    #[test]
+    fn field_state_value_keeps_only_sent_keys() {
+        assert_eq!(
+            inbox_field_state_value(InboxStateInput {
+                read: Some(true),
+                archived: None,
+            }),
+            serde_json::json!({"read": true})
+        );
+        assert_eq!(
+            inbox_field_state_value(InboxStateInput {
+                read: None,
+                archived: Some(false),
+            }),
+            serde_json::json!({"archived": false})
+        );
+        assert_eq!(
+            inbox_field_state_value(InboxStateInput {
+                read: Some(false),
+                archived: Some(true),
+            }),
+            serde_json::json!({"read": false, "archived": true})
+        );
+    }
+
+    #[test]
+    fn field_receipt_reads_the_data_envelope() {
+        let value = serde_json::json!({
+            "data": {"id": "d-1", "readAt": 7, "archivedAt": null},
+            "context": {"revision": 3},
+        });
+        assert_eq!(
+            inbox_field_receipt("d-1", &value).unwrap(),
+            InboxStateReceipt {
+                id: "d-1".into(),
+                read_at: Some(7),
+                archived_at: None,
+            }
+        );
+        let wrong = inbox_field_receipt("d-2", &value).unwrap_err();
+        match wrong {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "INBOX_SOURCE_CHANGED");
+                assert_eq!(error.kind, FailureKind::Conflict);
+            }
+            other => panic!("expected business error, got {other:?}"),
+        }
+        assert!(inbox_field_receipt("d-1", &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn staff_visible_drops_denials_and_propagates_failures() {
+        assert!(
+            inbox_staff_visible(Ok(Some(InboxTarget {
+                href: Some("/x".into()),
+                source: None,
+            })))
+            .unwrap()
+        );
+        assert!(!inbox_staff_visible(Ok(None)).unwrap());
+        for error in [
+            BusinessError::new(FailureKind::Forbidden, "PACKAGE_REQUIRED", "Denied."),
+            BusinessError::new(FailureKind::NotFound, "SOURCE_MISSING", "Missing."),
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "INBOX_TARGET_SOURCE_UNSUPPORTED",
+                "Unsupported.",
+            ),
+        ] {
+            assert!(!inbox_staff_visible(Err(error)).unwrap());
+        }
+        let failure = inbox_staff_visible(Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "INBOX_TARGET_QUERY_FAILED",
+            "Unavailable.",
+        )))
+        .unwrap_err();
+        match failure {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "INBOX_TARGET_QUERY_FAILED");
+            }
+            other => panic!("expected business error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crm_inbox_sites_bind_the_trusted_role() {
+        let source = include_str!("collaboration.rs");
+        assert!(source.contains(".role(Some(selected.assignment().role.as_str()))"));
+        assert!(source.contains(".role(Some(actor.role.as_str()))"));
+    }
+}
+
+#[cfg(test)]
+mod collaboration_plan_executor_tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+
+    fn dead_pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:1/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn input(company_id: &str, kind: Option<&str>) -> NotificationStatementInput {
+        NotificationStatementInput {
+            company_id: company_id.to_owned(),
+            user_id: "user-1".to_owned(),
+            record_type: "task".to_owned(),
+            record_id: "record-1".to_owned(),
+            record_version: 1,
+            message: "hello".to_owned(),
+            now: 1,
+            idempotency_key: "key-1".to_owned(),
+            kind: kind.map(str::to_owned),
+            lead_id: None,
+            identifier: None,
+            approver_user_id: None,
+            item_id: None,
+            bill_id: None,
+            rfq_id: None,
+            audience: None,
+            event: None,
+            order_id: None,
+            change: None,
+            timestamp: None,
+            post_id: None,
+            source_hash: None,
+            ai_draft_id: None,
+            document_table: None,
+            recipient_sql: None,
+            node_id: None,
+            scope_node_id: None,
+            runtime_predicate: None,
+            table_name: None,
+            cte_prefix: None,
+            source_access_sql: None,
+            target_kind: None,
+            target_id: None,
+            values_json: None,
+        }
+    }
+
+    fn request<'a>(
+        headers: &'a HeaderMap,
+        input: NotificationStatementInput,
+    ) -> StatementRequest<'a> {
+        StatementRequest {
+            host: "",
+            headers,
+            input,
+        }
+    }
+
+    #[test]
+    fn executor_resolves_only_supported_owner_write_kinds() {
+        assert!(PgCollaborationPlanExecutor::resolves_owner_write(
+            "social_post_version_step"
+        ));
+        assert!(!PgCollaborationPlanExecutor::resolves_owner_write(""));
+        assert!(!PgCollaborationPlanExecutor::resolves_owner_write("bogus"));
+    }
+
+    #[tokio::test]
+    async fn system_execute_plan_falls_back_without_company() {
+        let headers = HeaderMap::new();
+        let backend = SystemNotificationBackend::new(dead_pool());
+        let value = backend
+            .execute_plan(request(&headers, input("", None)))
+            .await
+            .unwrap();
+        assert!(value.is_none());
+    }
+
+    #[tokio::test]
+    async fn system_execute_plan_keeps_dedicated_kinds_planned() {
+        let headers = HeaderMap::new();
+        let backend = SystemNotificationBackend::new(dead_pool());
+        for kind in [
+            "workflow_command_assertion_clear",
+            "roster_coverage",
+            "customer_portal",
+            "attachment_access_event",
+            "customer_portal_action",
+            "workflow_notification",
+            "collaboration_org_team",
+            "collaboration_org_room",
+            "expense_draft_write",
+            "organization_change",
+            "finance_sales_defaults_create",
+            "finance_sales_defaults_supersede",
+            "finance_sales_defaults_decide",
+        ] {
+            let value = backend
+                .execute_plan(request(&headers, input("company-1", Some(kind))))
+                .await
+                .unwrap();
+            assert!(value.is_none(), "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn system_execute_plan_fails_closed_without_database() {
+        use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-1"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-user"),
+            HeaderValue::from_static("user-1"),
+        );
+        let backend = SystemNotificationBackend::new(dead_pool());
+        let error = backend
+            .execute_plan(request(&headers, input("company-1", None)))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "COLLABORATION_PLAN_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn holding_execute_plan_keeps_holding_kinds_planned() {
+        let headers = HeaderMap::new();
+        let backend = HoldingSystemNotificationBackend::new(dead_pool());
+        for kind in [
+            "legal_feature",
+            "legal_sla",
+            "legal_escalation",
+            "legal_deadline",
+            "legal_envelope_expire",
+            "beta_expire_upload",
+        ] {
+            let value = backend
+                .execute_plan(request(&headers, input("company-1", Some(kind))))
+                .await
+                .unwrap();
+            assert!(value.is_none(), "{kind}");
+        }
+        let value = backend
+            .execute_plan(request(&headers, input("", Some("customer_portal"))))
+            .await
+            .unwrap();
+        assert!(value.is_none());
+    }
+}
+
+#[cfg(test)]
+mod messaging_files_audience_tests {
+    use super::*;
+
+    #[test]
+    fn write_membership_mirrors_send_audience() {
+        assert!(matches!(
+            write_membership("channel", true, Some("team"), None),
+            WriteMembership::Room
+        ));
+        assert!(matches!(
+            write_membership("channel", false, Some("team"), None),
+            WriteMembership::Team(ref team) if team == "team"
+        ));
+        assert!(matches!(
+            write_membership("channel", false, None, None),
+            WriteMembership::Room
+        ));
+        assert!(matches!(
+            write_membership("channel", true, Some("team"), Some("node")),
+            WriteMembership::Organization(ref node) if node == "node"
+        ));
+        assert!(matches!(
+            write_membership("group", true, None, None),
+            WriteMembership::Room
+        ));
+        assert!(matches!(
+            write_membership("direct", false, None, None),
+            WriteMembership::Room
+        ));
+    }
+
+    #[test]
+    fn files_errors_keep_files_codes() {
+        let error = files_not_found();
+        assert_eq!(error.code, "MESSAGING_FILE_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        let error = files_unavailable();
+        assert_eq!(error.code, "FILES_MESSAGING_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
     }
 }

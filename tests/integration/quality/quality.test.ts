@@ -5,7 +5,8 @@ import {beforeAll,beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
 import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
 import {deliveryEvidence} from "../../support/helpers/delivery-evidence";
-import {getQualityHold,qualityWork} from "@erpx/quality-server/public/quality";
+import {getQualityHold} from "@erpx/quality-server/public/quality";
+import {nativeQualityWork} from "../../../modules/quality/ui/src/public/server";
 import {seedNativeQualityHold,seedNativeQualityRelease} from "../../../fixtures/quality/hold";
 import {seedNativeQualitySpec} from "../../../fixtures/quality/specification";
 import {commercePage,changeOrderReservation,fulfillmentSchema,orderSchema,saveMaster,saveOrder,transitionOrder} from '@erpx/commerce-server/public/commerce';
@@ -18,6 +19,7 @@ let qualityDatabase:SqlDatabase|undefined;
 let f:Awaited<ReturnType<typeof expenseFixture>>,warehouse:string,product:string,party:string;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);});
 beforeEach(async()=>{f=await expenseFixture();for(const [actor,role] of [[f.head,'sales_manager'],[f.reviewer,'quality_inspector'],[f.manager,'quality_manager']] as const){actor.role=role;actor.branchId=null;actor.departmentId=null;actor.assignmentId=await f.grant(actor,role);}await db.prepare("INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,status,created_at,updated_at) VALUES(?,?,?,'5400','Stock variance','expense','THB','active',1,1)").bind(`variance-${key()}`,f.company,f.chart).run();warehouse=String((await saveMaster(f.owner,'warehouses',null,{branchId:f.branch,code:key(),name:'Quality test warehouse'},key())).id);product=String((await saveMaster(f.owner,'products',null,{sku:key(),name:'Quality test stock',price:'10'},key())).id);party=String((await saveMaster(f.owner,'parties',null,{kind:'customer',code:key(),name:'Quality test customer'},key())).id);await db.prepare('INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor,version) VALUES(?,?,2000,1200,1)').bind(warehouse,product).run();});
+async function qualityWork(actor:Parameters<typeof nativeQualityWork>[0]){return (await nativeQualityWork(actor)).items;}
 async function hold(){return seedNativeQualityHold(db,f.owner,{warehouseId:warehouse,productId:product,expectedStockVersion:Number(await db.prepare('SELECT version FROM commerce_stock WHERE warehouse_id=? AND product_id=?').bind(warehouse,product).first('version')),dueDate:'2026-09-22',reason:'Inspect damaged packaging before dispatch'},key());}
 async function inspect(holdId:string,expectedVersion:number,result:'pass'|'fail',evidence:string,at:number){const id=`inspection-${key()}`;await db.prepare('INSERT INTO inventory_quality_inspections(id,hold_id,reviewed_version,result,evidence,inspected_by,created_at) VALUES(?,?,?,?,?,?,?)').bind(id,holdId,expectedVersion,result,evidence,f.reviewer.userId,at).run();await db.prepare("UPDATE inventory_quality_holds SET status=?,last_result=?,last_inspector=?,version=version+1,updated_at=? WHERE id=?").bind(result==='pass'?'awaiting_release':'held',result,f.reviewer.userId,at,holdId).run();return id;}
 

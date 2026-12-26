@@ -16,7 +16,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::{Connection, PgConnection};
+use sqlx::PgConnection;
 const NOW: i64 = 1_800_000_000_000;
 async fn setup_control(pool: &DatabasePool) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
@@ -281,7 +281,7 @@ async fn authenticated_disabled_mode_owner_effects_share_one_unit() {
   // Owner-local fences only: this is not the complete TS global lock chain.
   lock_portal_order_sources(&mut tx).await.unwrap();lock_portal_action_sources(&mut tx).await.unwrap();sqlx::query("LOCK TABLE attachments,upload_intents,attachment_sets,attachment_links,attachment_events IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await.unwrap();lock_customer_portal_notifications(&mut tx).await.unwrap();lock_customer_portal_events(&mut tx).await.unwrap();
   let req=PortalCustomerRequest{token:"child-valid-token",audience:Some("portal"),environment:"development",holding_id:"h001",holding_slug:"acme"};let mut verifier=VerifiedSession(session);let mut enrollment=PgPortalEnrollment::new(&mut tx);let customer=resolve_portal_customer(&mut verifier,&mut enrollment,&req,NOW).await.unwrap();
-  let actor=PortalCustomerActor::new(customer.user_id.clone(),customer.email.clone(),None).unwrap();let mut repo=PgCustomerPortal::new(&mut tx);let binding=repo.binding("binding-valid",&actor.email).await.unwrap().unwrap();assert!(repo.identity("binding-valid",&actor).await.unwrap());drop(repo);
+  let actor=PortalCustomerActor::new(customer.user_id.clone(),customer.email.clone(),None).unwrap();let binding={let mut repo=PgCustomerPortal::new(&mut tx);let binding=repo.binding("binding-valid",&actor.email).await.unwrap().unwrap();assert!(repo.identity("binding-valid",&actor).await.unwrap());binding};
   let authority=prepare_portal_evidence_change(&mut tx,&customer,"binding-valid",2,NOW).await.unwrap();let company=CompanyId::new("company").unwrap();let files=prepare_portal_support_evidence(&mut tx,&company,"binding-valid",2,&["set".into()],NOW).await.unwrap();
   let facts=PortalCommandFacts{input:PortalCommandInput{binding_id:"binding-valid".into(),expected_binding_version:2,action:PortalAction::RequestSupport,note:"help".into(),attachment_set_ids:vec!["set".into()]},key:"command-key".into(),id:"action-1".into(),now:NOW,request_hash:"a".repeat(64),actor:actor.clone(),binding};
   PgCustomerPortal::new(&mut tx).record(&facts).await.unwrap();record_portal_evidence_change(&mut tx,&authority,"action-1","command-key",NOW+1).await.unwrap();bind_portal_support_evidence(&mut tx,&files,&actor.user_id,"command-key","action-1").await.unwrap();

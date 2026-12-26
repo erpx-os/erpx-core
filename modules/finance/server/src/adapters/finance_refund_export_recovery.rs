@@ -80,7 +80,7 @@ pub async fn lock_finance_refund_export_recovery_sources(
 }
 
 fn valid_id(value: &str) -> Result<(), Error> {
-    if value.is_empty() || value.len() > 200 {
+    if value.is_empty() || value.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())

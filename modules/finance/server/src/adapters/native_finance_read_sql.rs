@@ -1541,7 +1541,7 @@ const SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO: &str = "SELECT a.*,c.status cha
 const READ_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO,
     sql: SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO,
-    bind_count: 4,
+    bind_count: 5,
     scope: "holding",
 };
 pub const FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE: &str = "finance_rd_sales_default_accounts_three";
@@ -1549,7 +1549,7 @@ const SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE: &str = "SELECT a.*,c.status c
 const READ_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE,
     sql: SQL_FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE,
-    bind_count: 5,
+    bind_count: 6,
     scope: "holding",
 };
 pub const FINANCE_RD_PMS_DAY_MISSING_DIRECT_INVOICES: &str =
@@ -1989,7 +1989,7 @@ const READ_FINANCE_RD_DOCUMENT_MANUFACTURING_STOCK_GUARD: NativeReadStatement =
         scope: "holding",
     };
 pub const FINANCE_RD_DOCUMENT_SALES_STOCK_GUARD: &str = "finance_rd_document_sales_stock_guard";
-const SQL_FINANCE_RD_DOCUMENT_SALES_STOCK_GUARD: &str = "SELECT 1 FROM finance_journals d WHERE d.id=? AND d.company_id=? AND EXISTS(SELECT 1 FROM (SELECT journal.id,journal.company_id UNION SELECT p.id,p.company_id FROM finance_book_postings b JOIN finance_journals p ON p.id=b.primary_journal_id AND p.company_id=journal.company_id WHERE b.secondary_journal_id=journal.id) root JOIN (SELECT source.company_id,c.journal_id id FROM (SELECT c.id,c.company_id,c.branch_id,c.warehouse_id,line.product_id,receipt.command_id source_command_id,receipt.result_json::jsonb->'_initialPhysicalStockCount' source_proof\n FROM inventory_counts c JOIN command_receipts receipt ON receipt.operation='inventory.count.create' AND receipt.record_id=c.id AND c.id='count-'||receipt.command_id AND receipt.actor_id=c.created_by AND receipt.authority_json::jsonb->>'companyId'=c.company_id\n JOIN inventory_count_lines line ON line.count_id=c.id\n JOIN command_receipts goods ON goods.command_id=receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'goodsSetupCommandId' AND goods.operation='commerce.sales-goods-posting-setup.initialize' AND goods.record_id=c.company_id AND goods.authority_json::jsonb->>'companyId'=c.company_id AND goods.result_json::jsonb->>'id'=c.company_id AND goods.result_json::jsonb->>'status'='configured' AND goods.result_json::jsonb->>'version'='1' AND goods.request_hash=receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'goodsSetupRequestHash'\n WHERE jsonb_exists(receipt.result_json::jsonb,'_initialPhysicalStockCount') AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'kind'='initial-physical-stock-count'\n AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'countId'=c.id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'companyId'=c.company_id\n AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'branchId'=c.branch_id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'warehouseId'=c.warehouse_id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'productId'=line.product_id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'countCommandId'=receipt.command_id\n AND receipt.result_json::jsonb->>'id'=c.id AND receipt.result_json::jsonb->>'status'='draft' AND receipt.result_json::jsonb->>'version'='1'\n AND line.snapshot_quantity_milli=0 AND line.snapshot_value_minor=0 AND line.snapshot_version=0 AND c.quality_hold_id IS NULL\n AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source JOIN inventory_counts c ON c.id=source.id AND c.company_id=source.company_id AND c.status='posted' JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.chart_id=source.source_proof->>'chartId' AND j.currency=source.source_proof->>'currency' AND j.source_type='stock_count' AND j.source_id=c.id AND j.status='posted' AND j.is_opening=0) source ON source.id=root.id AND source.company_id=root.company_id) AND TRUE AND TRUE AND TRUE";
+const SQL_FINANCE_RD_DOCUMENT_SALES_STOCK_GUARD: &str = "SELECT 1 FROM finance_journals d WHERE d.id=? AND d.company_id=? AND EXISTS(SELECT 1 FROM (SELECT d.id,d.company_id UNION SELECT p.id,p.company_id FROM finance_book_postings b JOIN finance_journals p ON p.id=b.primary_journal_id AND p.company_id=d.company_id WHERE b.secondary_journal_id=d.id) root JOIN (SELECT source.company_id,c.journal_id id FROM (SELECT c.id,c.company_id,c.branch_id,c.warehouse_id,line.product_id,receipt.command_id source_command_id,receipt.result_json::jsonb->'_initialPhysicalStockCount' source_proof\n FROM inventory_counts c JOIN command_receipts receipt ON receipt.operation='inventory.count.create' AND receipt.record_id=c.id AND c.id='count-'||receipt.command_id AND receipt.actor_id=c.created_by AND receipt.authority_json::jsonb->>'companyId'=c.company_id\n JOIN inventory_count_lines line ON line.count_id=c.id\n JOIN command_receipts goods ON goods.command_id=receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'goodsSetupCommandId' AND goods.operation='commerce.sales-goods-posting-setup.initialize' AND goods.record_id=c.company_id AND goods.authority_json::jsonb->>'companyId'=c.company_id AND goods.result_json::jsonb->>'id'=c.company_id AND goods.result_json::jsonb->>'status'='configured' AND goods.result_json::jsonb->>'version'='1' AND goods.request_hash=receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'goodsSetupRequestHash'\n WHERE jsonb_exists(receipt.result_json::jsonb,'_initialPhysicalStockCount') AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'kind'='initial-physical-stock-count'\n AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'countId'=c.id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'companyId'=c.company_id\n AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'branchId'=c.branch_id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'warehouseId'=c.warehouse_id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'productId'=line.product_id AND receipt.result_json::jsonb->'_initialPhysicalStockCount'->>'countCommandId'=receipt.command_id\n AND receipt.result_json::jsonb->>'id'=c.id AND receipt.result_json::jsonb->>'status'='draft' AND receipt.result_json::jsonb->>'version'='1'\n AND line.snapshot_quantity_milli=0 AND line.snapshot_value_minor=0 AND line.snapshot_version=0 AND c.quality_hold_id IS NULL\n AND (SELECT count(*) FROM inventory_count_lines actual WHERE actual.count_id=c.id)=1) source JOIN inventory_counts c ON c.id=source.id AND c.company_id=source.company_id AND c.status='posted' JOIN finance_journals j ON j.id=c.journal_id AND j.company_id=c.company_id AND j.chart_id=source.source_proof->>'chartId' AND j.currency=source.source_proof->>'currency' AND j.source_type='stock_count' AND j.source_id=c.id AND j.status='posted' AND j.is_opening=0) source ON source.id=root.id AND source.company_id=root.company_id) AND TRUE AND TRUE AND TRUE";
 const READ_FINANCE_RD_DOCUMENT_SALES_STOCK_GUARD: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_DOCUMENT_SALES_STOCK_GUARD,
     sql: SQL_FINANCE_RD_DOCUMENT_SALES_STOCK_GUARD,
@@ -3513,7 +3513,7 @@ const SQL_READ_LEDGER_JOURNALS_PAGED: &str = r#"WITH finance_ledger_clock AS MAT
       UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=initial_finance_document.company_id AND retained_at<=finance_ledger_clock.now_ms
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=initial_finance_document.company_id AND starts_at<=finance_ledger_clock.now_ms AND state<>'inactive'
       UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=initial_finance_document.company_id AND retained_at<=finance_ledger_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) AND TRUE AND TRUE AND TRUE) END))) FROM finance_ledger_clock)"#;
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) AND TRUE AND TRUE AND TRUE) END))) FROM finance_ledger_clock) AND NOT EXISTS(SELECT 1 FROM finance_book_postings b WHERE b.secondary_journal_id=j.id AND b.company_id=j.company_id) AND NOT EXISTS(SELECT 1 FROM finance_book_rules r WHERE r.company_id=j.company_id AND r.secondary_chart_id=j.chart_id AND r.status='approved')"#;
 const READ_LEDGER_JOURNALS_PAGED: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_LEDGER_JOURNALS_PAGED,
     sql: SQL_READ_LEDGER_JOURNALS_PAGED,
@@ -3722,7 +3722,7 @@ const SQL_READ_LEDGER_JOURNALS: &str = r#"WITH finance_ledger_clock AS MATERIALI
       UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=initial_finance_document.company_id AND retained_at<=finance_ledger_clock.now_ms
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=initial_finance_document.company_id AND starts_at<=finance_ledger_clock.now_ms AND state<>'inactive'
       UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=initial_finance_document.company_id AND retained_at<=finance_ledger_clock.now_ms
-        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) AND TRUE AND TRUE AND TRUE) END))) FROM finance_ledger_clock) GROUP BY j.id ORDER BY j.created_at DESC,j.id"#;
+        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='sales' AND purchase.package_version=1))) AND TRUE AND TRUE AND TRUE) END))) FROM finance_ledger_clock) AND NOT EXISTS(SELECT 1 FROM finance_book_postings b WHERE b.secondary_journal_id=j.id AND b.company_id=j.company_id) AND NOT EXISTS(SELECT 1 FROM finance_book_rules r WHERE r.company_id=j.company_id AND r.secondary_chart_id=j.chart_id AND r.status='approved') GROUP BY j.id ORDER BY j.created_at DESC,j.id"#;
 const READ_LEDGER_JOURNALS: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_LEDGER_JOURNALS,
     sql: SQL_READ_LEDGER_JOURNALS,
@@ -3947,7 +3947,7 @@ const READ_INVOICE_BANK_TRANSACTIONS: NativeReadStatement = NativeReadStatement 
 };
 /// Native successor of the invoice trial balance read.
 pub const FINANCE_RD_INVOICE_TRIAL_BALANCE: &str = "finance_rd_invoice_trial_balance";
-const SQL_READ_INVOICE_TRIAL_BALANCE: &str = r#"SELECT a.id,a.code,a.name,a.category,COALESCE(SUM(l.base_debit_minor),0) AS debit,COALESCE(SUM(l.base_credit_minor),0) AS credit FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=? AND j.status IN ('posted','reversed') AND (?::text IS NULL OR j.period_id=?) AND (NOT ?::boolean OR NOT ((j.source_type='fiscal_close' OR (j.source_type='book_projection' AND EXISTS (SELECT 1 FROM finance_journals fiscal_origin WHERE fiscal_origin.id=j.source_id AND fiscal_origin.company_id=j.company_id AND fiscal_origin.source_type='fiscal_close'))))) AND (?::text IS NULL OR j.chart_id=?) AND (?::date IS NULL OR j.entry_date>=?) AND (?::date IS NULL OR j.entry_date<=?) GROUP BY a.id,a.code,a.name,a.category ORDER BY a.code"#;
+const SQL_READ_INVOICE_TRIAL_BALANCE: &str = r#"SELECT a.id,a.code,a.name,a.category,COALESCE(SUM(l.base_debit_minor),0) AS debit,COALESCE(SUM(l.base_credit_minor),0) AS credit FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=? AND j.status IN ('posted','reversed') AND (?::text IS NULL OR j.period_id=?) AND (NOT ?::boolean OR NOT ((j.source_type='fiscal_close' OR (j.source_type='book_projection' AND EXISTS (SELECT 1 FROM finance_journals fiscal_origin WHERE fiscal_origin.id=j.source_id AND fiscal_origin.company_id=j.company_id AND fiscal_origin.source_type='fiscal_close'))))) AND (?::text IS NULL OR j.chart_id=?) AND (?::date IS NULL OR j.entry_date>=?) AND (?::date IS NULL OR j.entry_date<=?) GROUP BY a.id,a.code,a.name,a.category ORDER BY a.code"#;
 const READ_INVOICE_TRIAL_BALANCE: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_INVOICE_TRIAL_BALANCE,
     sql: SQL_READ_INVOICE_TRIAL_BALANCE,
@@ -7366,7 +7366,7 @@ const SQL_READ_HOSPITALITY_ADDON_PMS_HOTEL: &str = r#"WITH scope AS (SELECT ?::t
       i.data->>'warehouseId' warehouse_id,i.data->>'productId' product_id
     FROM records r LEFT JOIN records i ON i.id=r.data->>'itemId' AND i.property_id=r.property_id AND i.kind='item'
     WHERE r.kind='movement' AND r.data->>'kind' IN ('minibar.charge','linen.receive','linen.issue','linen.return','linen.wash','linen.clean','linen.loss')) SELECT DISTINCT source.package_id,p.company_id,pp.property_id,pp.source_key,pp.journal_id,p.id expected_source_id,p.config_json::jsonb->>'currency' expected_currency FROM pms_postings pp JOIN pms_properties p ON p.id=pp.property_id JOIN (
-    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive')) source
+    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive','linen.issue')) source
     ON source.company_id=p.company_id AND source.property_id=pp.property_id AND source.id=pp.record_id) p,scope WHERE p.company_id=scope.company_id AND p.package_id=scope.package_id),
     accounts AS MATERIALIZED (SELECT a.* FROM (WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.data_json::jsonb data FROM pms_records r JOIN pms_properties p ON p.id=r.property_id),
   origins AS MATERIALIZED (SELECT 'pos-hotel-charge'::text package_id,p.company_id,s.property_id,s.source_key,s.record_id entry_id,sale.total_minor expected_total FROM pms_sources s JOIN pms_properties p ON p.id=s.property_id
@@ -7495,7 +7495,7 @@ const SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR: &str = r#"WITH scope AS (SELECT ?:
       i.data->>'warehouseId' warehouse_id,i.data->>'productId' product_id
     FROM records r LEFT JOIN records i ON i.id=r.data->>'itemId' AND i.property_id=r.property_id AND i.kind='item'
     WHERE r.kind='movement' AND r.data->>'kind' IN ('minibar.charge','linen.receive','linen.issue','linen.return','linen.wash','linen.clean','linen.loss')) SELECT DISTINCT source.package_id,p.company_id,pp.property_id,pp.source_key,pp.journal_id,p.id expected_source_id,p.config_json::jsonb->>'currency' expected_currency FROM pms_postings pp JOIN pms_properties p ON p.id=pp.property_id JOIN (
-    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive')) source
+    SELECT package_id,company_id,property_id,id FROM financial_entries UNION SELECT package_id,company_id,property_id,id FROM movements WHERE data->>'kind' IN ('minibar.charge','linen.receive','linen.issue')) source
     ON source.company_id=p.company_id AND source.property_id=pp.property_id AND source.id=pp.record_id) p,scope WHERE p.company_id=scope.company_id AND p.package_id=scope.package_id),
     accounts AS MATERIALIZED (SELECT a.* FROM (WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.data_json::jsonb data FROM pms_records r JOIN pms_properties p ON p.id=r.property_id),
   origins AS MATERIALIZED (SELECT 'pms-minibar-linen'::text package_id,m.company_id,m.property_id,'minibar:'||m.id source_key,s.record_id entry_id,NULL::bigint expected_total FROM records m LEFT JOIN pms_sources s ON s.property_id=m.property_id AND s.source_key='minibar:'||m.id
@@ -9814,7 +9814,7 @@ const READ_FINANCE_RD_LEGAL_INVOICE_ATTACHMENT_IMAGE: NativeReadStatement = Nati
 
 /// Native successors of the refund bank evidence reads.
 pub const FINANCE_RD_REFUND_OBLIGATION_EVIDENCE: &str = "finance_rd_refund_obligation_evidence";
-const SQL_FINANCE_RD_REFUND_OBLIGATION_EVIDENCE: &str = r#"SELECT o.*,COALESCE(r.number,c.number) return_number FROM finance_refund_obligations o LEFT JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\"goods_fx_journal_id\" FROM commerce_returns) r ON r.id=o.return_id AND r.company_id=o.company_id LEFT JOIN finance_billing_corrections c ON c.id=o.billing_correction_id AND c.company_id=o.company_id WHERE o.id=? AND o.company_id=?"#;
+const SQL_FINANCE_RD_REFUND_OBLIGATION_EVIDENCE: &str = r#"SELECT o.*,COALESCE(r.number,c.number) return_number FROM finance_refund_obligations o LEFT JOIN (SELECT "id","company_id","branch_id","order_id","fulfillment_id","invoice_id","kind","number","return_date","reason","status","subtotal_minor","tax_minor","total_minor","stock_journal_id","credit_journal_id","version","requested_by","approved_by","created_at","updated_at","credited_minor","refund_minor","base_credit_minor","base_credited_minor","base_refund_minor","fx_journal_id","goods_fx_journal_id" FROM commerce_returns) r ON r.id=o.return_id AND r.company_id=o.company_id LEFT JOIN finance_billing_corrections c ON c.id=o.billing_correction_id AND c.company_id=o.company_id WHERE o.id=? AND o.company_id=?"#;
 const READ_FINANCE_RD_REFUND_OBLIGATION_EVIDENCE: NativeReadStatement = NativeReadStatement {
     kind: FINANCE_RD_REFUND_OBLIGATION_EVIDENCE,
     sql: SQL_FINANCE_RD_REFUND_OBLIGATION_EVIDENCE,
@@ -14921,7 +14921,6 @@ const READ_FINANCE_RD_DOCUMENT_NOTIFICATION_POS_PAYMENT_SOURCE: NativeReadStatem
 /// document-purchases, calendar-purchases, group-purchase-sources and the
 /// initial-stock journal sources. Each kind is planned by the Finance
 /// consumer and spliced byte-identically (retained-source style).
-
 /// Root relation fragment: byte-identical to the retired TypeScript roots render; planned zero-bind for the Finance consumer to splice into its owner-existence predicate.
 pub const FINANCE_RD_DOCUMENT_BOOK_ROOTS_D: &str = "finance_rd_document_book_roots_d";
 const SQL_FINANCE_RD_DOCUMENT_BOOK_ROOTS_D: &str = r#"SELECT d.id,d.company_id UNION SELECT book.primary_journal_id,d.company_id FROM finance_book_postings book WHERE book.secondary_journal_id=d.id AND book.company_id=d.company_id"#;
@@ -15158,7 +15157,6 @@ const READ_FINANCE_RD_SALES_COMPLETION_RECEIPT_FRAGMENT_D: NativeReadStatement =
 /// document/initial heads and the workspace-search purchase probe formerly
 /// rendered as TypeScript literals in financeNotificationReadScope.
 /// Planned zero-bind (current: 6 binds) and spliced byte-identically.
-
 /// Current-assignment fragment for the notification scope: assignment head inlined over the scope-bind relation; 6 binds in textual order (assignmentId, userId, role, companyId, branchId, departmentId).
 pub const FINANCE_RD_DOCUMENT_NOTIFICATION_CURRENT: &str =
     "finance_rd_document_notification_current";
@@ -21258,7 +21256,7 @@ fn legal_setup_join_capability_fragments(fragments: &[String]) -> Result<String,
     }
     for fragment in fragments {
         if fragment.is_empty()
-            || fragment.len() > 512 * 1024
+            || fragment.chars().count() > 512 * 1024
             || fragment.contains(';')
             || fragment.contains("--")
             || fragment.contains("/*")
@@ -21295,7 +21293,7 @@ pub fn assembled_fragment_read(kind: &str, fragments: &[String]) -> Option<Resul
 }
 
 fn legal_setup_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len
+    s.chars().count() == len
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -21328,7 +21326,7 @@ fn legal_setup_release_stamp(version: &str) -> bool {
 }
 
 fn legal_setup_scheduled_bans_ok(fragment: &str) -> bool {
-    if fragment.is_empty() || fragment.len() > 32768 {
+    if fragment.is_empty() || fragment.chars().count() > 32768 {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -22635,9 +22633,9 @@ const GUARD_FINANCE_GUARD_COMMERCE_PARTY_CREDIT_LIMIT: NativeFinanceGuard = Nati
               COALESCE((SELECT SUM(CASE WHEN i.status IN ('draft','in_review') THEN i.total_minor ELSE i.outstanding_minor END)
                 FROM finance_invoices i WHERE i.company_id=p.company_id AND i.party_id=p.id AND i.kind='receivable' AND i.status!='voided'),0) +
               COALESCE((SELECT SUM(o.subtotal_minor+o.tax_minor-COALESCE((SELECT SUM(fl.subtotal_minor+fl.tax_minor)
-                FROM (SELECT \"id\",\"order_id\",\"number\",\"fulfillment_date\",\"created_by\",\"created_at\",\"journal_id\",\"invoice_id\",\"version\",\"evidence_note\",\"completion_kind\",\"completion_note\" FROM commerce_fulfillments) f JOIN (SELECT \"id\",\"fulfillment_id\",\"order_line_id\",\"quantity_milli\",\"value_minor\",\"subtotal_minor\",\"tax_minor\",\"stock_currency\" FROM commerce_fulfillment_lines) fl ON fl.fulfillment_id=f.id
+                FROM (SELECT "id","order_id","number","fulfillment_date","created_by","created_at","journal_id","invoice_id","version","evidence_note","completion_kind","completion_note" FROM commerce_fulfillments) f JOIN (SELECT "id","fulfillment_id","order_line_id","quantity_milli","value_minor","subtotal_minor","tax_minor","stock_currency" FROM commerce_fulfillment_lines) fl ON fl.fulfillment_id=f.id
                 WHERE f.order_id=o.id AND f.invoice_id IS NOT NULL),0))
-                FROM (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"kind\",\"number\",\"party_id\",\"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\"source_id\",\"version\",\"created_by\",\"approved_by\",\"created_at\",\"updated_at\",\"price_list_id\",\"price_list_version\",\"discount_reason\",\"discount_approval_required\",\"discount_approved_by\",\"discount_approved_at\" FROM commerce_orders) o WHERE o.company_id=p.company_id AND o.party_id=p.id AND o.kind='sales'
+                FROM (SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders) o WHERE o.company_id=p.company_id AND o.party_id=p.id AND o.kind='sales'
                   AND o.state IN ('confirmed','partially_fulfilled','fulfilled')),0)
           )
         )"#,
@@ -23277,6 +23275,21 @@ mod tests {
     }
 
     #[test]
+    fn invoice_trial_balance_fences_account_company_and_chart() {
+        assert!(
+            READ_INVOICE_TRIAL_BALANCE
+                .sql
+                .contains("ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id"),
+            "{}",
+            READ_INVOICE_TRIAL_BALANCE.sql
+        );
+        assert_eq!(
+            READ_INVOICE_TRIAL_BALANCE.sql.matches('?').count(),
+            READ_INVOICE_TRIAL_BALANCE.bind_count
+        );
+    }
+
+    #[test]
     fn read_plan_is_holding_scoped_and_ledger_free() {
         for kind in [
             RD_ASSET_POLICY_ROW,
@@ -23592,7 +23605,7 @@ mod tests {
             assert_eq!(read.sql.matches('?').count(), read.bind_count, "{kind}");
             assert_eq!(read.scope, "holding", "{kind}");
         }
-        assert_eq!(READS.len(), 1158);
+        assert_eq!(READS.len(), 1159);
         assert!(!is_read("finance_stmt_1"));
         assert!(read_statement("finance_stmt_1").is_none());
     }
@@ -23663,6 +23676,18 @@ mod tests {
             periods.sql,
             "SELECT * FROM finance_periods WHERE company_id=? ORDER BY start_date DESC"
         );
+    }
+
+    #[test]
+    fn sales_default_account_reads_bind_every_account_placeholder() {
+        let two = read_statement(FINANCE_RD_SALES_DEFAULT_ACCOUNTS_TWO).expect("read kind");
+        assert_eq!(two.bind_count, 5);
+        assert_eq!(two.sql.matches('?').count(), two.bind_count);
+        assert!(two.sql.contains("a.id IN (?,?)"));
+        let three = read_statement(FINANCE_RD_SALES_DEFAULT_ACCOUNTS_THREE).expect("read kind");
+        assert_eq!(three.bind_count, 6);
+        assert_eq!(three.sql.matches('?').count(), three.bind_count);
+        assert!(three.sql.contains("a.id IN (?,?,?)"));
     }
 
     /// The supplier-batch reads preserve the retired owner semantics: the

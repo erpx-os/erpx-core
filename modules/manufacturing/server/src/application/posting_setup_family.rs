@@ -97,8 +97,14 @@ pub async fn create_prerequisite<R: FamilyCommandRepository>(
             .get("id")
             .and_then(Value::as_str)
             .ok_or_else(|| R::Error::from(source_changed_prerequisite()))?;
-        if !created_reference_matches(kind, &after.references, id, company_id, user_id, &request.input)
-            || !unchanged_before_creation(&before.references, &after.references, kind, id)
+        if !created_reference_matches(
+            kind,
+            &after.references,
+            id,
+            company_id,
+            user_id,
+            &request.input,
+        ) || !unchanged_before_creation(&before.references, &after.references, kind, id)
         {
             return Err(source_changed_prerequisite().into());
         }
@@ -215,7 +221,11 @@ mod tests {
     impl FamilyCommandRepository for Repo {
         type Error = BusinessError;
 
-        fn receipt<'a>(&'a mut self, _: &'a str, _: &'a str) -> FamilyFuture<'a, Option<String>, Self::Error> {
+        fn receipt<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+        ) -> FamilyFuture<'a, Option<String>, Self::Error> {
             let value = self.receipt.clone();
             Box::pin(async move { Ok(value) })
         }
@@ -237,12 +247,7 @@ mod tests {
                 chart_id: None,
                 context_key: key(),
             };
-            Box::pin(async move {
-                Ok(FamilySnapshot {
-                    references,
-                    state,
-                })
-            })
+            Box::pin(async move { Ok(FamilySnapshot { references, state }) })
         }
 
         fn create<'a>(
@@ -271,9 +276,16 @@ mod tests {
     #[tokio::test]
     async fn create_runs_writer_once_and_verifies() {
         let mut repo = Repo::default();
-        let result = create_prerequisite(PostingKind::Chart, &chart_body(), "cmd-1", "co1", "u1", &mut repo)
-            .await
-            .unwrap();
+        let result = create_prerequisite(
+            PostingKind::Chart,
+            &chart_body(),
+            "cmd-1",
+            "co1",
+            "u1",
+            &mut repo,
+        )
+        .await
+        .unwrap();
         assert_eq!(result, json!({"id": "c9"}));
         assert_eq!(repo.creates, 1);
         assert_eq!(repo.snapshots, 2);
@@ -285,9 +297,16 @@ mod tests {
             drift: true,
             ..Default::default()
         };
-        let error = create_prerequisite(PostingKind::Chart, &chart_body(), "cmd-1", "co1", "u1", &mut repo)
-            .await
-            .unwrap_err();
+        let error = create_prerequisite(
+            PostingKind::Chart,
+            &chart_body(),
+            "cmd-1",
+            "co1",
+            "u1",
+            &mut repo,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "MANUFACTURING_POSTING_SOURCE_CHANGED");
         assert_eq!(error.kind, FailureKind::Conflict);
     }
@@ -299,9 +318,16 @@ mod tests {
             stored: Some(json!({"id": "c9"})),
             ..Default::default()
         };
-        let result = create_prerequisite(PostingKind::Chart, &chart_body(), "cmd-1", "co1", "u1", &mut repo)
-            .await
-            .unwrap();
+        let result = create_prerequisite(
+            PostingKind::Chart,
+            &chart_body(),
+            "cmd-1",
+            "co1",
+            "u1",
+            &mut repo,
+        )
+        .await
+        .unwrap();
         assert_eq!(result, json!({"id": "c9"}));
         assert_eq!(repo.creates, 0);
         assert_eq!(repo.snapshots, 1);
@@ -314,9 +340,16 @@ mod tests {
             stored: None,
             ..Default::default()
         };
-        let error = create_prerequisite(PostingKind::Chart, &chart_body(), "cmd-1", "co1", "u1", &mut repo)
-            .await
-            .unwrap_err();
+        let error = create_prerequisite(
+            PostingKind::Chart,
+            &chart_body(),
+            "cmd-1",
+            "co1",
+            "u1",
+            &mut repo,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
     }
 
@@ -371,7 +404,10 @@ mod tests {
             *seen.lock().unwrap() = Some(preimage.to_owned());
             "k".repeat(64)
         });
-        assert_eq!(seen.lock().unwrap().as_deref(), Some("[\"\\\"a\\\"\",\"\\\"r\\\"\",[\"s1\"]]"));
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some("[\"\\\"a\\\"\",\"\\\"r\\\"\",[\"s1\"]]")
+        );
         assert_eq!(view["contextKey"], "k".repeat(64));
         assert_eq!(view["unavailableReason"], "posting-mapping-required");
 
@@ -413,9 +449,9 @@ mod tests {
             _: &'a str,
         ) -> FamilyFuture<'a, Value, Self::Error> {
             self.commits += 1;
-            let value = self.committed.clone().unwrap_or_else(|| {
-                json!({"id": "co1", "status": "confirmed-existing", "version": 1})
-            });
+            let value = self.committed.clone().unwrap_or_else(
+                || json!({"id": "co1", "status": "confirmed-existing", "version": 1}),
+            );
             Box::pin(async move { Ok(value) })
         }
     }
@@ -442,8 +478,13 @@ mod tests {
             facts: existing_facts(),
             ..Default::default()
         };
-        let result = confirm_existing(&existing_body(), "cmd-1", "co1", &mut repo).await.unwrap();
-        assert_eq!(result, json!({"id": "co1", "status": "confirmed-existing", "version": 1}));
+        let result = confirm_existing(&existing_body(), "cmd-1", "co1", &mut repo)
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            json!({"id": "co1", "status": "confirmed-existing", "version": 1})
+        );
         assert_eq!(repo.commits, 1);
     }
 
@@ -475,7 +516,9 @@ mod tests {
             stored: Some(json!({"id": "co1", "status": "confirmed-existing", "version": 1})),
             ..Default::default()
         };
-        let result = confirm_existing(&existing_body(), "cmd-1", "co1", &mut repo).await.unwrap();
+        let result = confirm_existing(&existing_body(), "cmd-1", "co1", &mut repo)
+            .await
+            .unwrap();
         assert_eq!(result["status"], "confirmed-existing");
         assert_eq!(repo.commits, 0);
     }
@@ -501,7 +544,9 @@ mod tests {
         };
         let mut body = existing_body();
         body["contextKey"] = json!("c".repeat(64));
-        let error = confirm_existing(&body, "cmd-1", "co1", &mut repo).await.unwrap_err();
+        let error = confirm_existing(&body, "cmd-1", "co1", &mut repo)
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "MANUFACTURING_POSTING_CONTEXT_CHANGED");
         assert_eq!(repo.commits, 0);
     }

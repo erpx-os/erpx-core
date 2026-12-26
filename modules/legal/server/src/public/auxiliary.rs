@@ -35,7 +35,8 @@ pub use crate::application::auxiliary::{
     with_purchases,
 };
 pub use crate::application::retention::{
-    LegalRetentionPorts, RetentionCommand, RetentionDestructionRow, RetentionError,
+    DestructionRequest, LegalRetentionPorts, RetentionCommand, RetentionDestructionRow,
+    RetentionError,
     RetentionFuture, RetentionPolicyRow, execute_retention_command, parse_retention_command,
 };
 pub use crate::domain::auxiliary::{
@@ -45,7 +46,7 @@ pub use crate::domain::auxiliary::{
     FEATURE_SPECS, HOLD_PERMISSION, LEGAL_REGISTER_TABLES, LEGAL_RELEASE_CRITERIA,
     LEGAL_RELEASE_SCOPE_VERSION, LegalAuxiliaryActor, LegalAuxiliaryRead, LegalFeatureQuery,
     LegalPeoplePurpose, LegalPeopleQuery, LegalRetentionAction, PEOPLE_SEARCH_MAX, READ_PERMISSION,
-    REASON_MAX, REASON_MIN, RELEASE_ACCEPTANCE_PERMISSIONS, RETENTION_DAYS_MAX,
+    REASON_MAX, REASON_MIN, RELEASE_ACCEPTANCE_PERMISSIONS, ReleaseInputs, RETENTION_DAYS_MAX,
     RETENTION_POLICY_PERMISSION, RETENTION_RECORD_PERMISSION, RUNTIME_HEALTH_NOTICE,
     RUNTIME_HEALTH_PERMISSION, STALE_AFTER_MILLIS, TRUST_VIEW_PERMISSION, authorize_ai_history,
     authorize_read, auxiliary_command_selected, bangkok_date, feature_groups, iso8601_from_millis,

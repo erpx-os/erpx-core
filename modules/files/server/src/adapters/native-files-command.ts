@@ -3,8 +3,9 @@ import { Agent, request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
-import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+import { isTransactionalSqlDatabase, type SqlDatabase, type SqlResult, type SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { executeNativeBatch, executeNativePlan, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { isOwnedTransactionDatabase } from '@erpx/platform-runtime-server/public/runtime/postgres';
 
 /**
  * Strict owner transport for the ONE native Files axum command router.
@@ -16,21 +17,40 @@ import { executeNativeBatch, executeNativePlan, nativeStatement } from '@erpx/pl
 type Settings = Readonly<{
   privateBaseUrl: string;
   timeoutMs: number;
-  holdings: ReadonlyArray<Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string }>>;
+  holdings: ReadonlyArray<Readonly<{ origin: string; holdingSlug: string; holdingId: string; companyId: string; systemUserId?: string; systemAssignmentId?: string }>>;
 }>;
 
 type NativeResult = Readonly<{ rows: number; row?: unknown; rowsAffected?: number; batch?: unknown; all?: unknown[] }>;
 export type NativeContext = Readonly<{
   companyId?: string;
+  userId?: string;
+  assignmentId?: string;
   key?: string;
   now?: number;
   holdingId?: string;
   holdingSlug?: string;
+  systemActor?: boolean;
   /** Caller unit: when present, commands are planned and executed locally. */
   db?: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase;
 }>;
 
 const RESERVED = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+
+function validActorId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\s\x00-\x1f]/.test(value);
+}
+
+function resolveActor(context: NativeContext | undefined, holding: Settings['holdings'][number]) {
+  if (context?.userId || context?.assignmentId) {
+    if (!validActorId(context.userId) || !validActorId(context.assignmentId))
+      throw new ApiError(503, 'NATIVE_FILES_OFFLINE_ACTOR_UNAVAILABLE', 'The native Files offline actor is unavailable.');
+    return { userId: context.userId, assignmentId: context.assignmentId };
+  }
+  if (!context?.systemActor) return undefined;
+  if (!validActorId(holding.systemUserId) || !validActorId(holding.systemAssignmentId))
+    throw new ApiError(503, 'NATIVE_FILES_OFFLINE_ACTOR_UNAVAILABLE', 'The native Files offline actor is unavailable.');
+  return { userId: holding.systemUserId, assignmentId: holding.systemAssignmentId };
+}
 
 function configuration(): Settings {
   const raw = process.env.ERPX_NATIVE_FILES_CONFIG;
@@ -57,22 +77,67 @@ function configuration(): Settings {
         typeof h.holdingId !== 'string' || !h.holdingId ||
         typeof h.companyId !== 'string' || !h.companyId)
       throw new ApiError(503, 'NATIVE_FILES_CONFIGURATION_INVALID', 'Files transport is misconfigured.');
-    return { origin: h.origin, holdingSlug: h.holdingSlug, holdingId: h.holdingId, companyId: h.companyId };
+    if ((h.systemUserId !== undefined || h.systemAssignmentId !== undefined) &&
+        (!validActorId(h.systemUserId) || !validActorId(h.systemAssignmentId)))
+      throw new ApiError(503, 'NATIVE_FILES_CONFIGURATION_INVALID', 'Files transport is misconfigured.');
+    return { origin: h.origin, holdingSlug: h.holdingSlug, holdingId: h.holdingId, companyId: h.companyId,
+      ...(typeof h.systemUserId === 'string' ? { systemUserId: h.systemUserId, systemAssignmentId: h.systemAssignmentId as string } : {}) };
   });
+  const pairs = new Map<string, string>();
+  for (const h of holdings) {
+    const trio = `${h.holdingId}\0${h.holdingSlug}\0${h.origin}`;
+    const pair = `${h.systemUserId ?? ''}\0${h.systemAssignmentId ?? ''}`;
+    const known = pairs.get(trio);
+    if (known !== undefined && known !== pair) throw new ApiError(503, 'NATIVE_FILES_CONFIGURATION_INVALID', 'Files transport is misconfigured.');
+    pairs.set(trio, pair);
+  }
   return { privateBaseUrl: base.origin, timeoutMs: Number(candidate.timeoutMs), holdings };
+}
+
+function selectHolding(
+  holdings: Settings['holdings'],
+  selectors: Readonly<{ holdingId?: string; holdingSlug?: string; companyId?: string }>,
+  reject: () => ApiError,
+): Settings['holdings'][number] | undefined {
+  const { holdingId, holdingSlug, companyId } = selectors;
+  if (!holdingId && !holdingSlug && !companyId) return undefined;
+  const trio = (h: Settings['holdings'][number]) => `${h.holdingId}\0${h.holdingSlug}\0${h.origin}`;
+  if (!holdingId && !holdingSlug) {
+    const matches = holdings.filter(h => h.companyId === companyId);
+    if (matches.length === 0 || new Set(matches.map(trio)).size !== 1) throw reject();
+    return matches[0]!;
+  }
+  const byHolding = holdings.filter(h =>
+    (!holdingId || h.holdingId === holdingId) &&
+    (!holdingSlug || h.holdingSlug === holdingSlug));
+  const targets = new Set(byHolding.map(trio));
+  if (byHolding.length === 0 || targets.size !== 1) throw reject();
+  if (companyId) {
+    const enrolled = new Set(holdings.filter(h => h.companyId === companyId).map(trio));
+    if (!enrolled.has([...targets][0]!)) throw reject();
+  }
+  return byHolding[0]!;
 }
 
 function effective(kind: string, values: unknown[], context?: NativeContext) {
   const config = configuration();
-  const holding = (context?.holdingId && context?.holdingSlug)
-    ? config.holdings.find(h => h.holdingId === context.holdingId && h.holdingSlug === context.holdingSlug)
-    : config.holdings.find(h => h.companyId === context?.companyId);
-  const selected = holding ?? config.holdings[0]!;
+  const selected = selectHolding(config.holdings, context ?? {}, () => new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files holding is unknown.'));
+  if (!selected) {
+    const targets = new Set(config.holdings.map(h => `${h.holdingId}\0${h.holdingSlug}\0${h.origin}`));
+    if (targets.size !== 1) throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files holding is unknown.');
+  }
+  const holding = selected ?? config.holdings[0]!;
+  const digest = createHash('sha256').update(JSON.stringify([kind, values])).digest('hex').slice(0, 32);
+  const key = !context?.key
+    ? `files-${digest}`
+    : context.key.length <= 147
+      ? `${context.key}-${digest}`
+      : `files-${createHash('sha256').update(JSON.stringify([context.key, kind, values])).digest('hex').slice(0, 32)}`;
   return {
     config,
-    holding: selected,
-    companyId: context?.companyId || selected.companyId,
-    key: context?.key || `files-${createHash('sha256').update(JSON.stringify([kind, values])).digest('hex').slice(0, 32)}`,
+    holding,
+    companyId: context?.companyId || holding.companyId,
+    key,
     now: context?.now || Date.now(),
   };
 }
@@ -128,7 +193,9 @@ async function fetchPlan(
   kind: string,
   values: unknown[],
   operation?: string,
-): Promise<{ sql: string; values: unknown[] }[]> {
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
+  callerUnit?: boolean,
+): Promise<{ statements: { sql: string; values: unknown[] }[] } | { rows: unknown[] }> {
   let response: { status: number; value: unknown };
   try {
     response = await post(
@@ -138,21 +205,31 @@ async function fetchPlan(
         origin: holding.origin,
         'idempotency-key': key,
         'x-erpx-context-company': companyId,
+        ...(actor?.userId ? { 'x-erpx-context-user': actor.userId } : {}),
+        ...(actor?.assignmentId ? { 'x-erpx-context-assignment': actor.assignmentId } : {}),
+        ...(callerUnit ? { 'x-erpx-files-plan-mode': 'statements' } : {}),
       },
       JSON.stringify({ kind, values, now, companyId, ...(operation ? { operation } : {}) }),
       config.timeoutMs,
     );
   } catch { throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files service is unavailable.'); }
   const payload = response.value as
-    | { data?: { statements?: { sql?: unknown; values?: unknown }[] }; error?: { code?: string; message?: string } }
+    | { data?: { statements?: { sql?: unknown; values?: unknown }[]; rows?: unknown[] }; error?: { code?: string; message?: string } }
     | null;
+  if (response.status === 200 && Array.isArray(payload?.data?.rows)) return { rows: payload.data.rows };
   if (response.status !== 200 || !Array.isArray(payload?.data?.statements))
     throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_FILES_FAILED', payload?.error?.message ?? 'The native Files request failed.');
-  return payload.data.statements.map(statement => {
-    if (typeof statement.sql !== 'string' || !Array.isArray(statement.values))
-      throw new ApiError(503, 'NATIVE_FILES_RESPONSE_INVALID', 'The native Files plan was invalid.');
-    return { sql: statement.sql, values: statement.values };
-  });
+  return {
+    statements: payload.data.statements.map(statement => {
+      if (typeof statement.sql !== 'string' || !Array.isArray(statement.values))
+        throw new ApiError(503, 'NATIVE_FILES_RESPONSE_INVALID', 'The native Files plan was invalid.');
+      return { sql: statement.sql, values: statement.values };
+    }),
+  };
+}
+
+function callerUnit(db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase): boolean {
+  return isOwnedTransactionDatabase(db) || !isTransactionalSqlDatabase(db);
 }
 
 /** Plan owner SQL in Rust and execute it on the caller's open unit. */
@@ -166,9 +243,13 @@ async function dispatchPlan(
   values: unknown[],
   db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   operation?: string,
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
+  callerUnit?: boolean,
 ): Promise<NativeResult> {
-  const statements = await fetchPlan(config, holding, companyId, key, now, kind, values, operation);
-  const results = await executeNativeBatch(db, statements);
+  const planned = await fetchPlan(config, holding, companyId, key, now, kind, values, operation, actor, callerUnit);
+  if (callerUnit && 'rows' in planned) throw new ApiError(503, 'NATIVE_FILES_PLAN_MODE_REQUIRED', 'The native Files caller-unit plan returned rows instead of statements.');
+  if ('rows' in planned) return { rows: planned.rows.length, row: planned.rows[0], all: planned.rows };
+  const results = await executeNativeBatch(db, planned.statements);
   return {
     rows: Number(results[0]?.meta?.changes ?? 0),
     row: results[0]?.results?.[0],
@@ -189,10 +270,12 @@ export async function nativeFilesRead<T>(
   values: unknown[],
   db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   companyId?: string,
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
+  options?: Readonly<{ systemActor?: boolean; holdingId?: string; holdingSlug?: string }>,
 ): Promise<T | null> {
-  const { config, holding, companyId: resolved } = effective(kind, values, { companyId, db });
+  const { config, holding, companyId: resolved } = effective(kind, values, { companyId, userId: actor?.userId, assignmentId: actor?.assignmentId, db, holdingId: options?.holdingId, holdingSlug: options?.holdingSlug, systemActor: options?.systemActor });
   const key = `files-read-${createHash('sha256').update(JSON.stringify([kind, values, resolved])).digest('hex').slice(0, 32)}`;
-  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db);
+  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, resolveActor({ userId: actor?.userId, assignmentId: actor?.assignmentId, systemActor: options?.systemActor }, holding), callerUnit(db));
   return (outcome.row as T) ?? null;
 }
 
@@ -208,10 +291,12 @@ export async function nativeFilesReadAll<T>(
   values: unknown[],
   db: import('@erpx/platform-runtime-server/public/runtime/types').SqlDatabase,
   companyId?: string,
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
+  options?: Readonly<{ systemActor?: boolean; holdingId?: string; holdingSlug?: string }>,
 ): Promise<SqlResult<T>> {
-  const { config, holding, companyId: resolved } = effective(kind, values, { companyId, db });
+  const { config, holding, companyId: resolved } = effective(kind, values, { companyId, userId: actor?.userId, assignmentId: actor?.assignmentId, db, holdingId: options?.holdingId, holdingSlug: options?.holdingSlug, systemActor: options?.systemActor });
   const key = `files-read-${createHash('sha256').update(JSON.stringify([kind, values, resolved])).digest('hex').slice(0, 32)}`;
-  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db);
+  const outcome = await dispatchPlan(config, holding, resolved, key, Date.now(), kind, values, db, undefined, resolveActor({ userId: actor?.userId, assignmentId: actor?.assignmentId, systemActor: options?.systemActor }, holding), callerUnit(db));
   return { results: (outcome.all ?? []) as T[], success: true, meta: { changes: 0, duration: 0 } };
 }
 
@@ -220,13 +305,16 @@ async function dispatch(kind: string, values: unknown[], context?: NativeContext
   const { config, holding, companyId, now } = base;
   const key = explicitKey ?? base.key;
   if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
-  if (context?.db) return dispatchPlan(config, holding, companyId, key, now, kind, values, context.db, operation);
+  const actor = resolveActor(context, holding);
+  if (context?.db) return dispatchPlan(config, holding, companyId, key, now, kind, values, context.db, operation, actor, callerUnit(context.db));
   if (operation) throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files guard requires the caller unit.');
   const headers: Record<string, string> = {
     'host': new URL(holding.origin).host,
     'origin': holding.origin,
     'idempotency-key': key,
     'x-erpx-context-company': companyId,
+    ...(actor?.userId ? { 'x-erpx-context-user': actor.userId } : {}),
+    ...(actor?.assignmentId ? { 'x-erpx-context-assignment': actor.assignmentId } : {}),
   };
   const body = JSON.stringify({ kind, values, now, companyId });
   let response: { status: number; value: unknown };
@@ -274,10 +362,8 @@ export async function filesNativeCommandReceipt(
   database?: SqlDatabase,
 ): Promise<NativeResult> {
   const config = configuration();
-  const holding = (actor.holdingId && actor.holdingSlug)
-    ? config.holdings.find(h => h.holdingId === actor.holdingId && h.holdingSlug === actor.holdingSlug)
-    : config.holdings.find(h => h.companyId === actor.companyId);
-  if (!holding || typeof kind !== 'string' || !kind || kind.length > 120 ||
+  const holding = selectHolding(config.holdings, actor, () => new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.'));
+  if (!holding || !validActorId(actor.userId) || !validActorId(actor.assignmentId) || typeof kind !== 'string' || !kind || kind.length > 120 ||
       !/^[a-zA-Z0-9:_.-]{8,180}$/.test(key))
     throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
   if (
@@ -376,11 +462,18 @@ export async function nativeFinanceAttachmentBinding(
   input: NativeFinanceAttachmentBindingInput,
 ): Promise<NativeFinanceAttachmentBindingResult> {
   const config = configuration();
-  const holding = (actor.holdingId && actor.holdingSlug)
-    ? config.holdings.find(h => h.holdingId === actor.holdingId && h.holdingSlug === actor.holdingSlug)
-    : config.holdings.find(h => h.companyId === actor.companyId);
+  const holding = selectHolding(config.holdings, actor, () => new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Finance attachment binding key is invalid.'));
   if (!holding || !/^[a-zA-Z0-9:_.-]{8,180}$/.test(key))
     throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Finance attachment binding key is invalid.');
+  const rawPermissions = actor.iam?.permissions;
+  const rawCount = Array.isArray(rawPermissions) ? rawPermissions.length : 0;
+  const permissions = (Array.isArray(rawPermissions) ? rawPermissions : []).filter(
+    p => typeof p === 'string' && p.length >= 1 && p.length <= 128 && /^[A-Za-z0-9._-]+$/.test(p),
+  );
+  const permissionsValid =
+    rawCount >= 1 && rawCount <= 512 &&
+    permissions.length >= 1 && permissions.length <= 512 &&
+    permissions.join(',').length <= 8192;
   if (
     !/^[a-z0-9_]{1,96}$/.test(input.targetType) ||
     !/^[A-Za-z0-9:._-]{1,400}$/.test(input.targetId) ||
@@ -388,7 +481,8 @@ export async function nativeFinanceAttachmentBinding(
     !Number.isSafeInteger(input.now) || input.now <= 0 ||
     !Array.isArray(input.linkIds) || input.linkIds.length < 1 || input.linkIds.length > 100 ||
     !input.linkIds.every(id => typeof id === 'string' && /^[A-Za-z0-9:._-]{1,400}$/.test(id)) ||
-    !actor.userId || !actor.assignmentId || !actor.role || !actor.assignmentScope
+    !validActorId(actor.userId) || !validActorId(actor.assignmentId) || !actor.role || !actor.assignmentScope ||
+    !permissionsValid
   )
     throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Finance attachment binding is invalid.');
   const headers: Record<string, string> = {
@@ -398,6 +492,9 @@ export async function nativeFinanceAttachmentBinding(
     'x-erpx-context-company': actor.companyId,
     'x-erpx-context-user': actor.userId,
     'x-erpx-context-assignment': actor.assignmentId,
+    'x-erpx-context-role': actor.role,
+    'x-erpx-context-scope-kind': actor.assignmentScope,
+    'x-erpx-context-permissions': permissions.join(','),
   };
   const body = JSON.stringify({
     targetType: input.targetType,
@@ -422,12 +519,13 @@ export async function nativeFinanceAttachmentBinding(
     throw new ApiError(503, 'NATIVE_FILES_UNAVAILABLE', 'The native Files service is unavailable.');
   }
   const payload = response.value as {
+    ok?: unknown;
     data?: Record<string, unknown>;
     error?: { code?: string; message?: string };
   } | null;
   const data = response.status === 200 ? payload?.data : undefined;
   if (
-    !data || data.ok !== true ||
+    !data || payload?.ok !== true ||
     typeof data.setId !== 'string' || !data.setId ||
     !Array.isArray(data.linkIds) || !data.linkIds.every(id => typeof id === 'string') ||
     typeof data.targetType !== 'string' || typeof data.targetId !== 'string' ||
@@ -488,9 +586,9 @@ export function nativeWrite(kind: string, values: unknown[]): NativeWrite {
       const base = effective(kind, descriptor.values, descriptor.context);
       const key = descriptor.key ?? base.key;
       if (!/^[a-zA-Z0-9:_-]{1,180}$/.test(key)) throw new ApiError(503, 'NATIVE_FILES_COMMAND_INVALID', 'The native Files command key is invalid.');
-      const statements = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation);
-      if (statements.length !== 1) throw new ApiError(503, 'NATIVE_FILES_PLAN_INVALID', 'The native Files plan cannot run as one batched statement.');
-      return nativeStatement(db, statements[0]!);
+      const planned = await fetchPlan(base.config, base.holding, base.companyId, key, base.now, kind, descriptor.values, descriptor.operation, resolveActor(descriptor.context, base.holding), callerUnit(db));
+      if (!('statements' in planned) || planned.statements.length !== 1) throw new ApiError(503, 'NATIVE_FILES_PLAN_INVALID', 'The native Files plan cannot run as one batched statement.');
+      return nativeStatement(db, planned.statements[0]!);
     },
     bind(...extra) {
       (descriptor as unknown as { values: unknown[] }).values = [...descriptor.values, ...extra];
@@ -538,7 +636,15 @@ export async function resolveNativeEffects<T>(
   const native: SqlResult[] = [];
   for (const effect of effects) {
     if (isNativeWrite(effect)) {
-      const outcome = await effect.withContext(context).run();
+      const stamp = effect.context ?? {};
+      const merged: Record<string, unknown> = { ...context };
+      for (const [field, value] of Object.entries(stamp)) if (value !== undefined) merged[field] = value;
+      if ((stamp.holdingId !== undefined || stamp.holdingSlug !== undefined) && stamp.companyId === undefined) delete merged.companyId;
+      if (stamp.systemActor === true && stamp.userId === undefined && stamp.assignmentId === undefined) { delete merged.userId; delete merged.assignmentId; }
+      else if ((stamp.userId === undefined) !== (stamp.assignmentId === undefined)) {
+        if (stamp.userId === undefined) delete merged.userId; else delete merged.assignmentId;
+      }
+      const outcome = await effect.withContext(merged as NativeContext).run();
       native.push(outcome as SqlResult);
     } else statements.push(effect as Exclude<T, NativeWrite>);
   }

@@ -4,6 +4,7 @@
 //! TypeScript caller receives SQL text, and no caller-side fallback exists.
 
 use super::domain::PendingRequest;
+use crate::adapters::native_employee_request_override_read::OverrideActorFacts;
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
 use std::pin::Pin;
@@ -15,7 +16,11 @@ pub type PendingRequestsFuture<'a> =
 
 /// Owner reader port. Implementations execute the owner statement.
 pub trait PendingRequestsRead: Send + Sync {
-    fn read<'a>(&'a self, company_id: &'a str) -> PendingRequestsFuture<'a>;
+    fn read<'a>(
+        &'a self,
+        company_id: &'a str,
+        actor: &'a OverrideActorFacts,
+    ) -> PendingRequestsFuture<'a>;
 }
 
 /// Validation and response assembly stay in the HTTP layer; the handler only
@@ -30,7 +35,11 @@ impl PendingRequestsHandler {
         Self { reader }
     }
 
-    pub fn read<'a>(&'a self, company_id: &'a str) -> PendingRequestsFuture<'a> {
-        self.reader.read(company_id)
+    pub fn read<'a>(
+        &'a self,
+        company_id: &'a str,
+        actor: &'a OverrideActorFacts,
+    ) -> PendingRequestsFuture<'a> {
+        self.reader.read(company_id, actor)
     }
 }

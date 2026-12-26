@@ -50,9 +50,9 @@
 //! named 409 conflicts.
 use erpx_collaboration_server::public::notification_statement::supplier_bill_notification_statement;
 use erpx_commerce_server::public::commerce_invoicing::{
-    InvoiceFromDeliveryInput, SettlementInput, invoice_fulfillment as owner_invoice_fulfillment,
-    parse_invoice_from_delivery, parse_settlement, settle_invoice as owner_settle_invoice,
-    settleable,
+    InvoiceFromDeliveryInput, SettleInvoice, SettlementInput,
+    invoice_fulfillment as owner_invoice_fulfillment, parse_invoice_from_delivery,
+    parse_settlement, settle_invoice as owner_settle_invoice, settleable,
 };
 use erpx_commerce_server::public::commerce_invoicing_http::{
     CommerceInvoicingHttpBackend, CommerceInvoicingHttpFuture, CommerceInvoicingHttpRequest,
@@ -466,15 +466,10 @@ impl Clock for FixedClock {
 async fn money_snapshot(
     connection: &mut PgConnection,
     company_id: &str,
-    source_type: &str,
-    source_id: &str,
-    amount_kind: &str,
-    transaction_date: &str,
-    currency: &str,
-    amount_units: i64,
+    input: MoneySnapshotInput,
     now: i64,
 ) -> PgResult<()> {
-    if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&amount_units) {
+    if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&input.amount_units) {
         return Err(PgTransactionError::Business(invalid422(
             "MONEY_OVERFLOW",
             "The commerce amount exceeds supported ledger precision.",
@@ -486,13 +481,8 @@ async fn money_snapshot(
         connection,
         &company,
         MoneySnapshotInput {
-            source_type: source_type.to_owned(),
-            source_id: source_id.to_owned(),
-            amount_kind: amount_kind.to_owned(),
-            transaction_date: transaction_date.to_owned(),
-            currency: currency.to_owned(),
             currency_scale: Some(2),
-            amount_units,
+            ..input
         },
         &FixedClock(TimestampMillis::new(now)),
     )
@@ -781,17 +771,28 @@ async fn resolve_supplier_bill(
 /// TS `stageInvoice` steps after the invoice row: handoff/receipt
 /// guards, receipt fulfillment links, bill invoiced flip, event and
 /// the supplier-bill notification statement.
-async fn stage_supplier_bill(
-    connection: &mut PgConnection,
-    session: &PostingPrereqSession,
-    matched: &MatchedBill,
-    match_id: &str,
-    fulfillment_id: &str,
+struct StageBill<'a> {
+    session: &'a PostingPrereqSession,
+    matched: &'a MatchedBill,
+    match_id: &'a str,
+    fulfillment_id: &'a str,
     match_version: i64,
-    invoice_id: &str,
-    key: &str,
+    invoice_id: &'a str,
+    key: &'a str,
     now: i64,
-) -> PgResult<()> {
+}
+
+async fn stage_supplier_bill(connection: &mut PgConnection, bill: StageBill<'_>) -> PgResult<()> {
+    let StageBill {
+        session,
+        matched,
+        match_id,
+        fulfillment_id,
+        match_version,
+        invoice_id,
+        key,
+        now,
+    } = bill;
     let company_id = session.actor.company_id.clone();
     let guard = guard_true(
         connection,
@@ -867,16 +868,26 @@ async fn stage_supplier_bill(
     Ok(())
 }
 
-async fn invoice_unit(
-    connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
+struct InvoiceUnit<'a> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
     session: PostingPrereqSession,
     raw: Value,
     input: InvoiceFromDeliveryInput,
     key: String,
     fulfillment_id: String,
     now: i64,
-) -> PgResult<Value> {
+}
+
+async fn invoice_unit(connection: &mut PgConnection, unit: InvoiceUnit<'_>) -> PgResult<Value> {
+    let InvoiceUnit {
+        purchases,
+        session,
+        raw,
+        input,
+        key,
+        fulfillment_id,
+        now,
+    } = unit;
     require_finance_write(&session)?;
     let company_id = session.actor.company_id.clone();
     let user_id = session.actor.user_id.clone();
@@ -1037,12 +1048,15 @@ async fn invoice_unit(
     money_snapshot(
         connection,
         &company_id,
-        "commerce_invoice_source",
-        &invoice_id,
-        "total",
-        &input.date,
-        &currency,
-        total,
+        MoneySnapshotInput {
+            source_type: "commerce_invoice_source".into(),
+            source_id: invoice_id.clone(),
+            amount_kind: "total".into(),
+            transaction_date: input.date.clone(),
+            currency: currency.clone(),
+            currency_scale: Some(2),
+            amount_units: total,
+        },
         now,
     )
     .await?;
@@ -1050,12 +1064,15 @@ async fn invoice_unit(
         money_snapshot(
             connection,
             &company_id,
-            "finance_invoice",
-            &invoice_id,
-            "draft:v1",
-            &input.date,
-            &currency,
-            total,
+            MoneySnapshotInput {
+                source_type: "finance_invoice".into(),
+                source_id: invoice_id.clone(),
+                amount_kind: "draft:v1".into(),
+                transaction_date: input.date.clone(),
+                currency: currency.clone(),
+                currency_scale: Some(2),
+                amount_units: total,
+            },
             now,
         )
         .await?;
@@ -1116,22 +1133,23 @@ async fn invoice_unit(
     if inserted != 1 {
         return Err(PgTransactionError::Business(unavailable()));
     }
-    if payable {
-        if let (Some(bill), Some(match_id)) = (&matched, input.match_id.as_deref()) {
+    if payable
+        && let (Some(bill), Some(match_id)) = (&matched, input.match_id.as_deref()) {
             stage_supplier_bill(
                 connection,
-                &session,
-                bill,
-                match_id,
-                &fulfillment_id,
-                input.match_version.unwrap_or(0),
-                &invoice_id,
-                &key,
-                now,
+                StageBill {
+                    session: &session,
+                    matched: bill,
+                    match_id,
+                    fulfillment_id: &fulfillment_id,
+                    match_version: input.match_version.unwrap_or(0),
+                    invoice_id: &invoice_id,
+                    key: &key,
+                    now,
+                },
             )
             .await?;
         }
-    }
     owner_invoice_fulfillment(
         connection,
         &company_id,
@@ -1207,16 +1225,29 @@ fn environment() -> impl Fn(&str) -> Option<String> {
 /// `invoice_payment`/`payment_slip`/`legacy-upload-adapter` contract).
 /// The authorize gate runs the bound document-history + invoice-flow
 /// ports after the marker/permission/snapshot/kind/status checks.
+struct PrepareBinding<'a> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
+    session: &'a PostingPrereqSession,
+    set_ids: &'a [String],
+    invoice_id: &'a str,
+    expected_version: i64,
+    key: &'a str,
+    now: i64,
+}
+
 async fn prepare_binding(
     connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
-    session: &PostingPrereqSession,
-    set_ids: &[String],
-    invoice_id: &str,
-    expected_version: i64,
-    key: &str,
-    now: i64,
+    binding: PrepareBinding<'_>,
 ) -> PgResult<BindingPrep> {
+    let PrepareBinding {
+        purchases,
+        session,
+        set_ids,
+        invoice_id,
+        expected_version,
+        key,
+        now,
+    } = binding;
     let company_id = session.actor.company_id.as_str();
     let env = environment();
     let mut compatibility = false;
@@ -1819,16 +1850,26 @@ async fn authorize_invoice_payment_attach(
     Ok(())
 }
 
-async fn settle_unit(
-    connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
+struct SettleUnit<'a> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
     session: PostingPrereqSession,
     raw: Value,
     input: SettlementInput,
     key: String,
     invoice_id: String,
     now: i64,
-) -> PgResult<Value> {
+}
+
+async fn settle_unit(connection: &mut PgConnection, unit: SettleUnit<'_>) -> PgResult<Value> {
+    let SettleUnit {
+        purchases,
+        session,
+        raw,
+        input,
+        key,
+        invoice_id,
+        now,
+    } = unit;
     require_finance_write(&session)?;
     let company_id = session.actor.company_id.clone();
     let user_id = session.actor.user_id.clone();
@@ -1856,15 +1897,14 @@ async fn settle_unit(
     let created_by = opt_text(&invoice, "created_by")?;
     // Commerce source resolution (TS boundary + application scope).
     let mut commerce_kind: Option<String> = None;
-    if source_type.as_deref() == Some("commerce_fulfillment") {
-        if let Some(source) = source_id.as_deref() {
+    if source_type.as_deref() == Some("commerce_fulfillment")
+        && let Some(source) = source_id.as_deref() {
             let fulfillment = read_fulfillment(connection, source).await?;
             if let Some(fulfillment) = fulfillment {
                 let order = read_order(connection, &session, &fulfillment.order_id).await?;
                 commerce_kind = Some(order.kind.clone());
             }
         }
-    }
     if commerce_kind.is_none()
         && (session.actor.branch_id.is_some() || session.actor.department_id.is_some())
     {
@@ -1940,9 +1980,7 @@ async fn settle_unit(
                 expense.created_by.as_deref(),
                 expense.prepared_by.as_deref(),
                 expense.claimant_user_id.as_deref(),
-            ]
-            .iter()
-            .any(|candidate| *candidate == Some(user_id.as_str()))
+            ].contains(&Some(user_id.as_str()))
         });
         if self_paid {
             return Err(PgTransactionError::Business(BusinessError::new(
@@ -1994,8 +2032,8 @@ async fn settle_unit(
             set_ids.push(id.clone());
         }
     }
-    if payable && set_ids.is_empty() {
-        if let Some(slip) = input.payment_slip_id.as_deref() {
+    if payable && set_ids.is_empty()
+        && let Some(slip) = input.payment_slip_id.as_deref() {
             let sql = erpx_files_server::public::files_wave1b::sql("RD_FILES_COMMERCE_DRAFT_SET")
                 .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
             let compat_row = bind_all(
@@ -2017,18 +2055,19 @@ async fn settle_unit(
                 set_ids.push(compat_id);
             }
         }
-    }
     let binding_prep: Option<BindingPrep> = if payable && !set_ids.is_empty() {
         Some(
             prepare_binding(
                 connection,
-                purchases,
-                &session,
-                &set_ids,
-                &invoice_id,
-                input.expected_version,
-                &key,
-                now,
+                PrepareBinding {
+                    purchases,
+                    session: &session,
+                    set_ids: &set_ids,
+                    invoice_id: &invoice_id,
+                    expected_version: input.expected_version,
+                    key: &key,
+                    now,
+                },
             )
             .await?,
         )
@@ -2208,24 +2247,30 @@ async fn settle_unit(
     money_snapshot(
         connection,
         &company_id,
-        "finance_payment",
-        &payment_id,
-        "settled",
-        &input.date,
-        &invoice_currency,
-        input.amount_minor,
+        MoneySnapshotInput {
+            source_type: "finance_payment".into(),
+            source_id: payment_id.clone(),
+            amount_kind: "settled".into(),
+            transaction_date: input.date.clone(),
+            currency: invoice_currency.clone(),
+            currency_scale: Some(2),
+            amount_units: input.amount_minor,
+        },
         now,
     )
     .await?;
     money_snapshot(
         connection,
         &company_id,
-        "finance_journal",
-        &journal_id,
-        "debit_total",
-        &input.date,
-        &invoice_currency,
-        input.amount_minor,
+        MoneySnapshotInput {
+            source_type: "finance_journal".into(),
+            source_id: journal_id.clone(),
+            amount_kind: "debit_total".into(),
+            transaction_date: input.date.clone(),
+            currency: invoice_currency.clone(),
+            currency_scale: Some(2),
+            amount_units: input.amount_minor,
+        },
         now,
     )
     .await?;
@@ -2370,13 +2415,15 @@ async fn settle_unit(
     }
     let result = owner_settle_invoice(
         connection,
-        &company_id,
-        &user_id,
-        &invoice_id,
-        &raw,
-        &key,
-        now,
-        &payment_id,
+        SettleInvoice {
+            company_id: &company_id,
+            actor_id: &user_id,
+            invoice_id: &invoice_id,
+            raw: &raw,
+            key: &key,
+            now,
+            payment_id: &payment_id,
+        },
     )
     .await?;
     if let Some(expense) = &expense {
@@ -2533,13 +2580,15 @@ impl CommerceInvoicingHttpBackend for CommerceInvoicingBackend {
                     Box::pin(async move {
                         invoice_unit(
                             connection,
-                            &purchases,
-                            session,
-                            raw,
-                            input,
-                            key,
-                            fulfillment_id,
-                            now,
+                            InvoiceUnit {
+                                purchases: &purchases,
+                                session,
+                                raw,
+                                input,
+                                key,
+                                fulfillment_id,
+                                now,
+                            },
                         )
                         .await
                     })
@@ -2571,7 +2620,16 @@ impl CommerceInvoicingHttpBackend for CommerceInvoicingBackend {
                     let invoice_id = invoice_id.clone();
                     Box::pin(async move {
                         settle_unit(
-                            connection, &purchases, session, raw, input, key, invoice_id, now,
+                            connection,
+                            SettleUnit {
+                                purchases: &purchases,
+                                session,
+                                raw,
+                                input,
+                                key,
+                                invoice_id,
+                                now,
+                            },
                         )
                         .await
                     })
@@ -2598,20 +2656,32 @@ pub(crate) fn commerce_invoicing_backend(
     ))
 }
 
-pub fn commerce_invoicing_composed_router(
-    host: impl Into<String>,
-    holding_slug: impl Into<String>,
-    origin: impl Into<String>,
-    pool: DatabasePool,
-    clock: Arc<dyn Clock + Send + Sync>,
-    authorizer: Arc<HoldingWorkAuthorizer>,
-    policy: Arc<AccountPolicy>,
-    holding: HoldingId,
-) -> Result<Router, BusinessError> {
+pub struct RouterArgs {
+    pub host: String,
+    pub holding_slug: String,
+    pub origin: String,
+    pub pool: DatabasePool,
+    pub clock: Arc<dyn Clock + Send + Sync>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub policy: Arc<AccountPolicy>,
+    pub holding: HoldingId,
+}
+
+pub fn commerce_invoicing_composed_router(args: RouterArgs) -> Result<Router, BusinessError> {
+    let RouterArgs {
+        host,
+        holding_slug,
+        origin,
+        pool,
+        clock,
+        authorizer,
+        policy,
+        holding,
+    } = args;
     commerce_invoicing_http_router(vec![CommerceInvoicingHttpTarget {
-        host: host.into(),
-        holding_slug: holding_slug.into(),
-        origin: origin.into(),
+        host,
+        holding_slug,
+        origin,
         backend: commerce_invoicing_backend(pool, clock, authorizer, policy, holding),
     }])
 }
@@ -2665,10 +2735,10 @@ mod tests {
         let bill = invoice_number("BILL", "inv-key-0001");
         assert_eq!(
             bill,
-            format!("BILL-{}", &sha256_hex("inv-key-0001")[..24].to_uppercase())
+            format!("BILL-{}", sha256_hex("inv-key-0001")[..24].to_uppercase())
         );
         assert_eq!(bill.len(), 29);
-        assert_eq!(journal_number("journal-abc"), format!("GL-journal-abc"));
+        assert_eq!(journal_number("journal-abc"), "GL-journal-abc".to_string());
         let long = format!("journal-{}", "k".repeat(50));
         assert_eq!(journal_number(&long).len(), 3 + 36);
         assert!(journal_number(&long).ends_with(&"k".repeat(36)));

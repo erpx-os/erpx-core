@@ -12,11 +12,14 @@ pub mod commands_http;
 pub mod crm_case_event_history;
 pub mod crm_marketing_analytics;
 pub mod crm_marketing_report_http;
+pub mod crm_plan_execute;
 pub mod crm_route_command_http;
 pub mod crm_route_http;
 pub mod crm_work;
 pub mod crm_work_http;
+pub mod field_publication;
 pub mod guest_history;
+pub mod identities;
 pub mod intake;
 pub mod leads_http;
 pub mod leads_intake_http;
@@ -34,4 +37,8 @@ pub mod record_source_scope;
 pub mod sales_projection;
 pub mod sales_report;
 pub mod sales_report_http;
+pub mod vip_reward {
+    pub use crate::domain::vip_reward::{RewardGrant, RewardError};
+    pub use crate::application::vip_reward::*;
+}
 pub mod workspace_detail;

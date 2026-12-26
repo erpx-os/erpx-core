@@ -33,7 +33,7 @@ impl TaskCancelInput {
             expected_version: wire.expected_version,
         };
         if input.note.is_empty()
-            || input.note.len() > MAX_NOTE
+            || input.note.chars().count() > MAX_NOTE
             || input.note.contains('\0')
             || !(1..=9_007_199_254_740_991).contains(&input.expected_version)
         {
@@ -122,4 +122,25 @@ pub fn plan_task_cancel(
             .map(|instance| instance.id.clone())
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_bound_counts_unicode_scalars() {
+        let at_limit = serde_json::json!({
+            "note": "é".repeat(MAX_NOTE),
+            "expectedVersion": 1
+        })
+        .to_string();
+        assert!(TaskCancelInput::parse(&at_limit).is_ok());
+        let over_limit = serde_json::json!({
+            "note": "é".repeat(MAX_NOTE + 1),
+            "expectedVersion": 1
+        })
+        .to_string();
+        assert!(TaskCancelInput::parse(&over_limit).is_err());
+    }
 }

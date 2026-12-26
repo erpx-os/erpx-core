@@ -16,9 +16,9 @@ const operational = read('modules/quality/server/src/adapters/attachments-operat
  * kinds, the removed TypeScript mirrors, the assertion delegation shape and
  * the owner TypeScript statement KPI. */
 const kinds = [
-  { kind: 'quality_rd_alert_hold_id', const: 'RD_ALERT_HOLD_ID', sql: 'SELECT hold_id FROM inventory_quality_alerts WHERE id=?', binds: 1 },
-  { kind: 'quality_rd_hold_exists', const: 'RD_HOLD_EXISTS', sql: 'SELECT 1 FROM inventory_quality_holds WHERE id=?', binds: 1 },
-  { kind: 'quality_rd_spec_exists', const: 'RD_SPEC_EXISTS', sql: 'SELECT 1 FROM inventory_quality_specs WHERE id=?', binds: 1 },
+  { kind: 'quality_rd_alert_hold_id', const: 'RD_ALERT_HOLD_ID', sql: 'SELECT a.hold_id FROM inventory_quality_alerts a JOIN inventory_quality_holds h ON h.id=a.hold_id WHERE a.id=? AND h.company_id=?', binds: 2 },
+  { kind: 'quality_rd_hold_exists', const: 'RD_HOLD_EXISTS', sql: 'SELECT 1 FROM inventory_quality_holds WHERE id=? AND company_id=?', binds: 2 },
+  { kind: 'quality_rd_spec_exists', const: 'RD_SPEC_EXISTS', sql: 'SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=?', binds: 2 },
   { kind: 'quality_rd_attach_spec_cas', const: 'RD_ATTACH_SPEC_CAS', sql: 'EXISTS(SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=? AND version=?)', binds: 3 },
   { kind: 'quality_rd_attachment_descriptor', const: 'RD_ATTACHMENT_DESCRIPTOR', sql: 'SELECT CASE WHEN octet_length(company_id)+coalesce(octet_length(branch_id),0)<=2097152 THEN company_id END company_id,CASE WHEN octet_length(company_id)+coalesce(octet_length(branch_id),0)<=2097152 THEN branch_id END branch_id,NULL::text department_id,version::bigint version FROM inventory_quality_holds WHERE id=? AND company_id=?', binds: 2 },
   { kind: 'quality_rd_legacy_attachment_scope', const: 'RD_LEGACY_ATTACHMENT_SCOPE', sql: 'SELECT company_id,branch_id branch_id,NULL department_id,version FROM inventory_quality_holds WHERE id=?', binds: 1 },
@@ -36,7 +36,7 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
       expect(plans).toContain(`bind_count: ${binds},`);
       expect(sql).not.toMatch(/FOR UPDATE|LOCK |;|INSERT |UPDATE |DELETE /);
     }
-    expect(http).toContain('native_quality_read_sql::plan_statement(kind)');
+    expect(http).toContain('native_quality_read_sql::read_plan_statement(&kind)');
     expect(http).toContain('values.len() != plan.bind_count');
     expect(plans).toContain('fn unknown_kinds_fail_closed()');
   });
@@ -44,9 +44,8 @@ describe('quality read-tail r29 native hold/spec probes and CAS guards', () => {
   it('keeps byte parity with the retired TypeScript probe and guard literals', () => {
     const norm = (value: string) => value.replace(/\s+/g, '');
     for (const { sql } of kinds) expect(norm(plans)).toContain(norm(sql));
-    // Former qualitySourceIdExistsSql(table,'', '?') output.
-    expect(kinds[1].sql).toBe('SELECT 1 FROM inventory_quality_holds WHERE id=?');
-    expect(kinds[2].sql).toBe('SELECT 1 FROM inventory_quality_specs WHERE id=?');
+    expect(kinds[1].sql).toBe('SELECT 1 FROM inventory_quality_holds WHERE id=? AND company_id=?');
+    expect(kinds[2].sql).toBe('SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=?');
     // Former qualityAttachmentVersionGuardSql(table) output.
     expect(kinds[3].sql).toBe('EXISTS(SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=? AND version=?)');
     // Former aliased output is reproduced byte-for-byte by the shared arm head.

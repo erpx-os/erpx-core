@@ -16,13 +16,11 @@ pub const CA_LOCK_PLAN_SOURCES_JSON: &str =
     include_str!("customer-authority-lock-plan-sources.json");
 
 /// Company package-grant source lease.
-pub const CA_LOCK_COMPANY_PACKAGE_GRANTS: &str =
-    "customer_authority_lock_company_package_grants";
+pub const CA_LOCK_COMPANY_PACKAGE_GRANTS: &str = "customer_authority_lock_company_package_grants";
 /// Customer access binding/event/identity/read source lease.
 pub const CA_LOCK_PORTAL_SOURCES: &str = "customer_authority_lock_portal_sources";
 /// Customer portal support response/acknowledgement/closure source lease.
-pub const CA_LOCK_PORTAL_SUPPORT_SOURCES: &str =
-    "customer_authority_lock_portal_support_sources";
+pub const CA_LOCK_PORTAL_SUPPORT_SOURCES: &str = "customer_authority_lock_portal_support_sources";
 /// Command receipt/audit/outbox source lease for package obligations.
 pub const CA_LOCK_COMMAND_LEDGER: &str = "customer_authority_lock_command_ledger";
 
@@ -140,7 +138,10 @@ mod tests {
             assert!(!sql.contains("UPDATE"), "{kind}");
         }
         assert_eq!(ca_lock_plan_sql("customer_authority_lock_unknown"), None);
-        assert_eq!(ca_lock_plan_bind_count("customer_authority_lock_unknown"), None);
+        assert_eq!(
+            ca_lock_plan_bind_count("customer_authority_lock_unknown"),
+            None
+        );
         assert_eq!(
             CA_LOCK_PORTAL_SUPPORT_SOURCES_SQL,
             ca_lock_plan_sql(CA_LOCK_PORTAL_SUPPORT_SOURCES).unwrap()
@@ -155,7 +156,10 @@ mod tests {
         );
         assert_eq!(CA_LOCK_PLAN_SOURCES_JSON.len(), 621);
         for sql in locks().values() {
-            assert!(sql.starts_with("LOCK TABLE ") && sql.ends_with("MODE"), "{sql}");
+            assert!(
+                sql.starts_with("LOCK TABLE ") && sql.ends_with("MODE"),
+                "{sql}"
+            );
             assert!(!sql.contains("INSERT"), "{sql}");
             assert!(!sql.contains("DELETE"), "{sql}");
             assert!(!sql.contains("UPDATE"), "{sql}");

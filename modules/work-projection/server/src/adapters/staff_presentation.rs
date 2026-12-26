@@ -74,24 +74,23 @@ fn encode_segment(segment: &str) -> String {
 }
 
 /// `workspaceBase(publicScope(actor))` for the scope kinds a work actor can
-/// carry. `Err(())` is the fail-closed case: an empty required slug.
-pub fn workspace_base(scope: &StaffWorkspaceScope) -> Result<String, ()> {
-    fn segment(value: &str) -> Result<String, ()> {
+pub fn workspace_base(scope: &StaffWorkspaceScope) -> Option<String> {
+    fn segment(value: &str) -> Option<String> {
         if value.is_empty() {
-            Err(())
+            None
         } else {
-            Ok(encode_segment(value))
+            Some(encode_segment(value))
         }
     }
     match scope {
-        StaffWorkspaceScope::Platform => Ok("/platform".to_owned()),
+        StaffWorkspaceScope::Platform => Some("/platform".to_owned()),
         StaffWorkspaceScope::Holding { holding_slug } => {
-            Ok(format!("/holdings/{}", segment(holding_slug)?))
+            Some(format!("/holdings/{}", segment(holding_slug)?))
         }
         StaffWorkspaceScope::Branch {
             holding_slug,
             branch_slug,
-        } => Ok(format!(
+        } => Some(format!(
             "/holdings/{}/branches/{}",
             segment(holding_slug)?,
             segment(branch_slug)?
@@ -107,7 +106,7 @@ pub fn workspace_base(scope: &StaffWorkspaceScope) -> Result<String, ()> {
                 }
                 _ => String::new(),
             };
-            Ok(format!(
+            Some(format!(
                 "/holdings/{}{}/departments/{}",
                 segment(holding_slug)?,
                 branch,
@@ -246,7 +245,7 @@ pub async fn staff_presentation<
     {
         return Err(unavailable());
     }
-    let base = workspace_base(&actor.scope).map_err(|()| unavailable())?;
+    let base = workspace_base(&actor.scope).ok_or_else(unavailable)?;
     let selection = project_selection(request.optional_requested, request.apps_product_host);
     let options = reader.settings(&actor).await?;
     let projects = reader.projects(&actor, selection).await?;
@@ -285,7 +284,7 @@ struct AppState {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -576,7 +575,7 @@ mod tests {
             workspace_base(&StaffWorkspaceScope::Holding {
                 holding_slug: String::new()
             })
-            .is_err()
+            .is_none()
         );
     }
 

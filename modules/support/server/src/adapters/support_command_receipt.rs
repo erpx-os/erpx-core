@@ -45,44 +45,46 @@ fn invalid_json() -> Error {
     .into()
 }
 
+pub struct SupportRequestHash<'a> {
+    pub actor_id: &'a str,
+    pub assignment_id: &'a str,
+    pub role: &'a str,
+    pub company_id: &'a str,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub operation: &'a str,
+    pub record_id: &'a str,
+    pub input: &'a Value,
+}
+
 /// Stable fingerprint of the actor/scope/operation/record/input. It is local to
 /// the Support owner receipt contract and intentionally does not expose authority.
-pub fn support_request_hash(
-    actor_id: &str,
-    assignment_id: &str,
-    role: &str,
-    company_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    operation: &str,
-    record_id: &str,
-    input: &Value,
-) -> String {
+pub fn support_request_hash(hash: &SupportRequestHash<'_>) -> String {
     digest(&json!({
-        "actor": actor_id,
-        "assignment": assignment_id,
-        "role": role,
-        "company": company_id,
-        "branch": branch_id,
-        "department": department_id,
-        "operation": operation,
-        "recordId": record_id,
-        "input": input,
+        "actor": hash.actor_id,
+        "assignment": hash.assignment_id,
+        "role": hash.role,
+        "company": hash.company_id,
+        "branch": hash.branch_id,
+        "department": hash.department_id,
+        "operation": hash.operation,
+        "recordId": hash.record_id,
+        "input": hash.input,
     }))
 }
 
 pub fn support_command_fingerprint(receipt: &SupportCommandReceipt<'_>) -> Result<String, Error> {
-    Ok(support_request_hash(
-        receipt.actor_id,
-        receipt.assignment_id,
-        receipt.role,
-        receipt.company_id,
-        receipt.branch_id,
-        receipt.department_id,
-        receipt.operation,
-        receipt.record_id,
-        receipt.input,
-    ))
+    Ok(support_request_hash(&SupportRequestHash {
+        actor_id: receipt.actor_id,
+        assignment_id: receipt.assignment_id,
+        role: receipt.role,
+        company_id: receipt.company_id,
+        branch_id: receipt.branch_id,
+        department_id: receipt.department_id,
+        operation: receipt.operation,
+        record_id: receipt.record_id,
+        input: receipt.input,
+    }))
 }
 
 /// Return the exact retained result only when the current actor, operation,
@@ -221,23 +223,38 @@ mod tests {
     #[test]
     fn request_hash_is_stable_and_binds_actor_scope_and_input() {
         let input = json!({"action":"approve","expectedVersion":1});
-        let base = support_request_hash(
+        let hash = |actor_id: &str,
+                    assignment_id: &str,
+                    role: &str,
+                    branch_id: Option<&str>,
+                    operation: &str,
+                    record_id: &str,
+                    input: &Value| {
+            support_request_hash(&SupportRequestHash {
+                actor_id,
+                assignment_id,
+                role,
+                company_id: "company",
+                branch_id,
+                department_id: None,
+                operation,
+                record_id,
+                input,
+            })
+        };
+        let base = hash(
             "user-1",
             "assignment-1",
             "support_manager",
-            "company",
-            None,
             None,
             "support.ticket-portal.approve",
             "binding-1",
             &input,
         );
-        let replay = support_request_hash(
+        let replay = hash(
             "user-1",
             "assignment-1",
             "support_manager",
-            "company",
-            None,
             None,
             "support.ticket-portal.approve",
             "binding-1",
@@ -245,67 +262,55 @@ mod tests {
         );
         assert_eq!(base, replay);
         for changed in [
-            support_request_hash(
+            hash(
                 "user-2",
                 "assignment-1",
                 "support_manager",
-                "company",
-                None,
                 None,
                 "support.ticket-portal.approve",
                 "binding-1",
                 &input,
             ),
-            support_request_hash(
+            hash(
                 "user-1",
                 "assignment-2",
                 "support_manager",
-                "company",
-                None,
                 None,
                 "support.ticket-portal.approve",
                 "binding-1",
                 &input,
             ),
-            support_request_hash(
+            hash(
                 "user-1",
                 "assignment-1",
                 "support_manager",
-                "company",
                 Some("branch"),
-                None,
                 "support.ticket-portal.approve",
                 "binding-1",
                 &input,
             ),
-            support_request_hash(
+            hash(
                 "user-1",
                 "assignment-1",
                 "support_manager",
-                "company",
-                None,
                 None,
                 "support.ticket-portal.reject",
                 "binding-1",
                 &input,
             ),
-            support_request_hash(
+            hash(
                 "user-1",
                 "assignment-1",
                 "support_manager",
-                "company",
-                None,
                 None,
                 "support.ticket-portal.approve",
                 "binding-2",
                 &input,
             ),
-            support_request_hash(
+            hash(
                 "user-1",
                 "assignment-1",
                 "support_manager",
-                "company",
-                None,
                 None,
                 "support.ticket-portal.approve",
                 "binding-1",

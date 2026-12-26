@@ -522,10 +522,11 @@ pub async fn expense_visible_record_ids(
 ) -> TxResult<BTreeSet<String>> {
     let mut permitted = BTreeSet::new();
     for id in ids {
-        if let Some(row) = read_expense_visible_row(connection, actor, id, now).await? {
-            if read_expense_current_reader(connection, actor, &row, now).await? {
-                permitted.insert(row.id);
-            }
+        let Some(row) = read_expense_visible_row(connection, actor, id, now).await? else {
+            continue;
+        };
+        if read_expense_current_reader(connection, actor, &row, now).await? {
+            permitted.insert(row.id);
         }
     }
     Ok(permitted)
@@ -660,7 +661,6 @@ pub async fn require_expense_workspace_record_read<P: ExpenseRecordsSearchPorts>
     ports
         .expense_from_database(connection, actor, &claim_id, now)
         .await
-        .map_err(PgTransactionError::from)
 }
 
 /// Retained `withExpenseWorkspaceRecordRead` on the caller's
@@ -727,19 +727,10 @@ pub(crate) async fn with_expense_workspace_record_read_with_mode<
     }
     // Retained lock order: settlement sources, Expense-record
     // receipt fence, queued authority, Company purchase reads.
-    ports
-        .lock_settlement_sources(connection)
-        .await
-        .map_err(PgTransactionError::from)?;
+    ports.lock_settlement_sources(connection).await?;
     lock_expense_record_sources(connection).await?;
-    ports
-        .lock_queued_command_authority(connection)
-        .await
-        .map_err(PgTransactionError::from)?;
-    ports
-        .lock_company_purchase_reads(connection, company_id)
-        .await
-        .map_err(PgTransactionError::from)?;
+    ports.lock_queued_command_authority(connection).await?;
+    ports.lock_company_purchase_reads(connection, company_id).await?;
     // History purchase access. The retained TS reads access without
     // throwing and gates on `history` (final check throws); the
     // landed owner port throws the catalogue denial here instead.
@@ -774,10 +765,7 @@ pub(crate) async fn with_expense_workspace_record_read_with_mode<
     // compared against the post-read re-read below.
     let source_image = expense_record_candidates(connection, company_id).await?;
     let result = run.run_records_search(connection, Some(&unit)).await?;
-    ports
-        .flush_deferred_effects(connection)
-        .await
-        .map_err(PgTransactionError::from)?;
+    ports.flush_deferred_effects(connection).await?;
     // The retained serialized-actor comparison cannot diverge: the
     // bundle is an immutable value captured before the read.
     if authority_image.is_some() {
@@ -786,10 +774,14 @@ pub(crate) async fn with_expense_workspace_record_read_with_mode<
             return Err(record_reader_changed().into());
         }
     }
-    if let Some(routing) = &routing {
-        if !expense_record_authority_unchanged(connection, company_id, &routing.snapshot).await? {
-            return Err(routing_authority_changed().into());
+    let routing_changed = match &routing {
+        Some(routing) => {
+            !expense_record_authority_unchanged(connection, company_id, &routing.snapshot).await?
         }
+        None => false,
+    };
+    if routing_changed {
+        return Err(routing_authority_changed().into());
     }
     if expense_record_candidates(connection, company_id).await? != source_image {
         return Err(record_source_changed(

@@ -455,7 +455,7 @@ it('registers Assets accounting links with the original Assets source while reta
 });
 
 it('parses only exact POS initial Count destinations and retains their native Count identity',async()=>{
- const {posInitialPhysicalStockCountEntry:entry,posInitialPhysicalStockCountLanding:landing}=await import('@erpx/inventory-server/public/rules/pos-initial-physical-stock-count');
+ const {posInitialPhysicalStockCountEntry:entry}=await import('@erpx/inventory-server/public/rules/pos-initial-physical-stock-count');const landing='pos/settings/initial-stock';
  expect(entry(landing)).toEqual({});expect(entry(landing+'/count-original%3Akey')).toEqual({countId:'count-original:key'});
  for(const suffix of ['count-a%2Fb','count-a%5Cb','count-a%00','count-a%7f','count-a/flow','count-%2561','count-%','../count-a'])expect(entry(`${landing}/${suffix}`)).toBeNull();
  expect(entry('production/manufacturing/settings/initial-stock')).toBeNull();expect(entry('customers-sales/sales/settings/initial-stock')).toBeNull();
@@ -509,7 +509,7 @@ it('registers Service setup and initial physical Count without changing its nati
  for(const scope of ['','branches/main/','departments/team/','branches/main/departments/team/'])for(const [selector,path] of [['parts-setup','services/field-service/settings/parts'],['initial-stock','services/field-service/settings/initial-stock']]){
   const base=`/holdings/acme/${scope}`;expect(canonicalUiHref(`${base}field-service?view=${selector}&tag=one&tag=two#drawer`)).toBe(`${base}${path}?tag=one&tag=two#drawer`);expect(sourcePath(path)).toBe('field-service');expect(destinationProduct(path)).toBe('service');expect(productEntryCapability('service',path)).toBe('service.parts-assets');
  }
- const {serviceInitialPhysicalStockCountEntry:entry,serviceInitialPhysicalStockCountLanding:landing}=await import('@erpx/inventory-server/public/rules/service-initial-physical-stock-count');expect(entry(landing)).toEqual({});expect(entry(landing+'/count-original%3Akey')).toEqual({countId:'count-original:key'});for(const suffix of ['count-a%2Fb','count-a%5Cb','count-a%00','count-a%7f','count-a/flow','count-%2561','count-%','../count-a'])expect(entry(`${landing}/${suffix}`)).toBeNull();
+ const {serviceInitialPhysicalStockCountEntry:entry}=await import('@erpx/inventory-server/public/rules/service-initial-physical-stock-count');const landing='services/field-service/settings/initial-stock';expect(entry(landing)).toEqual({});expect(entry(landing+'/count-original%3Akey')).toEqual({countId:'count-original:key'});for(const suffix of ['count-a%2Fb','count-a%5Cb','count-a%00','count-a%7f','count-a/flow','count-%2561','count-%','../count-a'])expect(entry(`${landing}/${suffix}`)).toBeNull();
 });
 
 it('closes Projects worker preparation to the exact named transport and keeps its generic discovery unavailable',async()=>{

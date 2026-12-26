@@ -33,7 +33,8 @@
     "agent",
     "collaboration",
     "pms",
-    "manage_erpx"
+    "manage_erpx",
+    "catalogue"
   ],
   "owners": [
     {
@@ -51,7 +52,7 @@
       "capabilities": [
         {
           "id": "identity",
-          "migration": "clean",
+          "migration": "partial",
           "source": [],
           "regression": [
             "tests/integration/brand/brand-identity.test.ts",
@@ -63,7 +64,7 @@
           "migration": "clean",
           "source": [
             "modules/brand/server/src/domain/branding.ts",
-            "modules/brand/server/src/adapters/branding.ts"
+            "modules/brand/server/src/adapters/branding.rs"
           ],
           "regression": [
             "tests/integration/brand/branding.test.ts",
@@ -131,7 +132,7 @@
           "regression": [
             "tests/integration/commercial/usage-projection.test.ts",
             "tests/unit/commercial/seat-meter.test.ts",
-            "tests/unit/commercial/usage-routes.test.ts",
+            "tests/unit/commercial/rust-usage-routes.test.rs",
             "tests/unit/commercial/commercial-services.test.ts"
           ]
         }
@@ -304,21 +305,19 @@
           "migration": "clean",
           "source": [
             "modules/identity-access/server/src/domain/mfa.ts",
-            "modules/identity-access/server/src/domain/recovery.ts",
+            "modules/identity-access/server/src/domain/recovery.rs",
             "modules/identity-access/server/src/domain/command-policy.ts",
             "modules/identity-access/server/src/application/authority.ts",
             "modules/identity-access/server/src/application/mfa.ts",
             "modules/identity-access/server/src/application/recovery.rs",
             "modules/identity-access/server/src/application/iam-command.ts",
             "modules/identity-access/server/src/application/jobs.ts",
-            "modules/identity-access/server/src/application/directory-refresh.ts",
             "modules/identity-access/server/src/adapters/iam-store.ts",
             "modules/identity-access/server/src/adapters/iam-person.ts",
             "modules/identity-access/server/src/adapters/iam-mfa.ts",
             "modules/identity-access/server/src/adapters/account-recovery.ts",
             "modules/identity-access/server/src/adapters/iam-transactions.ts",
-            "modules/identity-access/server/src/adapters/iam-jobs.ts",
-            "modules/identity-access/server/src/adapters/iam-directory-refresh.ts"
+            "modules/identity-access/server/src/adapters/iam-jobs.ts"
           ],
           "regression": [
             "tests/unit/identity_access/identity-access-services.test.ts",
@@ -330,16 +329,12 @@
           "migration": "clean",
           "source": [
             "modules/identity-access/server/src/domain/iam-service.ts",
-            "modules/identity-access/server/src/domain/migrations.ts",
             "modules/identity-access/server/src/domain/account-access.ts",
             "modules/identity-access/server/src/application/iam-service-commands.ts",
             "modules/identity-access/server/src/application/iam-service-reads.ts",
-            "modules/identity-access/server/src/application/migrations.ts",
             "modules/identity-access/server/src/application/account-access.ts",
             "modules/identity-access/server/src/application/my-access.ts",
-            "modules/identity-access/server/src/application/access-review-alerts.ts",
             "modules/identity-access/server/src/adapters/iam-service.ts",
-            "modules/identity-access/server/src/adapters/iam-migrations.ts",
             "modules/identity-access/server/src/adapters/account-access.ts",
             "modules/identity-access/server/src/adapters/iam-my-access.ts",
             "modules/identity-access/server/src/adapters/iam-access-review-alerts.ts"
@@ -382,14 +377,12 @@
           "id": "person-provisioning-immutable-preview-independent-review-lease-worker-and-separated-retry-journals",
           "migration": "clean",
           "source": [
-            "modules/identity-access/server/src/adapters/technology-provisioning-projection.ts",
             "modules/identity-access/server/src/adapters/technology.ts",
             "modules/identity-access/server/src/application/technology.ts",
             "modules/identity-access/server/src/domain/provisioning-input.ts",
             "modules/identity-access/server/src/domain/technology.ts",
             "modules/identity-access/server/src/public/rules/technology.ts",
             "modules/identity-access/server/src/public/technology-contracts.ts",
-            "modules/identity-access/server/src/public/technology-provisioning-projection.ts",
             "modules/identity-access/server/src/public/technology.ts",
             "modules/people-payroll/server/src/adapters/technology-provisioning-facts.ts",
             "modules/people-payroll/server/src/adapters/technology-provisioning-projection.ts",
@@ -442,9 +435,7 @@
             "modules/identity-access/server/src/adapters/collaboration-mention-principals.ts",
             "modules/identity-access/server/src/adapters/collaboration-messaging-accounts.ts",
             "modules/identity-access/server/src/adapters/collaboration-messaging-authorization.ts",
-            "modules/identity-access/server/src/adapters/collaboration-notification-snapshot-sources.ts",
             "modules/identity-access/server/src/adapters/collaboration-push-session.ts",
-            "modules/identity-access/server/src/adapters/collaboration-read-projections.ts",
             "modules/identity-access/server/src/adapters/collaboration-social-authorization.ts",
             "modules/identity-access/server/src/adapters/collaboration-text-sources.ts",
             "modules/identity-access/server/src/adapters/commercial-owner-projection-sources.ts",
@@ -464,13 +455,10 @@
             "modules/identity-access/server/src/adapters/finance-setup-sources.ts",
             "modules/identity-access/server/src/adapters/hospitality-owner-projection-sources.ts",
             "modules/identity-access/server/src/adapters/iam-access-review-alerts.ts",
-            "modules/identity-access/server/src/adapters/iam-api.ts",
             "modules/identity-access/server/src/adapters/iam-auth.ts",
             "modules/identity-access/server/src/adapters/iam-context.ts",
-            "modules/identity-access/server/src/adapters/iam-directory-refresh.ts",
             "modules/identity-access/server/src/adapters/iam-jobs.ts",
             "modules/identity-access/server/src/adapters/iam-mfa.ts",
-            "modules/identity-access/server/src/adapters/iam-migrations.ts",
             "modules/identity-access/server/src/adapters/iam-my-access.ts",
             "modules/identity-access/server/src/adapters/iam-permissions.ts",
             "modules/identity-access/server/src/adapters/iam-person.ts",
@@ -479,9 +467,7 @@
             "modules/identity-access/server/src/adapters/iam-service.ts",
             "modules/identity-access/server/src/adapters/iam-store.ts",
             "modules/identity-access/server/src/adapters/iam-transactions.ts",
-            "modules/identity-access/server/src/adapters/inventory-authority-projections.ts",
             "modules/identity-access/server/src/adapters/invitation-delivery.ts",
-            "modules/identity-access/server/src/adapters/learning-talent-snapshot-sources.ts",
             "modules/identity-access/server/src/adapters/legal-ai-actor-facts.ts",
             "modules/identity-access/server/src/adapters/legal-evidence-identity.ts",
             "modules/identity-access/server/src/adapters/legal-people-source.ts",
@@ -524,11 +510,8 @@
             "modules/identity-access/server/src/adapters/records-records-owned-facts.ts",
             "modules/identity-access/server/src/adapters/retirement-clearance-facts.ts",
             "modules/identity-access/server/src/adapters/system-evidence-targets.ts",
-            "modules/identity-access/server/src/adapters/technology-provisioning-projection.ts",
             "modules/identity-access/server/src/adapters/technology.ts",
             "modules/identity-access/server/src/adapters/throttle.ts",
-            "modules/identity-access/server/src/adapters/work-cache-deadlines.ts",
-            "modules/identity-access/server/src/adapters/work-cache-management-deadlines.ts",
             "modules/identity-access/server/src/adapters/account_work_roles.rs",
             "modules/identity-access/server/src/adapters/work-ui-layout-authority.ts",
             "modules/identity-access/server/src/adapters/workflow-approvals-facts.ts",
@@ -538,7 +521,6 @@
             "modules/identity-access/server/src/adapters/workflow-role-facts.ts",
             "modules/identity-access/server/src/adapters/account_control_scope.rs",
             "modules/identity-access/server/src/application/access-diagnosis.ts",
-            "modules/identity-access/server/src/application/access-review-alerts.ts",
             "modules/identity-access/server/src/application/account-access.ts",
             "modules/identity-access/server/src/application/account-recovery.ts",
             "modules/identity-access/server/src/application/account_time_preference.rs",
@@ -550,7 +532,6 @@
             "modules/identity-access/server/src/application/directory-auth.ts",
             "modules/identity-access/server/src/application/directory-field-mapping.ts",
             "modules/identity-access/server/src/application/directory-operations.ts",
-            "modules/identity-access/server/src/application/directory-refresh.ts",
             "modules/identity-access/server/src/application/iam-command.ts",
             "modules/identity-access/server/src/application/iam-context.ts",
             "modules/identity-access/server/src/application/iam-service-commands.ts",
@@ -558,7 +539,6 @@
             "modules/identity-access/server/src/application/invitation-delivery.ts",
             "modules/identity-access/server/src/application/jobs.ts",
             "modules/identity-access/server/src/application/mfa.ts",
-            "modules/identity-access/server/src/application/migrations.ts",
             "modules/identity-access/server/src/application/my-access.ts",
             "modules/identity-access/server/src/application/permissions.ts",
             "modules/identity-access/server/src/application/position_gpo.rs",
@@ -584,11 +564,10 @@
             "modules/identity-access/server/src/domain/iam-service.ts",
             "modules/identity-access/server/src/domain/invitation-delivery.ts",
             "modules/identity-access/server/src/domain/mfa.ts",
-            "modules/identity-access/server/src/domain/migrations.ts",
             "modules/identity-access/server/src/domain/position_gpo.rs",
             "modules/identity-access/server/src/domain/providers.ts",
             "modules/identity-access/server/src/domain/provisioning-input.ts",
-            "modules/identity-access/server/src/domain/recovery.ts",
+            "modules/identity-access/server/src/domain/recovery.rs",
             "modules/identity-access/server/src/domain/technology.ts",
             "modules/identity-access/server/src/domain/throttle.ts",
             "modules/identity-access/server/src/domain/workspace-access.ts"
@@ -686,9 +665,8 @@
         },
         {
           "id": "organization-channels",
-          "migration": "clean",
+          "migration": "partial",
           "source": [
-            "modules/organization/server/src/application/organization-channels.ts",
             "modules/organization/server/src/adapters/organization-channels.ts"
           ],
           "regression": [
@@ -824,11 +802,9 @@
             "modules/identity-access/server/src/public/company-acceptance-facts.ts",
             "modules/operations/server/src/adapters/company-acceptance-facts.ts",
             "modules/operations/server/src/public/company-acceptance-facts.ts",
-            "modules/organization/server/src/adapters/company-acceptance-result-projection.ts",
             "modules/organization/server/src/adapters/company-business-acceptance.ts",
             "modules/organization/server/src/application/company-business-acceptance.ts",
             "modules/organization/server/src/domain/company-business-acceptance.ts",
-            "modules/organization/server/src/public/company-acceptance-result-projection.ts",
             "modules/organization/server/src/public/company-business-acceptance.ts",
             "modules/people-payroll/server/src/adapters/company-acceptance-facts.ts",
             "modules/people-payroll/server/src/public/company-acceptance-facts.ts",
@@ -843,19 +819,12 @@
         },
         {
           "id": "profile-media-current-member-authority-atomic-journal-and-physical-storage-compensation",
-          "source": [
-            "modules/organization/server/src/domain/profile-media-command.ts",
-            "modules/organization/server/src/application/profile-media-command.ts",
-            "modules/organization/server/src/adapters/profile-media-command.ts",
-            "modules/organization/server/src/public/profile-media-command.ts",
-            "modules/files/server/src/adapters/profile-media-storage.ts",
-            "modules/files/server/src/public/profile-media-storage.ts"
-          ],
+          "source": [],
           "regression": [
             "tests/integration/identity_access/member-profiles.test.ts",
             "tests/unit/organization/organization-services.test.ts"
           ],
-          "migration": "clean"
+          "migration": "partial"
         }
       ]
     },
@@ -938,8 +907,8 @@
           "id": "timeline",
           "migration": "clean",
           "source": [
-            "modules/customer-360/server/src/adapters/timeline.ts",
-            "modules/customer-360/server/src/application/timeline.ts",
+            "modules/customer-360/server/src/adapters/timeline.rs",
+            "modules/customer-360/server/src/application/timeline.rs",
             "modules/customer-360/server/src/domain/timeline.ts"
           ],
           "regression": [
@@ -950,14 +919,12 @@
           "id": "customer-portal-and-shared-files",
           "migration": "clean",
           "source": [
-            "modules/customer-360/server/src/adapters/portal-attachments.ts",
-            "modules/customer-360/server/src/adapters/portal.ts",
-            "modules/customer-360/server/src/adapters/timeline.ts",
-            "modules/customer-360/server/src/application/portal-attachments.ts",
+            "modules/customer-360/server/src/adapters/portal.rs",
+            "modules/customer-360/server/src/adapters/timeline.rs",
             "modules/customer-360/server/src/application/portal-session.ts",
-            "modules/customer-360/server/src/application/portal.ts",
-            "modules/customer-360/server/src/application/timeline.ts",
-            "modules/customer-360/server/src/domain/portal.ts",
+            "modules/customer-360/server/src/application/portal.rs",
+            "modules/customer-360/server/src/application/timeline.rs",
+            "modules/customer-360/server/src/domain/portal.rs",
             "modules/customer-360/server/src/domain/timeline.ts"
           ],
           "regression": [
@@ -999,10 +966,9 @@
           "id": "customer-authority-service",
           "migration": "clean",
           "source": [
-            "modules/customer-authority/server/src/domain/identity.ts",
+            "modules/customer-authority/server/src/domain/identity.rs",
             "modules/customer-authority/server/src/domain/duplicates.rs",
-            "modules/customer-authority/server/src/domain/access.ts",
-            "modules/customer-authority/server/src/domain/duplicates.ts",
+            "modules/customer-authority/server/src/domain/access.rs",
             "modules/customer-authority/server/src/application/identity.ts",
             "modules/customer-authority/server/src/application/duplicates.rs",
             "modules/customer-authority/server/src/application/access.ts",
@@ -1218,7 +1184,6 @@
             "modules/finance/server/src/domain/invoice-line-revision.ts",
             "modules/finance/server/src/domain/ledger.ts",
             "modules/finance/server/src/application/access.ts",
-            "modules/finance/server/src/application/account-import.ts",
             "modules/finance/server/src/application/bank.ts",
             "modules/finance/server/src/application/close.ts",
             "modules/finance/server/src/application/configuration.ts",
@@ -1228,8 +1193,6 @@
             "modules/finance/server/src/application/fx-revaluation.ts",
             "modules/finance/server/src/application/invoice-line-revision.ts",
             "modules/finance/server/src/application/invoices.ts",
-            "modules/finance/server/src/application/journal-batch.ts",
-            "modules/finance/server/src/application/journal-review.ts",
             "modules/finance/server/src/application/journal.ts",
             "modules/finance/server/src/application/ledger.ts",
             "modules/finance/server/src/application/money-policy.ts",
@@ -1400,10 +1363,8 @@
         },
         {
           "id": "manual-draft-provided-transaction-immutable-revision",
-          "migration": "clean",
+          "migration": "partial",
           "source": [
-            "modules/finance/server/src/domain/manual-drafts.ts",
-            "modules/finance/server/src/application/manual-drafts.ts",
             "modules/finance/server/src/adapters/postgres_manual_draft_edit.rs"
           ],
           "regression": [
@@ -1514,8 +1475,7 @@
             "modules/finance/server/src/application/record-details.ts",
             "modules/finance/server/src/application/expansion-records.ts",
             "modules/finance/server/src/adapters/finance-record-details.ts",
-            "modules/finance/server/src/adapters/finance-expansion-records.ts",
-            "modules/people-payroll/server/src/adapters/finance-reviewer-sources.ts"
+            "modules/finance/server/src/adapters/finance-expansion-records.ts"
           ],
           "regression": [
             "tests/unit/finance/finance-record-projection-services.test.ts",
@@ -1533,12 +1493,8 @@
             "modules/finance/server/src/application/ai-source.ts",
             "modules/finance/server/src/adapters/finance-ai.ts",
             "modules/finance/server/src/adapters/finance-ai-source.ts",
-            "modules/agent/server/src/adapters/finance-ai-quota-sources.ts",
-            "modules/manage-erpx/server/src/adapters/finance-ai-quota-sources.ts",
-            "modules/people-payroll/server/src/adapters/finance-ai-quota-sources.ts",
             "modules/people-payroll/server/src/adapters/finance-ai-receipt-candidates.ts",
-            "modules/workflow/server/src/adapters/finance-ai-revision-sources.ts",
-            "modules/workflow/server/src/adapters/finance-ai-request-sources.ts"
+            "modules/workflow/server/src/adapters/finance-ai-revision-sources.ts"
           ],
           "regression": [
             "tests/unit/finance/finance-ai-services.test.ts",
@@ -1552,8 +1508,7 @@
             "modules/finance/server/src/domain/workspace.ts",
             "modules/finance/server/src/application/workspace.ts",
             "modules/finance/server/src/adapters/finance-workspace.ts",
-            "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts",
-            "modules/commerce/server/src/adapters/finance-obligation-sources.ts"
+            "modules/people-payroll/server/src/adapters/finance-workspace-sources.ts"
           ],
           "regression": [
             "tests/unit/finance/finance-workspace-services.test.ts",
@@ -1569,8 +1524,7 @@
             "modules/finance/server/src/domain/review.ts",
             "modules/finance/server/src/domain/bank-automation.ts",
             "modules/finance/server/src/application/bank-automation.ts",
-            "modules/finance/server/src/adapters/finance-bank-automation.ts",
-            "modules/pos/server/src/adapters/finance-bank-cash-source.ts"
+            "modules/finance/server/src/adapters/finance-bank-automation.ts"
           ],
           "regression": [
             "tests/unit/finance/finance-bank-automation-services.test.ts",
@@ -1730,12 +1684,9 @@
           "migration": "clean",
           "source": [
             "modules/finance/server/src/adapters/accounting-profiles.ts",
-            "modules/finance/server/src/adapters/agent-ai-usage-projection.ts",
             "modules/finance/server/src/adapters/attachment-migration-owner.ts",
             "modules/finance/server/src/adapters/attachments-finance-facts.ts",
             "modules/finance/server/src/adapters/attachments-policy-facts.ts",
-            "modules/finance/server/src/adapters/attachments-service-facts.ts",
-            "modules/finance/server/src/adapters/beta-management-sources.ts",
             "modules/finance/server/src/adapters/calendar-refunds-facts.ts",
             "modules/finance/server/src/adapters/calendar-supplier-batches-facts.ts",
             "modules/finance/server/src/adapters/calendar-supplier-bills-facts.ts",
@@ -1800,11 +1751,8 @@
             "modules/finance/server/src/adapters/finance.ts",
             "modules/finance/server/src/adapters/hospitality-accounting.ts",
             "modules/finance/server/src/adapters/hospitality-owner-projection-sources.ts",
-            "modules/finance/server/src/adapters/hospitality-tax-document-request.ts",
             "modules/finance/server/src/adapters/hospitality-tax-documents.ts",
-            "modules/finance/server/src/adapters/inventory-consumption-sources.ts",
             "modules/finance/server/src/adapters/inventory-counts-sources.ts",
-            "modules/finance/server/src/adapters/inventory-executive-owner-projections.ts",
             "modules/finance/server/src/adapters/inventory-landed-costs-sources.ts",
             "modules/finance/server/src/adapters/inventory-read-projections.ts",
             "modules/finance/server/src/adapters/inventory-transit-sources.ts",
@@ -1828,19 +1776,14 @@
             "modules/finance/server/src/adapters/pos-daily-facts.ts",
             "modules/finance/server/src/adapters/pos-facts.ts",
             "modules/finance/server/src/adapters/production-command-sources.ts",
-            "modules/finance/server/src/adapters/production-read-projections.ts",
-            "modules/finance/server/src/adapters/project-read-projections.ts",
-            "modules/finance/server/src/adapters/records-ai-usage-projection.ts",
             "modules/finance/server/src/adapters/records-record-details-owned-facts.ts",
             "modules/finance/server/src/adapters/native-refund-notification.ts",
             "modules/finance/server/src/adapters/refunds.ts",
             "modules/finance/server/src/adapters/sales-customer-sources.ts",
-            "modules/finance/server/src/adapters/supplier-bill-draft-void.ts",
             "modules/finance/server/src/adapters/supplier-payment-repository.ts",
             "modules/finance/server/src/adapters/workflow-document-sources.ts",
             "modules/finance/server/src/adapters/workflow-flow-routing-facts.ts",
             "modules/finance/server/src/application/access.ts",
-            "modules/finance/server/src/application/account-import.ts",
             "modules/finance/server/src/application/accounting-profiles.ts",
             "modules/finance/server/src/application/accruals.ts",
             "modules/finance/server/src/application/ai-source.ts",
@@ -1875,11 +1818,8 @@
             "modules/finance/server/src/application/intercompany.ts",
             "modules/finance/server/src/application/invoice-line-revision.ts",
             "modules/finance/server/src/application/invoices.ts",
-            "modules/finance/server/src/application/journal-batch.ts",
-            "modules/finance/server/src/application/journal-review.ts",
             "modules/finance/server/src/application/journal.ts",
             "modules/finance/server/src/application/ledger.ts",
-            "modules/finance/server/src/application/manual-drafts.ts",
             "modules/finance/server/src/application/money-policy.ts",
             "modules/finance/server/src/application/owned-reversal.ts",
             "modules/finance/server/src/application/payments.ts",
@@ -1937,7 +1877,6 @@
             "modules/finance/server/src/domain/intercompany.ts",
             "modules/finance/server/src/domain/invoice-line-revision.ts",
             "modules/finance/server/src/domain/ledger.ts",
-            "modules/finance/server/src/domain/manual-drafts.ts",
             "modules/finance/server/src/domain/planning-calculations.ts",
             "modules/finance/server/src/domain/planning.ts",
             "modules/finance/server/src/domain/record-kinds.ts",
@@ -2010,7 +1949,6 @@
           "source": [
             "modules/pos/server/src/adapters/clock.ts",
             "modules/pos/server/src/adapters/pms-booking-change-facts.ts",
-            "modules/pos/server/src/adapters/pms-booking-facts.ts",
             "modules/pos/server/src/adapters/pms-command-facts.ts",
             "modules/pos/server/src/adapters/pms-counter-payment-facts.ts",
             "modules/pos/server/src/adapters/pms-day-control-facts.ts",
@@ -2035,8 +1973,7 @@
             "modules/pos/server/src/domain/pos-permissions.ts",
             "modules/pos/server/src/domain/pos.ts",
             "modules/pos/server/src/domain/stripe.ts",
-            "modules/pos/server/src/adapters/stripe-entrypoint-facts.ts",
-            "modules/pos/server/src/public/stripe-entrypoint-facts.ts"
+            "modules/pos/server/src/adapters/stripe-entrypoint-facts.ts"
           ],
           "regression": [
             "tests/unit/pos/pos-application.test.ts",
@@ -2083,7 +2020,6 @@
             "modules/sales/server/src/adapters/notes.ts",
             "modules/sales/server/src/adapters/notifications.ts",
             "modules/sales/server/src/adapters/pricing.ts",
-            "modules/sales/server/src/adapters/recipient.ts",
             "modules/sales/server/src/adapters/redirect.ts",
             "modules/sales/server/src/application/customers.ts",
             "modules/sales/server/src/application/notes.ts",
@@ -2140,8 +2076,7 @@
           "migration": "clean",
           "source": [
             "modules/assets/server/src/adapters/native-assets-read.ts",
-            "modules/assets/server/src/application/asset.rs",
-            "modules/assets/server/src/domain/assets.ts"
+            "modules/assets/server/src/application/asset.rs"
           ],
           "regression": [
             "tests/integration/assets/asset-maintenance.test.ts",
@@ -2170,10 +2105,8 @@
       "capabilities": [
         {
           "id": "reorder-quantity",
-          "migration": "clean",
-          "source": [
-            "modules/inventory/server/src/domain/reorder-quantity.ts"
-          ],
+          "migration": "partial",
+          "source": [],
           "regression": [
             "tests/unit/shared.architecture/owner-projections.test.ts"
           ]
@@ -2187,23 +2120,16 @@
             "modules/inventory/server/src/adapters/inventory-landed-costs.ts",
             "modules/inventory/server/src/adapters/inventory-read-projections.ts",
             "modules/inventory/server/src/adapters/inventory-reorder-policies.ts",
-            "modules/inventory/server/src/application/reservation-alerts.ts",
             "modules/inventory/server/src/adapters/inventory-transfers.ts",
             "modules/inventory/server/src/adapters/inventory-transit.ts",
             "modules/inventory/server/src/adapters/production-command-sources.ts",
             "modules/inventory/server/src/application/consumption.ts",
-            "modules/inventory/server/src/application/counts.ts",
+            "modules/inventory/server/src/domain/counts.ts",
             "modules/inventory/server/src/domain/landed-costs.ts",
-            "modules/inventory/server/src/application/quality-scrap-preparation.ts",
-            "modules/inventory/server/src/application/reorder-policies.ts",
+            "modules/inventory/server/src/domain/reorder-policies.ts",
             "modules/inventory/server/src/domain/transfers.ts",
             "modules/inventory/server/src/application/transit.ts",
-            "modules/inventory/server/src/domain/consumption-input.ts",
             "modules/inventory/server/src/domain/consumption.ts",
-            "modules/inventory/server/src/domain/counts.ts",
-            "modules/inventory/server/src/domain/reorder-policies.ts",
-            "modules/inventory/server/src/domain/reorder-quantity.ts",
-            "modules/inventory/server/src/domain/reservation-alerts.ts",
             "modules/inventory/server/src/domain/transit.ts",
             "modules/inventory/server/src/adapters/commerce-entrypoint-facts.ts",
             "modules/inventory/server/src/public/commerce-entrypoint-facts.ts"
@@ -2238,7 +2164,7 @@
           "id": "recurrence",
           "migration": "clean",
           "source": [
-            "modules/maintenance/server/src/domain/recurrence.ts"
+            "modules/maintenance/server/src/domain/recurrence.rs"
           ],
           "regression": [
             "tests/integration/maintenance/maintenance-preventive.test.ts",
@@ -2251,11 +2177,8 @@
           "source": [
             "modules/maintenance/server/src/adapters/preventive_plan.rs",
             "modules/maintenance/server/src/adapters/work.ts",
-            "modules/maintenance/server/src/application/preventive-plan.ts",
-            "modules/maintenance/server/src/application/work.ts",
-            "modules/maintenance/server/src/domain/preventive-plan.ts",
-            "modules/maintenance/server/src/domain/recurrence.ts",
-            "modules/maintenance/server/src/domain/work.ts"
+            "modules/maintenance/server/src/domain/recurrence.rs",
+            "modules/maintenance/server/src/domain/work.rs"
           ],
           "regression": [
             "tests/integration/assets/asset-maintenance.test.ts",
@@ -2290,11 +2213,8 @@
       "capabilities": [
         {
           "id": "queue-policy",
-          "migration": "clean",
-          "source": [
-            "modules/operations/server/src/application/queue-policy.ts",
-            "modules/operations/server/src/domain/queue-policy.ts"
-          ],
+          "migration": "partial",
+          "source": [],
           "regression": [
             "tests/unit/shared.architecture/remaining-owner-applications.test.ts"
           ]
@@ -2313,16 +2233,13 @@
             "modules/operations/server/src/adapters/people-evaluation-work-facts.ts",
             "modules/operations/server/src/adapters/people-level-history.ts",
             "modules/operations/server/src/adapters/people-lifecycle-worker-effects.ts",
-            "modules/operations/server/src/adapters/project-structure-sources.ts",
             "modules/operations/server/src/adapters/routines.ts",
             "modules/operations/server/src/adapters/staff-facts.ts",
             "modules/operations/server/src/adapters/staff-policy.ts",
             "modules/operations/server/src/adapters/staff-settings.ts",
-            "modules/operations/server/src/application/staff-task-alerts.ts",
             "modules/operations/server/src/adapters/staff-tasks.ts",
             "modules/operations/server/src/application/handover.ts",
             "modules/operations/server/src/application/operations-exceptions.ts",
-            "modules/operations/server/src/application/queue-policy.ts",
             "modules/operations/server/src/application/staff-policy.ts",
             "modules/operations/server/src/application/staff-settings.ts",
             "modules/operations/server/src/application/staff-tasks.ts",
@@ -2330,11 +2247,9 @@
             "modules/operations/server/src/domain/handover-time.ts",
             "modules/operations/server/src/domain/handover.ts",
             "modules/operations/server/src/domain/operations-exceptions.ts",
-            "modules/operations/server/src/domain/queue-policy.ts",
             "modules/operations/server/src/domain/routines.ts",
             "modules/operations/server/src/domain/staff-policy.ts",
             "modules/operations/server/src/domain/staff-settings.ts",
-            "modules/operations/server/src/domain/staff-task-alerts.ts",
             "modules/operations/server/src/domain/staff-tasks.ts"
           ],
           "notes": "All task/routine/exception/staff routing and guided proposal rules use injected ports. Project CRUD delegates to its public owner with supplied transaction context. Native final-outbox failure proves exception/notification/receipt/audit rollback followed by exact retry/replay.",
@@ -2460,10 +2375,8 @@
       "capabilities": [
         {
           "id": "inspection-measurements",
-          "migration": "clean",
-          "source": [
-            "modules/quality/server/src/domain/measurements.ts"
-          ],
+          "migration": "partial",
+          "source": [],
           "regression": [
             "tests/unit/shared.architecture/owner-projections.test.ts"
           ]
@@ -2473,7 +2386,6 @@
           "migration": "clean",
           "source": [
             "modules/quality/server/src/domain/quality.ts",
-            "modules/quality/server/src/domain/measurements.ts",
             "modules/quality/server/src/domain/alerts.ts",
             "modules/quality/server/src/application/quality.ts",
             "modules/quality/server/src/application/alerts.ts",
@@ -2573,7 +2485,6 @@
           "migration": "clean",
           "source": [
             "modules/legal/server/src/domain/deadlines.ts",
-            "modules/legal/server/src/domain/destruction-sources.ts",
             "modules/legal/server/src/domain/enrollment.ts",
             "modules/legal/server/src/domain/executed-copies.ts",
             "modules/legal/server/src/domain/knowledge.ts",
@@ -2590,13 +2501,9 @@
             "modules/legal/server/src/application/access.ts",
             "modules/legal/server/src/application/approval.ts",
             "modules/legal/server/src/application/assignees.ts",
-            "modules/legal/server/src/application/authority.ts",
             "modules/legal/server/src/application/body.ts",
             "modules/legal/server/src/application/citations.ts",
-            "modules/legal/server/src/application/destruction-sources.ts",
-            "modules/legal/server/src/application/destruction-worker.ts",
             "modules/legal/server/src/application/documents.ts",
-            "modules/legal/server/src/application/enrollment.ts",
             "modules/legal/server/src/application/executed-copies.ts",
             "modules/legal/server/src/application/features.ts",
             "modules/legal/server/src/application/governance.ts",
@@ -2625,8 +2532,6 @@
             "modules/legal/server/src/adapters/legal/assignees.ts",
             "modules/legal/server/src/adapters/legal/body.ts",
             "modules/legal/server/src/adapters/legal/citations.ts",
-            "modules/legal/server/src/adapters/legal/destruction-sources.ts",
-            "modules/legal/server/src/adapters/legal/destruction-worker.ts",
             "modules/legal/server/src/adapters/legal/document-provider.ts",
             "modules/legal/server/src/adapters/legal/documents.ts",
             "modules/legal/server/src/adapters/legal/enrollment.ts",
@@ -2726,7 +2631,6 @@
             "modules/people-payroll/server/src/domain/expense-policy.ts",
             "modules/people-payroll/server/src/domain/expense-permitted-actions.ts",
             "modules/people-payroll/server/src/domain/expense-posting-preview.ts",
-            "modules/people-payroll/server/src/application/expense-preview.ts",
             "modules/people-payroll/server/src/application/expense-posting-preview.ts"
           ],
           "regression": [
@@ -2755,7 +2659,6 @@
             "modules/people-payroll/server/src/application/expense-evidence.ts",
             "modules/people-payroll/server/src/application/expense-lifecycle.ts",
             "modules/people-payroll/server/src/application/expense-posting-preview.ts",
-            "modules/people-payroll/server/src/application/expense-preview.ts",
             "modules/people-payroll/server/src/application/expense-projections.ts",
             "modules/people-payroll/server/src/application/expense-reads.ts",
             "modules/people-payroll/server/src/application/expense-routing.ts",
@@ -2781,7 +2684,6 @@
           "migration": "clean",
           "source": [
             "modules/people-payroll/server/src/adapters/beta-invitation-sources.ts",
-            "modules/people-payroll/server/src/adapters/beta-management-sources.ts",
             "modules/people-payroll/server/src/adapters/beta-onboarding-effects.ts",
             "modules/people-payroll/server/src/adapters/clearance-document-sources.ts",
             "modules/people-payroll/server/src/adapters/commercial-seat-cutoff.ts",
@@ -2827,7 +2729,6 @@
             "modules/people-payroll/server/src/adapters/people-templates.ts",
             "modules/people-payroll/server/src/adapters/people-workspace.ts",
             "modules/people-payroll/server/src/adapters/profile-work.ts",
-            "modules/people-payroll/server/src/adapters/project-read-projections.ts",
             "modules/people-payroll/server/src/adapters/records-request-preview-facts.ts",
             "modules/people-payroll/server/src/adapters/retirement-clearance.ts",
             "modules/people-payroll/server/src/adapters/roster_position_exit_postgres.rs",
@@ -2838,7 +2739,6 @@
             "modules/people-payroll/server/src/application/leave.ts",
             "modules/people-payroll/server/src/application/overtime.ts",
             "modules/people-payroll/server/src/application/payroll-adjustments.ts",
-            "modules/people-payroll/server/src/application/payroll-cancellation.ts",
             "modules/people-payroll/server/src/application/payroll-deductions.ts",
             "modules/people-payroll/server/src/application/payroll-payslips.ts",
             "modules/people-payroll/server/src/application/payroll-readiness.ts",
@@ -2862,7 +2762,6 @@
             "modules/people-payroll/server/src/application/people-templates.ts",
             "modules/people-payroll/server/src/application/people-workspace.ts",
             "modules/people-payroll/server/src/application/retirement-clearance.ts",
-            "modules/people-payroll/server/src/application/roster-position-exit.ts",
             "modules/people-payroll/server/src/application/spending-templates.ts",
             "modules/people-payroll/server/src/domain/directory-projection.ts",
             "modules/people-payroll/server/src/domain/leave-evidence.ts",
@@ -2871,7 +2770,6 @@
             "modules/people-payroll/server/src/domain/overtime.ts",
             "modules/people-payroll/server/src/domain/payroll-accounting.ts",
             "modules/people-payroll/server/src/domain/payroll-adjustments.ts",
-            "modules/people-payroll/server/src/domain/payroll-cancellation.ts",
             "modules/people-payroll/server/src/domain/payroll-payslips.ts",
             "modules/people-payroll/server/src/domain/payroll-readiness.ts",
             "modules/people-payroll/server/src/domain/payroll-recoveries.ts",
@@ -2893,15 +2791,12 @@
             "modules/people-payroll/server/src/domain/people-roster.ts",
             "modules/people-payroll/server/src/domain/people-templates.ts",
             "modules/people-payroll/server/src/domain/retirement-clearance.ts",
-            "modules/people-payroll/server/src/domain/roster-position-exit.ts",
             "modules/people-payroll/server/src/domain/roster.ts",
             "modules/people-payroll/server/src/domain/spending-templates.ts",
             "modules/people-payroll/ui/src/lib/people-roster-domain.ts",
             "modules/people-payroll/server/src/public/rules/people-roster-domain.ts",
             "modules/people-payroll/server/src/adapters/people-app-entrypoint-facts.ts",
-            "modules/people-payroll/server/src/public/people-app-entrypoint-facts.ts",
-            "modules/people-payroll/server/src/adapters/organization-graph-snapshot-sources.ts",
-            "modules/people-payroll/server/src/public/organization-graph-snapshot-sources.ts"
+            "modules/people-payroll/server/src/public/people-app-entrypoint-facts.ts"
           ],
           "regression": [
             "tests/unit/people_payroll/people-services.test.ts",
@@ -2912,7 +2807,6 @@
             "tests/integration/shared.commands/business-commands.test.ts",
             "tests/integration/shared.evidence/business-readiness.test.ts",
             "tests/integration/shared.statutory/business-statutory-payment-owners.test.ts",
-            "tests/integration/shared.calendar/calendar-api.test.ts",
             "tests/integration/shared.calendar/calendar.test.ts",
             "tests/integration/shared.runtime/cloudflare-bindings.test.ts",
             "tests/integration/shared.commands/command-composition.test.ts",
@@ -2942,8 +2836,6 @@
             "tests/integration/people_payroll/payroll-statutory.test.ts",
             "tests/integration/people_payroll/people-directory-selection.test.ts",
             "tests/integration/people_payroll/people-evaluation.test.ts",
-            "tests/integration/people_payroll/people-explorer-history.test.ts",
-            "tests/integration/people_payroll/people-hr-settings.test.ts",
             "tests/integration/people_payroll/people-lifecycle.test.ts",
             "tests/integration/people_payroll/people-move.test.ts",
             "tests/integration/people_payroll/people-read-performance.test.ts",
@@ -2966,7 +2858,6 @@
             "tests/integration/shared.work/work-cache.test.ts",
             "tests/integration/shared.work/work-card-preferences.test.ts",
             "tests/integration/shared.work/work-read-model.test.ts",
-            "tests/integration/shared.work/work-review.test.ts",
             "tests/integration/shared.work/workflow-projection.test.ts",
             "tests/integration/shared.ui/workspace-preferences.test.ts",
             "tests/integration/identity_access/gpo-rule-migration.test.ts",
@@ -2993,11 +2884,8 @@
       "capabilities": [
         {
           "id": "portable-crm-forecast",
-          "migration": "clean",
-          "source": [
-            "modules/crm/server/src/domain/crm-forecast.ts",
-            "modules/crm/server/src/public/rules/crm-forecast.ts"
-          ],
+          "migration": "partial",
+          "source": [],
           "regression": [
             "tests/unit/crm/crm-forecast.test.ts"
           ]
@@ -3008,14 +2896,12 @@
           "source": [
             "modules/crm/server/src/domain/leads.ts",
             "modules/crm/server/src/domain/identities.ts",
-            "modules/crm/server/src/domain/activities.ts",
             "modules/crm/server/src/domain/analytics.ts",
             "modules/crm/server/src/application/leads.ts",
             "modules/crm/server/src/application/identities.ts",
             "modules/crm/server/src/application/analytics.ts",
             "modules/crm/server/src/adapters/leads.ts",
             "modules/crm/server/src/adapters/identities.ts",
-            "modules/crm/server/src/adapters/activities.ts",
             "modules/crm/server/src/adapters/analytics.ts"
           ],
           "regression": [
@@ -3085,11 +2971,7 @@
           "id": "public-submission-scoped-receiving-branch-and-idempotent-owner-transaction",
           "source": [
             "modules/marketing/server/src/domain/public-submission.ts",
-            "modules/marketing/server/src/application/public-submission.ts",
-            "modules/marketing/server/src/adapters/public-submission.ts",
-            "modules/marketing/server/src/public/public-submission.ts",
-            "modules/organization/server/src/adapters/public-marketing-receiving-branch.ts",
-            "modules/organization/server/src/public/public-marketing-receiving-branch.ts"
+            "modules/marketing/server/src/public/public-submission.ts"
           ],
           "regression": [
             "tests/integration/marketing/public-marketing-form.test.ts",
@@ -3164,7 +3046,6 @@
           "migration": "clean",
           "source": [
             "modules/planning/server/src/adapters/capacity.ts",
-            "modules/planning/server/src/adapters/production-read-projections.ts",
             "modules/planning/server/src/adapters/resources.rs",
             "modules/planning/server/src/adapters/scenarios.ts",
             "modules/planning/server/src/application/capacity.ts",
@@ -3202,8 +3083,7 @@
           "id": "graph-read",
           "migration": "clean",
           "source": [
-            "modules/projects/server/src/domain/graph.ts",
-            "modules/projects/server/src/application/graph.ts"
+            "modules/projects/server/src/domain/graph.ts"
           ],
           "regression": [
             "tests/unit/shared.architecture/owner-projections.test.ts"
@@ -3221,13 +3101,11 @@
             "modules/projects/server/src/adapters/project-structure-sources.ts",
             "modules/projects/server/src/adapters/staff-projects.ts",
             "modules/projects/server/src/adapters/structure.ts",
-            "modules/projects/server/src/application/graph.ts",
-            "modules/projects/server/src/application/milestones.ts",
+            "modules/projects/server/src/domain/graph.ts",
+            "modules/projects/server/src/domain/milestones.ts",
             "modules/projects/server/src/application/staff-projects.ts",
             "modules/projects/server/src/application/structure.ts",
             "modules/projects/server/src/domain/actuals.ts",
-            "modules/projects/server/src/domain/graph.ts",
-            "modules/projects/server/src/domain/milestones.ts",
             "modules/projects/server/src/domain/staff-projects.ts",
             "modules/projects/server/src/domain/structure.ts",
             "modules/projects/server/src/adapters/people-app-entrypoint-facts.ts",
@@ -3305,7 +3183,7 @@
         },
         {
           "id": "benefits-lifecycle-and-private-views",
-          "migration": "clean",
+          "migration": "partial",
           "source": [
           ],
           "regression": [
@@ -3347,10 +3225,8 @@
             "modules/learning/server/src/adapters/learning.rs",
             "modules/learning/server/src/adapters/learning.ts",
             "modules/learning/server/src/application/learning.rs",
-            "modules/learning/server/src/application/eligibility.ts",
             "modules/learning/server/src/application/learning.ts",
             "modules/learning/server/src/domain/learning.rs",
-            "modules/learning/server/src/domain/eligibility.ts",
             "modules/learning/server/src/domain/learning.ts"
           ],
           "regression": [
@@ -3391,11 +3267,8 @@
           "migration": "clean",
           "source": [
             "modules/talent/server/src/adapters/requisition.rs",
-            "modules/talent/server/src/adapters/talent.ts",
             "modules/talent/server/src/application/requisition.rs",
-            "modules/talent/server/src/application/talent.ts",
-            "modules/talent/server/src/domain/requisition.rs",
-            "modules/talent/server/src/domain/talent.ts"
+            "modules/talent/server/src/domain/requisition.rs"
           ],
           "regression": [
             "tests/unit/learning/learning-talent-services.test.ts",
@@ -3599,32 +3472,24 @@
             "modules/collaboration/server/src/adapters/attachments-portal-facts.ts",
             "modules/collaboration/server/src/adapters/attachments-service-facts.ts",
             "modules/collaboration/server/src/adapters/beta-management-facts.ts",
-            "modules/collaboration/server/src/adapters/beta-management-sources.ts",
             "modules/collaboration/server/src/adapters/beta-resource-cleanup.ts",
             "modules/collaboration/server/src/adapters/collaboration-work.ts",
-            "modules/collaboration/server/src/adapters/native-customer-portal-notification.ts",
             "modules/collaboration/server/src/adapters/legal_hold_notifications.rs",
             "modules/collaboration/server/src/adapters/native-legal-law-source-notification.ts",
             "modules/collaboration/server/src/adapters/native-legal-reminder-notifications.ts",
             "modules/collaboration/server/src/adapters/messaging-files.ts",
-            "modules/collaboration/server/src/adapters/messaging-owner-projections.ts",
             "modules/collaboration/server/src/adapters/messaging.ts",
-            "modules/collaboration/server/src/adapters/operations-guided-intake-facts.ts",
             "modules/collaboration/server/src/adapters/operations-handover-facts.ts",
             "modules/collaboration/server/src/adapters/organization-channels.ts",
             "modules/collaboration/server/src/adapters/organization-node-channels.ts",
             "modules/collaboration/server/src/adapters/native-roster-notifications.ts",
             "modules/collaboration/server/src/adapters/pms-home-read-facts.ts",
-            "modules/collaboration/server/src/adapters/pms-source-authorization.ts",
             "modules/collaboration/server/src/adapters/profile-posts.ts",
             "modules/collaboration/server/src/adapters/quality_notification.rs",
-            "modules/collaboration/server/src/adapters/records-ai-usage-projection.ts",
             "modules/collaboration/server/src/adapters/rfq_notifications.rs",
-            "modules/collaboration/server/src/adapters/social-activity.ts",
+            "modules/collaboration/server/src/domain/social-activity.ts",
             "modules/collaboration/server/src/adapters/social-agent.ts",
-            "modules/collaboration/server/src/adapters/social-ai-budget-projections.ts",
             "modules/collaboration/server/src/adapters/social-ai.ts",
-            "modules/collaboration/server/src/adapters/social-draft-file-projection.ts",
             "modules/collaboration/server/src/adapters/social-home.ts",
             "modules/collaboration/server/src/adapters/social-source.ts",
             "modules/collaboration/server/src/adapters/social-task.ts",
@@ -3650,7 +3515,6 @@
             "modules/collaboration/server/src/domain/inbox.ts",
             "modules/collaboration/server/src/domain/messaging-files.ts",
             "modules/collaboration/server/src/domain/messaging.ts",
-            "modules/collaboration/server/src/domain/social-activity.ts",
             "modules/collaboration/server/src/domain/social-agent.ts",
             "modules/collaboration/server/src/domain/social-ai.ts",
             "modules/collaboration/server/src/domain/social-home.ts",
@@ -3678,7 +3542,7 @@
           "source": [
             "modules/collaboration/server/src/domain/handbook.ts",
             "modules/collaboration/server/src/application/handbook.ts",
-            "modules/collaboration/server/src/adapters/handbook.ts",
+            "modules/collaboration/server/src/adapters/handbook.rs",
             "modules/collaboration/server/src/public/handbook.ts"
           ],
           "regression": [
@@ -3870,9 +3734,7 @@
             "modules/manage-erpx/server/src/domain/onboarding.ts",
             "modules/manage-erpx/server/src/domain/public-origin.ts",
             "modules/manage-erpx/server/src/domain/resource-cleanup.ts",
-            "modules/manage-erpx/server/src/domain/team.ts",
-            "modules/manage-erpx/server/src/adapters/people-app-entrypoint-facts.ts",
-            "modules/manage-erpx/server/src/public/people-app-entrypoint-facts.ts"
+            "modules/manage-erpx/server/src/domain/team.ts"
           ],
           "regression": [
             "tests/integration/collaboration/social-beta.test.ts",
@@ -3933,18 +3795,14 @@
             "modules/commerce/server/src/adapters/pos-facts.ts",
             "modules/commerce/server/src/adapters/pos-images-facts.ts",
             "modules/commerce/server/src/adapters/production-command-sources.ts",
-            "modules/commerce/server/src/adapters/production-read-projections.ts",
             "modules/commerce/server/src/adapters/quality_product_read.rs",
             "modules/commerce/server/src/adapters/quality_scrap_stock.rs",
-            "modules/commerce/server/src/adapters/records-employee-requests-owned-facts.ts",
             "modules/commerce/server/src/adapters/records-record-details-owned-facts.ts",
             "modules/commerce/server/src/adapters/native-records-request-page-owned-facts.ts",
             "modules/commerce/server/src/adapters/records-source-facts.ts",
             "modules/commerce/server/src/adapters/sales-order-sources.ts",
             "modules/commerce/server/src/adapters/supplier-bill-receipts.ts",
-            "modules/commerce/server/src/adapters/supplier-promise-version.ts",
             "modules/commerce/server/src/application/billing-test-finance.ts",
-            "modules/commerce/server/src/application/commerce-delivery-evidence.ts",
             "modules/commerce/server/src/application/commerce-goods-accounting.ts",
             "modules/commerce/server/src/application/commerce-return-accounting.ts",
             "modules/commerce/server/src/application/commerce.ts",
@@ -3996,7 +3854,6 @@
             "modules/billing/server/src/domain/evidence.ts",
             "modules/billing/server/src/domain/forecast.ts",
             "modules/billing/server/src/domain/stripe.ts",
-            "modules/billing/server/src/domain/target-rollout.ts",
             "modules/billing/server/src/domain/target.ts",
             "modules/billing/server/src/application/api.ts",
             "modules/billing/server/src/application/beta-billing.ts",
@@ -4004,7 +3861,6 @@
             "modules/billing/server/src/application/evidence.ts",
             "modules/billing/server/src/application/jobs.ts",
             "modules/billing/server/src/application/stripe.ts",
-            "modules/billing/server/src/application/target-rollout.ts",
             "modules/billing/server/src/application/target.ts",
             "modules/billing/server/src/adapters/billing.ts",
             "modules/billing/server/src/adapters/billing-api.ts",
@@ -4013,7 +3869,6 @@
             "modules/billing/server/src/adapters/billing-stripe.ts",
             "modules/billing/server/src/adapters/forecast_read.rs",
             "modules/billing/server/src/adapters/billing-target.ts",
-            "modules/billing/server/src/adapters/billing-target-rollout.ts",
             "modules/billing/server/src/adapters/beta-billing.ts"
           ],
           "regression": [
@@ -4065,7 +3920,8 @@
         "agent",
         "collaboration",
         "pms",
-        "manage_erpx"
+        "manage_erpx",
+        "catalogue"
       ],
       "source": [
         "modules/records/server/src/**",
@@ -4088,31 +3944,26 @@
           "migration": "clean",
           "source": [
             "modules/records/server/src/adapters/ai-usage-projection.ts",
-            "modules/records/server/src/adapters/beta-management-sources.ts",
             "modules/records/server/src/adapters/business-evidence.ts",
             "modules/records/server/src/adapters/department-override-facts.ts",
             "modules/records/server/src/adapters/employee-requests.ts",
             "modules/records/server/src/adapters/record-details.ts",
             "modules/records/server/src/adapters/record-domain-details.ts",
-            "modules/records/server/src/adapters/records.ts",
+            "modules/records/server/src/domain/records.ts",
             "modules/records/server/src/adapters/request-page.ts",
             "modules/records/server/src/adapters/request-preview.ts",
-            "modules/records/server/src/adapters/self-service.ts",
+            "modules/records/server/src/public/self-service.ts",
             "modules/records/server/src/adapters/source-record-policy.ts",
             "modules/records/server/src/application/business-evidence.ts",
             "modules/records/server/src/application/employee-requests.ts",
             "modules/records/server/src/application/record-details.ts",
             "modules/records/server/src/application/record-domain-details.ts",
-            "modules/records/server/src/application/records.ts",
             "modules/records/server/src/application/request-page.ts",
             "modules/records/server/src/application/request-preview.ts",
-            "modules/records/server/src/application/self-service.ts",
             "modules/records/server/src/application/source-record-policy.ts",
-            "modules/records/server/src/domain/commands.ts",
             "modules/records/server/src/domain/employee-requests.ts",
             "modules/records/server/src/domain/record-details.ts",
             "modules/records/server/src/domain/record-domain-details.ts",
-            "modules/records/server/src/domain/records.ts",
             "modules/records/server/src/domain/source-record-policy.ts",
             "modules/records/server/src/adapters/commerce-entrypoint-facts.ts",
             "modules/records/server/src/public/commerce-entrypoint-facts.ts"
@@ -4164,7 +4015,8 @@
         "agent",
         "collaboration",
         "pms",
-        "manage_erpx"
+        "manage_erpx",
+        "catalogue"
       ],
       "source": [
         "modules/workflow/server/src/**",
@@ -4201,22 +4053,18 @@
             "modules/workflow/server/src/adapters/pms-command-facts.ts",
             "modules/workflow/server/src/adapters/leave-review-facts.ts",
             "modules/workflow/server/src/adapters/commands.ts",
-            "modules/workflow/server/src/adapters/operations-guided-intake-facts.ts",
             "modules/workflow/server/src/adapters/legal-portal-journal.ts",
             "modules/workflow/server/src/adapters/approval-participant-projection.ts",
             "modules/workflow/server/src/adapters/people-lifecycle-facts.ts",
             "modules/workflow/server/src/adapters/people-lifecycle-worker-effects.ts",
             "modules/workflow/server/src/adapters/records-route-checks.ts",
             "modules/workflow/server/src/adapters/system-payroll-preview-events.ts",
-            "modules/workflow/server/src/adapters/finance-ai-request-sources.ts",
             "modules/workflow/server/src/adapters/pos-core-facts.ts",
             "modules/workflow/server/src/adapters/payroll-owner-facts.ts",
             "modules/workflow/server/src/adapters/command-policies.ts",
             "modules/workflow/server/src/adapters/legal-approval-facts.ts",
             "modules/workflow/server/src/adapters/document-sources.ts",
-            "modules/workflow/server/src/adapters/customer-portal-events.ts",
             "modules/workflow/server/src/adapters/organization-draft-events.ts",
-            "modules/workflow/server/src/adapters/records-request-ai-facts.ts",
             "modules/workflow/server/src/adapters/flow-routing.ts",
             "modules/workflow/server/src/adapters/inventory-transfers-sources.ts",
             "modules/workflow/server/src/adapters/people-evaluation-facts.ts",
@@ -4284,7 +4132,8 @@
         "agent",
         "collaboration",
         "pms",
-        "manage_erpx"
+        "manage_erpx",
+        "catalogue"
       ],
       "source": [
         "modules/files/server/src/**",
@@ -4349,7 +4198,6 @@
             "modules/files/server/src/adapters/attachment-purpose-facts.ts",
             "modules/files/server/src/adapters/pms-command-facts.ts",
             "modules/files/server/src/adapters/collaboration-home-sources.ts",
-            "modules/files/server/src/adapters/quality-evidence-descriptors.ts",
             "modules/files/server/src/adapters/legal-document-source-facts.ts",
             "modules/files/server/src/adapters/finance-tax-signatures.ts",
             "modules/files/server/src/adapters/marketing-creative.ts",
@@ -4360,7 +4208,6 @@
             "modules/files/server/src/adapters/production-command-sources.ts",
             "modules/files/server/src/adapters/beta-management-facts.ts",
             "modules/files/server/src/adapters/commerce-facts.ts",
-            "modules/files/server/src/adapters/legal-destruction-source-facts.ts",
             "modules/files/server/src/adapters/records-employee-requests-owned-facts.ts",
             "modules/files/server/src/adapters/people-evaluation-facts.ts",
             "modules/files/server/src/adapters/finance-refund-proof-sources.ts",
@@ -4370,9 +4217,7 @@
             "modules/files/server/src/adapters/records-evidence-facts.ts",
             "modules/files/server/src/adapters/legal-corpus-source-facts.ts",
             "modules/files/server/src/adapters/pos-images-facts.ts",
-            "modules/files/server/src/adapters/inventory-transit-sources.ts",
             "modules/files/server/src/adapters/overtime-evidence-facts.ts",
-            "modules/files/server/src/adapters/pms-booking-publications.ts",
             "modules/files/server/src/adapters/attachments/migration.ts",
             "modules/files/server/src/adapters/attachments/readiness.ts",
             "modules/files/server/src/adapters/attachments/service-repository.ts",
@@ -4391,9 +4236,7 @@
             "modules/files/server/src/adapters/attachments/migration-owner-sources.ts",
             "modules/files/server/src/adapters/attachments/preview.ts",
             "modules/files/server/src/adapters/collaboration-agent-sources.ts",
-            "modules/files/server/src/adapters/commercial-usage-facts.ts",
-            "modules/files/server/src/adapters/profile-media-storage.ts",
-            "modules/files/server/src/public/profile-media-storage.ts"
+            "modules/files/server/src/adapters/commercial-usage-facts.ts"
           ],
           "regression": [
             "tests/unit/shared.files/files-application.test.ts",
@@ -4449,7 +4292,8 @@
         "agent",
         "collaboration",
         "pms",
-        "manage_erpx"
+        "manage_erpx",
+        "catalogue"
       ],
       "source": [
         "modules/work-projection/server/src/**",
@@ -4516,8 +4360,6 @@
             "modules/organization/server/src/adapters/front-company-options.ts",
             "modules/organization/server/src/public/front-company-facts.ts",
             "modules/organization/server/src/public/front-company-options.ts",
-            "modules/people-payroll/server/src/adapters/work-ui-staff-facts.ts",
-            "modules/people-payroll/server/src/public/work-ui-staff-facts.ts",
             "modules/projects/server/src/adapters/work-ui-staff-facts.ts",
             "modules/projects/server/src/public/work-ui-staff-facts.ts",
             "modules/work-projection/server/src/adapters/front-app.ts",
@@ -4527,8 +4369,8 @@
             "modules/work-projection/server/src/adapters/navigation-context.ts",
             "modules/work-projection/server/src/adapters/navigation-counts.ts",
             "modules/work-projection/server/src/adapters/page-error.ts",
-            "modules/work-projection/server/src/adapters/page-layouts.ts",
-            "modules/work-projection/server/src/adapters/portal-quick-access.ts",
+            "modules/work-projection/server/src/domain/page-layouts.ts",
+            "modules/work-projection/server/src/domain/portal-quick-access.ts",
             "modules/work-projection/server/src/adapters/staff-api.ts",
             "modules/work-projection/server/src/adapters/staff-page.ts",
             "modules/work-projection/server/src/application/front-app.ts",
@@ -4538,7 +4380,6 @@
             "modules/work-projection/server/src/application/navigation-context.ts",
             "modules/work-projection/server/src/application/navigation-counts.ts",
             "modules/work-projection/server/src/application/page-error.ts",
-            "modules/work-projection/server/src/application/page-layouts.ts",
             "modules/work-projection/server/src/application/staff-api.ts",
             "modules/work-projection/server/src/application/staff-page.ts",
             "modules/work-projection/server/src/domain/front-app.ts",
@@ -4546,8 +4387,6 @@
             "modules/work-projection/server/src/domain/front-path.ts",
             "modules/work-projection/server/src/domain/front-quick-access.ts",
             "modules/work-projection/server/src/domain/list-page.ts",
-            "modules/work-projection/server/src/domain/page-layouts.ts",
-            "modules/work-projection/server/src/domain/portal-quick-access.ts",
             "modules/work-projection/server/src/domain/staff-api.ts",
             "modules/work-projection/server/src/public/front-app.ts",
             "modules/work-projection/server/src/public/front-icon.ts",
@@ -4555,7 +4394,6 @@
             "modules/work-projection/server/src/public/list-page.ts",
             "modules/work-projection/server/src/public/navigation-context.ts",
             "modules/work-projection/server/src/public/page-error.ts",
-            "modules/work-projection/server/src/public/page-layouts.ts",
             "modules/work-projection/server/src/public/portal-quick-access.ts",
             "modules/work-projection/server/src/public/staff-api.ts",
             "modules/workflow/server/src/adapters/work-ui-layout-effects.ts",
@@ -4593,7 +4431,6 @@
             "modules/work-projection/server/src/domain/quick-access-preferences.ts",
             "modules/work-projection/server/src/domain/staff-api.ts",
             "modules/work-projection/server/src/domain/work-cache.ts",
-            "modules/work-projection/server/src/domain/work-card-preferences.ts",
             "modules/work-projection/server/src/domain/work-cards.ts",
             "modules/work-projection/server/src/domain/work-items.ts",
             "modules/work-projection/server/src/domain/work-reports.ts",
@@ -4601,7 +4438,6 @@
             "modules/work-projection/server/src/application/calendar/access.ts",
             "modules/work-projection/server/src/application/calendar/announcements.ts",
             "modules/work-projection/server/src/application/calendar/appointments.ts",
-            "modules/work-projection/server/src/application/calendar/availability.ts",
             "modules/work-projection/server/src/application/calendar/commands.ts",
             "modules/work-projection/server/src/application/calendar/crm.ts",
             "modules/work-projection/server/src/application/calendar/customer-followups.ts",
@@ -4627,14 +4463,12 @@
             "modules/work-projection/server/src/application/navigation-context.ts",
             "modules/work-projection/server/src/application/navigation-counts.ts",
             "modules/work-projection/server/src/application/page-error.ts",
-            "modules/work-projection/server/src/application/page-layouts.ts",
             "modules/work-projection/server/src/application/staff-api.ts",
             "modules/work-projection/server/src/application/staff-page.ts",
             "modules/work-projection/server/src/application/work-cache.ts",
             "modules/work-projection/server/src/application/work-capabilities.ts",
             "modules/work-projection/server/src/application/work-items.ts",
             "modules/work-projection/server/src/application/work-reports.ts",
-            "modules/work-projection/server/src/application/work-review.ts",
             "modules/work-projection/server/src/application/work_role_store.rs",
             "modules/work-projection/server/src/application/work-summary.ts",
             "modules/work-projection/server/src/application/work.ts",
@@ -4642,7 +4476,6 @@
             "modules/work-projection/server/src/adapters/calendar/access.ts",
             "modules/work-projection/server/src/adapters/calendar/announcements.ts",
             "modules/work-projection/server/src/adapters/calendar/appointments.ts",
-            "modules/work-projection/server/src/adapters/calendar/availability.ts",
             "modules/work-projection/server/src/adapters/calendar/commands.ts",
             "modules/work-projection/server/src/adapters/calendar/crm.ts",
             "modules/work-projection/server/src/adapters/calendar/customer-followups.ts",
@@ -4666,9 +4499,7 @@
             "modules/work-projection/server/src/adapters/calendar-commands-facts.ts",
             "modules/work-projection/server/src/adapters/calendar-index-facts.ts",
             "modules/work-projection/server/src/adapters/calendar-reminders-facts.ts",
-            "modules/work-projection/server/src/adapters/collaboration-inbox-sources.ts",
             "modules/work-projection/server/src/adapters/domain-work.ts",
-            "modules/work-projection/server/src/adapters/executive-metric-watermarks.ts",
             "modules/work-projection/server/src/adapters/front-app.ts",
             "modules/work-projection/server/src/adapters/front-icon.ts",
             "modules/work-projection/server/src/adapters/front-quick-access.ts",
@@ -4676,15 +4507,12 @@
             "modules/work-projection/server/src/adapters/navigation-context.ts",
             "modules/work-projection/server/src/adapters/navigation-counts.ts",
             "modules/work-projection/server/src/adapters/page-error.ts",
-            "modules/work-projection/server/src/adapters/page-layouts.ts",
-            "modules/work-projection/server/src/adapters/portal-quick-access.ts",
             "modules/work-projection/server/src/adapters/staff-api.ts",
             "modules/work-projection/server/src/adapters/staff-page.ts",
             "modules/work-projection/server/src/adapters/work-cache.ts",
             "modules/work-projection/server/src/adapters/work-capabilities.ts",
             "modules/work-projection/server/src/adapters/work-items.ts",
             "modules/work-projection/server/src/adapters/work-reports.ts",
-            "modules/work-projection/server/src/adapters/work-review.ts",
             "modules/work-projection/server/src/adapters/work-role-options.ts",
             "modules/work-projection/server/src/adapters/work-role-store.ts",
             "modules/work-projection/server/src/adapters/work-summary.ts",
@@ -4700,7 +4528,6 @@
             "tests/integration/shared.calendar/calendar.test.ts",
             "tests/integration/operations/staff-work.test.ts",
             "tests/integration/shared.work/work-cache.test.ts",
-            "tests/integration/shared.work/work-review.test.ts",
             "tests/unit/shared.work/work-services.test.ts",
             "tests/unit/shared.work/work-ui-services.test.ts"
           ]
@@ -4742,7 +4569,8 @@
         "agent",
         "collaboration",
         "pms",
-        "manage_erpx"
+        "manage_erpx",
+        "catalogue"
       ],
       "source": [
         "platform/runtime/server/src/**",
@@ -4809,7 +4637,7 @@
             "platform/runtime/server/src/adapters/executive/main-evidence-sources.ts",
             "platform/runtime/server/src/adapters/executive/marketing-evidence.ts",
             "platform/runtime/server/src/adapters/executive/mcp.ts",
-            "platform/runtime/server/src/adapters/executive/metric-sources.ts",
+            "platform/runtime/server/src/domain/executive/metric-sources.ts",
             "platform/runtime/server/src/adapters/executive/metrics.ts",
             "platform/runtime/server/src/adapters/executive/planning-evidence.ts",
             "platform/runtime/server/src/adapters/executive/pos-evidence.ts",
@@ -4845,7 +4673,6 @@
             "platform/runtime/server/src/domain/executive/learning-evidence.ts",
             "platform/runtime/server/src/domain/executive/marketing-evidence.ts",
             "platform/runtime/server/src/domain/executive/mcp.ts",
-            "platform/runtime/server/src/domain/executive/metric-sources.ts",
             "platform/runtime/server/src/domain/executive/metrics.ts",
             "platform/runtime/server/src/domain/executive/operations-metric-ids.ts",
             "platform/runtime/server/src/domain/executive/planning-evidence.ts",
@@ -4900,10 +4727,22 @@
         "agent",
         "collaboration",
         "pms",
-        "manage_erpx"
+        "manage_erpx",
+        "catalogue"
       ],
       "source": [
         "platform/shared/server/src/**"
+      ],
+      "migration": "clean",
+      "kind": "kernel"
+    },
+    {
+      "id": "catalogue",
+      "modules": [
+        "catalogue"
+      ],
+      "source": [
+        "platform/catalog/**"
       ],
       "migration": "clean",
       "kind": "kernel"

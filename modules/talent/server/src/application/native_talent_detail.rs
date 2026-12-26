@@ -141,16 +141,34 @@ mod tests {
 
     #[test]
     fn query_validates_every_wire_fact_before_reaching_the_owner() {
-        assert!(TalentDetailQuery::new("app-1", "company-1", None, None, "user-1", false, false).is_ok());
-        assert!(TalentDetailQuery::new("bad id!", "company-1", None, None, "user-1", false, false).is_err());
+        assert!(
+            TalentDetailQuery::new("app-1", "company-1", None, None, "user-1", false, false)
+                .is_ok()
+        );
+        assert!(
+            TalentDetailQuery::new("bad id!", "company-1", None, None, "user-1", false, false)
+                .is_err()
+        );
         assert!(TalentDetailQuery::new("app-1", "", None, None, "user-1", false, false).is_err());
-        assert!(TalentDetailQuery::new("app-1", "company-1", Some("bad branch!"), None, "user-1", false, false).is_err());
+        assert!(
+            TalentDetailQuery::new(
+                "app-1",
+                "company-1",
+                Some("bad branch!"),
+                None,
+                "user-1",
+                false,
+                false
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
     async fn handler_returns_the_complete_owner_projection() {
         let handler = TalentDetailHandler::new(Arc::new(Probe));
-        let query = TalentDetailQuery::new("app-1", "company-1", None, None, "user-1", true, true).unwrap();
+        let query =
+            TalentDetailQuery::new("app-1", "company-1", None, None, "user-1", true, true).unwrap();
         let detail = handler.handle(query).await.unwrap().expect("detail");
         assert_eq!(detail.application["id"], "app-1");
         assert_eq!(detail.history.len(), 1);

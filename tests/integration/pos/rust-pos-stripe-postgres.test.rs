@@ -416,12 +416,14 @@ fn provider_profile_results_are_immutable_and_never_rebind_an_existing_company_a
                     let facts = serde_json::to_value(&profile).unwrap();
                     r.store_result(
                         &job,
-                        "connection",
-                        "ezze-co",
-                        &profile.account_id,
-                        &profile.account_id,
-                        &facts,
-                        NOW + 1,
+                        &StoreResult {
+                            kind: "connection",
+                            source_id: "ezze-co",
+                            account: &profile.account_id,
+                            provider_id: &profile.account_id,
+                            evidence: &facts,
+                            now: NOW + 1,
+                        },
                     )
                     .await?;
                     r.complete(&job, NOW + 1).await

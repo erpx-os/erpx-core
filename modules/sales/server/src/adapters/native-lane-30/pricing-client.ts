@@ -45,7 +45,7 @@ const unavailable = (code = "SALES_NATIVE_PRICE_LIST_UNAVAILABLE"): never => {
 const record = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown, max = 4096): v is string =>
-  typeof v === "string" && new TextEncoder().encode(v).length <= max;
+  typeof v === "string" && [...v].length <= max;
 const identifier = (v: unknown): v is string =>
   text(v, 200) && v.length > 0 && !/[\u0000-\u001f\u007f]/.test(v);
 const slug = (v: unknown): v is string =>

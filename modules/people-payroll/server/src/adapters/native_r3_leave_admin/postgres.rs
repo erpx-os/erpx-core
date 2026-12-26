@@ -102,6 +102,7 @@ pub const SQL_LEAVE_ADMIN_END_ASSIGNMENT: &str =
 pub const SQL_LEAVE_ADMIN_INSERT_ADJUSTMENT: &str = "INSERT INTO leave_balance_entries(id,company_id,engagement_id,leave_type_id,kind,units,effective_date,command_key,note,created_by,created_at) VALUES($1,$2,$3,$4,'adjustment',$5,$6,$7,$8,$9,$10) ON CONFLICT(company_id,command_key,kind,leave_type_id) DO NOTHING";
 /// Retained `leave_ss_stmt_15`: insert one accrual entry guarded by Company.
 pub const SQL_LEAVE_ADMIN_INSERT_ACCRUAL: &str = "INSERT INTO leave_balance_entries(id,company_id,engagement_id,leave_type_id,kind,units,effective_date,command_key,note,created_by,created_at)\n    SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'system:leave-accrual',$10 WHERE ($11::text IS NULL OR $2=$11)\n    ON CONFLICT(company_id,command_key,kind,leave_type_id) DO NOTHING";
+pub const SQL_LEAVE_ADMIN_RECEIPT_REPLAY: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5 AND authority_json::jsonb->>'assignmentId'=$6 AND authority_json::jsonb->>'userId'=$7";
 
 fn map_err(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
@@ -551,13 +552,17 @@ impl LeaveAdminCommandPort for PgLeaveAdminCommand {
                     })
                     .to_string();
                     let expected_hash = request_hash(&mut *connection, &identity).await?;
-                    let prior = sqlx::query(
-                        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-                    )
-                    .bind(&key)
-                    .fetch_optional(&mut *connection)
-                    .await
-                    .map_err(write_err)?;
+                    let prior = sqlx::query(SQL_LEAVE_ADMIN_RECEIPT_REPLAY)
+                        .bind(&key)
+                        .bind("leave.policy.manage")
+                        .bind(&who.user_id)
+                        .bind(&company)
+                        .bind(&company)
+                        .bind(&who.assignment_id)
+                        .bind(&who.user_id)
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(write_err)?;
                     if let Some(row) = prior {
                         let stored_hash: String = row.try_get("request_hash").map_err(write_err)?;
                         if stored_hash != expected_hash {
@@ -571,11 +576,21 @@ impl LeaveAdminCommandPort for PgLeaveAdminCommand {
                             .ok_or_else(|| TxError::Business(unavailable()))?;
                         return Ok(result);
                     }
+                    let recalled: Option<i32> = sqlx::query_scalar(
+                        "SELECT 1 FROM command_receipts WHERE command_id=$1",
+                    )
+                    .bind(&key)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(write_err)?;
+                    if recalled.is_some() {
+                        return Err(idempotency_conflict().into());
+                    }
                     date_range_check(&input)?;
-                    if let Some(timezone) = input.timezone() {
-                        if !exists_one(&mut *connection, SQL_LEAVE_ADMIN_TIMEZONE, timezone).await? {
-                            return Err(invalid("LEAVE_TIMEZONE", "Choose a valid timezone.").into());
-                        }
+                    if let Some(timezone) = input.timezone()
+                        && !exists_one(&mut *connection, SQL_LEAVE_ADMIN_TIMEZONE, timezone).await?
+                    {
+                        return Err(invalid("LEAVE_TIMEZONE", "Choose a valid timezone.").into());
                     }
                     duplicate_rule_check(&input)?;
                     let mut overlaps: Vec<(String, String, String)> = Vec::new();
@@ -1012,5 +1027,18 @@ mod tests {
         ] {
             assert!(!sql.contains('?'), "{sql}");
         }
+    }
+
+    #[test]
+    fn receipt_replay_is_scoped_to_persisted_actor_company_and_operation() {
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("command_receipts"));
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("command_id=$1"));
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("operation=$2"));
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("actor_id=$3"));
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("record_id=$4"));
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("authority_json::jsonb->>'companyId'=$5"));
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("authority_json::jsonb->>'assignmentId'=$6"));
+        assert!(SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains("authority_json::jsonb->>'userId'=$7"));
+        assert!(!SQL_LEAVE_ADMIN_RECEIPT_REPLAY.contains('?'));
     }
 }

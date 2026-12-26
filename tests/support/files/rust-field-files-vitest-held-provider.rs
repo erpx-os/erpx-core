@@ -461,7 +461,7 @@ async fn run_fixture(
         private["sessions"] = sessions.into();
     }
     if let Some(ref pools) = reads {
-        private["browser"] = serde_json::json!({"control":configuration::database(&p.review.system.control).await,"holding1":configuration::database(&p.review.system.holdings[0]).await,"holding2":configuration::database(&p.review.system.holdings[1]).await,"holding1Read":configuration::database(&pools[0]).await,"holding2Read":configuration::database(&pools[1]).await,"maker":{"email":"a@example.test","password":facts::account::fixture::PASSWORD},"companyId":"company","orderId":"issue-order","privateConfiguration":config_path});
+        private["browser"] = serde_json::json!({"control":configuration::scoped(&p.review.system.control,"control_db").await,"holding1":configuration::scoped(&p.review.system.holdings[0],"h001_db").await,"holding2":configuration::scoped(&p.review.system.holdings[1],"h002_db").await,"holding1Read":configuration::database(&pools[0]).await,"holding2Read":configuration::database(&pools[1]).await,"maker":{"email":"a@example.test","password":facts::account::fixture::PASSWORD},"companyId":"company","orderId":"issue-order","privateConfiguration":config_path});
         if let Some(cohort) = engineering {
             private["browser"]["controlRead"] = configuration::database(&cohort[1]).await;
             private["browser"]["holding3"] = configuration::database(&cohort[6]).await;

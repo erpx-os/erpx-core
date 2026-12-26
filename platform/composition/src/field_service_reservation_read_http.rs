@@ -72,6 +72,7 @@ pub fn field_service_reservation_read_router<C: Clock + Send + Sync + 'static>(
     reservation_read_router(policy, registry, scopes, targets, true)
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) fn field_service_reservation_read_router_without_shared_withdraw<C: Clock + Send + Sync + 'static>(
     policy: Arc<AccountPolicy>,
     registry: Arc<ConfiguredHoldingRegistry>,

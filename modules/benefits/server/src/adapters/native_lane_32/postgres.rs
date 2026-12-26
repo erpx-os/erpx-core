@@ -21,7 +21,7 @@ pub const SOURCE_SQL: &str = "SELECT b.*,p.name plan_name FROM benefit_payroll_i
 /// replaces the `?` placeholders with sqlx binds, narrows `b.*` to the exact
 /// consumed columns and adds `b.company_id=$5` so a caller cannot cross a
 /// Company boundary. Money columns are cast to bigint for a stable i64 decode.
-pub const EXECUTED_SQL: &str = "SELECT b.id,p.name plan_name,b.employee_deduction_minor::bigint employee_deduction_minor,b.employer_cost_minor::bigint employer_cost_minor,b.source_election_version::bigint source_election_version FROM benefit_payroll_inputs b JOIN benefit_elections e ON e.id=b.election_id JOIN benefit_plans p ON p.id=e.plan_id WHERE b.engagement_id=$1 AND b.currency=$2 AND b.status='released' AND b.effective_from<=$3 AND (b.effective_to IS NULL OR b.effective_to>=$4) AND b.company_id=$5 ORDER BY b.id";
+pub const EXECUTED_SQL: &str = "SELECT b.id,p.name plan_name,b.employee_deduction_minor::bigint employee_deduction_minor,b.employer_cost_minor::bigint employer_cost_minor,b.source_election_version::bigint source_election_version FROM benefit_payroll_inputs b JOIN benefit_elections e ON e.id=b.election_id AND e.company_id=b.company_id JOIN benefit_plans p ON p.id=e.plan_id AND p.company_id=e.company_id WHERE b.engagement_id=$1 AND b.currency=$2 AND b.status='released' AND b.effective_from<=$3 AND (b.effective_to IS NULL OR b.effective_to>=$4) AND b.company_id=$5 ORDER BY b.id";
 
 /// Pg-backed owner reader. All three joined tables are Benefits-owned; no
 /// People payroll authority, money calculation or receipt/audit effect is
@@ -123,5 +123,13 @@ mod tests {
         assert!(EXECUTED_SQL.contains(" ORDER BY b.id"));
         assert!(!EXECUTED_SQL.contains("b.*"));
         assert!(!EXECUTED_SQL.contains('?'));
+    }
+
+    #[test]
+    fn executed_sql_scopes_every_joined_table_to_the_payroll_company() {
+        assert!(EXECUTED_SQL.contains("JOIN benefit_elections e ON e.id=b.election_id AND e.company_id=b.company_id"));
+        assert!(EXECUTED_SQL.contains("JOIN benefit_plans p ON p.id=e.plan_id AND p.company_id=e.company_id"));
+        assert!(!EXECUTED_SQL.contains("JOIN benefit_elections e ON e.id=b.election_id JOIN"));
+        assert!(!EXECUTED_SQL.contains("JOIN benefit_plans p ON p.id=e.plan_id WHERE"));
     }
 }

@@ -24,8 +24,10 @@ pub struct PayGroupOptionsTarget {
     pub holding_slug: String,
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn PayGroupOptionsRead>>;
+
 struct OptionsState {
-    targets: BTreeMap<(String, String), Arc<dyn PayGroupOptionsRead>>,
+    targets: Readers,
 }
 
 fn missing() -> BusinessError {
@@ -108,7 +110,7 @@ fn bounded(body: impl serde::Serialize) -> Response {
 
 fn configure_readers(
     entries: impl IntoIterator<Item = (PayGroupOptionsTarget, Arc<dyn PayGroupOptionsRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PayGroupOptionsRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -126,9 +128,7 @@ fn configure_readers(
     Ok(configured)
 }
 
-fn finish(
-    configured: BTreeMap<(String, String), Arc<dyn PayGroupOptionsRead>>,
-) -> Result<Router, BusinessError> {
+fn finish(configured: Readers) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people-payroll/pay-group-options",

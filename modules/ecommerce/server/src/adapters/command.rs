@@ -76,7 +76,7 @@ impl EcommerceCommandRepository for PgEcommerceCommand<'_> {
             row.map(|row| {
                 Ok::<_, Error>(CommandReceipt {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: row.try_get::<Option<String>, _>("result_json")?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,

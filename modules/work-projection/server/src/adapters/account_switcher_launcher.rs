@@ -56,7 +56,7 @@ use erpx_identity_access_server::public::account_work_roles::{
 };
 use erpx_identity_access_server::public::effective_authority::HoldingWorkSourcePreparation;
 use erpx_identity_access_server::public::work_context::{
-    HoldingAccountWorkScope, HoldingWorkContextInspector, HoldingWorkspaceRequest,
+    HoldingWorkContextInspector, HoldingWorkspaceRequest,
 };
 use erpx_identity_access_server::public::{AccountPolicy, RequestAudience};
 use erpx_organization_server::public::organization_owner_write::owner_statement;
@@ -608,8 +608,7 @@ impl PolicySwitcherAdminOrigins {
                 .iter()
                 .find(|holding| {
                     holding
-                        .audience
-                        .splitn(4, ':')
+                        .audience.split(':')
                         .nth(2)
                         .is_some_and(|id| id == entry.holding_id.as_str())
                 })
@@ -1280,11 +1279,9 @@ pub fn choose_landing(
         if purchase.purpose(capability).is_some()
             && version_ok(assignment)
             && all_ready(&["people_payroll", "finance"])
-        {
-            if let Some(decision) = startup(kind, true) {
+            && let Some(decision) = startup(kind, true) {
                 return finish(definition, purchase, catalogue, deferred, decision);
             }
-        }
     }
     // Expense posting prerequisites for finance (`:126-129`).
     if landing.is_none()
@@ -1292,22 +1289,18 @@ pub fn choose_landing(
         && purchase.has_capabilities(&["people.directory", "people.expenses"])
         && version_ok(assignment)
         && all_ready(&["people_payroll", "finance"])
-    {
-        if let Some(decision) = startup(StartupEntryKind::ExpensePostingPrerequisites, true) {
+        && let Some(decision) = startup(StartupEntryKind::ExpensePostingPrerequisites, true) {
             return finish(definition, purchase, catalogue, deferred, decision);
         }
-    }
     // Payroll posting prerequisites for people (`:130-133`).
     if landing.is_none()
         && definition.id == "people"
         && purchase.has_capabilities(&["people.directory", "people.payroll"])
         && version_ok(assignment)
         && all_ready(&["people_payroll", "finance"])
-    {
-        if let Some(decision) = startup(StartupEntryKind::PayrollPostingPrerequisites, true) {
+        && let Some(decision) = startup(StartupEntryKind::PayrollPostingPrerequisites, true) {
             return finish(definition, purchase, catalogue, deferred, decision);
         }
-    }
     // Worker startup source records (`:134-149`).
     let worker: Option<(StartupEntryKind, &[&str])> = match definition.id.as_str() {
         "learn" => Some((
@@ -1325,15 +1318,12 @@ pub fn choose_landing(
         )),
         _ => None,
     };
-    if landing.is_none() {
-        if let Some((kind, modules)) = worker {
-            if version_ok(assignment) && all_ready(modules) {
-                if let Some(decision) = startup(kind, definition.shell_front) {
+    if landing.is_none()
+        && let Some((kind, modules)) = worker
+            && version_ok(assignment) && all_ready(modules)
+                && let Some(decision) = startup(kind, definition.shell_front) {
                     return finish(definition, purchase, catalogue, deferred, decision);
                 }
-            }
-        }
-    }
     // Manufacturing initial stock count (`:150-156`): a stock landing
     // without its source record yields no choice for this assignment.
     if definition.id == "manufacturing" {
@@ -1345,14 +1335,13 @@ pub fn choose_landing(
                 && has(assignment, "inventory.prepare")
                 && version_ok(assignment)
                 && all_ready(&["manufacturing", "inventory", "finance"]);
-            if eligible {
-                if let Some(decision) = startup(
+            if eligible
+                && let Some(decision) = startup(
                     StartupEntryKind::ManufacturingInitialPhysicalStockCount,
                     false,
                 ) {
                     return finish(definition, purchase, catalogue, deferred, decision);
                 }
-            }
             if landing == stock_landing && stock_landing.is_some() {
                 return None;
             }
@@ -1372,11 +1361,9 @@ pub fn choose_landing(
             if !eligible {
                 return None;
             }
-            match startup(StartupEntryKind::ManufacturingPostingSetup, false) {
-                Some(decision) => {
-                    return finish(definition, purchase, catalogue, deferred, decision);
-                }
-                None => return None,
+            {
+                let decision = startup(StartupEntryKind::ManufacturingPostingSetup, false)?;
+                return finish(definition, purchase, catalogue, deferred, decision);
             }
         }
     }
@@ -1387,11 +1374,9 @@ pub fn choose_landing(
         && has(assignment, "inventory.read")
         && has(assignment, "inventory.prepare")
         && all_ready(&["inventory", "sales", "finance"])
-    {
-        if let Some(decision) = startup(StartupEntryKind::InitialPhysicalStockCount, false) {
+        && let Some(decision) = startup(StartupEntryKind::InitialPhysicalStockCount, false) {
             return finish(definition, purchase, catalogue, deferred, decision);
         }
-    }
     let landing = landing?;
     let decision = LauncherLandingDecision {
         landing,

@@ -44,7 +44,7 @@ fn source(row: &sqlx::postgres::PgRow) -> Result<EvidenceSource, Error> {
         id: row.try_get("id")?,
         holding_id: row.try_get("holding_id")?,
         object_key: row.try_get("object_key")?,
-        size: i64::from(row.try_get::<i32, _>("size")?),
+        size: row.try_get::<i64, _>("size")?,
         sha256: row.try_get("sha256")?,
         source_state: row.try_get("source_state")?,
         mime: row.try_get("mime")?,

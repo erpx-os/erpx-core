@@ -86,7 +86,7 @@ impl ServiceInitialPhysicalStockSources {
         // Count reads purchases but never writes grants or history. Acquire
         // the read fence before the Holding's first snapshot so an absent
         // grant cannot be admitted from an older serializable snapshot.
-        drop(erpx_commercial_server::public::purchases::lock_purchase_read_sources(c).await?);
+        erpx_commercial_server::public::purchases::lock_purchase_read_sources(c).await?;
         erpx_workflow_server::public::service_initial_count_receipt::lock_service_initial_count_receipts(c).await?;
         erpx_workflow_server::public::service_count_decision_evidence::lock_service_count_decision_evidence(c).await?;
         erpx_inventory_server::public::service_initial_physical_count::lock_initial_count_inventory_sources(c).await?;

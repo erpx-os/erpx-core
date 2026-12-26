@@ -148,7 +148,7 @@ fn valid_identifier(value: &str) -> bool {
 
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn js_trim(value: &str) -> &str {
@@ -182,9 +182,9 @@ fn valid_quantity(value: &str) -> Option<i64> {
         None => (value, ""),
     };
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 3
+        || fraction.chars().count() > 3
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
         || value.contains('.') && fraction.is_empty()
     {
@@ -241,8 +241,8 @@ impl RecordSupplierPromiseCommand {
     pub(crate) fn validate_schema(&self) -> Result<(), BusinessError> {
         let quantity_syntax = |value: &str| {
             let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-            !whole.is_empty() && whole.len() <= 12 && whole.bytes().all(|b| b.is_ascii_digit())
-                && fraction.len() <= 3 && fraction.bytes().all(|b| b.is_ascii_digit())
+            !whole.is_empty() && whole.chars().count() <= 12 && whole.bytes().all(|b| b.is_ascii_digit())
+                && fraction.chars().count() <= 3 && fraction.bytes().all(|b| b.is_ascii_digit())
                 && (!value.contains('.') || !fraction.is_empty())
         };
         if !(1..=MAX_SAFE).contains(&self.expected_version)
@@ -436,7 +436,7 @@ impl PromiseOrderSource {
                 .as_ref()
                 .map(|value| value.as_str())
                 .is_some_and(|department| {
-                    self.department_id.as_ref().map(|value| value.as_str()) != Some(department)
+                    self.department_id.as_deref() != Some(department)
                 })
         {
             return Err(not_found());

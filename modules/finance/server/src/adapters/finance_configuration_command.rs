@@ -307,7 +307,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -327,7 +327,7 @@ fn valid_money(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=6).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=6).contains(&fraction.chars().count()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -348,7 +348,7 @@ fn decimal_to_minor(value: &str, scale: usize) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             if scale == 6 {
@@ -564,20 +564,31 @@ async fn new_uuid(c: &mut PgConnection) -> Result<String, Error> {
         .map_err(|_| unavailable())
 }
 
-async fn commit<T>(
-    c: &mut PgConnection,
-    actor: &ConfigurationCommandActor,
-    kind: &str,
+struct CommitRequest<'a, T> {
+    actor: &'a ConfigurationCommandActor,
+    kind: &'a str,
     values: Vec<Value>,
-    key: &CommandKey,
+    key: &'a CommandKey,
     now: i64,
-    operation: &str,
-    request_hash: &str,
-    result: &T,
-) -> Result<T, Error>
+    operation: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+async fn commit<T>(c: &mut PgConnection, request: CommitRequest<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitRequest {
+        actor,
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        request_hash,
+        result,
+    } = request;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -901,26 +912,28 @@ pub async fn create_party(
     prepared.credit_limit_minor = credit_minor;
     commit(
         c,
-        actor,
-        "finance_stmt_5",
-        vec![
-            json!(party_id),
-            json!(actor.company_id),
-            json!(prepared.kind),
-            json!(prepared.code),
-            json!(prepared.name),
-            json!(prepared.currency),
-            json!(prepared.tax_registration),
-            json!(prepared.payment_terms_days),
-            json!(credit_minor),
-            json!(now),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.party.create",
-        &request_hash,
-        &prepared,
+        CommitRequest {
+            actor,
+            kind: "finance_stmt_5",
+            values: vec![
+                json!(party_id),
+                json!(actor.company_id),
+                json!(prepared.kind),
+                json!(prepared.code),
+                json!(prepared.name),
+                json!(prepared.currency),
+                json!(prepared.tax_registration),
+                json!(prepared.payment_terms_days),
+                json!(credit_minor),
+                json!(now),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.party.create",
+            request_hash: &request_hash,
+            result: &prepared,
+        },
     )
     .await
 }
@@ -953,7 +966,7 @@ pub async fn create_tax_code(
     }
     let rate_micros = decimal_to_minor(&prepared.rate, 6)?;
     let recoverable_micros = decimal_to_minor(&prepared.recoverable, 6)?;
-    if rate_micros < 0 || recoverable_micros < 0 || recoverable_micros > 1_000_000 {
+    if rate_micros < 0 || !(0..=1_000_000).contains(&recoverable_micros) {
         return Err(invalid(
             "INVALID_TAX_RATE",
             "Tax rates must be non-negative and recoverable share at most 1.",
@@ -965,24 +978,26 @@ pub async fn create_tax_code(
     prepared.recoverable_micros = recoverable_micros;
     commit(
         c,
-        actor,
-        "finance_stmt_6",
-        vec![
-            json!(tax_code_id),
-            json!(actor.company_id),
-            json!(prepared.code),
-            json!(prepared.name),
-            json!(rate_micros),
-            json!(recoverable_micros),
-            json!(prepared.effective_from),
-            json!(prepared.effective_to),
-            json!("active"),
-        ],
-        command,
-        0,
-        "finance.taxCode.create",
-        &request_hash,
-        &prepared,
+        CommitRequest {
+            actor,
+            kind: "finance_stmt_6",
+            values: vec![
+                json!(tax_code_id),
+                json!(actor.company_id),
+                json!(prepared.code),
+                json!(prepared.name),
+                json!(rate_micros),
+                json!(recoverable_micros),
+                json!(prepared.effective_from),
+                json!(prepared.effective_to),
+                json!("active"),
+            ],
+            key: command,
+            now: 0,
+            operation: "finance.taxCode.create",
+            request_hash: &request_hash,
+            result: &prepared,
+        },
     )
     .await
 }
@@ -1017,23 +1032,25 @@ pub async fn create_budget(
     prepared.id = budget_id.clone();
     commit(
         c,
-        actor,
-        "finance_stmt_7",
-        vec![
-            json!(budget_id),
-            json!(actor.company_id),
-            json!(prepared.name),
-            json!(prepared.fiscal_year),
-            json!(prepared.currency),
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.budget.create",
-        &request_hash,
-        &prepared,
+        CommitRequest {
+            actor,
+            kind: "finance_stmt_7",
+            values: vec![
+                json!(budget_id),
+                json!(actor.company_id),
+                json!(prepared.name),
+                json!(prepared.fiscal_year),
+                json!(prepared.currency),
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.budget.create",
+            request_hash: &request_hash,
+            result: &prepared,
+        },
     )
     .await
 }
@@ -1079,28 +1096,30 @@ pub async fn create_lease(
     prepared.id = lease_id.clone();
     commit(
         c,
-        actor,
-        "finance_stmt_8",
-        vec![
-            json!(lease_id),
-            json!(actor.company_id),
-            json!(input.lease_number),
-            json!(input.counterparty),
-            json!(currency),
-            json!(input.commencement_date),
-            json!(input.end_date),
-            json!(input.payment_frequency.as_deref().unwrap_or("monthly")),
-            json!(payment_minor),
-            json!(discount_micros),
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.lease.create",
-        &request_hash,
-        &prepared,
+        CommitRequest {
+            actor,
+            kind: "finance_stmt_8",
+            values: vec![
+                json!(lease_id),
+                json!(actor.company_id),
+                json!(input.lease_number),
+                json!(input.counterparty),
+                json!(currency),
+                json!(input.commencement_date),
+                json!(input.end_date),
+                json!(input.payment_frequency.as_deref().unwrap_or("monthly")),
+                json!(payment_minor),
+                json!(discount_micros),
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.lease.create",
+            request_hash: &request_hash,
+            result: &prepared,
+        },
     )
     .await
 }
@@ -1146,28 +1165,30 @@ pub async fn create_loan(
     prepared.id = loan_id.clone();
     commit(
         c,
-        actor,
-        "finance_stmt_9",
-        vec![
-            json!(loan_id),
-            json!(actor.company_id),
-            json!(input.loan_number),
-            json!(input.lender),
-            json!(currency),
-            json!(principal_minor),
-            json!(annual_micros),
-            json!(input.commencement_date),
-            json!(input.maturity_date),
-            json!(principal_minor),
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.loan.create",
-        &request_hash,
-        &prepared,
+        CommitRequest {
+            actor,
+            kind: "finance_stmt_9",
+            values: vec![
+                json!(loan_id),
+                json!(actor.company_id),
+                json!(input.loan_number),
+                json!(input.lender),
+                json!(currency),
+                json!(principal_minor),
+                json!(annual_micros),
+                json!(input.commencement_date),
+                json!(input.maturity_date),
+                json!(principal_minor),
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.loan.create",
+            request_hash: &request_hash,
+            result: &prepared,
+        },
     )
     .await
 }
@@ -1219,24 +1240,26 @@ pub async fn create_revenue_contract(
     prepared.id = contract_id.clone();
     commit(
         c,
-        actor,
-        "finance_stmt_10",
-        vec![
-            json!(contract_id),
-            json!(actor.company_id),
-            json!(input.customer_id),
-            json!(input.contract_number),
-            json!(currency),
-            json!(price_minor),
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.revenueContract.create",
-        &request_hash,
-        &prepared,
+        CommitRequest {
+            actor,
+            kind: "finance_stmt_10",
+            values: vec![
+                json!(contract_id),
+                json!(actor.company_id),
+                json!(input.customer_id),
+                json!(input.contract_number),
+                json!(currency),
+                json!(price_minor),
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.revenueContract.create",
+            request_hash: &request_hash,
+            result: &prepared,
+        },
     )
     .await
 }
@@ -1289,24 +1312,26 @@ pub async fn create_revenue_obligation(
     prepared.id = obligation_id.clone();
     commit(
         c,
-        actor,
-        "finance_stmt_11",
-        vec![
-            json!(obligation_id),
-            json!(input.contract_id),
-            json!(input.description),
-            json!(allocated_minor),
-            json!(input.recognition_method),
-            json!(input.start_date),
-            json!(input.end_date),
-            json!(input.revenue_account_id),
-            json!(input.deferred_account_id),
-        ],
-        command,
-        0,
-        "finance.revenueObligation.create",
-        &request_hash,
-        &prepared,
+        CommitRequest {
+            actor,
+            kind: "finance_stmt_11",
+            values: vec![
+                json!(obligation_id),
+                json!(input.contract_id),
+                json!(input.description),
+                json!(allocated_minor),
+                json!(input.recognition_method),
+                json!(input.start_date),
+                json!(input.end_date),
+                json!(input.revenue_account_id),
+                json!(input.deferred_account_id),
+            ],
+            key: command,
+            now: 0,
+            operation: "finance.revenueObligation.create",
+            request_hash: &request_hash,
+            result: &prepared,
+        },
     )
     .await
 }

@@ -65,6 +65,14 @@ pub trait PayrollMoneyRead: Send + Sync {
         broad: bool,
     ) -> MoneyReadFuture<'a, Vec<Value>>;
 
+    fn recovery_item<'a>(
+        &'a self,
+        company: &'a str,
+        user: &'a str,
+        id: &'a str,
+        broad: bool,
+    ) -> MoneyReadFuture<'a, Option<Value>>;
+
     fn recovery_events<'a>(
         &'a self,
         company: &'a str,

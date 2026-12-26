@@ -2,6 +2,10 @@
 //! Holding/host, company and branch are isolated exactly like the other native
 //! owner routers; all query execution and projection stays in the Rust adapter.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_branch_header, require_company_header,
+    resolve_actor, scope_mismatch,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -19,19 +23,30 @@ use super::domain::{
 };
 use super::postgres::{PgCustomerRead, PgRecordFactsRead, PgSalesListRead};
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
-
 struct CustomerReadState {
     targets: BTreeMap<(String, String), Arc<dyn CustomerRead>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 struct RecordFactsState {
     targets: BTreeMap<(String, String), Arc<dyn RecordFactsRead>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 struct SalesListState {
     targets: BTreeMap<(String, String), Arc<dyn SalesListRead>>,
+    actor: Arc<dyn FinanceActorContextPort>,
+}
+
+async fn resolve_finance_actor(
+    actor_port: &dyn FinanceActorContextPort,
+    headers: &HeaderMap,
+    host: &str,
+    slug: &str,
+) -> Result<crate::adapters::finance_actor_context::FinanceActorContext, BusinessError> {
+    let actor = resolve_actor(actor_port, host, slug, headers, "finance.read").await?;
+    require_company_header(&actor, headers)?;
+    Ok(actor)
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -85,6 +100,16 @@ fn state_from<I>(entries: I) -> Result<Arc<CustomerReadState>, BusinessError>
 where
     I: IntoIterator<Item = (LaneTarget, Arc<dyn CustomerRead>)>,
 {
+    state_from_with_actor(entries, deny_actor())
+}
+
+fn state_from_with_actor<I>(
+    entries: I,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Arc<CustomerReadState>, BusinessError>
+where
+    I: IntoIterator<Item = (LaneTarget, Arc<dyn CustomerRead>)>,
+{
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -101,6 +126,7 @@ where
     }
     Ok(Arc::new(CustomerReadState {
         targets: configured,
+        actor,
     }))
 }
 
@@ -119,7 +145,18 @@ pub fn customer_read_router(
     reader: Arc<dyn CustomerRead>,
     targets: Vec<LaneTarget>,
 ) -> Result<Router, BusinessError> {
-    let state = state_from(targets.into_iter().map(|target| (target, reader.clone())))?;
+    customer_read_router_with_actor(reader, targets, deny_actor())
+}
+
+pub fn customer_read_router_with_actor(
+    reader: Arc<dyn CustomerRead>,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    let state = state_from_with_actor(
+        targets.into_iter().map(|target| (target, reader.clone())),
+        actor,
+    )?;
     Ok(router_from(state))
 }
 
@@ -129,10 +166,20 @@ pub fn customer_read_router(
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    let state = state_from(targets.into_iter().map(|(target, pool)| {
-        let reader: Arc<dyn CustomerRead> = Arc::new(PgCustomerRead::new(pool));
-        (target, reader)
-    }))?;
+    router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    let state = state_from_with_actor(
+        targets.into_iter().map(|(target, pool)| {
+            let reader: Arc<dyn CustomerRead> = Arc::new(PgCustomerRead::new(pool));
+            (target, reader)
+        }),
+        actor,
+    )?;
     Ok(router_from(state))
 }
 
@@ -144,19 +191,17 @@ async fn read(
     let result = async move {
         let host = unique_header(request.headers(), header::HOST)?
             .filter(|host| !host.is_empty())
-            .ok_or_else(domain::missing)?;
+            .ok_or_else(domain::missing)?
+            .to_owned();
         let reader = state
             .targets
-            .get(&(host.to_owned(), slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(domain::missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|company| domain::valid_company(company))
-            .ok_or_else(domain::invalid)?
-            .to_owned();
-        let branch = unique_header(request.headers(), CONTEXT_BRANCH)?
-            .filter(|branch| domain::valid_branch(branch))
-            .unwrap_or("")
-            .to_owned();
+        let headers = request.headers().clone();
+        let actor = resolve_finance_actor(state.actor.as_ref(), &headers, &host, &slug).await?;
+        require_branch_header(&actor, &headers)?;
+        let company = actor.company_id.clone();
+        let branch = actor.branch_id.clone().unwrap_or_default();
         let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
             .await
             .map_err(|_| domain::invalid())?;
@@ -179,6 +224,16 @@ fn record_facts_state_from<I>(entries: I) -> Result<Arc<RecordFactsState>, Busin
 where
     I: IntoIterator<Item = (LaneTarget, Arc<dyn RecordFactsRead>)>,
 {
+    record_facts_state_from_with_actor(entries, deny_actor())
+}
+
+fn record_facts_state_from_with_actor<I>(
+    entries: I,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Arc<RecordFactsState>, BusinessError>
+where
+    I: IntoIterator<Item = (LaneTarget, Arc<dyn RecordFactsRead>)>,
+{
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -195,18 +250,29 @@ where
     }
     Ok(Arc::new(RecordFactsState {
         targets: configured,
+        actor,
     }))
 }
 
 pub fn record_facts_router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    let state = record_facts_state_from(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgRecordFactsRead::new(pool)) as Arc<dyn RecordFactsRead>,
-        )
-    }))?;
+    record_facts_router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn record_facts_router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    let state = record_facts_state_from_with_actor(
+        targets.into_iter().map(|(target, pool)| {
+            (
+                target,
+                Arc::new(PgRecordFactsRead::new(pool)) as Arc<dyn RecordFactsRead>,
+            )
+        }),
+        actor,
+    )?;
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/finance/record-facts",
@@ -223,15 +289,15 @@ async fn read_record_facts(
     let result = async move {
         let host = unique_header(request.headers(), header::HOST)?
             .filter(|host| !host.is_empty())
-            .ok_or_else(domain::missing)?;
+            .ok_or_else(domain::missing)?
+            .to_owned();
         let reader = state
             .targets
-            .get(&(host.to_owned(), slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(domain::missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|company| domain::valid_company(company))
-            .ok_or_else(domain::invalid)?
-            .to_owned();
+        let headers = request.headers().clone();
+        let actor = resolve_finance_actor(state.actor.as_ref(), &headers, &host, &slug).await?;
+        let company = actor.company_id.clone();
         let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
             .await
             .map_err(|_| domain::invalid())?;
@@ -255,6 +321,16 @@ fn sales_list_state_from<I>(entries: I) -> Result<Arc<SalesListState>, BusinessE
 where
     I: IntoIterator<Item = (LaneTarget, Arc<dyn SalesListRead>)>,
 {
+    sales_list_state_from_with_actor(entries, deny_actor())
+}
+
+fn sales_list_state_from_with_actor<I>(
+    entries: I,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Arc<SalesListState>, BusinessError>
+where
+    I: IntoIterator<Item = (LaneTarget, Arc<dyn SalesListRead>)>,
+{
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -271,18 +347,29 @@ where
     }
     Ok(Arc::new(SalesListState {
         targets: configured,
+        actor,
     }))
 }
 
 pub fn sales_list_router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    let state = sales_list_state_from(targets.into_iter().map(|(target, pool)| {
-        (
-            target,
-            Arc::new(PgSalesListRead::new(pool)) as Arc<dyn SalesListRead>,
-        )
-    }))?;
+    sales_list_router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn sales_list_router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    let state = sales_list_state_from_with_actor(
+        targets.into_iter().map(|(target, pool)| {
+            (
+                target,
+                Arc::new(PgSalesListRead::new(pool)) as Arc<dyn SalesListRead>,
+            )
+        }),
+        actor,
+    )?;
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/finance/sales-list-read",
@@ -299,20 +386,32 @@ async fn read_sales_list(
     let result = async move {
         let host = unique_header(request.headers(), header::HOST)?
             .filter(|host| !host.is_empty())
-            .ok_or_else(domain::missing)?;
+            .ok_or_else(domain::missing)?
+            .to_owned();
         let reader = state
             .targets
-            .get(&(host.to_owned(), slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(domain::missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|company| domain::valid_company(company))
-            .ok_or_else(domain::invalid)?
-            .to_owned();
+        let headers = request.headers().clone();
+        let actor = resolve_finance_actor(state.actor.as_ref(), &headers, &host, &slug).await?;
+        let company = actor.company_id.clone();
         let bytes = to_bytes(request.into_body(), MAX_BODY_BYTES)
             .await
             .map_err(|_| domain::invalid())?;
-        let payload: SalesListRequest =
+        let mut payload: SalesListRequest =
             serde_json::from_slice(&bytes).map_err(|_| domain::invalid())?;
+        if let Some(branch) = &actor.branch_id {
+            match &payload.branch_id {
+                Some(requested) if requested != branch => return Err(scope_mismatch()),
+                _ => payload.branch_id = Some(branch.clone()),
+            }
+        }
+        if let Some(department) = &actor.department_id {
+            match &payload.department_id {
+                Some(requested) if requested != department => return Err(scope_mismatch()),
+                _ => payload.department_id = Some(department.clone()),
+            }
+        }
         let value = handle_sales_list(reader.as_ref(), &company, &payload).await?;
         Ok::<_, BusinessError>(serde_json::json!({"kind":payload.kind,"value":value}))
     }

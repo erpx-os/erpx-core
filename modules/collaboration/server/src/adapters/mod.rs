@@ -5,6 +5,7 @@ pub(crate) mod native_command_http;
 pub(crate) mod native_command_postgres;
 pub(crate) mod notification_statement;
 pub(crate) mod notification_statement_http;
+pub(crate) mod notification_templates;
 pub(crate) mod social_source_policy;
 pub(crate) mod task_source_origin;
 pub(crate) mod web_push_preferences;
@@ -15,6 +16,7 @@ pub(crate) mod work_task_social_classifier;
 pub(crate) mod field_service_notifications;
 pub(crate) mod service_count_flow_notification;
 
+pub(crate) mod collaboration_plan_execute;
 pub(crate) mod collaboration_work;
 
 pub(crate) mod collaboration_work_pg;
@@ -22,6 +24,8 @@ pub(crate) mod collaboration_work_pg;
 pub(crate) mod collaboration_work_wire;
 
 pub(crate) mod handbook;
+
+pub(crate) mod handbook_pg;
 
 pub(crate) mod handbook_http;
 

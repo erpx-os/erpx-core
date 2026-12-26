@@ -151,7 +151,7 @@ pub fn project_scope(
     operation: Operation,
     row: Option<&ProjectFacts>,
 ) -> Result<ProjectScope, BusinessError> {
-    let permitted = actor.has_permission(&project_required_permission(operation.is_read()));
+    let permitted = actor.has_permission(project_required_permission(operation.is_read()));
     let Some(row) = row else {
         return Err(err(
             FailureKind::NotFound,

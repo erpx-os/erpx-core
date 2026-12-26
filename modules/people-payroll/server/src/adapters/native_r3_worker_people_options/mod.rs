@@ -14,9 +14,10 @@ mod postgres;
 
 pub use application::{PeopleFuture, WorkerPeopleOptionsRead};
 pub use domain::{
-    MAX_PEOPLE, MAX_QUERY, WorkerPersonOption, invalid, unavailable, valid_id, valid_query,
+    MAX_PEOPLE, MAX_QUERY, WorkerPersonOption, hr_forbidden, invalid, scope_required, unavailable,
+    valid_id, valid_query,
 };
-pub use http::{WorkerPeopleOptionsTarget, router, router_with_reader};
+pub use http::{WorkerPeopleOptionsTarget, router, router_with_authority};
 pub use postgres::{PgWorkerPeopleOptionsRead, SQL_ORACLE_SHA256, SQL_WORKER_PEOPLE_OPTIONS};
 
 #[cfg(test)]

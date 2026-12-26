@@ -14,6 +14,6 @@ pub use crate::adapters::legal_http_sources::{
 };
 pub use crate::application::legal_sources::{
     FailClosedLegalSourcePorts, LegalPreservedSource, LegalSourceAttachCommand, LegalSourcePorts,
-    SOURCE_ATTACH_OPERATION, SOURCE_BYTES_LIMIT, execute_source_attach_command,
+    SOURCE_ATTACH_OPERATION, SOURCE_BYTES_LIMIT, SourceAttach, execute_source_attach_command,
     parse_source_attach_command,
 };

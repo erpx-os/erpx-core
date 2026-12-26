@@ -276,7 +276,7 @@ impl<C: Clock + Send + Sync + 'static> CrmSalesProjectionService<C> {
                         };
                         Ok(SalesProjectionHttpResponse {
                             data,
-                            context: context(&current),
+                            context: context(current),
                         })
                     })
                 },

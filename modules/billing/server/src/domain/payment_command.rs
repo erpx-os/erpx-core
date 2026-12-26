@@ -227,7 +227,7 @@ pub fn result_json(url: Option<&str>) -> String {
 /// exact retained shapes survive: `{ok:true}` or `{ok:true,url}` with
 /// an allow-listed Stripe URL.
 pub fn parse_result(value: &str) -> Result<Option<String>, BusinessError> {
-    if value.len() > 2048 {
+    if value.chars().count() > 2048 {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -539,5 +539,15 @@ mod tests {
         let identity = portal().identity(&actor, &target);
         assert!(identity.contains(r#""action":"portal""#), "{identity}");
         assert!(identity.contains(r#""holding":"h001""#), "{identity}");
+    }
+
+    #[test]
+    fn result_bound_counts_unicode_scalars() {
+        let within = format!("{{\"ok\":\"{}\",\"ok\":true}}", "ก".repeat(1000));
+        assert_eq!(parse_result(&within).unwrap(), None);
+        let astral = format!("{{\"ok\":\"{}\",\"ok\":true}}", "😀".repeat(1000));
+        assert_eq!(parse_result(&astral).unwrap(), None);
+        let beyond = format!("{{\"ok\":\"{}\",\"ok\":true}}", "ก".repeat(3000));
+        assert!(parse_result(&beyond).is_err());
     }
 }

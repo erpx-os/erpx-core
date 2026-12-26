@@ -289,7 +289,6 @@ const KINDS: &[&str] = &[
 ];
 
 /// Every allow-listed owner plan kind in registry order.
-
 /// Built rollout segment template for the people-evaluation scheduled kinds
 /// (POS/PMS pattern): the release literal is stamped from the same compiled
 /// artifact at plan time and the built kinds fail closed while unbuilt.
@@ -405,7 +404,7 @@ pub fn people_evaluation_artifact_version() -> &'static str {
 }
 
 fn pe_is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn pe_extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -491,7 +490,7 @@ fn pe_validate_roster_identity(identity: &str) -> bool {
 /// so the accepted side of the wrapper is the fixed `FALSE` render; the
 /// segment is reconstructed identity-exact before substitution.
 fn pe_validate_eng_scheduled(scheduled: &str, artifact: &str, subject: &str) -> bool {
-    if scheduled.is_empty() || scheduled.len() > 32768 {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -551,7 +550,7 @@ fn pe_validate_eng_scheduled(scheduled: &str, artifact: &str, subject: &str) -> 
 fn pe_valid_read_value(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => true,
-        serde_json::Value::String(s) => !s.is_empty() && s.len() <= 1_000_000,
+        serde_json::Value::String(s) => !s.is_empty() && s.chars().count() <= 1_000_000,
         serde_json::Value::Number(n) => n.as_i64().is_some_and(|v| v >= 0),
         _ => false,
     }
@@ -710,6 +709,10 @@ pub fn plan_learning_scheduled_compiled(
     kind: &str,
     values: &[serde_json::Value],
 ) -> Option<(String, Vec<serde_json::Value>)> {
+    if PEOPLE_EVALUATION_ENG_KINDS.contains(&kind) || PEOPLE_EVALUATION_BUILT_KINDS.contains(&kind)
+    {
+        return plan_people_evaluation_scheduled_compiled(kind, values);
+    }
     plan_learning_scheduled(kind, values, people_evaluation_artifact_version())
 }
 
@@ -737,7 +740,7 @@ fn scheduled_kind(kind: &str) -> bool {
 fn valid_plain_value(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null => true,
-        serde_json::Value::String(s) => s.len() <= 1_000_000,
+        serde_json::Value::String(s) => s.chars().count() <= 1_000_000,
         serde_json::Value::Number(n) => {
             n.as_u64().is_some_and(|v| v <= 9_007_199_254_740_991)
         }
@@ -761,7 +764,7 @@ pub fn plan_kind_compiled(
         .or_else(|| lock_statement(kind))
         .or_else(|| write_statement(kind))?;
     if sql.is_empty()
-        || sql.len() > 12_000
+        || sql.chars().count() > 12_000
         || sql.contains(';')
         || sql.contains("__LEARNING_SCHEDULED__")
     {
@@ -933,10 +936,10 @@ mod tests {
             (LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_READ, 975usize, 9usize, "26c7e81a04515d520cc3b7886426a40f57c0a4be9f81f91f918b734292f5325f"),
             (LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_WRITE, 976usize, 9usize, "9d4e8ce84971e3c1b1f3c6396d058a501fbf90c17716ff0c9892ac3c17dd0f8d"),
             (LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_REVIEW, 977usize, 9usize, "e64507ddf4cfa76afb4d6b0be75e340bfc3d79dc19c37639e8025fcda1f66e8f"),
-            (LEARNING_RD_ATTACHMENT_CURRENT_PLAIN, 1154usize, 19usize, "16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb"),
-            (LEARNING_RD_ATTACHMENT_CURRENT_HR, 2233usize, 23usize, "0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8"),
-            (LEARNING_RD_ATTACHMENT_CURRENT_AUTHORITY, 1400usize, 25usize, "044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291"),
-            (LEARNING_RD_ATTACHMENT_CURRENT_AUTHORITY_HR, 2479usize, 29usize, "5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149"),
+            (LEARNING_RD_ATTACHMENT_CURRENT_PLAIN, 1170usize, 19usize, "c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6"),
+            (LEARNING_RD_ATTACHMENT_CURRENT_HR, 2249usize, 23usize, "9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b"),
+            (LEARNING_RD_ATTACHMENT_CURRENT_AUTHORITY, 1416usize, 25usize, "9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25"),
+            (LEARNING_RD_ATTACHMENT_CURRENT_AUTHORITY_HR, 2495usize, 29usize, "e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147"),
             (LEARNING_RD_EXEC_METRIC_COMPLETIONS_OPEN_BRANCH, 667usize, 7usize, "a232648a8f0e05ee146ce8306103298e8fc16753ce6507854003ad64bd9db9d6"),
             (LEARNING_RD_EXEC_METRIC_COMPLETIONS_OPEN_DEPARTMENT, 675usize, 7usize, "61fd0b3c0f9c441bbf02c804bbdac304d96aa7f0505791be5686188736c16732"),
             (LEARNING_RD_EXEC_METRIC_COMPLETIONS_OPEN_MONTH, 494usize, 7usize, "4a76a0a7be13b9993ae5001dc78ea4353c960dd58ccb0720524a90243d2fb2c9"),
@@ -1191,7 +1194,7 @@ mod tests {
         // purchase read witness carried one. Every kind now balances.
         assert_eq!(
             digest(LEARNING_PLAN_SOURCES_JSON),
-            "927ec0cbd592cfd46af7a36a7428108e6a6d85d9d05caa80568101d04614bc56"
+            "3466e3707c6b9411342d56fb8ac194a76f8068ebaedb5fb4c6ab20b39fe8420c"
         );
     }
 }

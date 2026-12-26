@@ -1,5 +1,6 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import type { ManagementSnapshot } from '@erpx/identity-access-ui/lib/user-management';
 
 type Holding = Readonly<{ origin: string; holdingSlug: string; holdingId: string }>;
 type Configuration = Readonly<{
@@ -197,11 +198,11 @@ async function request(
 }
 
 /** Read the management workspace for a selected Holding identity. */
-export function nativeUserManagementReadForHolding(
+export async function nativeUserManagementReadForHolding(
   headers: Headers,
   holdingId: string,
-): Promise<unknown> {
-  return requestHolding(headers, holdingById(holdingId, configuration()), '', 'GET');
+): Promise<ManagementSnapshot> {
+  return (await requestHolding(headers, holdingById(holdingId, configuration()), '', 'GET')) as ManagementSnapshot;
 }
 
 /** Server-side transport by the selected Holding identity (no browser slug). */
@@ -231,11 +232,11 @@ export function nativeUserManagementSaveForHolding(
 }
 
 /** Read the current management workspace snapshot. */
-export function nativeUserManagementRead(
+export async function nativeUserManagementRead(
   headers: Headers,
   holdingSlug: string,
-): Promise<unknown> {
-  return request(headers, holdingSlug, '', 'GET');
+): Promise<ManagementSnapshot> {
+  return (await request(headers, holdingSlug, '', 'GET')) as ManagementSnapshot;
 }
 
 /** Preview one reviewed management change. */

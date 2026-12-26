@@ -15,6 +15,24 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId};
 use sqlx::{Connection, PgConnection};
 
 type Error = PgTransactionError<BusinessError>;
+type TaskRow = (String, String, String, i64, String, Option<String>, Option<i64>);
+type ActualRow = (
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+    i64,
+);
 
 async fn serializable(connection: &mut PgConnection) -> Result<(), Error> {
     if !connection.is_in_transaction() {
@@ -45,7 +63,7 @@ impl<'a> PgProjectGraphRead<'a> {
         project_id: &str,
     ) -> Result<Vec<GraphTask>, Error> {
         serializable(&mut *self.connection).await?;
-        let rows: Vec<(String, String, String, i64, String, Option<String>, Option<i64>)> =
+        let rows: Vec<TaskRow> =
             sqlx::query_as(
                 "SELECT t.id,t.title,t.state,t.version,t.assignee_user_id,b.milestone_id,b.version \
                  FROM staff_tasks t LEFT JOIN staff_project_task_packages b \
@@ -74,7 +92,6 @@ impl<'a> PgProjectGraphRead<'a> {
             .collect())
     }
 
-    #[allow(clippy::type_complexity)]
     pub async fn actuals(
         &mut self,
         company: &CompanyId,
@@ -82,24 +99,7 @@ impl<'a> PgProjectGraphRead<'a> {
         actor_user_id: &str,
     ) -> Result<Vec<GraphActual>, Error> {
         serializable(&mut *self.connection).await?;
-        type Row = (
-            String,
-            String,
-            String,
-            String,
-            i64,
-            Option<i64>,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            bool,
-            i64,
-        );
-        let rows: Vec<Row> = sqlx::query_as(
+        let rows: Vec<ActualRow> = sqlx::query_as(
             "SELECT a.id,a.milestone_id,a.source_kind,a.source_id,a.source_version,\
              a.minutes,\
              CASE WHEN a.source_kind='cost_allocation' THEN a.amount_minor END amount_minor,\

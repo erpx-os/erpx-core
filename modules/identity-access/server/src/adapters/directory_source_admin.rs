@@ -341,11 +341,11 @@ impl PostgresDirectory {
         let assignment = retained.audit_assignment();
         let reason = retained.audit_reason();
         if actor.is_empty()
-            || actor.len() > 200
+            || actor.chars().count() > 200
             || assignment.is_empty()
-            || assignment.len() > 200
+            || assignment.chars().count() > 200
             || reason.trim().is_empty()
-            || reason.len() > 4096
+            || reason.chars().count() > 4096
         {
             return Err(Denial::InconsistentObservation.business().into());
         }

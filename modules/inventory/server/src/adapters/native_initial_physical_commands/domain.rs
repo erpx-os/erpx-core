@@ -130,7 +130,7 @@ fn int_value(value: &Value) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_u64().and_then(|n| i64::try_from(n).ok()))
-        .filter(|n| value.as_f64().is_some_and(|f| f.fract() == 0.0))
+        .filter(|_n| value.as_f64().is_some_and(|f| f.fract() == 0.0))
 }
 
 fn bounded_text(value: &Value, min: usize, max: usize) -> Option<String> {

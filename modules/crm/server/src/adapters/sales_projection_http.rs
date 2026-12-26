@@ -13,7 +13,7 @@
 //! to TypeScript: an unregistered target, an invalid query or an
 //! invalid reply fails closed.
 use erpx_platform_runtime_server::public::http_support::{
-    Body, HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
+    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
     State, StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -147,14 +147,14 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -269,7 +269,7 @@ fn sales_projection_query(
     let Some(raw) = request.uri().query() else {
         return Err(malformed());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut company_id: Option<String> = None;
@@ -423,6 +423,7 @@ async fn read_open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::Body;
 
     fn target(host: &str, slug: &str, origin: &str) -> SalesProjectionHttpTarget {
         SalesProjectionHttpTarget {

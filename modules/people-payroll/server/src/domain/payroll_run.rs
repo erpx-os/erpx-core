@@ -234,7 +234,7 @@ pub fn valid_date(value: &str) -> bool {
     let year = value[..4].parse::<i32>().unwrap_or(0);
     let month = value[5..7].parse::<u32>().unwrap_or(0);
     let day = value[8..].parse::<u32>().unwrap_or(0);
-    month >= 1 && month <= 12 && day >= 1 && day <= days_in_month(year, month)
+    (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)
 }
 
 fn leap(year: i32) -> bool {
@@ -1686,11 +1686,13 @@ fn prior_calculation(item: &ThaiPriorItem) -> Result<(i64, i64, i64), BusinessEr
     ))
 }
 
+type ThaiResult = (i64, i64, i64, i64, Vec<AppliedComponent>, Value);
+
 fn apply_thai_statutory(
     calculated: GrossCalculation,
     evidence: &ThaiStatutoryEvidence,
     run: &PayrollRun,
-) -> Result<(i64, i64, i64, i64, Vec<AppliedComponent>, Value), BusinessError> {
+) -> Result<ThaiResult, BusinessError> {
     let mut applied = calculated.applied.clone();
     let earnings: Vec<&AppliedComponent> = applied
         .iter()

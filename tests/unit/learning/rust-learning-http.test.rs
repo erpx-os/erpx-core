@@ -43,6 +43,9 @@ impl LearningHttpBackend for Probe {
                 LearningHttpCommand::Detail { assignment_id } => {
                     format!("detail|{assignment_id}")
                 }
+                LearningHttpCommand::CourseDetail { course_id } => {
+                    format!("course-detail|{course_id}")
+                }
                 LearningHttpCommand::EligibilityFacts { query } => format!(
                     "eligibility|{}|{}|{}",
                     query.person_id, query.eligibility_code, query.effective_date
@@ -150,6 +153,11 @@ impl LearningHttpBackend for Probe {
                         "history": [],
                         "handoff": null,
                         "certificate": null
+                    }),
+                    LearningHttpCommand::CourseDetail { course_id } => serde_json::json!({
+                        "id": course_id,
+                        "status": "published",
+                        "version": 2
                     }),
                     LearningHttpCommand::EligibilityFacts { .. } => serde_json::json!({
                         "person_id": "person-learner",
@@ -448,6 +456,18 @@ async fn actual_router_forwards_every_learning_command_and_bounded_read() {
     let (status, body, _) = http(
         addr,
         get(
+            "/api/v1/holdings/acme/learning/courses/learning-course-1",
+            "acme.example.test",
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["id"], "learning-course-1");
+    assert_eq!(body["data"]["status"], "published");
+
+    let (status, body, _) = http(
+        addr,
+        get(
             "/api/v1/holdings/acme/learning/eligibility/person-learner?code=equipment_operator&effectiveDate=2026-11-04",
             "acme.example.test",
         ),
@@ -538,6 +558,7 @@ async fn actual_router_forwards_every_learning_command_and_bounded_read() {
         vec![
             "workspace|true",
             "detail|learning-assignment-1",
+            "course-detail|learning-course-1",
             "eligibility|person-learner|equipment_operator|2026-11-04",
             "course-create|learning-course-command-1|Safe equipment operation",
             "course-change|learning-course-1|learning-course-command-2|publish",

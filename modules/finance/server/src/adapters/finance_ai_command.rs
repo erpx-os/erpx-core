@@ -29,8 +29,8 @@
 //! (unavailable). Composition owns the session, permissions,
 //! the production-feature fact and the serializable unit.
 use super::finance_invoice_command::{
-    InvoiceAiDraftPort, InvoiceCommandActor, InvoiceCommandFacts, InvoiceInput,
-    create_invoice_draft,
+    CreateInvoiceDraftParams, InvoiceAiDraftPort, InvoiceCommandActor, InvoiceCommandFacts,
+    InvoiceInput, create_invoice_draft,
 };
 use super::finance_owner_write::statement_sql;
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
@@ -398,13 +398,17 @@ fn bind_all<'q>(
     query
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 /// Execute a registered guard condition verbatim on the locked unit.
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -485,25 +489,54 @@ where
         .ok_or_else(unavailable)
 }
 
+struct Receipt<'a, T> {
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
 /// Write the single workflow receipt for a multi-step commit through
 /// the ledger-only `finance_command_receipt` kind.
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &AiCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    receipt: Receipt<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Receipt {
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = receipt;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -514,17 +547,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -651,7 +674,7 @@ fn production_enabled(facts: &AiCommandFacts) -> Result<(), Error> {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -701,22 +724,37 @@ async fn exec_kind(c: &mut PgConnection, kind: &str, values: Vec<Value>) -> Resu
     Ok(result.rows_affected())
 }
 
+struct KindCommit<'a, T> {
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 async fn commit_kind<T>(
     c: &mut PgConnection,
     actor: &AiCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    commit: KindCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let KindCommit {
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -796,7 +834,7 @@ pub fn validate_ai_prepare(input: &AiPrepareInput) -> Result<AiPrepareInput, Bus
         && bounded(&input.period_id)
         && bounded(&input.chart_id)
         && input.filing_month.as_ref().is_none_or(|month| {
-            month.len() == 7
+            month.chars().count() == 7
                 && month.as_bytes().get(4) == Some(&b'-')
                 && matches!(
                     &month[5..7],
@@ -1046,40 +1084,42 @@ pub async fn save_ai_policy(
     commit_kind(
         c,
         actor,
-        POLICY_KIND,
-        vec![
-            json!(actor.company_id),
-            json!(prepared.enabled),
-            json!(version),
-            json!(kinds_json),
-            json!(
-                prepared
-                    .timezone
-                    .clone()
-                    .unwrap_or_else(|| "Asia/Bangkok".to_owned())
-            ),
-            json!(prepared.daily_limit.unwrap_or(10)),
-            json!(prepared.monthly_limit.unwrap_or(100)),
-            json!(delegate_json),
-            json!(prepared.reason),
-            json!(actor.user_id),
-            json!(now),
-            json!(event_uuid),
-            json!(actor.company_id),
-            Value::Null,
-            json!("policy"),
-            json!(actor.user_id),
-            json!(command.as_str()),
-            json!(evidence),
-            json!(now),
-        ],
-        command,
-        now,
-        operation,
-        &actor.company_id,
-        version,
-        &request_hash,
-        &result,
+        KindCommit {
+            kind: POLICY_KIND,
+            values: vec![
+                json!(actor.company_id),
+                json!(prepared.enabled),
+                json!(version),
+                json!(kinds_json),
+                json!(
+                    prepared
+                        .timezone
+                        .clone()
+                        .unwrap_or_else(|| "Asia/Bangkok".to_owned())
+                ),
+                json!(prepared.daily_limit.unwrap_or(10)),
+                json!(prepared.monthly_limit.unwrap_or(100)),
+                json!(delegate_json),
+                json!(prepared.reason),
+                json!(actor.user_id),
+                json!(now),
+                json!(event_uuid),
+                json!(actor.company_id),
+                Value::Null,
+                json!("policy"),
+                json!(actor.user_id),
+                json!(command.as_str()),
+                json!(evidence),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation,
+            record_id: &actor.company_id,
+            version,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1195,13 +1235,15 @@ pub async fn queue_ai_prepare(
             return commit_receipt(
                 c,
                 actor,
-                command,
-                now,
-                operation,
-                &prepared.source_id,
-                snapshot.version,
-                &request_hash,
-                &result,
+                Receipt {
+                    key: command,
+                    now,
+                    operation,
+                    record_id: &prepared.source_id,
+                    version: snapshot.version,
+                    request_hash: &request_hash,
+                    result: &result,
+                },
             )
             .await;
         }
@@ -1358,15 +1400,17 @@ pub async fn queue_ai_prepare(
     commit_kind(
         c,
         actor,
-        kind_str,
-        values,
-        command,
-        now,
-        operation,
-        &prepared.source_id,
-        snapshot.version,
-        &request_hash,
-        &result,
+        KindCommit {
+            kind: kind_str,
+            values,
+            key: command,
+            now,
+            operation,
+            record_id: &prepared.source_id,
+            version: snapshot.version,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1452,26 +1496,28 @@ pub async fn dismiss_ai_proposal(
     commit_kind(
         c,
         actor,
-        DISMISS_KIND,
-        vec![
-            json!(now),
-            json!(id),
-            json!(event_uuid),
-            json!(actor.company_id),
-            json!(id),
-            json!("dismiss"),
-            json!(actor.user_id),
-            json!(command.as_str()),
-            json!(evidence),
-            json!(now),
-        ],
-        command,
-        now,
-        operation,
-        id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        KindCommit {
+            kind: DISMISS_KIND,
+            values: vec![
+                json!(now),
+                json!(id),
+                json!(event_uuid),
+                json!(actor.company_id),
+                json!(id),
+                json!("dismiss"),
+                json!(actor.user_id),
+                json!(command.as_str()),
+                json!(evidence),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation,
+            record_id: id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1544,9 +1590,7 @@ pub async fn ai_workspace(
                 && (opt_text(row, "kind").as_deref() != Some("today_brief")
                     || opt_text(row, "source_id").as_deref() == Some(today.as_str()));
             let state_text = opt_text(row, "state").unwrap_or_default();
-            let state = if ["applied", "dismissed"].contains(&state_text.as_str()) {
-                state_text.clone()
-            } else if current {
+            let state = if ["applied", "dismissed"].contains(&state_text.as_str()) || current {
                 state_text.clone()
             } else {
                 "stale".to_owned()
@@ -1714,7 +1758,7 @@ impl InvoiceAiDraftPort for AiDraftApplicationPort<'_> {
                 .await?;
             if snapshot.hash != opt_text(&row, "source_hash").unwrap_or_default()
                 || num(&policy, "version").ok() != num(&row, "policy_version").ok()
-                || provider.to_string() != opt_text(&row, "provider_json").unwrap_or_default()
+                || provider != opt_text(&row, "provider_json").unwrap_or_default()
             {
                 return Err(conflict(
                     "AI_STALE",
@@ -1799,17 +1843,28 @@ impl InvoiceAiDraftPort for AiDraftApplicationPort<'_> {
     }
 }
 
+pub struct Apply<'a, 'b> {
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub input: &'a AiApplyInput,
+    pub now: i64,
+    pub ports: &'a AiPorts<'b>,
+}
+
 /// Apply an AI coding proposal to its standalone draft invoice.
 pub async fn apply_ai_draft(
     c: &mut PgConnection,
     actor: &AiCommandActor,
     facts: &AiCommandFacts,
-    command: &CommandKey,
-    id: &str,
-    input: &AiApplyInput,
-    now: i64,
-    ports: &AiPorts<'_>,
+    args: Apply<'_, '_>,
 ) -> Result<super::finance_invoice_command::InvoiceDraftResult, Error> {
+    let Apply {
+        command,
+        id,
+        input,
+        now,
+        ports,
+    } = args;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1898,13 +1953,15 @@ pub async fn apply_ai_draft(
     };
     create_invoice_draft(
         c,
-        &invoice_actor,
-        &invoice_facts,
-        command,
-        Some(&source_id),
-        &invoice_input,
-        now,
-        Some(&port),
+        CreateInvoiceDraftParams {
+            actor: &invoice_actor,
+            facts: &invoice_facts,
+            command,
+            existing_id: Some(&source_id),
+            input: &invoice_input,
+            now,
+            ai_port: Some(&port),
+        },
     )
     .await
 }
@@ -1946,7 +2003,7 @@ mod tests {
     #[test]
     fn month_of_epoch() {
         assert_eq!(month_of(0), "1970-01");
-        assert_eq!(month_of(1_791_202_800_000), "2026-09");
+        assert_eq!(month_of(1_790_701_200_000), "2026-09");
     }
 
     #[test]
@@ -1959,5 +2016,32 @@ mod tests {
         assert!(value.get("authority").is_none());
         assert!(value.get("pageRequest").is_none());
         assert_eq!(value.get("email").and_then(Value::as_str), Some(""));
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.ai.prepare",
+            "proposal-1",
+            1,
+            "fixture-a",
+            123,
+            "ai-key-0001",
+        );
+        let sql = crate::adapters::finance_owner_write::statement_sql(
+            "finance_command_receipt",
+            values.len(),
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_ai_policies WHERE company_id=? AND enabled AND version=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_ai_policies WHERE company_id=$1 AND enabled AND version=$2))"
+        );
     }
 }

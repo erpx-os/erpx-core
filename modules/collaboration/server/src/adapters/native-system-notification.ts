@@ -54,6 +54,7 @@ export async function nativeSystemNotificationPlan(
     'content-type': 'application/json',
     'idempotency-key': key,
     'x-erpx-context-company': companyId,
+    ...(input.userId ? { 'x-erpx-context-user': input.userId } : {}),
   });
   // The native input is camelCase with deny_unknown_fields; the retained
   // TypeScript callers still carry a few snake_case keys (values_json, ...).
@@ -104,7 +105,7 @@ export async function nativeHoldingNotificationStatement(
   now: number,
 ): Promise<SqlStatement> {
   const config = configuration();
-  const headers = new Headers({ 'content-type': 'application/json', 'idempotency-key': key, 'x-erpx-context-holding': holdingId });
+  const headers = new Headers({ 'content-type': 'application/json', 'idempotency-key': key, 'x-erpx-context-holding': holdingId, ...(input.userId ? { 'x-erpx-context-user': input.userId } : {}) });
   // The native input is camelCase with deny_unknown_fields; the retained
   // TypeScript callers still carry snake_case keys (table_name, values_json).
   const payload = Object.fromEntries(

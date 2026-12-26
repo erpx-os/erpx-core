@@ -37,9 +37,11 @@ use sqlx::{PgConnection, Row};
 
 use crate::adapters::attachment_create_set_postgres::PostgresAttachmentCreateSet;
 use crate::adapters::attachment_create_set_use_cases::{
-    AttachmentCreateSetEnvironment, create_attachment_set,
+    AttachmentCreateSetEnvironment, CreateSetCall, create_attachment_set,
 };
-use crate::adapters::attachment_reserve_postgres::PostgresAttachmentReserve;
+use crate::adapters::attachment_reserve_postgres::{
+    PostgresAttachmentReserve, StoragePolicySnapshot,
+};
 use crate::adapters::attachment_reserve_use_cases::{
     AttachmentReserveEnvironment, reserve_attachment_file,
 };
@@ -55,7 +57,7 @@ use crate::application::attachment_upload::{
 };
 use crate::domain::attachment_create_set::CreateAttachmentSetInput;
 use crate::domain::attachment_legacy_policy::legacy_attachment_policy;
-use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget};
+use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope};
 use crate::domain::attachment_reserve::ReserveFileInput;
 use crate::domain::files_wave1b::{RD_FILES_APP_UNIVERSAL_RESERVATION, sql};
 use crate::domain::native_r3_uploads as contract;
@@ -130,46 +132,95 @@ pub trait UploadsAuthority: Send + Sync {
     ) -> UploadsFuture<'a, UploadsContext>;
 }
 
-/// Staff-task state port for the POST dynamic-ref branch (retained TS
-/// `appUploadTaskState`). Consulted only when the legacy mapping carries
-/// no fixed component ref, exactly as the retained route reads it.
-pub trait UploadsTaskState: Send + Sync {
-    fn task_state<'a>(
-        &'a self,
-        connection: &'a mut PgConnection,
-        owner_id: &'a str,
-        company_id: &'a str,
-    ) -> UploadsFuture<'a, Option<String>>;
-}
-
-/// Verbatim registered statement (`operations_rd_app_upload_task_state`):
-/// the retained read executed on the caller's open unit.
 pub const TASK_STATE_SQL: &str = "SELECT state FROM staff_tasks WHERE id=$1 AND company_id=$2";
 
-/// PostgreSQL task-state read over the caller's unit connection.
-pub struct PgUploadsTaskState;
+async fn migration_task_state(
+    connection: &mut PgConnection,
+    owner_id: &str,
+    company_id: &str,
+) -> Result<Option<String>, BusinessError> {
+    let row = sqlx::query(TASK_STATE_SQL)
+        .bind(owner_id)
+        .bind(company_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| task_state_unavailable())?;
+    match row {
+        Some(row) => row
+            .try_get::<Option<String>, _>("state")
+            .map_err(|_| task_state_unavailable()),
+        None => Ok(None),
+    }
+}
 
-impl UploadsTaskState for PgUploadsTaskState {
-    fn task_state<'a>(
-        &'a self,
-        connection: &'a mut PgConnection,
-        owner_id: &'a str,
-        company_id: &'a str,
-    ) -> UploadsFuture<'a, Option<String>> {
-        Box::pin(async move {
-            let row = sqlx::query(TASK_STATE_SQL)
-                .bind(owner_id)
-                .bind(company_id)
-                .fetch_optional(&mut *connection)
+async fn resolve_task_state(
+    connection: &mut PgConnection,
+    port: Option<&(dyn UploadsTaskAuthorization + 'static)>,
+    independent: bool,
+    context: &UploadsContext,
+    scope: &AttachmentTargetScope,
+    owner_id: &str,
+) -> Result<Option<String>, BusinessError> {
+    require_sealed_context_match(context)?;
+    match port {
+        Some(port) => {
+            port.authorized_task_state(connection, context, scope, owner_id)
                 .await
-                .map_err(|_| task_state_unavailable())?;
-            match row {
-                Some(row) => row
-                    .try_get::<Option<String>, _>("state")
-                    .map_err(|_| task_state_unavailable()),
-                None => Ok(None),
-            }
-        })
+        }
+        None if !independent => {
+            migration_task_state(connection, owner_id, scope.company_id.as_str()).await
+        }
+        None => {
+            UnboundTaskAuthorization
+                .authorized_task_state(connection, context, scope, owner_id)
+                .await
+        }
+    }
+}
+
+fn work_context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your selected work context changed. Review the current workspace and role.",
+    )
+}
+
+fn sealed_facts_match(
+    context: &UploadsContext,
+    user_id: &str,
+    holding_id: &str,
+    expires_at: i64,
+    company_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+) -> bool {
+    context.user_id == user_id
+        && context.holding_id == holding_id
+        && context.expires_at == expires_at
+        && context.company_id == company_id
+        && context.branch_id.as_deref() == branch_id
+        && context.department_id.as_deref() == department_id
+}
+
+fn require_sealed_context_match(context: &UploadsContext) -> Result<(), BusinessError> {
+    let Some(sealed) = context.sealed() else {
+        return Ok(());
+    };
+    let workspace = sealed.selection().workspace();
+    let matches = sealed_facts_match(
+        context,
+        sealed.user_id().as_str(),
+        sealed.holding_id().as_str(),
+        sealed.expires_at(),
+        workspace.company_id.as_str(),
+        workspace.branch_id.as_ref().map(|value| value.as_str()),
+        workspace.department_id.as_ref().map(|value| value.as_str()),
+    );
+    if matches {
+        Ok(())
+    } else {
+        Err(work_context_changed())
     }
 }
 
@@ -181,11 +232,34 @@ fn task_state_unavailable() -> BusinessError {
     )
 }
 
+pub trait UploadsTaskAuthorization: Send + Sync {
+    fn authorized_task_state<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        context: &'a UploadsContext,
+        scope: &'a AttachmentTargetScope,
+        owner_id: &'a str,
+    ) -> UploadsFuture<'a, Option<String>>;
+}
+
+pub struct UnboundTaskAuthorization;
+
+impl UploadsTaskAuthorization for UnboundTaskAuthorization {
+    fn authorized_task_state<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _context: &'a UploadsContext,
+        _scope: &'a AttachmentTargetScope,
+        _owner_id: &'a str,
+    ) -> UploadsFuture<'a, Option<String>> {
+        Box::pin(async move { Err(task_state_unavailable()) })
+    }
+}
+
 /// Scanner/preview readiness comes from the create-set authority port
 /// (`AttachmentCreateSetAuthority::intake_readiness`, composition probes:
 /// ClamAV ping + signature age, preview executables). The same triple
 /// feeds the reserve gate and the generic-upload environment.
-
 /// Compatibility-bind execution port (composition). Receives the exact
 /// facts the generic executor diverted (`set_id`, `expected_version`)
 /// plus the retained deterministic key `legacy-upload-bind-{upload_id}`,
@@ -229,6 +303,13 @@ pub trait UploadsPeelDispatch: Send + Sync {
 /// finance legs refuse as unavailable. No peeled id ever falls through.
 pub struct UnboundPeelDispatch;
 
+pub struct CompleteUpload {
+    pub upload_id: String,
+    pub content_type: Option<String>,
+    pub content_length: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
 /// Backend seam under the router. Returns the wire status and the full
 /// `{data: …}` body; business errors keep their retained codes (the PUT
 /// router maps `ATTACHMENT_NOT_AVAILABLE` → 423 and
@@ -247,10 +328,7 @@ pub trait UploadsBackend: Send + Sync {
         host: &'a str,
         holding_slug: &'a str,
         headers: &'a HeaderMap,
-        upload_id: String,
-        content_type: Option<String>,
-        content_length: Option<String>,
-        bytes: Vec<u8>,
+        call: CompleteUpload,
     ) -> UploadsFuture<'a, (u16, serde_json::Value)>;
 }
 
@@ -260,7 +338,9 @@ pub trait UploadsBackend: Send + Sync {
 pub struct UploadsPorts<A> {
     pub authority: Arc<dyn UploadsAuthority>,
     pub create_authority: A,
-    pub task_state: Arc<dyn UploadsTaskState>,
+    pub task_authorization: Option<Arc<dyn UploadsTaskAuthorization>>,
+    pub independent_storage: bool,
+    pub storage_policy_snapshot: Option<StoragePolicySnapshot>,
     pub generic_authority: Arc<dyn GenericUploadAuthority>,
     pub quarantine: Arc<dyn GenericUploadQuarantineWriter>,
     pub scanner: Arc<dyn GenericUploadScanner>,
@@ -291,6 +371,20 @@ impl<A> PgUploads<A> {
     pub fn new(pool: DatabasePool, ports: UploadsPorts<A>) -> Self {
         Self { pool, ports }
     }
+}
+
+fn storage_reserve_ports<A>(
+    authority: A,
+    independent: bool,
+    snapshot: Option<StoragePolicySnapshot>,
+) -> PostgresAttachmentReserve<A> {
+    if !independent {
+        return PostgresAttachmentReserve::new(authority);
+    }
+    PostgresAttachmentReserve::with_storage_policy_snapshot(
+        authority,
+        snapshot.unwrap_or_default(),
+    )
 }
 
 fn unavailable() -> BusinessError {
@@ -324,10 +418,10 @@ fn reader(context: &UploadsContext) -> Result<AttachmentReader, BusinessError> {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -385,6 +479,7 @@ where
                 .authority
                 .context(host, holding_slug, headers)
                 .await?;
+            require_sealed_context_match(&context)?;
             // Retained order: the read-only branch precedes the key,
             // policy mapping and authorization on POST.
             contract::require_intake_open(
@@ -397,8 +492,14 @@ where
             let unit = PgUnitOfWork::new(self.pool.clone());
             let create_ports =
                 PostgresAttachmentCreateSet::new(self.ports.create_authority.clone());
-            let reserve_ports = PostgresAttachmentReserve::new(self.ports.create_authority.clone());
-            let task_state_port = self.ports.task_state.clone();
+            let reserve_ports = storage_reserve_ports(
+                self.ports.create_authority.clone(),
+                self.ports.independent_storage,
+                self.ports.storage_policy_snapshot.clone(),
+            );
+            let task_authorization = self.ports.task_authorization.clone();
+            let independent_storage = self.ports.independent_storage;
+            let context = context.clone();
             let upload_url_prefix = self.ports.upload_url_prefix.clone();
             let now = (self.ports.now)();
             let holding_id = context.holding_id.clone();
@@ -406,7 +507,9 @@ where
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let create_ports = create_ports.clone();
                     let reserve_ports = reserve_ports.clone();
-                    let task_state_port = task_state_port.clone();
+                    let task_authorization = task_authorization.clone();
+                    let independent_storage = independent_storage;
+                    let context = context.clone();
                     let upload_url_prefix = upload_url_prefix.clone();
                     let holding_id = holding_id.clone();
                     let input = input.clone();
@@ -424,14 +527,16 @@ where
                             .authorize_write(&mut *connection, &reader, &target)
                             .await?;
                         let task_state = if mapped.component_ref.is_none() {
-                            task_state_port
-                                .task_state(
-                                    &mut *connection,
-                                    input.owner_id.as_str(),
-                                    reader.company_id().as_str(),
-                                )
-                                .await
-                                .map_err(PgTransactionError::Business)?
+                            resolve_task_state(
+                                &mut *connection,
+                                task_authorization.as_deref(),
+                                independent_storage,
+                                &context,
+                                &scope,
+                                input.owner_id.as_str(),
+                            )
+                            .await
+                            .map_err(PgTransactionError::Business)?
                         } else {
                             None
                         };
@@ -456,10 +561,12 @@ where
                             &create_ports,
                             &reader,
                             &set_input,
-                            &format!("{key}:set"),
-                            &create_environment(),
-                            true,
-                            now,
+                            CreateSetCall {
+                                idempotency_key: &format!("{key}:set"),
+                                environment: &create_environment(),
+                                compatibility_adapter: true,
+                                now,
+                            },
                         )
                         .await?;
                         let reserve_input = ReserveFileInput {
@@ -504,17 +611,21 @@ where
         host: &'a str,
         holding_slug: &'a str,
         headers: &'a HeaderMap,
-        upload_id: String,
-        content_type: Option<String>,
-        content_length: Option<String>,
-        bytes: Vec<u8>,
+        call: CompleteUpload,
     ) -> UploadsFuture<'a, (u16, serde_json::Value)> {
+        let CompleteUpload {
+            upload_id,
+            content_type,
+            content_length,
+            bytes,
+        } = call;
         Box::pin(async move {
             let context = self
                 .ports
                 .authority
                 .context(host, holding_slug, headers)
                 .await?;
+            require_sealed_context_match(&context)?;
             // Retained order: read-only refusal precedes the owner
             // peel-off and every reservation fact on PUT.
             contract::require_intake_open(
@@ -831,7 +942,7 @@ fn resolve_target<'a>(
     state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(|| missing())
+        .ok_or_else(missing)
 }
 
 fn check_origin(target: &Target, headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -943,10 +1054,12 @@ async fn upload_content(
                 &target.host,
                 &target.holding_slug,
                 &headers,
-                upload_id,
-                content_type,
-                content_length,
-                bytes.to_vec(),
+                CompleteUpload {
+                    upload_id,
+                    content_type,
+                    content_length,
+                    bytes: bytes.to_vec(),
+                },
             )
             .await
     }
@@ -956,6 +1069,10 @@ async fn upload_content(
         Err(error) => upload_error_response(error),
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
 
 #[cfg(test)]
 mod tests {
@@ -986,10 +1103,7 @@ mod tests {
             _host: &'a str,
             _holding_slug: &'a str,
             _headers: &'a HeaderMap,
-            _upload_id: String,
-            _content_type: Option<String>,
-            _content_length: Option<String>,
-            _bytes: Vec<u8>,
+            _call: CompleteUpload,
         ) -> UploadsFuture<'a, (u16, serde_json::Value)> {
             *self.calls.lock().unwrap() += 1;
             let result = self.complete.clone();
@@ -1148,12 +1262,268 @@ mod tests {
         );
     }
 
+    struct StubTaskAuthorization;
+
+    impl UploadsTaskAuthorization for StubTaskAuthorization {
+        fn authorized_task_state<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            context: &'a UploadsContext,
+            scope: &'a AttachmentTargetScope,
+            owner_id: &'a str,
+        ) -> UploadsFuture<'a, Option<String>> {
+            Box::pin(async move {
+                assert_eq!(context.user_id, "user-1");
+                assert_eq!(scope.company_id.as_str(), "company-1");
+                assert_eq!(owner_id, "task-1");
+                Ok(Some("open".into()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn task_authorization_unbound_fails_closed_and_bound_returns_state() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let context = UploadsContext {
+                user_id: "user-1".into(),
+                company_id: "company-1".into(),
+                branch_id: None,
+                department_id: None,
+                holding_id: "holding-1".into(),
+                expires_at: 1,
+                sealed: None,
+            };
+            let scope =
+                AttachmentTargetScope::new(CompanyId::new("company-1").unwrap(), None, None, 3)
+                    .unwrap();
+            let error = UnboundTaskAuthorization
+                .authorized_task_state(&mut *connection, &context, &scope, "task-1")
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "ATTACHMENT_TASK_STATE_UNAVAILABLE");
+            let state = StubTaskAuthorization
+                .authorized_task_state(&mut *connection, &context, &scope, "task-1")
+                .await
+                .unwrap();
+            assert_eq!(state.as_deref(), Some("open"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn resolve_task_state_without_authorization_fails_closed_without_sql_fallback() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let context = UploadsContext {
+                user_id: "user-1".into(),
+                company_id: "company-1".into(),
+                branch_id: None,
+                department_id: None,
+                holding_id: "holding-1".into(),
+                expires_at: 1,
+                sealed: None,
+            };
+            let scope =
+                AttachmentTargetScope::new(CompanyId::new("company-1").unwrap(), None, None, 3)
+                    .unwrap();
+            let error = resolve_task_state(&mut *connection, None, true, &context, &scope, "task-1")
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "ATTACHMENT_TASK_STATE_UNAVAILABLE");
+            let stub: Arc<dyn UploadsTaskAuthorization> = Arc::new(StubTaskAuthorization);
+            let state = resolve_task_state(
+                &mut *connection,
+                Some(stub.as_ref()),
+                true,
+                &context,
+                &scope,
+                "task-1",
+            )
+            .await
+            .unwrap();
+            assert_eq!(state.as_deref(), Some("open"));
+        })
+        .await;
+    }
+
+    fn forged_context() -> UploadsContext {
+        UploadsContext {
+            user_id: "user-1".into(),
+            company_id: "company-1".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+            holding_id: "holding-1".into(),
+            expires_at: 99,
+            sealed: None,
+        }
+    }
+
     #[test]
-    fn task_state_sql_is_the_registered_statement() {
+    fn sealed_facts_match_rejects_forged_actor_context_mismatch() {
+        let context = forged_context();
+        assert!(sealed_facts_match(
+            &context,
+            "user-1",
+            "holding-1",
+            99,
+            "company-1",
+            Some("branch-1"),
+            None,
+        ));
+        assert!(!sealed_facts_match(
+            &context,
+            "user-2",
+            "holding-1",
+            99,
+            "company-1",
+            Some("branch-1"),
+            None,
+        ));
+        assert!(!sealed_facts_match(
+            &context,
+            "user-1",
+            "holding-2",
+            99,
+            "company-1",
+            Some("branch-1"),
+            None,
+        ));
+        assert!(!sealed_facts_match(
+            &context,
+            "user-1",
+            "holding-1",
+            100,
+            "company-1",
+            Some("branch-1"),
+            None,
+        ));
+        assert!(!sealed_facts_match(
+            &context,
+            "user-1",
+            "holding-1",
+            99,
+            "company-2",
+            Some("branch-1"),
+            None,
+        ));
+        assert!(!sealed_facts_match(
+            &context,
+            "user-1",
+            "holding-1",
+            99,
+            "company-1",
+            None,
+            None,
+        ));
+        assert!(!sealed_facts_match(
+            &context,
+            "user-1",
+            "holding-1",
+            99,
+            "company-1",
+            Some("branch-1"),
+            Some("department-1"),
+        ));
+    }
+
+    #[test]
+    fn sealed_gate_passes_flat_only_and_mismatch_error_is_stable() {
+        assert!(require_sealed_context_match(&forged_context()).is_ok());
+        let error = work_context_changed();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn migration_task_state_sql_is_the_registered_statement() {
         assert_eq!(
             TASK_STATE_SQL,
             "SELECT state FROM staff_tasks WHERE id=$1 AND company_id=$2"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_task_state_migration_reads_staff_tasks_only_when_not_independent() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            sqlx::query(
+                "CREATE TABLE staff_tasks (id text PRIMARY KEY, company_id text NOT NULL, state text)",
+            )
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO staff_tasks (id, company_id, state) VALUES ($1, $2, $3)")
+                .bind("task-1")
+                .bind("company-1")
+                .bind("open")
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let context = UploadsContext {
+                user_id: "user-1".into(),
+                company_id: "company-1".into(),
+                branch_id: None,
+                department_id: None,
+                holding_id: "holding-1".into(),
+                expires_at: 1,
+                sealed: None,
+            };
+            let scope =
+                AttachmentTargetScope::new(CompanyId::new("company-1").unwrap(), None, None, 3)
+                    .unwrap();
+            let state =
+                resolve_task_state(&mut *connection, None, false, &context, &scope, "task-1")
+                    .await
+                    .unwrap();
+            assert_eq!(state.as_deref(), Some("open"));
+            let missing =
+                resolve_task_state(&mut *connection, None, false, &context, &scope, "task-x")
+                    .await
+                    .unwrap();
+            assert_eq!(missing, None);
+            let error =
+                resolve_task_state(&mut *connection, None, true, &context, &scope, "task-1")
+                    .await
+                    .unwrap_err();
+            assert_eq!(error.code, "ATTACHMENT_TASK_STATE_UNAVAILABLE");
+        })
+        .await;
+    }
+
+    #[test]
+    fn independent_storage_missing_snapshot_defers_to_reserve_port() {
+        let _ = storage_reserve_ports::<()>((), true, None);
+        let empty = StoragePolicySnapshot::new(vec![]).unwrap();
+        let _ = storage_reserve_ports::<()>((), true, Some(empty));
+    }
+
+    #[test]
+    fn independent_storage_unrelated_snapshot_defers_to_reserve_port() {
+        let unrelated =
+            StoragePolicySnapshot::new(vec![("other-co".to_owned(), Some(42))]).unwrap();
+        let _ = storage_reserve_ports::<()>((), true, Some(unrelated));
+        let unrelated_unlimited =
+            StoragePolicySnapshot::new(vec![("other-co".to_owned(), None)]).unwrap();
+        let _ = storage_reserve_ports::<()>((), true, Some(unrelated_unlimited));
+    }
+
+    #[test]
+    fn independent_storage_with_snapshot_builds_reserve_adapter() {
+        let zero = StoragePolicySnapshot::new(vec![("co-1".to_owned(), Some(0))]).unwrap();
+        let _ = storage_reserve_ports::<()>((), true, Some(zero));
+        let unlimited = StoragePolicySnapshot::new(vec![("co-1".to_owned(), None)]).unwrap();
+        let _ = storage_reserve_ports::<()>((), true, Some(unlimited));
+        let _ = storage_reserve_ports::<()>((), false, None);
     }
 
     #[test]

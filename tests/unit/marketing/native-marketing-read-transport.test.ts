@@ -17,6 +17,7 @@ import {
 import { nativeMarketingGuard } from '../../../modules/marketing/server/src/adapters/native-marketing-guard';
 import { OperationalAttachmentMarketingFacts } from '../../../modules/marketing/server/src/adapters/attachments-operational-facts';
 import { attachmentServiceMarketingFacts } from '../../../modules/marketing/server/src/adapters/attachments-service-facts';
+import { readNativePublicFormSource } from '../../../modules/marketing/server/src/adapters/native-public-form-source';
 
 // The form lock and form-asset-row kinds retired from this transport
 // (lane 331); the Rust registry in native_read.rs owns their wire values.
@@ -341,9 +342,9 @@ describe('native Marketing read-plan transport', () => {
   });
 
   it('keeps the version step deferred until the caller-unit descriptor runs', async () => {
-    const sql = 'UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?';
+    const sql = 'UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?';
     const fetchFn = vi.fn(async () => ok({
-      data: { kind: "marketing_attachment_asset_version_step", caller: 'marketing.owner-statement', sql, binds: 3 },
+      data: { kind: "marketing_attachment_asset_version_step", caller: 'marketing.owner-statement', sql, binds: 4 },
     }));
     vi.stubGlobal('fetch', fetchFn);
     const prepares: string[] = [];
@@ -360,14 +361,14 @@ describe('native Marketing read-plan transport', () => {
       },
     } as never;
 
-    const statement = nativeMarketingStatement(db, "marketing_attachment_asset_version_step", [42, 'asset-1', 3]);
+    const statement = nativeMarketingStatement(db, "marketing_attachment_asset_version_step", [42, 'asset-1', 'company-1', 3]);
     expect(statement.__nativeWrite).toBe(true);
     expect(fetchFn).not.toHaveBeenCalled();
     expect(prepares).toEqual([]);
     await statement.run();
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(prepares).toEqual([sql]);
-    expect(binds).toEqual([[42, 'asset-1', 3]]);
+    expect(binds).toEqual([[42, 'asset-1', 'company-1', 3]]);
 
     const short = nativeMarketingStatement(db, "marketing_attachment_asset_version_step", [42]);
     await expect(short.run()).rejects.toMatchObject({ code: 'MARKETING_NATIVE_STATEMENT_INVALID' });
@@ -375,9 +376,9 @@ describe('native Marketing read-plan transport', () => {
   });
 
   it('routes only the marketing_asset operational version step to the native statement', async () => {
-    const sql = 'UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND version=?';
+    const sql = 'UPDATE marketing_assets SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?';
     vi.stubGlobal('fetch', vi.fn(async () => ok({
-      data: { kind: "marketing_attachment_asset_version_step", caller: 'marketing.owner-statement', sql, binds: 3 },
+      data: { kind: "marketing_attachment_asset_version_step", caller: 'marketing.owner-statement', sql, binds: 4 },
     })));
     const prepares: string[] = [];
     const binds: unknown[][] = [];
@@ -393,15 +394,15 @@ describe('native Marketing read-plan transport', () => {
       },
     } as never;
     const facts = OperationalAttachmentMarketingFacts(db);
-    const step = facts.versionStep('marketing_asset', 'asset-1', 3, 42);
+    const step = facts.versionStep('marketing_asset', 'asset-1', 3, 42, 'company-1');
     expect(step).not.toBeNull();
     expect((step as unknown as { __nativeWrite?: boolean }).__nativeWrite).toBe(true);
-    expect(facts.versionStep('marketing_campaign', 'asset-1', 3, 42)).toBeNull();
-    expect(facts.versionStep('unknown', 'asset-1', 3, 42)).toBeNull();
+    expect(facts.versionStep('marketing_campaign', 'asset-1', 3, 42, 'company-1')).toBeNull();
+    expect(facts.versionStep('unknown', 'asset-1', 3, 42, 'company-1')).toBeNull();
     expect(prepares).toEqual([]);
     await step!.run();
     expect(prepares).toEqual([sql]);
-    expect(binds).toEqual([[42, 'asset-1', 3]]);
+    expect(binds).toEqual([[42, 'asset-1', 'company-1', 3]]);
   });
 
   it('plans the exact attachment campaign version step with two binds', async () => {
@@ -414,9 +415,9 @@ describe('native Marketing read-plan transport', () => {
   });
 
   it('routes only the marketing_campaign service version step to the native statement', async () => {
-    const sql = 'UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND version=?';
+    const sql = 'UPDATE marketing_campaigns SET version=version+1 WHERE id=? AND company_id=? AND version=?';
     const fetchFn = vi.fn(async () => ok({
-      data: { kind: "marketing_attachment_campaign_version_step", caller: 'marketing.owner-statement', sql, binds: 2 },
+      data: { kind: "marketing_attachment_campaign_version_step", caller: 'marketing.owner-statement', sql, binds: 3 },
     }));
     vi.stubGlobal('fetch', fetchFn);
     const prepares: string[] = [];
@@ -433,21 +434,62 @@ describe('native Marketing read-plan transport', () => {
       },
     } as never;
     const facts = attachmentServiceMarketingFacts(db);
-    const step = facts.versionStep('marketing_campaign', 'campaign-1', 3, 42);
+    const step = facts.versionStep('marketing_campaign', 'campaign-1', 3, 42, 'company-1');
     expect(step).not.toBeNull();
     expect((step as unknown as { __nativeWrite?: boolean }).__nativeWrite).toBe(true);
-    expect(facts.versionStep('marketing_asset', 'campaign-1', 3, 42)).toBeNull();
-    expect(facts.versionStep('unknown', 'campaign-1', 3, 42)).toBeNull();
+    expect(facts.versionStep('marketing_asset', 'campaign-1', 3, 42, 'company-1')).toBeNull();
+    expect(facts.versionStep('unknown', 'campaign-1', 3, 42, 'company-1')).toBeNull();
     expect(fetchFn).not.toHaveBeenCalled();
     expect(prepares).toEqual([]);
     await step!.run();
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(prepares).toEqual([sql]);
     // The campaign CAS binds no timestamp: `now` (42) never reaches the wire.
-    expect(binds).toEqual([['campaign-1', 3]]);
+    expect(binds).toEqual([['campaign-1', 'company-1', 3]]);
 
     const short = nativeMarketingStatement(db, "marketing_attachment_campaign_version_step", ['campaign-1']);
     await expect(short.run()).rejects.toMatchObject({ code: 'MARKETING_NATIVE_STATEMENT_INVALID' });
     expect(prepares).toEqual([sql]);
+  });
+
+  it('reads the public form source only for the registered Holding on the loopback transport', async () => {
+    let url = '';
+    let init: RequestInit | undefined;
+    const fetchFn = vi.fn(async (u: URL, i: RequestInit) => {
+      url = String(u);
+      init = i;
+      return ok({
+        data: {
+          id: 'form-1', company_id: 'company-1', name: 'Form', version: 2,
+          preview_json: '{}', configuration_json: '{}',
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    await expect(readNativePublicFormSource('acme', 'form-1')).resolves.toEqual({
+      id: 'form-1', company_id: 'company-1', name: 'Form', version: 2,
+      preview_json: '{}', configuration_json: '{}',
+    });
+    expect(url).toBe('http://127.0.0.1:44994/api/v1/holdings/acme/marketing/public-form/form-1/source');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Headers).get('host')).toBe('acme.example.com');
+    expect((init?.headers as Headers).get('origin')).toBe('https://acme.example.com');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await expect(readNativePublicFormSource('northstar', 'form-1'))
+      .rejects.toMatchObject({ code: 'WORK_CONTEXT_CHANGED', status: 409 });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    process.env[CONFIG_KEY] = JSON.stringify({
+      privateBaseUrl: 'http://10.0.0.1:44994', timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme' }],
+    });
+    await expect(readNativePublicFormSource('acme', 'form-1'))
+      .rejects.toMatchObject({ code: 'MARKETING_PUBLIC_FORM_CONFIG_INVALID' });
+    process.env[CONFIG_KEY] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:3100', timeoutMs: 1000,
+      holdings: [{ origin: 'https://acme.example.com', holdingSlug: 'acme' }],
+    });
+    await expect(readNativePublicFormSource('acme', 'form-1'))
+      .rejects.toMatchObject({ code: 'MARKETING_PUBLIC_FORM_CONFIG_INVALID' });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });

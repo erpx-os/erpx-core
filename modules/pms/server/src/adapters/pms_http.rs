@@ -696,6 +696,26 @@ pub trait PmsHttpBackend: Send + Sync {
     }
 }
 
+pub type PmsPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct PmsPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [serde_json::Value],
+    pub lock: bool,
+}
+
+pub trait PmsPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: PmsPlanExecuteRequest<'a>,
+    ) -> PmsPlanExecuteFuture<'a>;
+}
+
 pub struct PmsHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -707,6 +727,7 @@ pub struct PmsHttpTarget {
 
 struct PmsHttpState {
     targets: BTreeMap<(String, String), PmsHttpTarget>,
+    plan_executor: Option<Arc<dyn PmsPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -739,7 +760,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -841,7 +862,7 @@ fn selection(request: &Request) -> Result<PmsBoardSelection, BusinessError> {
     let Some(query) = request.uri().query() else {
         return Ok(PmsBoardSelection::default());
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut parsed = PmsBoardSelection::default();
@@ -906,7 +927,7 @@ fn refund_context_selection(request: &Request) -> Result<PmsRefundContextSelecti
     let Some(query) = request.uri().query() else {
         return Err(refund_context_malformed());
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(refund_context_malformed());
     }
     let mut parsed = PmsRefundContextSelection::default();
@@ -1270,7 +1291,7 @@ pub fn parse_public_recover_command(bytes: &[u8]) -> Result<(String, String), Bu
 /// retained public route poll guard).
 pub fn parse_booking_payment_status_attempt(query: Option<&str>) -> Result<String, BusinessError> {
     let query = query.ok_or_else(booking_payment_status_malformed)?;
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(booking_payment_status_malformed());
     }
     let mut attempt: Option<String> = None;
@@ -1288,7 +1309,7 @@ pub fn parse_booking_payment_status_attempt(query: Option<&str>) -> Result<Strin
     }
     let attempt = attempt.ok_or_else(booking_payment_status_malformed)?;
     if attempt.is_empty()
-        || attempt.len() > 200
+        || attempt.chars().count() > 200
         || attempt
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
@@ -1375,7 +1396,7 @@ pub fn parse_create_reservation_command(
         return Err(create_reservation_malformed());
     }
     let key = idempotency_key
-        .filter(|key| !key.is_empty() && key.len() <= 200)
+        .filter(|key| !key.is_empty() && key.chars().count() <= 200)
         .ok_or_else(create_reservation_malformed)?;
     Ok((value, key.to_owned()))
 }
@@ -1424,10 +1445,10 @@ pub fn parse_public_change_confirm_command(
     let proposal_token = value
         .get("proposalToken")
         .and_then(serde_json::Value::as_str)
-        .filter(|token| !token.is_empty() && token.len() <= 100_000)
+        .filter(|token| !token.is_empty() && token.chars().count() <= 100_000)
         .ok_or_else(public_change_confirm_malformed)?;
     let key = idempotency_key
-        .filter(|key| !key.is_empty() && key.len() <= 200)
+        .filter(|key| !key.is_empty() && key.chars().count() <= 200)
         .ok_or_else(public_change_confirm_malformed)?;
     Ok((proposal_token.to_owned(), key.to_owned()))
 }
@@ -1624,7 +1645,7 @@ pub fn parse_staff_booking_change_command(
         None => None,
         Some(raw) => Some(
             raw.as_str()
-                .filter(|token| token.len() <= 100_000)
+                .filter(|token| token.chars().count() <= 100_000)
                 .ok_or_else(staff_booking_change_malformed)?
                 .to_owned(),
         ),
@@ -1638,7 +1659,7 @@ pub fn parse_staff_booking_change_command(
     }
     let key = match idempotency_key {
         None => String::new(),
-        Some(key) if key.len() <= 200 => key.to_owned(),
+        Some(key) if key.chars().count() <= 200 => key.to_owned(),
         Some(_) => return Err(staff_booking_change_malformed()),
     };
     Ok(PmsStaffBookingChangeCommand {
@@ -1708,7 +1729,7 @@ pub fn parse_create_stripe_payment_command(
         .ok_or_else(|| {
             BusinessError::invalid("IDEMPOTENCY_KEY_REQUIRED", "Provide a payment request key")
         })?;
-    if key.len() > 200 {
+    if key.chars().count() > 200 {
         return Err(stripe_payment_malformed());
     }
     let value: serde_json::Value =
@@ -1885,7 +1906,7 @@ fn bearer_token(headers: &HeaderMap) -> Result<String, BusinessError> {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => rest.trim(),
         _ => "",
     };
-    if presented.len() > 200
+    if presented.chars().count() > 200
         || presented
             .chars()
             .any(|ch| ch.is_whitespace() || ch.is_control())
@@ -1899,7 +1920,7 @@ fn front_desk_selection(request: &Request) -> Result<PmsFrontDeskSelection, Busi
     let Some(query) = request.uri().query() else {
         return Ok(PmsFrontDeskSelection::default());
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(front_desk_malformed());
     }
     let mut parsed = PmsFrontDeskSelection::default();
@@ -1957,7 +1978,7 @@ pub fn parse_workspace_query(query: Option<&str>) -> Result<PmsWorkspaceSelectio
     let Some(query) = query else {
         return Ok(PmsWorkspaceSelection::default());
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(workspace_invalid());
     }
     let mut property: Option<String> = None;
@@ -2111,8 +2132,8 @@ pub fn parse_workspace_command(
         .and_then(serde_json::Value::as_str)
         .filter(|operation| !operation.is_empty() && cp_len(operation) <= 120)
         .ok_or_else(workspace_command_malformed)?;
-    let key = idempotency_key
-        .filter(|key| !key.is_empty() && key.len() <= 200)
+    let _key = idempotency_key
+        .filter(|key| !key.is_empty() && key.chars().count() <= 200)
         .ok_or_else(workspace_command_malformed)?;
     Ok((operation.to_owned(), value))
 }
@@ -2134,7 +2155,7 @@ fn plan_read_command(bytes: &[u8]) -> Result<NativeReadCommand, BusinessError> {
         return Err(malformed());
     }
     let command: NativeReadCommand = serde_json::from_slice(bytes).map_err(|_| malformed())?;
-    if command.kind.is_empty() || command.kind.len() > 120 || command.values.len() > 64 {
+    if command.kind.is_empty() || command.kind.chars().count() > 120 || command.values.len() > 64 {
         return Err(malformed());
     }
     Ok(command)
@@ -2152,7 +2173,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -2160,45 +2181,71 @@ async fn plan_read(
             .await
             .map_err(|_| malformed())?;
         let command = plan_read_command(&bytes)?;
-        if let Some(guard) = crate::adapters::native_read_sql::guard_statement(&command.kind) {
-            let operation = command.operation.as_deref().ok_or_else(malformed)?;
-            if operation.is_empty() || operation.len() > 120 {
+        let (sql, values) =
+            if let Some(guard) = crate::adapters::native_read_sql::guard_statement(&command.kind) {
+                let operation = command.operation.as_deref().ok_or_else(malformed)?;
+                if operation.is_empty() || operation.chars().count() > 120 {
+                    return Err(malformed());
+                }
+                if command.values.len() != guard.bind_count {
+                    return Err(malformed());
+                }
+                let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
+                    .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+                    .ok_or_else(malformed)?;
+                let mut values = vec![serde_json::json!(key), serde_json::json!(operation)];
+                values.extend(command.values.iter().cloned());
+                (
+                    format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", guard.condition),
+                    values,
+                )
+            } else if let Some(statement) =
+                crate::adapters::native_read_sql::write_statement(&command.kind)
+            {
+                if command.values.len() != statement.bind_count {
+                    return Err(malformed());
+                }
+                (statement.sql.to_owned(), command.values)
+            } else if let Some(statement) =
+                crate::adapters::native_read_sql::read_statement(&command.kind)
+            {
+                if command.values.len() != statement.bind_count {
+                    return Err(malformed());
+                }
+                (statement.sql.to_owned(), command.values)
+            } else if let Some(plan) = crate::adapters::native_read_dynamic::plan_dynamic_read(
+                &command.kind,
+                &command.values,
+            ) {
+                (plan.sql, plan.values)
+            } else {
                 return Err(malformed());
-            }
-            if command.values.len() != guard.bind_count {
-                return Err(malformed());
-            }
-            let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
-                .filter(|value| !value.is_empty() && value.len() <= 200)
-                .ok_or_else(malformed)?;
-            let mut values = vec![serde_json::json!(key), serde_json::json!(operation)];
-            values.extend(command.values.iter().cloned());
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": format!("INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)", guard.condition), "values": values }]
-            }));
+            };
+        let executed = match &state.plan_executor {
+            Some(executor) => Some(
+                executor
+                    .execute_plan(PmsPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &command.kind,
+                        sql: &sql,
+                        values: &values,
+                        lock: false,
+                    })
+                    .await?,
+            ),
+            None => None,
+        };
+        let mut data = serde_json::json!({
+            "statements": [{ "sql": sql, "values": values }]
+        });
+        if let (Some(object), Some(serde_json::Value::Object(extra))) =
+            (data.as_object_mut(), executed)
+        {
+            object.extend(extra);
         }
-        if let Some(statement) = crate::adapters::native_read_sql::write_statement(&command.kind) {
-            if command.values.len() != statement.bind_count {
-                return Err(malformed());
-            }
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": statement.sql, "values": command.values }]
-            }));
-        }
-        if let Some(statement) = crate::adapters::native_read_sql::read_statement(&command.kind) {
-            if command.values.len() != statement.bind_count {
-                return Err(malformed());
-            }
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": statement.sql, "values": command.values }]
-            }));
-        }
-        if let Some(plan) = crate::adapters::native_read_dynamic::plan_dynamic_read(&command.kind, &command.values) {
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": plan.sql, "values": plan.values }]
-            }));
-        }
-        Err(malformed())
+        Ok(data)
     }
     .await;
     match result {
@@ -2217,7 +2264,7 @@ async fn plan_lock(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -2233,9 +2280,33 @@ async fn plan_lock(
         if command.values.len() != lock.bind_count {
             return Err(malformed());
         }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": lock.sql, "values": command.values }]
-        }))
+        let sql = lock.sql.to_owned();
+        let values = command.values;
+        let executed = match &state.plan_executor {
+            Some(executor) => Some(
+                executor
+                    .execute_plan(PmsPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &command.kind,
+                        sql: &sql,
+                        values: &values,
+                        lock: true,
+                    })
+                    .await?,
+            ),
+            None => None,
+        };
+        let mut data = serde_json::json!({
+            "statements": [{ "sql": sql, "values": values }]
+        });
+        if let (Some(object), Some(serde_json::Value::Object(extra))) =
+            (data.as_object_mut(), executed)
+        {
+            object.extend(extra);
+        }
+        Ok(data)
     }
     .await;
     match result {
@@ -2245,6 +2316,13 @@ async fn plan_lock(
 }
 
 pub fn pms_http_router(targets: Vec<PmsHttpTarget>) -> Result<Router, BusinessError> {
+    pms_http_router_with_plan_executor(targets, None)
+}
+
+pub fn pms_http_router_with_plan_executor(
+    targets: Vec<PmsHttpTarget>,
+    plan_executor: Option<Arc<dyn PmsPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -2368,6 +2446,7 @@ pub fn pms_http_router(targets: Vec<PmsHttpTarget>) -> Result<Router, BusinessEr
         )
         .with_state(Arc::new(PmsHttpState {
             targets: configured,
+            plan_executor,
         })))
 }
 
@@ -2385,7 +2464,7 @@ enum ExactListKind {
 
 fn exact_list_kind(query: Option<&str>) -> Option<ExactListKind> {
     let query = query?;
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return None;
     }
     let (mut view, mut section) = (None, None);
@@ -2420,7 +2499,7 @@ fn exact_query_pairs(
     let Some(query) = query else {
         return Ok(pairs);
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(invalid());
     }
     for pair in query.split('&') {
@@ -2444,11 +2523,14 @@ fn exact_list_board_selection(
     kind: ExactListKind,
 ) -> Result<PmsBoardSelection, BusinessError> {
     let pairs = exact_query_pairs(query, malformed)?;
-    let mut parsed = PmsBoardSelection::default();
-    parsed.section = match kind {
+    let section = match kind {
         ExactListKind::Rooms => PmsBoardSection::Rooms,
         ExactListKind::Housekeeping => PmsBoardSection::Housekeeping,
         ExactListKind::FrontDesk => return Err(malformed()),
+    };
+    let mut parsed = PmsBoardSelection {
+        section,
+        ..Default::default()
     };
     for (name, value) in &pairs {
         match name.as_str() {
@@ -2674,7 +2756,7 @@ async fn workspace_command(
             )
         })?
         .to_owned();
-        if key.len() > 200 {
+        if key.chars().count() > 200 {
             return Err(workspace_command_malformed());
         }
         let headers = request.headers().clone();
@@ -4475,6 +4557,7 @@ mod tests {
                     backend: std::sync::Arc::new(StaffEchoBackend),
                 },
             )]),
+            plan_executor: None,
         })
     }
 
@@ -5328,6 +5411,7 @@ mod tests {
                     backend: std::sync::Arc::new(StripeMismatchBackend),
                 },
             )]),
+            plan_executor: None,
         });
         let response = super::create_stripe_payment_command(
             super::State(state),
@@ -5494,6 +5578,7 @@ mod exact_tests {
                     backend: Arc::new(ExactEchoBackend),
                 },
             )]),
+            plan_executor: None,
         })
     }
 
@@ -5648,5 +5733,229 @@ mod exact_tests {
             None
         );
         assert_eq!(exact_list_kind(None), None);
+    }
+
+    struct PlanProbeExecutor {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        deny: bool,
+    }
+
+    impl PmsPlanExecutePort for PlanProbeExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: PmsPlanExecuteRequest<'a>,
+        ) -> PmsPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    request.lock,
+                    serde_json::Value::Array(request.values.to_vec())
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                if request.sql.starts_with("SELECT") || request.lock {
+                    Ok(serde_json::json!({"rows": [{"id": "row-1"}]}))
+                } else {
+                    Ok(serde_json::json!({"affected": 1}))
+                }
+            })
+        }
+    }
+
+    fn plan_state(
+        executor: Option<Arc<dyn PmsPlanExecutePort>>,
+    ) -> Arc<PmsHttpState> {
+        Arc::new(PmsHttpState {
+            targets: BTreeMap::from([(
+                ("acme.example".to_owned(), "acme".to_owned()),
+                PmsHttpTarget {
+                    host: "acme.example".to_owned(),
+                    holding_slug: "acme".to_owned(),
+                    origin: "https://acme.example".to_owned(),
+                    backend: Arc::new(ExactEchoBackend),
+                },
+            )]),
+            plan_executor: executor,
+        })
+    }
+
+    #[tokio::test]
+    async fn plan_read_executes_read_write_and_guard_with_full_payload() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn PmsPlanExecutePort> = Arc::new(PlanProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor));
+        let response = plan_read(
+            State(state.clone()),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms/command-plan",
+                r#"{"kind":"pms_rd_booking_payment_refunds","values":[]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["rows"][0]["id"], "row-1");
+        assert!(value["data"]["statements"][0]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.starts_with("SELECT")));
+        let response = plan_read(
+            State(state.clone()),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms/command-plan",
+                r#"{"kind":"pms_wr_attachment_version_step_guest","values":[123,"guest-1",2]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["affected"], 1);
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!([123, "guest-1", 2])
+        );
+        let response = plan_read(
+            State(state),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms/command-plan",
+                r#"{"kind":"pms_guard_rollout_version","operation":"stay.check_in","values":["company-1","pms","1"]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["affected"], 1);
+        assert!(value["data"]["statements"][0]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.starts_with("INSERT INTO command_assertions")));
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!(["key-1", "stay.check_in", "company-1", "pms", "1"])
+        );
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn plan_lock_executes_and_preserves_not_found_and_denial() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let executor: Arc<dyn PmsPlanExecutePort> = Arc::new(PlanProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = plan_state(Some(executor));
+        let response = plan_lock(
+            State(state.clone()),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms/lock-plan",
+                r#"{"kind":"pms_lock_property_id","values":["prop-1"]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["rows"][0]["id"], "row-1");
+        assert_eq!(
+            value["data"]["statements"][0]["sql"],
+            "SELECT id FROM pms_properties WHERE id=? FOR UPDATE"
+        );
+        assert!(seen.lock().unwrap()[0].contains("|true|"));
+        let response = plan_read(
+            State(state.clone()),
+            Path("unknown".to_owned()),
+            exact_request(
+                "/api/v1/holdings/unknown/pms/command-plan",
+                r#"{"kind":"pms_rd_booking_payment_refunds","values":[]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "NOT_FOUND");
+        let response = plan_read(
+            State(state),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms/command-plan",
+                r#"{"kind":"bogus.read","values":[]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+        assert_eq!(value["error"]["code"], "PMS_BOARD_REQUEST_INVALID");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let denying: Arc<dyn PmsPlanExecutePort> = Arc::new(PlanProbeExecutor {
+            seen: seen.clone(),
+            deny: true,
+        });
+        let response = plan_read(
+            State(plan_state(Some(denying))),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms/command-plan",
+                r#"{"kind":"pms_rd_booking_payment_refunds","values":[]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+        assert_eq!(value["error"]["code"], "PLAN_DENIED");
+    }
+
+    #[tokio::test]
+    async fn plan_read_without_executor_keeps_statement_payload_only() {
+        let response = plan_read(
+            State(plan_state(None)),
+            Path("acme".to_owned()),
+            exact_request(
+                "/api/v1/holdings/acme/pms/command-plan",
+                r#"{"kind":"pms_rd_booking_payment_refunds","values":[]}"#,
+            ),
+        )
+        .await;
+        let (status, value) = json(response).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert!(value["data"].get("rows").is_none());
+        assert!(value["data"]["statements"][0]["sql"].as_str().is_some());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars_not_bytes() {
+        let body = format!(
+            "{{\"kind\":\"{}\",\"values\":[]}}",
+            "\u{00e9}".repeat(120)
+        );
+        assert!(plan_read_command(body.as_bytes()).is_ok());
+        let body = format!(
+            "{{\"kind\":\"{}\",\"values\":[]}}",
+            "\u{1f600}".repeat(121)
+        );
+        assert!(plan_read_command(body.as_bytes()).is_err());
+        let command = br#"{"operation":"night.start","input":{}}"#;
+        assert!(parse_workspace_command(command, Some(&"\u{00e9}".repeat(200))).is_ok());
+        assert!(parse_workspace_command(command, Some(&"\u{1f600}".repeat(201))).is_err());
+        assert!(parse_workspace_command(
+            command,
+            Some(bearer_token_for_test().as_str())
+        )
+        .is_err());
+    }
+
+    fn bearer_token_for_test() -> String {
+        "\u{00e9}".repeat(201)
     }
 }

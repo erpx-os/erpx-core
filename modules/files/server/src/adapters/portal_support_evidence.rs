@@ -214,8 +214,8 @@ pub async fn bind_portal_support_evidence(
     }
     // A savepoint rollback may release locks while preserving the transaction ID.
     // Never reacquire after losing the pre-snapshot fence and trust an old witness.
-    let held:i64=sqlx::query_scalar("SELECT count(DISTINCT relation) FROM pg_locks WHERE pid=pg_backend_pid() AND granted AND mode='ShareRowExclusiveLock' AND relation IN ('attachments'::regclass,'upload_intents'::regclass,'attachment_sets'::regclass,'attachment_links'::regclass,'attachment_events'::regclass)").fetch_one(&mut *c).await?;
-    if held != 5 {
+    let (held,visible):(bool,bool)=sqlx::query_as("SELECT count(DISTINCT relation)=5,NOT (row_security_active('public.attachments'::regclass) OR row_security_active('public.upload_intents'::regclass) OR row_security_active('public.attachment_sets'::regclass) OR row_security_active('public.attachment_links'::regclass) OR row_security_active('public.attachment_events'::regclass)) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND granted AND mode='ShareRowExclusiveLock' AND relation IN ('public.attachments'::regclass,'public.upload_intents'::regclass,'public.attachment_sets'::regclass,'public.attachment_links'::regclass,'public.attachment_events'::regclass)").fetch_one(&mut *c).await?;
+    if !held || !visible {
         return Err(changed());
     }
     let ids: Vec<String> = w.sets.iter().map(|s| s.id.clone()).collect();

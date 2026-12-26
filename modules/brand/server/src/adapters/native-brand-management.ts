@@ -28,17 +28,17 @@ type Settings = Readonly<{
 const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const MAX_HOLDINGS = 64;
 const MAX_ID_LEN = 200;
-const MAX_NAME_BYTES = 2048;
+const MAX_NAME_LEN = 2048;
 const RESPONSE_LIMIT = 256 * 1024;
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, max = 512): value is string =>
-  typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).length <= max;
+  typeof value === "string" && value.length > 0 && [...value].length <= max;
 const validId = (value: unknown): value is string =>
   typeof value === "string" &&
   value.length > 0 &&
-  value.length <= MAX_ID_LEN &&
+  [...value].length <= MAX_ID_LEN &&
   !/[\u0000-\u001f\u007f/\\]/.test(value);
 
 const unavailable = (code = "BRAND_MANAGEMENT_READ_UNAVAILABLE", status = 503): never => {
@@ -252,7 +252,7 @@ function createNativeBrandManagementClient(
         !validId(value.id) ||
         typeof value.display_name !== "string" ||
         value.display_name.length === 0 ||
-        new TextEncoder().encode(value.display_name).length > MAX_NAME_BYTES ||
+        [...value.display_name].length > MAX_NAME_LEN ||
         Object.keys(value).some((key) => !["id", "display_name"].includes(key))
       )
         return invalidResponse();

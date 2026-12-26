@@ -59,7 +59,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         Ok(CommandPlan {
-            kind: &statement.kind,
+            kind: statement.kind,
             sql: statement.sql,
             values: &self.values,
             now: self.now,

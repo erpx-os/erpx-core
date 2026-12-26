@@ -52,11 +52,13 @@ pub fn lock_plan_sql(kind: &str) -> Option<&'static str> {
 }
 
 /// Positional bind count for one allow-listed lock kind.
+#[cfg(test)]
 pub fn lock_plan_bind_count(kind: &str) -> Option<usize> {
     lock_plan_sql(kind).map(|sql| sql.matches('?').count())
 }
 
 /// Every registry kind in registry order.
+#[cfg(test)]
 pub fn lock_plan_kinds() -> impl Iterator<Item = &'static str> {
     LOCKS.iter().map(|(kind, _)| *kind)
 }

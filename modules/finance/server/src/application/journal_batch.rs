@@ -21,8 +21,12 @@ pub const BATCH_OPERATION: &str = "finance.batch.post";
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct JournalBatchCommand {
+    #[cfg_attr(feature = "contracts", ts(type = "string"))]
+    #[cfg_attr(feature = "contracts", schema(value_type = String))]
     pub key: CommandKey,
     #[serde(rename = "batchId")]
+    #[cfg_attr(feature = "contracts", ts(type = "string"))]
+    #[cfg_attr(feature = "contracts", schema(value_type = String))]
     pub batch_id: RecordId,
     pub input: JournalBatchInput,
 }

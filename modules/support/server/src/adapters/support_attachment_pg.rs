@@ -14,6 +14,18 @@ use sqlx::{Connection, PgConnection};
 
 type Error = PgTransactionError<BusinessError>;
 
+type TicketRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    i64,
+    bool,
+);
+
 fn serializable() -> Error {
     PersistenceError::new("SUPPORT_SERIALIZABLE_REQUIRED").into()
 }
@@ -54,17 +66,7 @@ pub async fn read_attachment_ticket(
          FROM support_tickets t WHERE t.id=$1 AND t.company_id=$2",
         recipient_eligibility()
     );
-    let row: Option<(
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-        Option<String>,
-        i64,
-        bool,
-    )> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+    let row: Option<TicketRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(ticket_id)
         .bind(company_id)
         .fetch_optional(&mut *c)

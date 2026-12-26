@@ -17,12 +17,12 @@
 //! as the retained command read them; it must never invent an empty
 //! history.
 use super::BillingFuture;
-use super::approve_target::StripeCustomerPort;
+use super::approve_target::{NewPeriod, ScheduledChange, StripeCustomerPort};
 use super::cost::{AuditEntry, ReceiptSnapshot};
 use crate::domain::actor::BillingActor;
 use crate::domain::approve_target::{
-    ADVANCE_MAX_ITERATIONS, AdvanceEnrollment, AdvancePlan, billing_plan_missing,
-    prorated_support, scheduled_change_details, scheduled_change_kind,
+    ADVANCE_MAX_ITERATIONS, AdvanceEnrollment, AdvancePlan, billing_plan_missing, prorated_support,
+    scheduled_change_details, scheduled_change_kind,
 };
 use crate::domain::command::{
     CommandReceipt, account_required, holding_not_found, idempotency_conflict, js_trim,
@@ -84,10 +84,8 @@ pub trait BillingEnrollRepository: Send {
     type Error: From<BusinessError> + Send;
 
     fn digest<'a>(&'a mut self, value: &'a str) -> BillingFuture<'a, String, Self::Error>;
-    fn lock_holding<'a>(
-        &'a mut self,
-        holding: &'a HoldingId,
-    ) -> BillingFuture<'a, (), Self::Error>;
+    fn lock_holding<'a>(&'a mut self, holding: &'a HoldingId)
+    -> BillingFuture<'a, (), Self::Error>;
     fn lock_command<'a>(&'a mut self, key: &'a str) -> BillingFuture<'a, (), Self::Error>;
     fn receipt<'a>(
         &'a mut self,
@@ -119,13 +117,7 @@ pub trait BillingEnrollRepository: Send {
     ) -> BillingFuture<'a, Option<i64>, Self::Error>;
     fn record_scheduled_change<'a>(
         &'a mut self,
-        id: &'a str,
-        holding: &'a HoldingId,
-        actor: &'a str,
-        kind: &'a str,
-        reason: &'a str,
-        details_json: &'a str,
-        now: TimestampMillis,
+        change: ScheduledChange<'a>,
     ) -> BillingFuture<'a, bool, Self::Error>;
     fn end_enrollment<'a>(
         &'a mut self,
@@ -143,15 +135,7 @@ pub trait BillingEnrollRepository: Send {
     ) -> BillingFuture<'a, Option<AdvancePlan>, Self::Error>;
     fn create_billing_period<'a>(
         &'a mut self,
-        id: &'a str,
-        holding: &'a HoldingId,
-        enrollment_id: &'a str,
-        month: &'a str,
-        start: i64,
-        end: i64,
-        plan_id: &'a str,
-        plan_revision: i64,
-        support_satang: i64,
+        period: NewPeriod<'a>,
     ) -> BillingFuture<'a, bool, Self::Error>;
     fn close_elapsed_periods<'a>(
         &'a mut self,
@@ -227,15 +211,15 @@ pub async fn advance_billing<R: BillingEnrollRepository>(
         {
             let details = scheduled_change_details(&enrollment);
             repository
-                .record_scheduled_change(
-                    &format!("{seed}-sched-{safety}"),
+                .record_scheduled_change(ScheduledChange {
+                    id: &format!("{seed}-sched-{safety}"),
                     holding,
-                    "system",
-                    scheduled_change_kind(enrollment.pending_end),
-                    "Scheduled month-end change applied",
-                    &details,
+                    actor: "system",
+                    kind: scheduled_change_kind(enrollment.pending_end),
+                    reason: "Scheduled month-end change applied",
+                    details_json: &details,
                     now,
-                )
+                })
                 .await?;
             if enrollment.pending_end {
                 repository.end_enrollment(&enrollment.id).await?;
@@ -257,17 +241,17 @@ pub async fn advance_billing<R: BillingEnrollRepository>(
             .ok_or_else(billing_plan_missing)?;
         let support = prorated_support(plan.support_satang, start, &month)?;
         repository
-            .create_billing_period(
-                &format!("{seed}-period-{month}"),
+            .create_billing_period(NewPeriod {
+                id: &format!("{seed}-period-{month}"),
                 holding,
-                &enrollment.id.clone(),
-                &month,
+                enrollment_id: &enrollment.id.clone(),
+                month: &month,
                 start,
-                bounds.1,
-                &plan.id.clone(),
-                plan.revision,
-                support,
-            )
+                end: bounds.1,
+                plan_id: &plan.id.clone(),
+                plan_revision: plan.revision,
+                support_satang: support,
+            })
             .await?;
         start = bounds.1;
     }
@@ -418,9 +402,7 @@ where
 mod tests {
     use super::*;
     use crate::application::approve_target::UnavailableStripeCustomer;
-    use erpx_platform_shared_server::public::{
-        AssignmentId, BusinessError, CommandKey, UserId,
-    };
+    use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CommandKey, UserId};
 
     const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -518,9 +500,9 @@ mod tests {
         type Error = BusinessError;
 
         fn digest<'a>(&'a mut self, _value: &'a str) -> BillingFuture<'a, String, Self::Error> {
-            Box::pin(async move {
-                Ok(self.digest_value.clone().unwrap_or_else(|| HASH.to_owned()))
-            })
+            Box::pin(
+                async move { Ok(self.digest_value.clone().unwrap_or_else(|| HASH.to_owned())) },
+            )
         }
         fn lock_holding<'a>(
             &'a mut self,
@@ -588,16 +570,10 @@ mod tests {
         }
         fn record_scheduled_change<'a>(
             &'a mut self,
-            _id: &'a str,
-            _holding: &'a HoldingId,
-            _actor: &'a str,
-            kind: &'a str,
-            _reason: &'a str,
-            _details_json: &'a str,
-            _now: TimestampMillis,
+            change: ScheduledChange<'a>,
         ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
-                self.calls.push(format!("scheduled:{kind}"));
+                self.calls.push(format!("scheduled:{}", change.kind));
                 Ok(true)
             })
         }
@@ -636,18 +612,10 @@ mod tests {
         }
         fn create_billing_period<'a>(
             &'a mut self,
-            _id: &'a str,
-            _holding: &'a HoldingId,
-            _enrollment_id: &'a str,
-            month: &'a str,
-            _start: i64,
-            _end: i64,
-            _plan_id: &'a str,
-            _plan_revision: i64,
-            _support_satang: i64,
+            period: NewPeriod<'a>,
         ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
-                self.periods.push(month.to_owned());
+                self.periods.push(period.month.to_owned());
                 Ok(true)
             })
         }
@@ -688,11 +656,7 @@ mod tests {
             started_at: i64,
         ) -> BillingFuture<'a, bool, Self::Error> {
             Box::pin(async move {
-                self.enrolled = Some((
-                    id.to_owned(),
-                    plan_id.to_owned(),
-                    started_at,
-                ));
+                self.enrolled = Some((id.to_owned(), plan_id.to_owned(), started_at));
                 if self.enroll_sets_advance {
                     self.enrollment_for_advance = Some(AdvanceEnrollment {
                         id: id.to_owned(),
@@ -814,7 +778,11 @@ mod tests {
         assert_eq!(repo.audits, vec!["enroll"]);
         assert_eq!(subscriptions.seen, vec!["cus-existing"]);
         assert!(repo.retained_customer.is_none());
-        let ensure_at = repo.calls.iter().position(|c| c == "ensure_account").unwrap();
+        let ensure_at = repo
+            .calls
+            .iter()
+            .position(|c| c == "ensure_account")
+            .unwrap();
         let account_at = repo
             .calls
             .iter()
@@ -896,7 +864,10 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.code, code);
-            assert!(repo.enrolled.is_none(), "no enrollment behind a legacy gate");
+            assert!(
+                repo.enrolled.is_none(),
+                "no enrollment behind a legacy gate"
+            );
         }
         // Canceled / incomplete_expired history passes, as retained.
         let mut repo = default_repo();

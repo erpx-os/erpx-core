@@ -39,7 +39,7 @@ pub fn assemble_money_context(
 ) -> MoneyContext {
     let default_currency = settings.clone().unwrap_or_else(|| "USD".to_owned());
     let display_currency = preference
-        .or_else(|| settings)
+        .or(settings)
         .unwrap_or_else(|| "USD".to_owned());
     MoneyContext {
         company_id: actor.company_id.clone(),
@@ -60,7 +60,7 @@ pub fn validate_preference_currency(
     rules: &CurrencyRules,
     currency: &str,
 ) -> Result<(), BusinessError> {
-    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(BusinessError::invalid(
             "INVALID_CURRENCY",
             "Invalid string: must match pattern /^[A-Z]{3}$/",

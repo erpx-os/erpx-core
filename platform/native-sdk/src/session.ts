@@ -206,7 +206,7 @@ export function createNativeAccountHttpTransport(configuration:NativeSessionClie
   if(loopback){
     if(!sourceHost||!/^127\.0\.0\.1:\d+$/.test(sourceHost))return fail('NATIVE_ACCOUNT_AUTHORITY_INVALID');
     const path=publicUrl.pathname;
-    const accountPath=path==='/sso/authorize'||/^\/(?:api\/auth|api\/v1\/account)\//.test(path);
+    const accountPath=path==='/sso/authorize'||path==='/account/device-return'||path==='/account/launch'||/^\/(?:api\/auth|api\/v1\/account)\//.test(path);
     const targetOrigin=accountPath?configuration.accountOrigin:configuration.holdingOrigins[0];
     host=new URL(targetOrigin).host;origin=targetOrigin;
     if(sourceOrigin&&sourceOrigin!==`http://${sourceHost}`)return fail('NATIVE_ACCOUNT_ORIGIN_FORBIDDEN',403);
@@ -216,7 +216,8 @@ export function createNativeAccountHttpTransport(configuration:NativeSessionClie
     if(origin&&!origins.includes(origin)||!['GET','OPTIONS'].includes(incoming.method)&&!origin)return fail('NATIVE_ACCOUNT_ORIGIN_FORBIDDEN',403);
   }
   if(!['GET','POST','DELETE','OPTIONS'].includes(incoming.method))return new Response(null,{status:405,headers:{allow:'GET, POST, DELETE, OPTIONS'}});
-  if(!(/^\/api\/auth\/[A-Za-z0-9_/-]+$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/device-accounts(?:\/(initialize|active|sign-in))?$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/iam\/mfa\/(enroll|verify)$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/security$/.test(publicUrl.pathname)||/^\/api\/v1\/account-invitations$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/legal-enrollment$/.test(publicUrl.pathname)||/^\/sso\/(start|authorize|callback)$/.test(publicUrl.pathname)))return new Response(null,{status:404});
+  if(!(/^\/api\/auth\/[A-Za-z0-9_/-]+$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/device-accounts(?:\/(initialize|active|sign-in))?$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/iam\/mfa\/(enroll|verify)$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/security$/.test(publicUrl.pathname)||/^\/api\/v1\/account-invitations$/.test(publicUrl.pathname)||/^\/api\/v1\/account\/legal-enrollment$/.test(publicUrl.pathname)||/^\/sso\/(start|authorize|callback)$/.test(publicUrl.pathname)||publicUrl.pathname==='/account/device-return'||publicUrl.pathname==='/account/launch'))return new Response(null,{status:404});
+  const browserReturn=publicUrl.pathname==='/account/device-return'||publicUrl.pathname==='/account/launch';if(browserReturn&&(incoming.method!=='GET'||host!==new URL(configuration.accountOrigin).host))return new Response(null,{status:404});
   if(publicUrl.search.length>8192)return fail('NATIVE_ACCOUNT_QUERY_LIMIT',400);
   const cookie=incoming.headers.get('cookie');if(cookie&&new TextEncoder().encode(cookie).length>8192)return fail('NATIVE_ACCOUNT_COOKIE_LIMIT',400);
   const idempotencyKey=incoming.headers.get('idempotency-key');if(idempotencyKey!==null&&(idempotencyKey.length<8||idempotencyKey.length>128))return fail('NATIVE_ACCOUNT_HEADER_LIMIT',400);

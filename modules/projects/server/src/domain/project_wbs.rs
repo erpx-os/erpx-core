@@ -45,6 +45,10 @@ impl ProjectReadActor {
         self.can_read_records() && self.has_module("projects")
     }
 
+    pub fn can_write_records(&self) -> bool {
+        self.has("records.write")
+    }
+
     pub fn require_wbs(&self, now: TimestampMillis) -> Result<(), BusinessError> {
         if !self.can_read_records() {
             return Err(BusinessError::new(
@@ -190,9 +194,7 @@ pub struct ProjectRow {
     pub lifecycle_status: String,
     pub version: i64,
     pub updated_at: i64,
-    #[serde(skip_serializing)]
     pub is_owner: bool,
-    #[serde(skip_serializing)]
     pub is_member: bool,
 }
 
@@ -305,6 +307,7 @@ impl MilestoneRow {
 pub struct ProjectWbs {
     pub project: ProjectRow,
     pub milestones: Vec<MilestoneRow>,
+    pub can_write: bool,
 }
 
 fn validate_dependencies(
@@ -399,4 +402,60 @@ pub(crate) fn validate_milestones(
             row
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project_row(is_owner: bool, is_member: bool) -> ProjectRow {
+        ProjectRow {
+            id: "project-1".into(),
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            title: "Alpha".into(),
+            description: String::new(),
+            owner_user_id: "user-1".into(),
+            lifecycle_status: "active".into(),
+            version: 1,
+            updated_at: 10,
+            is_owner,
+            is_member,
+        }
+    }
+
+    #[test]
+    fn wbs_project_serializes_viewer_flags() {
+        for (viewer, expected_owner, expected_member) in [
+            ((true, false), true, false),
+            ((false, true), false, true),
+        ] {
+            let wbs = ProjectWbs {
+                project: project_row(viewer.0, viewer.1),
+                milestones: Vec::new(),
+                can_write: viewer.0,
+            };
+            let value = serde_json::to_value(wbs).unwrap();
+            assert_eq!(value["project"]["is_owner"], expected_owner);
+            assert_eq!(value["project"]["is_member"], expected_member);
+            assert_eq!(value["can_write"], expected_owner);
+        }
+    }
+
+    #[test]
+    fn actor_can_write_records_follows_permission() {
+        let mut actor = ProjectReadActor {
+            user_id: "user-1".into(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            permissions: vec!["records.read".into()],
+            modules: vec!["projects".into()],
+            expires_at: 10,
+        };
+        assert!(!actor.can_write_records());
+        actor.permissions.push("records.write".into());
+        assert!(actor.can_write_records());
+    }
 }

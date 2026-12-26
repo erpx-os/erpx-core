@@ -35,6 +35,34 @@ pub struct PmsOperationsPage {
 /// TS read port (`read-repository.ts` / `adapters/pms.ts` companion reads)
 /// with its exact positional binds; the Pg adapter executes the frozen
 /// native statements on the caller's serializable unit.
+pub struct PmsWorkspaceOps<'a> {
+    pub property_id: &'a str,
+    pub business_date: &'a str,
+    pub kind: &'a str,
+    pub status: &'a str,
+    pub q: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub page: u32,
+    pub selected_id: Option<&'a str>,
+}
+
+pub struct PmsWorkspaceSection<'a> {
+    pub property_id: &'a str,
+    pub business_date: &'a str,
+    pub section: PmsWorkspaceListSection,
+    pub kind: &'a str,
+    pub status: &'a str,
+    pub q: &'a str,
+    pub building: &'a str,
+    pub floor: &'a str,
+    pub type_id: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub page: u32,
+    pub selected_id: Option<&'a str>,
+}
+
 pub trait PmsWorkspaceRepository: Send {
     type Error: From<BusinessError> + Send;
     fn properties<'a>(
@@ -49,31 +77,11 @@ pub trait PmsWorkspaceRepository: Send {
     ) -> PmsBoardFuture<'a, (Vec<PmsRecord>, bool), Self::Error>;
     fn operations<'a>(
         &'a mut self,
-        property_id: &'a str,
-        business_date: &'a str,
-        kind: &'a str,
-        status: &'a str,
-        q: &'a str,
-        from: &'a str,
-        to: &'a str,
-        page: u32,
-        selected_id: Option<&'a str>,
+        ops: &'a PmsWorkspaceOps<'a>,
     ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error>;
     fn section<'a>(
         &'a mut self,
-        property_id: &'a str,
-        business_date: &'a str,
-        section: PmsWorkspaceListSection,
-        kind: &'a str,
-        status: &'a str,
-        q: &'a str,
-        building: &'a str,
-        floor: &'a str,
-        type_id: &'a str,
-        from: &'a str,
-        to: &'a str,
-        page: u32,
-        selected_id: Option<&'a str>,
+        section: &'a PmsWorkspaceSection<'a>,
     ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error>;
     fn choices<'a>(
         &'a mut self,
@@ -420,35 +428,35 @@ where
                     resolve_list_range(&selected.business_date, from.as_deref(), to.as_deref())?;
                 let page_result = if *section == PmsWorkspaceListSection::Reservations {
                     repository
-                        .operations(
-                            &selected.id,
-                            &selected.business_date,
-                            "reservation",
+                        .operations(&PmsWorkspaceOps {
+                            property_id: &selected.id,
+                            business_date: &selected.business_date,
+                            kind: "reservation",
                             status,
                             q,
-                            &from,
-                            &to,
-                            *page,
-                            selected_id.as_deref(),
-                        )
+                            from: &from,
+                            to: &to,
+                            page: *page,
+                            selected_id: selected_id.as_deref(),
+                        })
                         .await?
                 } else {
                     repository
-                        .section(
-                            &selected.id,
-                            &selected.business_date,
-                            *section,
-                            section_kind(*section),
+                        .section(&PmsWorkspaceSection {
+                            property_id: &selected.id,
+                            business_date: &selected.business_date,
+                            section: *section,
+                            kind: section_kind(*section),
                             status,
                             q,
                             building,
                             floor,
-                            type_id.as_deref().unwrap_or_default(),
-                            &from,
-                            &to,
-                            *page,
-                            selected_id.as_deref(),
-                        )
+                            type_id: type_id.as_deref().unwrap_or_default(),
+                            from: &from,
+                            to: &to,
+                            page: *page,
+                            selected_id: selected_id.as_deref(),
+                        })
                         .await?
                 };
                 list_meta = Some(PmsListMeta {
@@ -486,11 +494,10 @@ where
             readiness_from_facts(&property, facts)
         };
         let records = visible_workspace_records(actor, raw_records)?;
-        if let PmsWorkspaceView::Detail { id } = &normalized.view {
-            if !records.iter().any(|row| &row.id == id) {
+        if let PmsWorkspaceView::Detail { id } = &normalized.view
+            && !records.iter().any(|row| &row.id == id) {
                 return Err(record_not_found().into());
             }
-        }
         let mut property_view = property.clone();
         redact_config(actor, &mut property_view);
         if let Some(meta) = &mut list_meta {
@@ -835,51 +842,35 @@ mod tests {
         }
         fn operations<'a>(
             &'a mut self,
-            _p: &'a str,
-            _bd: &'a str,
-            _k: &'a str,
-            _s: &'a str,
-            _q: &'a str,
-            from: &'a str,
-            to: &'a str,
-            _page: u32,
-            _sel: Option<&'a str>,
+            ops: &'a PmsWorkspaceOps<'a>,
         ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error> {
+            let from = ops.from.to_owned();
+            let to = ops.to.to_owned();
             Box::pin(async move {
                 self.calls.push("operations".into());
                 Ok(PmsOperationsPage {
                     records: self.records.clone(),
                     ids: self.records.iter().map(|r| r.id.clone()).collect(),
                     has_next: false,
-                    from: from.to_owned(),
-                    to: to.to_owned(),
+                    from,
+                    to,
                 })
             })
         }
         fn section<'a>(
             &'a mut self,
-            _p: &'a str,
-            _bd: &'a str,
-            _sec: PmsWorkspaceListSection,
-            _k: &'a str,
-            _s: &'a str,
-            _q: &'a str,
-            _b: &'a str,
-            _f: &'a str,
-            _t: &'a str,
-            from: &'a str,
-            to: &'a str,
-            _page: u32,
-            _sel: Option<&'a str>,
+            query: &'a PmsWorkspaceSection<'a>,
         ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error> {
+            let from = query.from.to_owned();
+            let to = query.to.to_owned();
             Box::pin(async move {
                 self.calls.push("section".into());
                 Ok(PmsOperationsPage {
                     records: self.records.clone(),
                     ids: self.records.iter().map(|r| r.id.clone()).collect(),
                     has_next: true,
-                    from: from.to_owned(),
-                    to: to.to_owned(),
+                    from,
+                    to,
                 })
             })
         }

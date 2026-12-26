@@ -3,6 +3,13 @@
 //! workspace, staff and package entitlement facts.
 use crate::business_http::BusinessScopeSlugs;
 use crate::pms_night_audit_guard::precompute_night_guard;
+use crate::pms_workspace_facts::{PmsWorkspacePosReads, resolve_workspace_pos_reads};
+
+mod night_authority;
+mod night_worker;
+
+pub use night_authority::InstalledNightAuditAuthority;
+pub use night_worker::{NightAuditAuthorityPort, NightDrainReport};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use erpx_finance_server::public::money_snapshot::{
     MoneySnapshotInput, lock_money_snapshot_sources,
@@ -16,32 +23,34 @@ use erpx_finance_server::public::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PersistenceError, PgTransactionError, PgWorkFuture,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
     TimestampMillis,
 };
 use erpx_pms_server::public::booking::{
     PgPmsBookingMailRepository, PmsBookingCatalog, PmsBookingEmailClaim, PmsBookingEmailRow,
     PmsBookingMailCipher, PmsBookingMailConfig, PmsBookingMailFacts, PmsBookingMailKind,
-    PmsBookingMailRepository, PmsBookingPaymentDrainReport, PmsBookingPurchaseGuard,
-    PmsBookingSettlementOutcome, PmsBookingTokenRef, PmsBookingTokenRow, PmsGuestDocumentResponse,
-    PmsManageBookingResponse, PmsPosConnection, PmsPublicBookingAllocationInsert,
+    PmsBookingMailRepository, PmsBookingPaymentDrainReport, PmsBookingPurchaseFlags,
+    PmsBookingPurchaseGuard, PmsBookingSettlementOutcome, PmsBookingTokenRef, PmsBookingTokenRow,
+    PmsGuestDocumentResponse, PmsGuestDocumentRow, PmsManageBookingResponse, PmsManageDocumentRow,
+    PmsManageRefundRow, PmsPendingChangePayment, PmsPosConnection, PmsPublicBookingAllocationInsert,
     PmsPublicBookingChangeInsert, PmsPublicBookingChangeLookup,
     PmsPublicBookingChangePaymentInsert, PmsPublicBookingChangeRow, PmsPublicBookingCheckoutFacts,
     PmsPublicBookingCheckoutRequest, PmsPublicBookingCheckoutSession,
     PmsPublicBookingPaymentInsert, PmsPublicBookingPaymentIntentFacts, PmsPublicBookingPaymentRow,
     PmsPublicBookingReceipt, PmsPublicBookingRefundSourceRow, PmsPublicBookingRepository,
+    PmsRecoveryMatch,
     PmsPublicBookingSnapshot, PmsPublicBookingStripe, PmsPublicBookingStripeReader,
     PmsPublicOffersHotel, PmsStaffBookingAuthority, PublicBookingPaymentStatus,
     PublicBookingResponse, PublicChangeQuoteResponse, PublicQuoteResponse,
@@ -97,21 +106,23 @@ use erpx_pms_server::public::pms_http::{
     PmsWorkspaceSelection, PmsWorkspaceView,
 };
 use erpx_pms_server::public::pms_workspace::{
-    PmsWorkspaceCommandDisposition, classify, read_pms_workspace,
+    PmsWorkspaceCommandDisposition, PmsWorkspaceReadRequest, classify, read_pms_workspace,
 };
 use erpx_pms_server::public::property::{
     PgPmsPropertyPorts, PgPmsPropertyRepository, PmsPropertyActor, PmsPropertyCommand,
     decode_property_command, lock_property_sources, pms_property,
 };
 use erpx_pms_server::public::records::{
-    PgPmsRecordsRepository, PmsRecordsActor, PmsRecordsCommand, decode_records_command,
-    lock_records_sources, pms_records,
+    PgPmsRecordsRepository, PmsRecordsActor, PmsRecordsCommand, PmsRecordsOperation,
+    decode_records_command, lock_records_sources, pms_records,
 };
 use erpx_pms_server::public::refund::{
-    PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsProviderReceipt, PmsProviderRefund,
+    PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsPostingLine, PmsProviderReceipt,
+    PmsProviderRefund,
     PmsRefundEffects, PmsRefundEffectsOut, PmsRefundMail, PmsRefundPart, PmsRefundPayment,
     PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard, PmsRefundRepository,
-    PmsRefundRequest, PmsRefundResult, PmsRefundSelection, approve_refund, parse_parts,
+    PmsRefundRequest, PmsRefundRequestContext, PmsRefundResult, PmsRefundSelection, RetryRefund,
+    approve_refund, parse_parts,
     recover_receipt, refunds_for_finance, request_refund, retry_refund, settle_refund,
 };
 use erpx_pms_server::public::report::{
@@ -168,8 +179,8 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgConnection};
-use std::collections::BTreeMap;
+use sqlx::{Connection, PgConnection, Row};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 type Error = PgTransactionError<BusinessError>;
@@ -1023,7 +1034,7 @@ impl PmsRefundProvider for PmsRefundProviderImpl {
                 .acquire()
                 .await
                 .map_err(|_| refund_provider_unavailable())?;
-            let mut repository = PgPmsBookingMailRepository::new(&mut *connection);
+            let mut repository = PgPmsBookingMailRepository::new(&mut connection);
             let facts = repository
                 .load_mail_facts(&payment.property_id, &payment.reservation_id)
                 .await
@@ -1172,6 +1183,113 @@ impl<C: Clock> Clock for BookingCaptureClock<C> {
     }
 }
 
+pub trait PmsPosReadPort: Send + Sync {
+    fn read_pos_connection<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPosConnection>, Error>;
+
+    fn read_pos_settings<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Error>;
+}
+
+const POS_CONNECTION_SQL: &str = "SELECT account_id,livemode,card_enabled,promptpay_enabled FROM pos_connections WHERE company_id=$1 AND state='ready' AND charges_enabled=true AND payouts_enabled=true";
+const POS_SETTINGS_SQL: &str = "SELECT accounts_json FROM pos_settings WHERE company_id=$1";
+
+fn pos_settings_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PMS_BOOKING_RECORD_INVALID",
+        "The booking mail facts could not be read safely.",
+    )
+}
+
+pub struct PgPmsPosReadPort {
+    pool: DatabasePool,
+}
+
+impl PgPmsPosReadPort {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl PmsPosReadPort for PgPmsPosReadPort {
+    fn read_pos_connection<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPosConnection>, Error>
+    {
+        Box::pin(async move {
+            let mut connection = self.pool.raw().acquire().await?;
+            let row = sqlx::query(POS_CONNECTION_SQL)
+                .bind(company_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+            row.map(|row| {
+                Ok(PmsPosConnection {
+                    account_id: row.try_get("account_id")?,
+                    livemode: row.try_get("livemode")?,
+                    card_enabled: row.try_get("card_enabled")?,
+                    promptpay_enabled: row.try_get("promptpay_enabled")?,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    fn read_pos_settings<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Error> {
+        Box::pin(async move {
+            let mut connection = self.pool.raw().acquire().await?;
+            let row = sqlx::query(POS_SETTINGS_SQL)
+                .bind(company_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+            row.map(|row| {
+                let raw: String = row.try_get("accounts_json")?;
+                serde_json::from_str(&raw).map_err(|_| Error::from(pos_settings_invalid()))
+            })
+            .transpose()
+        })
+    }
+}
+
+#[derive(Clone)]
+enum PmsPosReadsBinding {
+    Port(Arc<dyn PmsPosReadPort>),
+    LegacyHolding,
+    Unconfigured,
+}
+
+impl PmsPosReadsBinding {
+    fn port(&self) -> Option<Arc<dyn PmsPosReadPort>> {
+        match self {
+            PmsPosReadsBinding::Port(port) => Some(Arc::clone(port)),
+            PmsPosReadsBinding::LegacyHolding | PmsPosReadsBinding::Unconfigured => None,
+        }
+    }
+
+    fn unconfigured(&self) -> bool {
+        matches!(self, PmsPosReadsBinding::Unconfigured)
+    }
+}
+
+fn resolve_pos_reads(
+    port: Option<Arc<dyn PmsPosReadPort>>,
+    legacy_holding: bool,
+) -> PmsPosReadsBinding {
+    match (port, legacy_holding) {
+        (Some(port), _) => PmsPosReadsBinding::Port(port),
+        (None, true) => PmsPosReadsBinding::LegacyHolding,
+        (None, false) => PmsPosReadsBinding::Unconfigured,
+    }
+}
+
 /// Booking repository wrapper binding the one effect the PMS adapter
 /// cannot own: the Finance money-snapshot capture
 /// (`PgFinancePmsMoneyCapture` behind `lock_money_snapshot_sources`, the
@@ -1183,11 +1301,20 @@ impl<C: Clock> Clock for BookingCaptureClock<C> {
 struct CapturingBookingRepository<'a, C> {
     inner: PgPmsBookingMailRepository<'a>,
     clock: Arc<C>,
+    pos_reads: PmsPosReadsBinding,
 }
 
 impl<'a, C: Clock + Send + Sync + 'static> CapturingBookingRepository<'a, C> {
-    fn new(inner: PgPmsBookingMailRepository<'a>, clock: Arc<C>) -> Self {
-        Self { inner, clock }
+    fn new(
+        inner: PgPmsBookingMailRepository<'a>,
+        clock: Arc<C>,
+        pos_reads: PmsPosReadsBinding,
+    ) -> Self {
+        Self {
+            inner,
+            clock,
+            pos_reads,
+        }
     }
 }
 
@@ -1340,6 +1467,12 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository
         Option<PmsPosConnection>,
         Self::Error,
     > {
+        if let Some(port) = self.pos_reads.port() {
+            return Box::pin(async move { port.read_pos_connection(company_id).await });
+        }
+        if self.pos_reads.unconfigured() {
+            return Box::pin(async move { Err(unavailable().into()) });
+        }
         self.inner.read_pos_connection(company_id)
     }
 
@@ -1347,6 +1480,12 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository
         &'a mut self,
         company_id: &'a str,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Self::Error> {
+        if let Some(port) = self.pos_reads.port() {
+            return Box::pin(async move { port.read_pos_settings(company_id).await });
+        }
+        if self.pos_reads.unconfigured() {
+            return Box::pin(async move { Err(unavailable().into()) });
+        }
         self.inner.read_pos_settings(company_id)
     }
 
@@ -1695,6 +1834,72 @@ impl<C: Clock + Send + Sync + 'static> PmsPublicBookingRepository
         now: i64,
     ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, (), Self::Error> {
         self.inner.mark_refund_drain_failed(attempt_id, code, now)
+    }
+
+    fn read_manage_refunds<'a>(
+        &'a mut self,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsManageRefundRow>, Self::Error>
+    {
+        self.inner.read_manage_refunds(reservation_id)
+    }
+
+    fn read_manage_documents<'a>(
+        &'a mut self,
+        property_id: &'a str,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsManageDocumentRow>, Self::Error>
+    {
+        self.inner.read_manage_documents(property_id, reservation_id)
+    }
+
+    fn read_pending_change_payment<'a>(
+        &'a mut self,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsPendingChangePayment>, Self::Error>
+    {
+        self.inner.read_pending_change_payment(reservation_id)
+    }
+
+    fn read_manage_rates<'a>(
+        &'a mut self,
+        property_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Vec<PmsRecord>, Self::Error> {
+        self.inner.read_manage_rates(property_id)
+    }
+
+    fn purchase_flags<'a>(
+        &'a mut self,
+        _property_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, PmsBookingPurchaseFlags, Self::Error>
+    {
+        Box::pin(async move {
+            Ok(PmsBookingPurchaseFlags {
+                new_work: true,
+                settle_existing: true,
+                history: true,
+            })
+        })
+    }
+
+    fn read_guest_document<'a>(
+        &'a mut self,
+        document_id: &'a str,
+        property_id: &'a str,
+        reservation_id: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsGuestDocumentRow>, Self::Error>
+    {
+        self.inner
+            .read_guest_document(document_id, property_id, reservation_id)
+    }
+
+    fn find_reservation_by_number_and_email<'a>(
+        &'a mut self,
+        number: &'a str,
+        email: &'a str,
+    ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<PmsRecoveryMatch>, Self::Error>
+    {
+        self.inner.find_reservation_by_number_and_email(number, email)
     }
 }
 
@@ -2125,16 +2330,61 @@ impl PmsBoardEntitlementPort for PmsEntitlementImpl {
 #[derive(Clone)]
 pub struct PmsConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    companies: Arc<BTreeSet<CompanyId>>,
 }
 
 impl PmsConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            companies: Arc::new(BTreeSet::from([company])),
+        }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            holding,
+            companies: Arc::new(companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding && self.companies.contains(company)
+    }
+
+    fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
+        if let Ok(request) = captured.resolve_rendered_read() {
+            return if self.companies.contains(&request.company_id) {
+                Ok(request)
+            } else {
+                Err(scope())
+            };
+        }
+        let Some(company) = self.company() else {
+            return Err(scope());
+        };
+        CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company.clone())
     }
 }
 
@@ -2420,6 +2670,100 @@ async fn post_pms_journals<C: Clock + Send + Sync + 'static>(
     Ok(())
 }
 
+fn linen_gl_amount(value_minor: Option<i64>, posted: bool) -> Result<Option<i64>, BusinessError> {
+    if posted {
+        return Ok(None);
+    }
+    let Some(value_minor) = value_minor else {
+        return Ok(None);
+    };
+    let cost = value_minor.checked_neg().ok_or_else(unavailable)?;
+    match cost {
+        0 => Ok(None),
+        cost if cost > 0 => Ok(Some(cost)),
+        _ => Err(unavailable()),
+    }
+}
+
+async fn post_linen_stock<C: Clock + Send + Sync + 'static>(
+    connection: &mut PgConnection,
+    finance_actor: &FinanceActor,
+    clock: &C,
+    actor: &PmsBoardActor,
+    property_id: &str,
+    move_id: &str,
+) -> Result<(), BusinessError> {
+    let source = format!("stock:{move_id}");
+    let posted = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM pms_postings WHERE property_id=$1 AND source_key=$2",
+    )
+    .bind(property_id)
+    .bind(&source)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let row = sqlx::query_as::<_, (i64, String)>(
+        "SELECT value_minor,movement_date FROM pms_stock_moves \
+         WHERE id=$1 AND property_id=$2 AND source_number='linen.issue'",
+    )
+    .bind(move_id)
+    .bind(property_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let Some(cost) = linen_gl_amount(row.as_ref().map(|row| row.0), posted > 0)? else {
+        return Ok(());
+    };
+    let date = row.ok_or_else(unavailable)?.1;
+    sqlx::query("SELECT set_config('erpx.pms_write','on',true)")
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    let (id, company_id, branch_id, business_date, config_json) =
+        sqlx::query_as::<_, (String, String, String, String, String)>(
+            "SELECT id,company_id,branch_id,business_date,config_json FROM pms_properties \
+         WHERE id=$1 AND company_id=$2",
+        )
+        .bind(property_id)
+        .bind(&actor.company_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?
+        .ok_or_else(unavailable)?;
+    let property = PmsRefundProperty {
+        id,
+        company_id,
+        branch_id,
+        business_date,
+        config_json,
+    };
+    post_pms_journals(
+        connection,
+        finance_actor,
+        clock,
+        actor,
+        &property,
+        &[PmsPosting {
+            source,
+            record_id: move_id.to_owned(),
+            date,
+            lines: vec![
+                PmsPostingLine {
+                    account: "consumption".to_owned(),
+                    debit: cost,
+                    credit: 0,
+                },
+                PmsPostingLine {
+                    account: "inventory".to_owned(),
+                    debit: 0,
+                    credit: cost,
+                },
+            ],
+        }],
+    )
+    .await
+}
+
 /// Allocation tail (TS `effects` tail + `syncAllocations`,
 /// `pms.ts:1468-1470,1518-1574`): rebuild Finance allocations for qualifying
 /// guests from opening balances and issued receipts, on this connection.
@@ -2608,11 +2952,10 @@ async fn booking_allocation_facts(
                 .get("originalId")
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty());
-            if let Some(original_id) = original_id {
-                if !refund_ids.iter().any(|id| id == original_id) {
+            if let Some(original_id) = original_id
+                && !refund_ids.iter().any(|id| id == original_id) {
                     refund_ids.push(original_id.to_owned());
                 }
-            }
             records.push(record);
         }
     }
@@ -2888,6 +3231,9 @@ pub struct PmsService<C> {
     /// command site (guest e-mail lookup); bound at construction via
     /// `with_pool`, absent pool fails those reads closed.
     pool: Option<DatabasePool>,
+    pos_port: Option<Arc<dyn PmsPosReadPort>>,
+    pos_pool: Option<DatabasePool>,
+    legacy_holding_pos: bool,
 }
 
 impl<C: Clock + Send + Sync + 'static> PmsService<C> {
@@ -2902,6 +3248,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             clock,
             booking_mail: None,
             pool: None,
+            pos_port: None,
+            pos_pool: None,
+            legacy_holding_pos: false,
         }
     }
 
@@ -2912,7 +3261,55 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
 
     pub fn with_pool(mut self, pool: DatabasePool) -> Self {
         self.pool = Some(pool);
+        if self.pos_port.is_none() {
+            self.legacy_holding_pos = true;
+        }
         self
+    }
+
+    pub fn with_pos_port(mut self, port: Arc<dyn PmsPosReadPort>) -> Self {
+        self.pos_port = Some(port);
+        self.pos_pool = None;
+        self.legacy_holding_pos = false;
+        self
+    }
+
+    pub fn with_pos_pool(mut self, pool: DatabasePool) -> Self {
+        self.pos_port = Some(Arc::new(PgPmsPosReadPort::new(pool.clone())));
+        self.pos_pool = Some(pool);
+        self.legacy_holding_pos = false;
+        self
+    }
+
+    pub fn with_legacy_holding_pos(mut self) -> Self {
+        self.pos_port = None;
+        self.pos_pool = None;
+        self.legacy_holding_pos = true;
+        self
+    }
+
+    fn pos_reads(&self) -> PmsPosReadsBinding {
+        resolve_pos_reads(self.pos_port.clone(), self.legacy_holding_pos)
+    }
+
+    fn workspace_pos_reads(&self) -> PmsWorkspacePosReads {
+        resolve_workspace_pos_reads(
+            self.pos_pool.clone(),
+            self.legacy_holding_pos && self.pos_port.is_none(),
+        )
+    }
+
+    fn booking_repository<'a>(
+        &self,
+        connection: &'a mut PgConnection,
+    ) -> CapturingBookingRepository<'a, C> {
+        let binding = self.pos_reads();
+        let inner = if matches!(&binding, PmsPosReadsBinding::LegacyHolding) {
+            PgPmsBookingMailRepository::new_migration(connection)
+        } else {
+            PgPmsBookingMailRepository::new(connection)
+        };
+        CapturingBookingRepository::new(inner, Arc::clone(&self.clock), binding)
     }
 
     /// Runtime booking-mail config from the retained env pair
@@ -2928,8 +3325,20 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         Some(Arc::new(PmsBookingMailConfig::new(secret, from, origin)))
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        self.configuration.holding()
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        self.configuration.companies()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        self.configuration.allows(holding, company)
     }
 
     fn access() -> WorkAuthorizationRequest {
@@ -2948,10 +3357,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !configuration.companies.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -2967,8 +3376,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         selection: HoldingWorkspaceRequest,
         id: String,
     ) -> Result<PmsPaymentStatusView, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -2977,13 +3385,11 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 Self::access(),
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let id = id.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -2992,7 +3398,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             id,
                         };
                         let mut repository = PgPmsPaymentStatusRead::new(connection);
-                        Ok(pms_payment_status(&facts, &mut repository).await?)
+                        pms_payment_status(&facts, &mut repository).await
                     })
                 },
             )
@@ -3012,8 +3418,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         property_id: String,
         raw: Value,
     ) -> Result<PublicQuoteResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let config = self.booking_mail.clone();
         self.authorizer
@@ -3024,16 +3429,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 Self::access(),
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let config = config.clone();
                     let property_id = property_id.clone();
                     let raw = raw.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -3065,8 +3468,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         selection: HoldingWorkspaceRequest,
         token: String,
     ) -> Result<PublicBookingPaymentStatus, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let config = self.booking_mail.clone();
         self.authorizer
@@ -3077,15 +3479,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 Self::access(),
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let config = config.clone();
                     let token = token.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -3128,8 +3528,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         action: String,
         input: Value,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -3144,16 +3543,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let property_id = property_id.clone();
                     let action = action.clone();
                     let input = input.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.reservations")?;
@@ -3215,10 +3612,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         proposal_token: Option<String>,
         idempotency_key: String,
     ) -> Result<StaffBookingChangeOutcome, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let booking_mail = self.booking_mail.clone();
+        let pos_reads = self.pos_reads();
         let permission = if override_flag {
             "pms.approve"
         } else {
@@ -3237,10 +3634,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let booking_mail = booking_mail.clone();
+                    let pos_reads = pos_reads.clone();
                     let slug = slug.clone();
                     let action = action.clone();
                     let reservation_id = reservation_id.clone();
@@ -3249,16 +3646,15 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                     let proposal_token = proposal_token.clone();
                     let idempotency_key = idempotency_key.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission(permission)?;
                         let Some(config) = booking_mail.clone() else {
                             return Err(unavailable().into());
                         };
-                        let actor = pms_actor(&current)?;
+                        let actor = pms_actor(current)?;
                         let authority = PmsStaffBookingAuthority {
                             user_id: actor.user_id,
                             company_id: actor.company_id,
@@ -3316,9 +3712,16 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
                                 return Err(unavailable().into());
                             };
+                            let inner = if matches!(&pos_reads, PmsPosReadsBinding::LegacyHolding)
+                            {
+                                PgPmsBookingMailRepository::new_migration(connection)
+                            } else {
+                                PgPmsBookingMailRepository::new(connection)
+                            };
                             let mut repository = CapturingBookingRepository::new(
-                                PgPmsBookingMailRepository::new(connection),
+                                inner,
                                 Arc::clone(&clock),
+                                pos_reads,
                             );
                             let stripe = PmsBookingStripeImpl::from_env();
                             let reader = PmsBookingStripeReaderImpl::from_env();
@@ -3337,7 +3740,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                 now,
                             )
                             .await?;
-                            Ok(StaffBookingChangeOutcome::Confirm(confirmed))
+                            Ok(StaffBookingChangeOutcome::Confirm(Box::new(confirmed)))
                         }
                     })
                 },
@@ -3471,7 +3874,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             return Err(unavailable());
         };
         let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = PgPmsBookingMailRepository::new(&mut unit);
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let now = self.clock.now().get();
         let managed = manage_booking(&mut repository, &guard, &config, &token, now)
@@ -3545,11 +3948,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeReaderImpl::from_env();
         let now = self.clock.now().get();
@@ -3589,11 +3993,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
+        let mut repository = self.booking_repository(&mut unit);
         let stripe = PmsBookingStripeReaderImpl::from_env();
         let now = self.clock.now().get();
         let outcome =
@@ -3627,11 +4032,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
+        let mut repository = self.booking_repository(&mut unit);
         let stripe = PmsBookingStripeReaderImpl::from_env();
         let refunds = UnavailablePmsBookingRefundProcessor;
         let now = self.clock.now().get();
@@ -3647,6 +4053,46 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         .map_err(business)?;
         unit.commit().await.map_err(|_| unavailable())?;
         Ok(report)
+    }
+
+    pub async fn drain_night_audit_pooled<A>(
+        &self,
+        company: &CompanyId,
+        authority: &A,
+    ) -> Result<NightDrainReport, BusinessError>
+    where
+        A: NightAuditAuthorityPort,
+    {
+        if !self.configuration.allows(&self.configuration.holding, company) {
+            return Err(scope());
+        }
+        let Some(pool) = self.pool.clone() else {
+            return Err(unavailable());
+        };
+        let now = self.clock.now().get();
+        night_worker::drain_night_audit_jobs(pool, company, now, authority).await
+    }
+
+    pub async fn drain_night_audit_installed_for(
+        &self,
+        company: &CompanyId,
+    ) -> Result<NightDrainReport, BusinessError> {
+        if !self.configuration.allows(&self.configuration.holding, company) {
+            return Err(scope());
+        }
+        let Some(pool) = self.pool.clone() else {
+            return Err(unavailable());
+        };
+        let authority = InstalledNightAuditAuthority::new(pool.clone(), company.clone());
+        let now = self.clock.now().get();
+        night_worker::drain_night_audit_jobs(pool, company, now, &authority).await
+    }
+
+    pub async fn drain_night_audit_installed(&self) -> Result<NightDrainReport, BusinessError> {
+        let Some(company) = self.configuration.company() else {
+            return Err(scope());
+        };
+        self.drain_night_audit_installed_for(company).await
     }
 
     /// Pool-bound public reservation creation (anonymous, like the
@@ -3672,11 +4118,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeImpl::from_env();
         let reader = PmsBookingStripeReaderImpl::from_env();
@@ -3754,11 +4201,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeImpl::from_env();
         let reader = PmsBookingStripeReaderImpl::from_env();
@@ -3801,11 +4249,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         let Some(cipher) = PmsBookingMailCipherImpl::from_env() else {
             return Err(unavailable());
         };
-        let mut unit = pool.raw().begin().await.map_err(|_| unavailable())?;
-        let mut repository = CapturingBookingRepository::new(
-            PgPmsBookingMailRepository::new(&mut unit),
-            Arc::clone(&self.clock),
-        );
+        let mut unit = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| unavailable())?;
+        let mut repository = self.booking_repository(&mut unit);
         let guard = PmsBookingPurchaseGuardImpl;
         let stripe = PmsBookingStripeImpl::from_env();
         let reader = PmsBookingStripeReaderImpl::from_env();
@@ -3837,8 +4286,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -3848,14 +4296,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 Self::access(),
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let selection = selection.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -3893,8 +4339,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -3904,14 +4349,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 Self::access(),
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let selection = selection.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -3956,9 +4399,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
+        let pos_reads = self.workspace_pos_reads();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -3967,14 +4410,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 Self::access(),
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
+                    let pos_reads = pos_reads.clone();
                     let selection = selection.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -3990,7 +4432,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             .into());
                         }
                         let mut entitlement = PmsEntitlementImpl;
-                        let _ = entitlement
+                        entitlement
                             .entitlement(&actor.company_id)
                             .await?
                             .require_history()?;
@@ -4026,6 +4468,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     connection,
                                     &actor,
                                     selected.as_ref(),
+                                    &pos_reads,
                                 )
                                 .await
                                 .map_err(PgTransactionError::Business)?;
@@ -4033,12 +4476,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             let data = read_pms_workspace(
                                 connection,
                                 &actor,
-                                current.beta(),
-                                &selection,
-                                &mut cross_owner,
-                                &mut staff,
-                                &mut entitlement,
-                                now,
+                                PmsWorkspaceReadRequest {
+                                    beta: current.beta(),
+                                    selection: &selection,
+                                    cross_owner: &mut cross_owner,
+                                    staff_directory: &mut staff,
+                                    entitlement: &mut entitlement,
+                                    now,
+                                },
                             )
                             .await?;
                             return Ok(PmsHttpResponse {
@@ -4139,7 +4584,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .await
     }
     /// Native PMS refund request-context read (request + payment property,
-    /// account and livemode) over the caller's owner connection. Read-only;
+    /// account and livemode). With a scoped POS pool the payment facts read
+    /// from POS while the request reads on the caller's owner connection;
+    /// legacy deployments join both on that connection. Read-only;
     /// no unit, lock or write. The mutation that consumes the context keeps
     /// its own permission and transaction in the caller.
     pub async fn refund_context<Input>(
@@ -4152,8 +4599,8 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
+        let pos_pool = self.pos_pool.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -4162,27 +4609,59 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 Self::access(),
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let selection = selection.clone();
+                    let pos_pool = pos_pool.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
+                        let absent = || {
+                            BusinessError::new(
+                                FailureKind::NotFound,
+                                "PMS_REFUND_CONTEXT_ABSENT",
+                                "No such refund request for the current Company.",
+                            )
+                        };
                         let mut repository = PgPmsRefundRepository::new(connection);
-                        let refund_context = repository
-                            .request_with_payment_context(&selection.request_id, company.as_str())
-                            .await?
-                            .ok_or_else(|| {
-                                BusinessError::new(
-                                    FailureKind::NotFound,
-                                    "PMS_REFUND_CONTEXT_ABSENT",
-                                    "No such refund request for the current Company.",
+                        let refund_context = match &pos_pool {
+                            Some(pool) => {
+                                let request = repository
+                                    .request(&selection.request_id)
+                                    .await?
+                                    .ok_or_else(absent)?;
+                                let mut pos_connection = pool.raw().acquire().await?;
+                                let payment =
+                                    PgPmsRefundRepository::new(&mut pos_connection)
+                                        .payment_by_id(&request.payment_id)
+                                        .await?
+                                        .ok_or_else(|| {
+                                            BusinessError::new(
+                                                FailureKind::Unavailable,
+                                                "PMS_REFUND_CONTEXT_UNAVAILABLE",
+                                                "The refund payment context is unavailable.",
+                                            )
+                                        })?;
+                                if payment.company_id != company.as_str() {
+                                    return Err(absent().into());
+                                }
+                                PmsRefundRequestContext {
+                                    property_id: payment.property_id,
+                                    account_id: payment.account_id,
+                                    livemode: payment.livemode,
+                                    request,
+                                }
+                            }
+                            None => repository
+                                .request_with_payment_context(
+                                    &selection.request_id,
+                                    company.as_str(),
                                 )
-                            })?;
+                                .await?
+                                .ok_or_else(absent)?,
+                        };
                         Ok(PmsHttpResponse {
                             data: serde_json::to_value(&refund_context)
                                 .map_err(|_| Error::from(unavailable()))?,
@@ -4228,8 +4707,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             "finance" => "finance.read",
             _ => return Err(refund_command_invalid().into()),
         };
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let pool = self.pool.clone();
         let booking_mail_config = self.booking_mail.clone();
@@ -4246,17 +4724,15 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsRefundSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let action = action.clone();
                     let command = command.clone();
                     let pool = pool.clone();
                     let booking_mail_config = booking_mail_config.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -4346,7 +4822,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                         guest_ids.push(part.guest_account_id.clone());
                                     }
                                 }
-                                drop(repository);
                                 let finance_actor = FinanceActor {
                                     user_id: current.user_id().clone(),
                                     holding_id: current.holding_id().clone(),
@@ -4412,7 +4887,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                 if queued.len() != outcomes.len() {
                                     return Err(Error::from(unavailable()));
                                 }
-                                drop(repository);
                                 let finance_actor = FinanceActor {
                                     user_id: current.user_id().clone(),
                                     holding_id: current.holding_id().clone(),
@@ -4481,11 +4955,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     &mut repository,
                                     &provider,
                                     &guard,
-                                    &actor,
-                                    &person_ids,
-                                    refund_field(&command, "id")?,
-                                    refund_field(&command, "reason")?,
-                                    now,
+                                    RetryRefund {
+                                        actor: &actor,
+                                        person_ids: &person_ids,
+                                        id: refund_field(&command, "id")?,
+                                        reason: refund_field(&command, "reason")?,
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 serde_json::to_value(&result)
@@ -4532,7 +5008,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     pre_property.ok_or_else(|| Error::from(unavailable()))?;
                                 let guest_ids =
                                     pre_guest.map(|guest| vec![guest]).unwrap_or_default();
-                                drop(repository);
                                 let finance_actor = FinanceActor {
                                     user_id: current.user_id().clone(),
                                     holding_id: current.holding_id().clone(),
@@ -4595,8 +5070,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         selection: HoldingWorkspaceRequest,
         payment_id: String,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -4611,14 +5085,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsStripeRefundSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let payment_id = payment_id.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission("pms.approve")?;
@@ -4678,7 +5150,6 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                                     "Hotel not found in this workspace.",
                                 )
                             })?;
-                        drop(repository);
                         poster
                             .post_effects(
                                 connection,
@@ -4715,8 +5186,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         amount_minor: i64,
         reason: String,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -4731,15 +5201,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsStripeRefundSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let payment_id = payment_id.clone();
                     let reason = reason.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission("pms.cashier")?;
@@ -4786,8 +5254,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         reason: String,
         payer_email: Option<String>,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -4802,16 +5269,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsStripeRefundSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let payment_id = payment_id.clone();
                     let reason = reason.clone();
                     let payer_email = payer_email.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission("pms.approve")?;
@@ -4861,8 +5326,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         key: CommandKey,
         command: PmsStayRoomCommand,
     ) -> Result<PmsStayRoomHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -4877,16 +5341,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsStayRoomSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let selected_context = selected_context.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission("pms.frontdesk")?;
@@ -4950,8 +5412,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         key: CommandKey,
         command: erpx_pms_server::public::room_command::PmsRoomCommand,
     ) -> Result<PmsRoomCommandHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
         self.authorizer
@@ -4967,16 +5428,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsRoomCommandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let selected_context = selected_context.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5066,10 +5525,10 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         key: CommandKey,
         command: PmsNightAuditCommand,
     ) -> Result<PmsNightAuditHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
+        let pos_pool = self.pos_pool.clone();
         self.authorizer
             .execute_with_sources(
                 host,
@@ -5083,16 +5542,15 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsNightAuditSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
+                    let pos_pool = pos_pool.clone();
                     let selected_context = selected_context.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5120,8 +5578,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         // repository borrows it and stay inside the same
                         // serializable snapshot; a failed precompute leaves
                         // an empty guard that fails closed at the port.
-                        let mut guard =
-                            precompute_night_guard(connection, &board, &command).await;
+                        let mut guard = precompute_night_guard(
+                            connection,
+                            &board,
+                            &command,
+                            pos_pool.as_ref(),
+                        )
+                        .await;
                         let actor = PmsNightAuditActor {
                             board,
                             assignment_id: assignment.id.as_str().to_owned(),
@@ -5161,8 +5624,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -5177,14 +5639,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let selection = selection.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -5216,8 +5676,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -5232,14 +5691,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let selection = selection.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
@@ -5271,8 +5728,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         key: CommandKey,
         command: PmsReservationCommand,
     ) -> Result<PmsReservationHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
         self.authorizer
@@ -5288,16 +5744,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsReservationSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let selected_context = selected_context.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5353,8 +5807,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         key: CommandKey,
         command: PmsReservationCommand,
     ) -> Result<PmsReservationHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
         self.authorizer
@@ -5370,15 +5823,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsReservationSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5418,8 +5869,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsCashierCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -5434,15 +5884,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsCashierSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5493,8 +5941,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsStayLifecycleCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -5509,15 +5956,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsStayLifecycleSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5570,8 +6015,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         key: CommandKey,
         command: PmsReservationCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
         self.authorizer
@@ -5587,15 +6031,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsReservationSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5640,8 +6082,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsStayRoomCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -5656,15 +6097,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsStayRoomSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5717,8 +6156,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: erpx_pms_server::public::room_command::PmsRoomCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -5733,15 +6171,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsRoomCommandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5814,9 +6250,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsNightAuditCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
+        let pos_pool = self.pos_pool.clone();
         self.authorizer
             .execute_with_sources(
                 host,
@@ -5830,15 +6266,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsNightAuditSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
+                    let pos_pool = pos_pool.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5853,7 +6288,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let assignment = selected.assignment();
                         let board = pms_actor(current)?;
                         let now = clock.now().get();
-                        let mut guard = precompute_night_guard(connection, &board, &command).await;
+                        let mut guard = precompute_night_guard(
+                            connection,
+                            &board,
+                            &command,
+                            pos_pool.as_ref(),
+                        )
+                        .await;
                         let actor = PmsNightAuditActor {
                             board,
                             assignment_id: assignment.id.as_str().to_owned(),
@@ -5892,8 +6333,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsGuestAccountCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -5908,15 +6348,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsGuestAccountSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -5961,8 +6399,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsGuestCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -5977,15 +6414,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsGuestSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -6030,8 +6465,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsInventoryCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -6046,15 +6480,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsInventorySources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -6101,8 +6533,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsRecordsCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -6117,15 +6548,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsRecordsSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -6149,6 +6578,23 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let now = clock.now().get();
                         let result =
                             pms_records(&actor, &key, &command, &mut repository, now).await?;
+                        if command.operation == PmsRecordsOperation::LinenIssue {
+                            let finance_actor = FinanceActor {
+                                user_id: current.user_id().clone(),
+                                holding_id: current.holding_id().clone(),
+                                company_id: company.clone(),
+                                assignment_id: current.selection().assignment().id.clone(),
+                            };
+                            post_linen_stock(
+                                connection,
+                                &finance_actor,
+                                clock.as_ref(),
+                                &actor.board,
+                                &result.property_id,
+                                &result.id,
+                            )
+                            .await?;
+                        }
                         Ok(PmsHttpResponse {
                             data: serde_json::to_value(result)
                                 .map_err(|_| Error::from(unavailable()))?,
@@ -6170,8 +6616,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         permission: &'static str,
         command: PmsPropertyCommand,
     ) -> Result<PmsHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -6186,15 +6631,13 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsPropertySources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -6251,8 +6694,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
         key: CommandKey,
         command: PmsGuestAccountCommand,
     ) -> Result<PmsGuestAccountHttpResponse, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let permission = command.operation().permission();
         self.authorizer
@@ -6268,16 +6710,14 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                 },
                 PmsGuestAccountSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let selected_context = selected_context.clone();
                     let key = key.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(Error::from(scope()));
                         }
                         current.require_permission(permission)?;
@@ -6344,6 +6784,21 @@ impl<C: Clock + Send + Sync + 'static> PmsBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            CapturedHoldingMutation::capture(headers, branch, department),
+        ))
+    }
+
+    fn read_context(
+        &self,
+        headers: &HeaderMap,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -6352,13 +6807,9 @@ impl<C: Clock + Send + Sync + 'static> PmsBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 }
@@ -6369,20 +6820,8 @@ impl<C: Clock + Send + Sync + 'static> PmsStayRoomHttpBackend for PmsBackend<C> 
         request: PmsStayRoomHttpCommandRequest<'a>,
     ) -> PmsStayRoomHttpFuture<'a, PmsStayRoomHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .stay_room(
                     request.host,
@@ -6404,20 +6843,8 @@ impl<C: Clock + Send + Sync + 'static> PmsRoomCommandHttpBackend for PmsBackend<
         request: PmsRoomCommandHttpCommandRequest<'a>,
     ) -> PmsRoomCommandHttpFuture<'a, PmsRoomCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .room_command(
                     request.host,
@@ -6439,20 +6866,8 @@ impl<C: Clock + Send + Sync + 'static> PmsNightAuditHttpBackend for PmsBackend<C
         request: PmsNightAuditHttpCommandRequest<'a>,
     ) -> PmsNightAuditHttpFuture<'a, PmsNightAuditHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .night_audit(
                     request.host,
@@ -6474,20 +6889,8 @@ impl<C: Clock + Send + Sync + 'static> PmsGuestAccountHttpBackend for PmsBackend
         request: PmsGuestAccountHttpCommandRequest<'a>,
     ) -> PmsGuestAccountHttpFuture<'a, PmsGuestAccountHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .guest_account(
                     request.host,
@@ -6509,20 +6912,8 @@ impl<C: Clock + Send + Sync + 'static> PmsReservationHttpBackend for PmsBackend<
         request: PmsReservationHttpCommandRequest<'a>,
     ) -> PmsReservationHttpFuture<'a, PmsReservationHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
-            selection.expected = Some(ExpectedWorkSelection {
-                revision: request.context.revision,
-                assignment_id: AssignmentId::new(request.context.assignment_id.clone())
-                    .map_err(|_| {
-                        BusinessError::new(
-                            FailureKind::Conflict,
-                            "WORK_CONTEXT_CHANGED",
-                            "Your selected work context changed. Review the current workspace and role.",
-                        )
-                    })?,
-                assignment_version: request.context.assignment_version,
-            });
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .reservation_command(
                     request.host,
@@ -6544,7 +6935,7 @@ impl<C: Clock + Send + Sync + 'static> PmsReportHttpBackend for PmsBackend<C> {
         request: PmsReportRangeRequest<'a>,
     ) -> PmsReportHttpFuture<'a, PmsReportHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             self.service
                 .report_range(
                     request.host,
@@ -6562,7 +6953,7 @@ impl<C: Clock + Send + Sync + 'static> PmsReportHttpBackend for PmsBackend<C> {
         request: PmsReportEntriesRequest<'a>,
     ) -> PmsReportHttpFuture<'a, PmsReportHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             self.service
                 .report_entries(
                     request.host,
@@ -6579,10 +6970,15 @@ impl<C: Clock + Send + Sync + 'static> PmsReportHttpBackend for PmsBackend<C> {
 impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
     fn read<'a>(&'a self, request: PmsHttpReadRequest<'a>) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             let board_selection = request.selection.clone();
             self.service
-                .read(request.host, proof, move || Ok(selection), board_selection)
+                .read(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    board_selection,
+                )
                 .await
                 .map_err(business)
         })
@@ -6593,10 +6989,15 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpFrontDeskRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             let desk_selection = request.selection.clone();
             self.service
-                .front_desk(request.host, proof, move || Ok(selection), desk_selection)
+                .front_desk(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    desk_selection,
+                )
                 .await
                 .map_err(business)
         })
@@ -6607,7 +7008,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpWorkspaceRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             let workspace_selection = request.selection.clone();
             self.service
                 .workspace(
@@ -6626,8 +7027,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpWorkspaceCommandRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
+            let (proof, captured) = self.context(request.headers)?;
             // Bare-path dispatch by the owner registry classification.
             // Native families with a landed bare decoder dispatch to their
             // owner use case; provider/stripe authority and not-yet-native
@@ -6663,6 +7063,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                     if request.operation == "reservation.create" =>
                 {
                     let command = workspace_reservation_create_command(&request.command)?;
+                    let selection = captured.resolve()?;
                     let reply = self
                         .service
                         .workspace_reservation_create(request.host, proof, selection, key, command)
@@ -6675,6 +7076,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::CashierNative => {
                     let command = decode_cashier_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_cashier(request.host, proof, selection, key, permission, command)
                         .await
@@ -6682,6 +7084,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::StayLifecycleNative => {
                     let command = decode_stay_lifecycle_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_stay_lifecycle(
                             request.host,
@@ -6696,6 +7099,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::ReservationNative => {
                     let command = decode_reservation_cancel_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_reservation_cancel(request.host, proof, selection, key, command)
                         .await
@@ -6703,6 +7107,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::StayRoomNative => {
                     let command = decode_stay_room_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_stay_room(
                             request.host,
@@ -6717,6 +7122,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::RoomCommandNative => {
                     let command = decode_room_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_room_command(
                             request.host,
@@ -6731,6 +7137,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::NightAuditNative => {
                     let command = decode_night_audit_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_night_audit(
                             request.host,
@@ -6745,6 +7152,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::GuestAccountNative => {
                     let command = decode_guest_account_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_guest_account(
                             request.host,
@@ -6759,6 +7167,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::GuestNative => {
                     let command = decode_guest_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_guest(request.host, proof, selection, key, permission, command)
                         .await
@@ -6766,6 +7175,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::InventoryNative => {
                     let command = decode_inventory_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_inventory(
                             request.host,
@@ -6780,6 +7190,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::RecordsNative => {
                     let command = decode_records_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_records(request.host, proof, selection, key, permission, command)
                         .await
@@ -6787,6 +7198,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                 }
                 PmsWorkspaceCommandDisposition::PropertyNative => {
                     let command = decode_property_command(request.command.clone())?;
+                    let selection = captured.resolve()?;
                     self.service
                         .workspace_property(
                             request.host,
@@ -6813,7 +7225,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpRefundContextRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             let context_selection = request.selection.clone();
             self.service
                 .refund_context(
@@ -6832,8 +7244,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpRefundRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
+            let (proof, captured) = self.context(request.headers)?;
+            let selection = captured.resolve()?;
             self.service
                 .refund(
                     request.host,
@@ -6852,8 +7264,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpStripeRefundRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, mut selection) = self.context(request.headers)?;
-            selection.mutation = true;
+            let (proof, captured) = self.context(request.headers)?;
             // Action dispatch mirrors the retained TS route exactly
             // (request/approve/recover); the transport parser already
             // bounded each action's fields. Only a truly unsupported action
@@ -6866,6 +7277,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                             "Use one bounded Stripe refund request.",
                         )
                     })?;
+                    let selection = captured.resolve()?;
                     self.service
                         .stripe_refund_request(
                             request.host,
@@ -6878,23 +7290,32 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                         .await
                         .map_err(business)
                 }
-                "approve" => self
-                    .service
-                    .stripe_refund_approve(request.host, proof, selection, request.payment_id)
-                    .await
-                    .map_err(business),
-                "recover" => self
-                    .service
-                    .stripe_refund_recover(
-                        request.host,
-                        proof,
-                        selection,
-                        request.payment_id,
-                        request.reason,
-                        request.payer_email,
-                    )
-                    .await
-                    .map_err(business),
+                "approve" => {
+                    let selection = captured.resolve()?;
+                    self.service
+                        .stripe_refund_approve(
+                            request.host,
+                            proof,
+                            selection,
+                            request.payment_id,
+                        )
+                        .await
+                        .map_err(business)
+                }
+                "recover" => {
+                    let selection = captured.resolve()?;
+                    self.service
+                        .stripe_refund_recover(
+                            request.host,
+                            proof,
+                            selection,
+                            request.payment_id,
+                            request.reason,
+                            request.payer_email,
+                        )
+                        .await
+                        .map_err(business)
+                }
                 _ => Err(BusinessError::new(
                     FailureKind::Unavailable,
                     "PMS_STRIPE_REFUND_UNAVAILABLE",
@@ -6909,7 +7330,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpStaffBookingSearchRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             self.service
                 .staff_booking_search(
                     request.host,
@@ -6929,7 +7350,7 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         request: PmsHttpStaffBookingChangeRequest<'a>,
     ) -> PmsHttpFuture<'a, PmsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             let outcome = self
                 .service
                 .staff_booking_change(
@@ -7439,9 +7860,9 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusBackend<C> {
         }
     }
 
-    fn context(
+    fn read_context(
         &self,
-        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+        headers: &HeaderMap,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -7450,13 +7871,9 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 }
@@ -7467,7 +7884,7 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend for PmsPaymen
         request: PmsPaymentStatusRequest<'a>,
     ) -> PmsPaymentStatusFuture<'a, PmsPaymentStatusView, BusinessError> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             self.service
                 .payment_status(request.host, proof, selection, request.facts.id)
                 .await
@@ -7482,11 +7899,217 @@ impl<C: Clock + Send + Sync + 'static> PmsPaymentStatusHttpBackend for PmsBacken
         request: PmsPaymentStatusRequest<'a>,
     ) -> PmsPaymentStatusFuture<'a, PmsPaymentStatusView, BusinessError> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.read_context(request.headers)?;
             self.service
                 .payment_status(request.host, proof, selection, request.facts.id)
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Error, POS_CONNECTION_SQL, POS_SETTINGS_SQL, PmsConfiguration, PmsPosConnection,
+        PmsPosReadPort, PmsPosReadsBinding, linen_gl_amount, resolve_pos_reads,
+    };
+    use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    struct FakePmsPosPort {
+        connection: Option<PmsPosConnection>,
+        settings: Option<Value>,
+    }
+
+    impl PmsPosReadPort for FakePmsPosPort {
+        fn read_pos_connection<'a>(
+            &'a self,
+            _company_id: &'a str,
+        ) -> erpx_pms_server::public::room_board::PmsBoardFuture<
+            'a,
+            Option<PmsPosConnection>,
+            Error,
+        > {
+            let connection = self.connection.clone();
+            Box::pin(async move { Ok(connection) })
+        }
+
+        fn read_pos_settings<'a>(
+            &'a self,
+            _company_id: &'a str,
+        ) -> erpx_pms_server::public::room_board::PmsBoardFuture<'a, Option<Value>, Error> {
+            let settings = self.settings.clone();
+            Box::pin(async move { Ok(settings) })
+        }
+    }
+
+    fn fake_connection() -> PmsPosConnection {
+        PmsPosConnection {
+            account_id: "acct_test".to_owned(),
+            livemode: false,
+            card_enabled: true,
+            promptpay_enabled: true,
+        }
+    }
+
+    #[test]
+    fn pos_reads_resolution_is_explicit() {
+        assert!(matches!(resolve_pos_reads(None, false), PmsPosReadsBinding::Unconfigured));
+        assert!(matches!(resolve_pos_reads(None, true), PmsPosReadsBinding::LegacyHolding));
+        let port: Arc<dyn PmsPosReadPort> = Arc::new(FakePmsPosPort {
+            connection: Some(fake_connection()),
+            settings: None,
+        });
+        assert!(matches!(resolve_pos_reads(Some(port), true), PmsPosReadsBinding::Port(_)));
+    }
+
+    #[tokio::test]
+    async fn injected_pos_port_serves_split_reads() {
+        let binding = PmsPosReadsBinding::Port(Arc::new(FakePmsPosPort {
+            connection: Some(fake_connection()),
+            settings: Some(serde_json::json!({"stripe": "acct_test"})),
+        }));
+        let port = binding.port().expect("port binding");
+        assert_eq!(
+            port.read_pos_connection("company").await.expect("connection"),
+            Some(fake_connection())
+        );
+        assert_eq!(
+            port.read_pos_settings("company").await.expect("settings"),
+            Some(serde_json::json!({"stripe": "acct_test"}))
+        );
+        assert!(PmsPosReadsBinding::Unconfigured.port().is_none());
+        assert!(PmsPosReadsBinding::LegacyHolding.port().is_none());
+    }
+
+    #[test]
+    fn unconfigured_pos_reads_report_fail_closed() {
+        assert!(PmsPosReadsBinding::Unconfigured.unconfigured());
+        assert!(!PmsPosReadsBinding::LegacyHolding.unconfigured());
+        let port: Arc<dyn PmsPosReadPort> = Arc::new(FakePmsPosPort {
+            connection: None,
+            settings: None,
+        });
+        assert!(!resolve_pos_reads(Some(port), true).unconfigured());
+        assert!(resolve_pos_reads(None, false).unconfigured());
+        assert!(!resolve_pos_reads(None, true).unconfigured());
+    }
+
+    #[test]
+    fn linen_gl_amount_posts_once_for_positive_cost_only() {
+        assert_eq!(linen_gl_amount(Some(-2500), false).expect("amount"), Some(2500));
+        assert_eq!(linen_gl_amount(Some(-2500), true).expect("amount"), None);
+        assert_eq!(linen_gl_amount(None, false).expect("amount"), None);
+        assert_eq!(linen_gl_amount(Some(0), false).expect("amount"), None);
+        assert!(linen_gl_amount(Some(1), false).is_err());
+    }
+
+    #[test]
+    fn split_pos_sql_keeps_ready_predicates() {
+        assert!(POS_CONNECTION_SQL.contains("state='ready'"));
+        assert!(POS_CONNECTION_SQL.contains("charges_enabled=true"));
+        assert!(POS_CONNECTION_SQL.contains("payouts_enabled=true"));
+        assert!(POS_SETTINGS_SQL.contains("accounts_json"));
+    }
+
+    fn config_company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    fn many(count: usize) -> BTreeSet<CompanyId> {
+        (0..count)
+            .map(|i| config_company(&format!("local-co-{i}")))
+            .collect()
+    }
+
+    fn selected_headers(company: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "1"),
+        ] {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                value.parse::<HeaderValue>().unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn configuration_allows_selected_company_in_same_holding_only() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let configuration = PmsConfiguration::with_companies(holding.clone(), many(257));
+        assert!(configuration.allows(&holding, &config_company("local-co-0")));
+        assert!(configuration.allows(&holding, &config_company("local-co-256")));
+        assert!(!configuration.allows(&holding, &config_company("local-co-257")));
+        assert!(!configuration.allows(&other, &config_company("local-co-0")));
+        assert_eq!(configuration.holding().as_str(), "h001");
+        assert_eq!(configuration.companies().len(), 257);
+        assert_eq!(configuration.company(), None);
+        let empty = PmsConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert!(!empty.allows(&holding, &config_company("local-co-0")));
+        assert_eq!(empty.company(), None);
+        let sole = PmsConfiguration::new(holding.clone(), config_company("local-co-0"));
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+    }
+
+    #[test]
+    fn resolve_read_uses_selected_member_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = PmsConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_read(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = PmsConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "PMS_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_fails_closed_on_multiple_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = PmsConfiguration::with_companies(holding, many(2));
+        let error = configuration.resolve_read(&HeaderMap::new(), None, None).unwrap_err();
+        assert_eq!(error.code, "PMS_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_uses_sole_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = PmsConfiguration::new(holding, config_company("local-co-0"));
+        let request = configuration.resolve_read(&HeaderMap::new(), None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-0");
+        assert!(request.expected.is_none());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_partial_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = PmsConfiguration::new(holding, config_company("local-co-0"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            "local-co-0".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }

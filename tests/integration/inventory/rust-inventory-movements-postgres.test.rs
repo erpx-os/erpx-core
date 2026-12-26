@@ -214,7 +214,7 @@ async fn inventory_movements_read_all_sources_and_paginate() {
 #[tokio::test]
 async fn inventory_movements_require_current_context_and_purchase() {
     review::account::with_system(|system| async move {
-        let (p, service) = inventory_setup(system, true).await;
+        let (p, service) = inventory_setup(system, false).await;
         let pool = &p.system.holdings[0];
         seed_masters(pool).await;
         seed_movement(pool, "move-auth", "inv-wh", "sale", 100).await;
@@ -238,12 +238,33 @@ async fn inventory_movements_require_current_context_and_purchase() {
             Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
                 error,
             )) => {
-                assert!(matches!(
+                assert_eq!(
                     error.kind,
                     erpx_platform_shared_server::public::FailureKind::Conflict
-                ));
+                );
+                assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
             }
             other => panic!("stale context must fail: {other:?}"),
+        }
+        match service
+            .read_movements(
+                "acme.example.test",
+                p.maker.clone(),
+                || Ok(selection("inventory-fixture-a")),
+                None,
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                error,
+            )) => {
+                assert_eq!(
+                    error.kind,
+                    erpx_platform_shared_server::public::FailureKind::Forbidden
+                );
+                assert_eq!(error.code, "PACKAGE_REQUIRED");
+            }
+            other => panic!("missing purchase must fail: {other:?}"),
         }
     })
     .await;
@@ -316,6 +337,122 @@ async fn inventory_movements_http_route_accepts_real_session_and_rendered_contex
             .body(Body::empty())
             .unwrap();
         assert_eq!(router.oneshot(invalid).await.unwrap().status(), 422);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn inventory_movement_detail_http_route_matches_list_row() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use erpx_inventory_server::public::native_inventory_detail_reads::{
+        InventoryDetailReadTarget, router as detail_router,
+    };
+    use erpx_platform_composition::field_service_reservation_read_http::FieldServiceReadScopeHeaders;
+    use erpx_platform_composition::inventory_availability_http::{
+        InventoryAvailabilityHttpTarget, inventory_availability_http_router,
+    };
+    use erpx_platform_composition::inventory_availability_read::InventoryDetailReadBackend;
+    use tower::ServiceExt;
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup(system, true).await;
+        let pool = &p.system.holdings[0];
+        seed_masters(pool).await;
+        seed_movement(pool, "move-detail", "inv-wh", "sale", 100).await;
+        let detail_backend = |company: &str| {
+            Arc::new(InventoryDetailReadBackend {
+                policy: Arc::new(review::account::fixture::account::policy()),
+                scopes: Arc::new(FieldServiceReadScopeHeaders),
+                authorizer: p.authorizer.clone(),
+                holding: HoldingId::new("h001").unwrap(),
+                company: CompanyId::new(company).unwrap(),
+                catalogue: Arc::new(current_package_catalogue().unwrap()),
+                clock: Arc::new(TestClock(p.system.scenario.clock.clone())),
+            })
+        };
+        let router = inventory_availability_http_router(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            vec![InventoryAvailabilityHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                service: Arc::new(service),
+            }],
+        )
+        .unwrap()
+        .merge(
+            detail_router(vec![InventoryDetailReadTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                backend: detail_backend("company"),
+            }])
+            .unwrap(),
+        );
+        let get = |uri: &'static str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "acme.example.test")
+                .header(
+                    "cookie",
+                    format!("__Host-erpx-product={}", p.maker_token.expose()),
+                )
+                .header("origin", "https://acme.example.test")
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "inventory-fixture-a")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "3")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let list = router
+            .clone()
+            .oneshot(get("/api/v1/holdings/acme/inventory/movements"))
+            .await
+            .unwrap();
+        assert_eq!(list.status(), 200);
+        let list_body = to_bytes(list.into_body(), 128 * 1024).await.unwrap();
+        let list_value: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
+        let list_row = list_value["data"][0].clone();
+        assert_eq!(list_row["id"], "move-detail");
+        let detail = router
+            .clone()
+            .oneshot(get("/api/v1/holdings/acme/inventory/movements/move-detail"))
+            .await
+            .unwrap();
+        assert_eq!(detail.status(), 200);
+        let detail_body = to_bytes(detail.into_body(), 128 * 1024).await.unwrap();
+        let detail_value: serde_json::Value = serde_json::from_slice(&detail_body).unwrap();
+        assert_eq!(detail_value["data"], list_row);
+        let unknown = router
+            .clone()
+            .oneshot(get("/api/v1/holdings/acme/inventory/movements/move-unknown"))
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), 404);
+        let unknown_body = to_bytes(unknown.into_body(), 128 * 1024).await.unwrap();
+        let unknown_value: serde_json::Value = serde_json::from_slice(&unknown_body).unwrap();
+        assert_eq!(unknown_value["error"]["code"], "INVENTORY_MOVEMENT_NOT_FOUND");
+        let forged_router = detail_router(vec![InventoryDetailReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            backend: detail_backend("another-company"),
+        }])
+        .unwrap();
+        let forged = forged_router
+            .oneshot(get("/api/v1/holdings/acme/inventory/movements/move-detail"))
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), 409);
+        let forged_body = to_bytes(forged.into_body(), 128 * 1024).await.unwrap();
+        let forged_value: serde_json::Value = serde_json::from_slice(&forged_body).unwrap();
+        assert_eq!(
+            forged_value,
+            serde_json::json!({"error": {"code": "WORK_CONTEXT_CHANGED", "message": "Your work role changed. Reload and review before submitting."}})
+        );
+        assert!(!String::from_utf8_lossy(&forged_body).contains("NUMBER-move-detail"));
     })
     .await;
 }

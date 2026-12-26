@@ -264,17 +264,17 @@ fn release_acceptance_payload(
             })
         })
         .collect();
-    let mut blockers: Vec<String> = legal_release_input_blockers(
-        row.revoked_at,
-        &row.scope_version,
-        &row.software_version,
-        row.configuration_revision,
-        row.setup_version,
+    let mut blockers: Vec<String> = legal_release_input_blockers(ReleaseInputs {
+        revoked_at: row.revoked_at,
+        row_scope_version: &row.scope_version,
+        row_software_version: &row.software_version,
+        row_configuration_revision: row.configuration_revision,
+        row_setup_version: row.setup_version,
         software_version,
         configuration_revision,
         setup_version,
         setup_accepted,
-    )
+    })
     .into_iter()
     .map(str::to_owned)
     .collect();
@@ -648,20 +648,17 @@ impl<'c> PgLegalAuxiliaryReads<'c> {
                 )
                 .await?;
             for review in &mut reviews {
-                if let Some(object) = review.as_object_mut() {
-                    if let Some(Value::String(checks)) = object.get("checks").cloned() {
-                        if let Ok(parsed) = serde_json::from_str::<Value>(&checks) {
+                if let Some(object) = review.as_object_mut()
+                    && let Some(Value::String(checks)) = object.get("checks").cloned()
+                        && let Ok(parsed) = serde_json::from_str::<Value>(&checks) {
                             object.insert("checks".to_owned(), parsed);
                         }
-                    }
-                }
             }
             if let Some(object) = copy.as_object_mut() {
-                if let Some(Value::String(metadata)) = object.get("metadata").cloned() {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&metadata) {
+                if let Some(Value::String(metadata)) = object.get("metadata").cloned()
+                    && let Ok(parsed) = serde_json::from_str::<Value>(&metadata) {
                         object.insert("metadata".to_owned(), parsed);
                     }
-                }
                 object.insert("reviews".to_owned(), Value::Array(reviews));
             }
         }
@@ -769,11 +766,10 @@ fn dedupe_people(rows: Vec<Value>, self_id: &str, self_name: Option<&str>) -> Ve
         if !seen.insert(id.clone()) {
             continue;
         }
-        if id == self_id {
-            if let (Some(name), Some(object)) = (self_name, row.as_object_mut()) {
+        if id == self_id
+            && let (Some(name), Some(object)) = (self_name, row.as_object_mut()) {
                 object.insert("name".to_owned(), Value::String(name.to_owned()));
             }
-        }
         people.push(row);
     }
     people
@@ -2053,13 +2049,11 @@ impl LegalAuxiliaryReadPorts for PgLegalAuxiliaryReads<'_> {
                 .map(|row| row.try_get::<Value, _>("x"))
                 .collect::<Result<Vec<_>, _>>()?;
                 for row in &mut rows {
-                    if let Some(object) = row.as_object_mut() {
-                        if let Some(Value::String(data)) = object.get("data").cloned() {
-                            if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
+                    if let Some(object) = row.as_object_mut()
+                        && let Some(Value::String(data)) = object.get("data").cloned()
+                            && let Ok(parsed) = serde_json::from_str::<Value>(&data) {
                                 object.insert("data".to_owned(), parsed);
                             }
-                        }
-                    }
                 }
                 groups.push(json!({
                     "category": category,

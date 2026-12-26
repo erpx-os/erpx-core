@@ -6,12 +6,11 @@
 //! file owns Account session/scope resolution, authority, purchase
 //! admission, the retained owner transaction and the ledger call, exactly
 //! like the mounted lead/activity commands in `crm.rs`.
-//!
-//! Lead qualify on the intake route is intentionally NOT implemented here:
-//! it is lead decisions D1/D2 (canonical-input identity and reply
-//! envelope). The backend's `qualify_lead` fails closed until they land;
-//! the mounted `crm.lead.qualify` command in `crm.rs` is untouched.
 use crate::business_http::BusinessScopeSlugs;
+use erpx_collaboration_server::public::crm_activity_notification::{
+    CrmLeadNotificationFacts, PgCrmLeadNotificationSource, RetainedCrmLeadNotification,
+    lock_crm_activity_notifications, prepare_crm_lead_notification,
+};
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseRequest, PurchaseWitness, current_package_catalogue, lock_commercial_authority_sources,
@@ -23,6 +22,11 @@ use erpx_crm_server::public::accounts::{
     contact_record_id_for_key, guest_link_record_id_for_key, record_id_for_key,
     sharing_event_id_for_key, validate_account_create, validate_account_link_finance,
     validate_contact_create, validate_guest_link, validate_guest_sharing,
+};
+use erpx_crm_server::public::activity_source::{
+    CrmReviewedAccountLinkRequest, CurrentCrmReviewedAccountLink,
+    inspect_crm_reviewed_account_link, lock_crm_activity_sources,
+    lock_crm_reviewed_account_link_sources,
 };
 use erpx_crm_server::public::accounts_http::{
     CrmAccountCommandHttpBackend, CrmAccountCommandHttpRequest, CrmAccountCommandHttpTarget,
@@ -36,31 +40,49 @@ use erpx_crm_server::public::leads_intake_http::{
     CrmLeadIntakeHttpBackend, CrmLeadIntakeHttpRequest, CrmLeadIntakeHttpTarget,
 };
 use erpx_crm_server::public::leads_native::{
-    LeadActor, LeadCreateInput, LeadCreatePlan, PgCrmLeadCommands, RetainedCrmLeadCreate,
-    lead_record_id, validate_lead_create,
+    CrmQualificationArgs, LeadActor, LeadChangeInput, LeadCreateInput, LeadCreatePlan,
+    OwnedCrmQualificationRetention, PgCrmLeadCommands, QualifiedCrmLeadFacts,
+    RetainedCrmLeadCreate, apply_crm_qualification_retained, lead_record_id,
+    validate_lead_change, validate_lead_create,
 };
-use erpx_finance_server::public::field_service_customer::read_current_field_service_customer;
+use erpx_finance_server::public::field_service_customer::{
+    lock_field_service_customer_sources, read_current_field_service_customer,
+};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
+    command_metadata::project_command_iam,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
 };
-use erpx_platform_runtime_server::public::http_support::{HeaderMap, Router};
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
+use erpx_identity_access_server::public::sales_recipient::{
+    SalesRecipientLockPreparation, SalesRecipientSourceLocks,
+};
+#[cfg(feature = "existing-business")]
+use erpx_sales_server::public::sales_recipient::{
+    SalesRecipientRequest as SalesServerRecipientRequest, inspect_sales_recipient,
+    prepare_sales_recipient_sources,
+};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
-    IdentifierSource, RecordId,
+    IdentifierSource, RecordId, UserId,
 };
 use erpx_workflow_server::public::commands::{
-    CommandActor, CommandDisposition, CommandJson, CommandOutcome, PgCommandAuthority,
-    PgCommandLedger, PgOwnerCommandEffects, WorkflowOutput, WorkflowRequest,
+    CommandActor, CommandDisposition, CommandField, CommandJson, CommandOutcome,
+    PgCommandAuthority, PgCommandLedger, PgOwnerCommandEffects, WorkAuthority, WorkflowOutput,
+    WorkflowRequest,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -123,14 +145,194 @@ fn command_request_invalid() -> BusinessError {
     )
 }
 
-/// D1/D2 are lead decisions; the intake qualify route fails closed rather
-/// than guessing a ledger identity or reply envelope.
-fn qualify_pending() -> BusinessError {
+fn currency_required() -> BusinessError {
     BusinessError::new(
-        FailureKind::Unavailable,
-        "CRM_LEAD_QUALIFY_NOT_NATIVE",
-        "The CRM lead qualification command is not native yet.",
+        FailureKind::Conflict,
+        "CRM_CURRENCY_REQUIRED",
+        "Configure Company currency before forecasting opportunities.",
     )
+}
+
+fn recipient_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "CRM_RECIPIENT_REQUIRED",
+        "The selected salesperson is not an eligible Sales recipient.",
+    )
+}
+
+pub struct CrmSalesRecipientRequest {
+    pub company_id: CompanyId,
+    pub user_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+}
+
+pub trait CrmSalesRecipientPort: Send + Sync {
+    fn available(&self) -> bool {
+        true
+    }
+    fn prepare<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<SalesRecipientLockPreparation<'a>, Error>> + Send + 'a>>;
+    fn inspect<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        locks: &'a SalesRecipientSourceLocks,
+        request: CrmSalesRecipientRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>>;
+}
+
+pub struct UnavailableCrmSalesRecipientPort;
+
+impl CrmSalesRecipientPort for UnavailableCrmSalesRecipientPort {
+    fn available(&self) -> bool {
+        false
+    }
+    fn prepare<'a>(
+        &self,
+        _: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<SalesRecipientLockPreparation<'a>, Error>> + Send + 'a>>
+    {
+        Box::pin(async { Err(unavailable().into()) })
+    }
+    fn inspect<'a>(
+        &self,
+        _: &'a mut PgConnection,
+        _: &'a SalesRecipientSourceLocks,
+        _: CrmSalesRecipientRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
+        Box::pin(async { Err(unavailable().into()) })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct SalesServerCrmRecipientPort;
+
+#[cfg(feature = "existing-business")]
+impl CrmSalesRecipientPort for SalesServerCrmRecipientPort {
+    fn prepare<'a>(
+        &self,
+        c: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Result<SalesRecipientLockPreparation<'a>, Error>> + Send + 'a>>
+    {
+        Box::pin(async move { prepare_sales_recipient_sources(c).await })
+    }
+    fn inspect<'a>(
+        &self,
+        c: &'a mut PgConnection,
+        locks: &'a SalesRecipientSourceLocks,
+        request: CrmSalesRecipientRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + 'a>> {
+        Box::pin(async move {
+            let recipient = inspect_sales_recipient(
+                c,
+                locks,
+                SalesServerRecipientRequest {
+                    company_id: request.company_id,
+                    user_id: request.user_id,
+                    branch_id: request.branch_id,
+                    department_id: request.department_id,
+                },
+            )
+            .await?;
+            Ok(recipient.is_eligible())
+        })
+    }
+}
+
+fn default_recipient_port() -> Arc<dyn CrmSalesRecipientPort> {
+    #[cfg(feature = "existing-business")]
+    {
+        Arc::new(SalesServerCrmRecipientPort)
+    }
+    #[cfg(not(feature = "existing-business"))]
+    {
+        Arc::new(UnavailableCrmSalesRecipientPort)
+    }
+}
+
+fn requires_recipient(command: &CrmIntakeCommand) -> bool {
+    matches!(command, CrmIntakeCommand::QualifyLead { .. })
+}
+
+fn recipient_gate(command: &CrmIntakeCommand, available: bool) -> Result<(), BusinessError> {
+    if requires_recipient(command) && !available {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+async fn lock_intake_sources(c: &mut PgConnection) -> Result<(), Error> {
+    lock_field_service_customer_sources(&mut *c).await?;
+    sqlx::query("LOCK TABLE public.commerce_settings IN SHARE MODE")
+        .execute(&mut *c)
+        .await?;
+    sqlx::query("LOCK TABLE public.pms_properties,public.pms_records IN SHARE MODE")
+        .execute(&mut *c)
+        .await?;
+    lock_crm_activity_sources(&mut *c).await?;
+    lock_crm_activity_notifications(&mut *c).await?;
+    lock_crm_reviewed_account_link_sources(&mut *c).await?;
+    sqlx::query(INTAKE_LOCK_SQL).execute(&mut *c).await?;
+    Ok(())
+}
+
+const CRM_LEAD_NOTICE: &str = "CRM handoff changed: review the source and next action";
+
+struct LeadNotificationSource {
+    facts: CrmLeadNotificationFacts,
+}
+
+impl PgCrmLeadNotificationSource for LeadNotificationSource {
+    fn facts(&self) -> &CrmLeadNotificationFacts {
+        &self.facts
+    }
+    async fn require_before(&self, c: &mut PgConnection) -> Result<(), Error> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM staff_notifications WHERE id=$1 OR (user_id=$2 AND record_type='crm_lead' AND record_id=$3 AND record_version=$4 AND message=$5))",
+        )
+        .bind(format!("crm-notice-{}", self.facts.command_key))
+        .bind(&self.facts.recipient)
+        .bind(&self.facts.lead_id)
+        .bind(self.facts.version)
+        .bind(CRM_LEAD_NOTICE)
+        .fetch_one(&mut *c)
+        .await?;
+        if exists {
+            return Err(command_changed().into());
+        }
+        Ok(())
+    }
+    async fn require_after(&self, c: &mut PgConnection) -> Result<(), Error> {
+        let row: Option<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT owner_id,status,version,updated_at FROM crm_leads WHERE id=$1 AND company_id=$2",
+        )
+        .bind(&self.facts.lead_id)
+        .bind(&self.facts.company_id)
+        .fetch_optional(&mut *c)
+        .await?;
+        if row.as_ref().is_none_or(|(owner, _, version, updated_at)| {
+            owner != &self.facts.recipient
+                || *version != self.facts.version
+                || *updated_at != self.facts.updated_at
+        }) {
+            return Err(command_changed().into());
+        }
+        Ok(())
+    }
+}
+
+fn qualified_lead_notification_facts(facts: &QualifiedCrmLeadFacts) -> CrmLeadNotificationFacts {
+    CrmLeadNotificationFacts {
+        command_key: facts.command_key.clone(),
+        company_id: facts.company_id.clone(),
+        recipient: facts.owner_id.clone(),
+        lead_id: facts.lead_id.clone(),
+        version: facts.version,
+        updated_at: facts.updated_at,
+    }
 }
 
 #[derive(Clone)]
@@ -169,76 +371,252 @@ impl HoldingWorkSourcePreparation for CrmIntakeSources {
     }
 }
 
-fn context(current: &AuthorizedWorkContext) -> Value {
-    let selected = current.selection();
-    let workspace = selected.workspace();
-    let assignment = selected.assignment();
+#[derive(Clone, Debug)]
+struct IntakeFacts {
+    user_id: UserId,
+    holding_id: HoldingId,
+    company_id: CompanyId,
+    branch_id: Option<RecordId>,
+    department_id: Option<RecordId>,
+    branch_slug: Option<String>,
+    department_slug: Option<String>,
+    assignment_id: AssignmentId,
+    assignment_version: i64,
+    revision: i64,
+    role: String,
+    scope_kind: WorkScopeKind,
+    scope_node_id: Option<RecordId>,
+    session_id: String,
+    modules: Vec<String>,
+    permissions: Vec<String>,
+    expires_at: i64,
+    iam: CommandField<CommandJson>,
+}
+
+impl IntakeFacts {
+    fn from_authorized(current: &AuthorizedWorkContext) -> Result<Self, BusinessError> {
+        let selected = current.selection();
+        let workspace = selected.workspace();
+        let assignment = selected.assignment();
+        Ok(Self {
+            user_id: current.user_id().clone(),
+            holding_id: current.holding_id().clone(),
+            company_id: workspace.company_id.clone(),
+            branch_id: workspace.branch_id.clone(),
+            department_id: workspace.department_id.clone(),
+            branch_slug: workspace.branch_slug.clone(),
+            department_slug: workspace.department_slug.clone(),
+            assignment_id: assignment.id.clone(),
+            assignment_version: assignment.version,
+            revision: selected.revision(),
+            role: assignment.role.clone(),
+            scope_kind: assignment.scope_kind,
+            scope_node_id: assignment.scope_node_id.clone(),
+            session_id: current.session_id().as_str().to_owned(),
+            modules: current.modules().to_vec(),
+            permissions: current.command_iam_metadata().permissions.clone(),
+            expires_at: current.expires_at(),
+            iam: CommandField::Value(CommandJson::from_serializable(&project_command_iam(
+                current,
+            )?)?),
+        })
+    }
+
+    fn has_permission(&self, permission: &str) -> bool {
+        self.permissions.iter().any(|value| value == permission)
+    }
+
+    fn require_permission(&self, permission: &str) -> Result<(), BusinessError> {
+        if self.has_permission(permission) {
+            Ok(())
+        } else {
+            Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission.",
+            ))
+        }
+    }
+
+    fn lead_actor(&self) -> LeadActor {
+        LeadActor {
+            user_id: self.user_id.as_str().to_owned(),
+            company_id: self.company_id.as_str().to_owned(),
+            can_read: self.has_permission("commerce.read"),
+            can_sales: self.has_permission("commerce.sales"),
+            can_manage: self.has_permission("commerce.approve"),
+            can_pms: self.has_permission("pms.read"),
+            can_support: self.has_permission("support.read"),
+            same_person_ids: Vec::new(),
+        }
+    }
+
+    fn link_finance_actor(&self) -> AccountLinkFinanceActor {
+        AccountLinkFinanceActor {
+            user_id: self.user_id.as_str().to_owned(),
+            company_id: self.company_id.as_str().to_owned(),
+            branch_id: self
+                .branch_id
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
+            department_id: self
+                .department_id
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
+            can_review: self.has_permission("commerce.approve"),
+        }
+    }
+
+    fn selected_scope(&self) -> (Option<String>, Option<String>) {
+        (
+            self.branch_id
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
+            self.department_id
+                .as_ref()
+                .map(|value| value.as_str().to_owned()),
+        )
+    }
+
+    fn command_actor(&self) -> Result<CommandActor, BusinessError> {
+        Ok(CommandActor {
+            user_id: self.user_id.clone(),
+            assignment_id: self.assignment_id.clone(),
+            role: self.role.clone(),
+            company_id: self.company_id.clone(),
+            branch_id: self
+                .branch_id
+                .as_ref()
+                .map(|id| CommandField::Value(id.as_str().into()))
+                .unwrap_or(CommandField::Null),
+            department_id: self
+                .department_id
+                .as_ref()
+                .map(|id| CommandField::Value(id.as_str().into()))
+                .unwrap_or(CommandField::Null),
+            authority: CommandField::Value(WorkAuthority {
+                session_id: self.session_id.clone(),
+                revision: self.revision,
+                assignment_version: self.assignment_version,
+            }),
+            iam: self.iam.clone(),
+            assignment_scope_kind: self.scope_kind.as_str().into(),
+            assignment_scope_node_id: self
+                .scope_node_id
+                .as_ref()
+                .map(|id| id.as_str().into()),
+        })
+    }
+}
+
+fn context(facts: &IntakeFacts) -> Value {
     serde_json::json!({
-        "userId": current.user_id().as_str(),
-        "holdingId": current.holding_id().as_str(),
-        "companyId": workspace.company_id.as_str(),
-        "branchId": workspace.branch_id.as_ref().map(|value| value.as_str()),
-        "departmentId": workspace.department_id.as_ref().map(|value| value.as_str()),
-        "branchSlug": workspace.branch_slug,
-        "departmentSlug": workspace.department_slug,
-        "assignmentId": assignment.id.as_str(),
-        "assignmentVersion": assignment.version,
-        "revision": selected.revision(),
-        "role": assignment.role,
-        "assignmentScopeKind": match assignment.scope_kind {
+        "userId": facts.user_id.as_str(),
+        "holdingId": facts.holding_id.as_str(),
+        "companyId": facts.company_id.as_str(),
+        "branchId": facts.branch_id.as_ref().map(|value| value.as_str()),
+        "departmentId": facts.department_id.as_ref().map(|value| value.as_str()),
+        "branchSlug": facts.branch_slug,
+        "departmentSlug": facts.department_slug,
+        "assignmentId": facts.assignment_id.as_str(),
+        "assignmentVersion": facts.assignment_version,
+        "revision": facts.revision,
+        "role": facts.role,
+        "assignmentScopeKind": match facts.scope_kind {
             WorkScopeKind::Holding => "holding",
             WorkScopeKind::Branch => "branch",
             WorkScopeKind::Department => "department",
         },
-        "modules": current.modules(),
-        "permissions": current.command_iam_metadata().permissions,
-        "expiresAt": current.expires_at(),
+        "modules": facts.modules,
+        "permissions": facts.permissions,
+        "expiresAt": facts.expires_at,
     })
 }
 
-fn actor_for(current: &AuthorizedWorkContext) -> Result<LeadActor, BusinessError> {
-    let workspace = current.selection().workspace();
-    Ok(LeadActor {
-        user_id: current.user_id().as_str().to_owned(),
-        company_id: workspace.company_id.as_str().to_owned(),
-        can_read: current.has_permission("commerce.read"),
-        can_sales: current.has_permission("commerce.sales"),
-        can_manage: current.has_permission("commerce.approve"),
-        can_pms: current.has_permission("pms.read"),
-        can_support: current.has_permission("support.read"),
-        same_person_ids: Vec::new(),
-    })
-}
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const CONTEXT_REVISION: HeaderName = HeaderName::from_static("x-erpx-context-revision");
+const CONTEXT_ASSIGNMENT_VERSION: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment-version");
 
-fn link_finance_actor(current: &AuthorizedWorkContext) -> AccountLinkFinanceActor {
-    let workspace = current.selection().workspace();
-    AccountLinkFinanceActor {
-        user_id: current.user_id().as_str().to_owned(),
-        company_id: workspace.company_id.as_str().to_owned(),
-        branch_id: workspace
-            .branch_id
-            .as_ref()
-            .map(|value| value.as_str().to_owned()),
-        department_id: workspace
-            .department_id
-            .as_ref()
-            .map(|value| value.as_str().to_owned()),
-        can_review: current.has_permission("commerce.approve"),
-    }
-}
-
-fn selected_scope(current: &AuthorizedWorkContext) -> (Option<String>, Option<String>) {
-    let workspace = current.selection().workspace();
-    (
-        workspace
-            .branch_id
-            .as_ref()
-            .map(|value| value.as_str().to_owned()),
-        workspace
-            .department_id
-            .as_ref()
-            .map(|value| value.as_str().to_owned()),
+fn session_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "CRM_SESSION_REQUIRED",
+        "Use a current CRM work session.",
     )
+}
+
+fn seeded_header(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .map(str::to_owned);
+    if values.next().is_some() {
+        return Err(session_required());
+    }
+    value.ok_or_else(session_required)
+}
+
+fn development_intake_facts(
+    enabled: bool,
+    headers: &HeaderMap,
+    holding: &HoldingId,
+    branch_slug: Option<String>,
+    department_slug: Option<String>,
+    now: i64,
+) -> Result<IntakeFacts, BusinessError> {
+    if !enabled {
+        return Err(session_required());
+    }
+    let user = seeded_header(headers, CONTEXT_USER)?;
+    let company = seeded_header(headers, CONTEXT_COMPANY)?;
+    let assignment = seeded_header(headers, CONTEXT_ASSIGNMENT)?;
+    let revision = seeded_header(headers, CONTEXT_REVISION)?
+        .parse::<i64>()
+        .map_err(|_| session_required())?;
+    let assignment_version = seeded_header(headers, CONTEXT_ASSIGNMENT_VERSION)?
+        .parse::<i64>()
+        .map_err(|_| session_required())?;
+    if revision < 1 || assignment_version < 1 {
+        return Err(session_required());
+    }
+    let scope_kind = if department_slug.is_some() {
+        WorkScopeKind::Department
+    } else if branch_slug.is_some() {
+        WorkScopeKind::Branch
+    } else {
+        WorkScopeKind::Holding
+    };
+    Ok(IntakeFacts {
+        user_id: UserId::new(&user).map_err(|_| session_required())?,
+        holding_id: holding.clone(),
+        company_id: CompanyId::new(&company).map_err(|_| session_required())?,
+        branch_id: None,
+        department_id: None,
+        branch_slug,
+        department_slug,
+        assignment_id: AssignmentId::new(&assignment).map_err(|_| session_required())?,
+        assignment_version,
+        revision,
+        role: "development_seed".to_owned(),
+        scope_kind,
+        scope_node_id: None,
+        session_id: "development-seed".to_owned(),
+        modules: vec!["crm".to_owned()],
+        permissions: vec![
+            "commerce.read".to_owned(),
+            "commerce.sales".to_owned(),
+            "commerce.approve".to_owned(),
+            "pms.read".to_owned(),
+            "support.read".to_owned(),
+        ],
+        expires_at: now.saturating_add(3_600_000),
+        iam: CommandField::Omitted,
+    })
 }
 
 fn capability_purpose(purpose: CrmPurpose) -> CapabilityPurpose {
@@ -258,7 +636,7 @@ fn sharing_state(plan: &GuestLinkPlan) -> &'static str {
 }
 
 fn receipt_output(descriptor: &IntakeDescriptor) -> Result<WorkflowOutput, BusinessError> {
-    let text = serde_json::to_string(&descriptor.receipt()).map_err(|_| command_changed())?;
+    let text = descriptor.receipt_text();
     Ok(WorkflowOutput {
         version: descriptor.receipt_version,
         result: CommandJson::parse(&text)?,
@@ -271,6 +649,11 @@ pub enum CrmIntakeCommand {
     CreateLead {
         key: CommandKey,
         input: LeadCreateInput,
+    },
+    QualifyLead {
+        key: CommandKey,
+        lead_id: String,
+        input: LeadChangeInput,
     },
     CreateAccount {
         key: CommandKey,
@@ -298,6 +681,7 @@ impl CrmIntakeCommand {
     fn key(&self) -> &CommandKey {
         match self {
             Self::CreateLead { key, .. }
+            | Self::QualifyLead { key, .. }
             | Self::CreateAccount { key, .. }
             | Self::LinkFinance { key, .. }
             | Self::CreateContact { key, .. }
@@ -308,18 +692,24 @@ impl CrmIntakeCommand {
 
     fn descriptor(
         &self,
-        current: &AuthorizedWorkContext,
+        facts: &IntakeFacts,
     ) -> Result<IntakeDescriptor, BusinessError> {
         Ok(match self {
             Self::CreateLead { key, input } => IntakeDescriptor::lead_create(
                 key.as_str(),
-                &validate_lead_create(&actor_for(current)?, input)?,
+                &validate_lead_create(&facts.lead_actor(), input)?,
             ),
+            Self::QualifyLead { key, lead_id, input } => IntakeDescriptor::lead_qualify(
+                key.as_str(),
+                lead_id,
+                &validate_lead_change(&facts.lead_actor(), input)?,
+                input,
+            )?,
             Self::CreateAccount { key, input } => {
                 IntakeDescriptor::create_account(key.as_str(), &validate_account_create(input)?)
             }
             Self::LinkFinance { input, .. } => IntakeDescriptor::link_finance(
-                &validate_account_link_finance(&link_finance_actor(current), input)?,
+                &validate_account_link_finance(&facts.link_finance_actor(), input)?,
             ),
             Self::CreateContact { key, input } => {
                 IntakeDescriptor::create_contact(key.as_str(), &validate_contact_create(input)?)
@@ -333,8 +723,8 @@ impl CrmIntakeCommand {
         })
     }
 
-    fn request(&self, current: &AuthorizedWorkContext) -> Result<WorkflowRequest, BusinessError> {
-        let descriptor = self.descriptor(current)?;
+    fn request(&self, facts: &IntakeFacts) -> Result<WorkflowRequest, BusinessError> {
+        let descriptor = self.descriptor(facts)?;
         Ok(WorkflowRequest {
             key: self.key().as_str().to_owned(),
             operation: descriptor.operation.clone(),
@@ -345,7 +735,7 @@ impl CrmIntakeCommand {
 }
 
 struct Authority<'a, G> {
-    current: &'a AuthorizedWorkContext,
+    current: &'a IntakeFacts,
     command: &'a CrmIntakeCommand,
     mode: PackageEnforcementMode,
     clock: &'a G,
@@ -360,8 +750,8 @@ impl<G: Clock + Sync> Authority<'_, G> {
             self.current.require_permission(permission)?;
         }
         let expected = self.command.request(self.current)?;
-        if !self.current.modules().iter().any(|module| module == "crm")
-            || self.clock.now().get() >= self.current.expires_at()
+        if !self.current.modules.iter().any(|module| module == "crm")
+            || self.clock.now().get() >= self.current.expires_at
             || request.key != expected.key
             || request.operation != expected.operation
             || request.record_id != expected.record_id
@@ -369,7 +759,7 @@ impl<G: Clock + Sync> Authority<'_, G> {
         {
             return Err(command_changed());
         }
-        crate::maintenance_parts::command_actor(self.current)
+        self.current.command_actor()
     }
 }
 
@@ -403,7 +793,7 @@ impl<G: Clock + Sync> PgCommandAuthority for Authority<'_, G> {
         let descriptor = self.command.descriptor(self.current)?;
         let now = self.clock.now();
         let mut purchases = PgCompanyPurchaseReader::new(
-            self.current.holding_id().clone(),
+            self.current.holding_id.clone(),
             actor.company_id.clone(),
             c,
             &self.catalogue,
@@ -443,8 +833,13 @@ impl<G: Clock + Sync> PgCommandAuthority for Authority<'_, G> {
 
 enum Prepared {
     LeadCreate {
-        input: LeadCreateInput,
-        plan: LeadCreatePlan,
+        input: Box<LeadCreateInput>,
+        plan: Box<LeadCreatePlan>,
+    },
+    Qualification {
+        input: LeadChangeInput,
+        currency: String,
+        link: CurrentCrmReviewedAccountLink,
     },
     CreateAccount {
         plan: AccountCreatePlan,
@@ -468,6 +863,11 @@ enum Written {
     LeadCreate {
         retained: RetainedCrmLeadCreate,
     },
+    Qualification {
+        retained: OwnedCrmQualificationRetention,
+        link: CurrentCrmReviewedAccountLink,
+        notification: RetainedCrmLeadNotification,
+    },
     CreateAccount {
         plan: AccountCreatePlan,
     },
@@ -487,11 +887,46 @@ enum Written {
 }
 
 struct Effects<'a, W> {
-    current: &'a AuthorizedWorkContext,
+    current: &'a IntakeFacts,
     command: &'a CrmIntakeCommand,
     write_clock: &'a W,
+    recipient_port: Arc<dyn CrmSalesRecipientPort>,
+    recipient_locks: Option<SalesRecipientSourceLocks>,
     prepared: Option<Prepared>,
     written: Option<Written>,
+}
+
+impl<W: Clock + Sync> Effects<'_, W> {
+    async fn inspect_recipient(
+        &mut self,
+        c: &mut PgConnection,
+        user_id: &str,
+        branch_id: &str,
+        department_id: Option<&str>,
+    ) -> Result<(), Error> {
+        recipient_gate(self.command, self.recipient_port.available())?;
+        let locks = self
+            .recipient_locks
+            .as_ref()
+            .ok_or_else(command_changed)?;
+        let eligible = self
+            .recipient_port
+            .inspect(
+                c,
+                locks,
+                CrmSalesRecipientRequest {
+                    company_id: self.current.company_id.clone(),
+                    user_id: user_id.to_owned(),
+                    branch_id: branch_id.to_owned(),
+                    department_id: department_id.map(str::to_owned),
+                },
+            )
+            .await?;
+        if !eligible {
+            return Err(recipient_required().into());
+        }
+        Ok(())
+    }
 }
 
 impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
@@ -501,7 +936,13 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
         lock_commercial_authority_sources(c).await?;
-        sqlx::query(INTAKE_LOCK_SQL).execute(&mut *c).await?;
+        if !requires_recipient(self.command) {
+            return lock_intake_sources(c).await;
+        }
+        recipient_gate(self.command, self.recipient_port.available())?;
+        let mut preparation = self.recipient_port.prepare(c).await?;
+        lock_intake_sources(preparation.connection()).await?;
+        self.recipient_locks = Some(preparation.bind().await?);
         Ok(())
     }
 
@@ -511,12 +952,12 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
         _: &CommandActor,
         _: &WorkflowRequest,
     ) -> Result<WorkflowOutput, Error> {
-        let company = self.current.selection().workspace().company_id.clone();
-        let user_id = self.current.user_id().as_str().to_owned();
-        let (branch, department) = selected_scope(self.current);
+        let company = self.current.company_id.clone();
+        let user_id = self.current.user_id.as_str().to_owned();
+        let (branch, department) = self.current.selected_scope();
         match self.command {
             CrmIntakeCommand::CreateLead { key, input } => {
-                let plan = validate_lead_create(&actor_for(self.current)?, input)?;
+                let plan = validate_lead_create(&self.current.lead_actor(), input)?;
                 let descriptor = IntakeDescriptor::lead_create(key.as_str(), &plan);
                 PgCrmLeadCommands::new(c)
                     .prepare_lead_create(
@@ -527,8 +968,69 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     )
                     .await?;
                 self.prepared = Some(Prepared::LeadCreate {
+                    input: Box::new(input.clone()),
+                    plan: Box::new(plan),
+                });
+                Ok(receipt_output(&descriptor)?)
+            }
+            CrmIntakeCommand::QualifyLead { lead_id, input, .. } => {
+                let actor = self.current.lead_actor();
+                let prepared = PgCrmLeadCommands::new(c)
+                    .prepare_crm_qualification(&actor, lead_id, input)
+                    .await?;
+                if branch
+                    .as_deref()
+                    .is_some_and(|value| value != prepared.record.branch_id.as_str())
+                    || department
+                        .as_deref()
+                        .is_some_and(|value| Some(value) != prepared.record.department_id.as_deref())
+                {
+                    return Err(source_not_found().into());
+                }
+                self.inspect_recipient(
+                    c,
+                    &prepared.record.owner_id,
+                    &prepared.record.branch_id,
+                    prepared.record.department_id.as_deref(),
+                )
+                .await?;
+                let party = prepared.plan.customer_id.as_deref().ok_or_else(|| {
+                    BusinessError::invalid("CRM_LEAD_INPUT_INVALID", "Use a customer.")
+                })?;
+                let link = inspect_crm_reviewed_account_link(
+                    c,
+                    CrmReviewedAccountLinkRequest {
+                        company_id: company.clone(),
+                        branch_id: Some(prepared.record.branch_id.clone()),
+                        department_id: prepared.record.department_id.clone(),
+                        lead_id: lead_id.clone(),
+                        finance_party_id: party.to_owned(),
+                    },
+                )
+                .await?;
+                link.require_current(c).await?;
+                let customer = read_current_field_service_customer(
+                    c,
+                    &company,
+                    &RecordId::new(party.to_owned())?,
+                )
+                .await?
+                .ok_or_else(customer_changed)?;
+                if customer.facts().status != "active" {
+                    return Err(customer_changed().into());
+                }
+                let currency: Option<String> = sqlx::query_scalar(
+                    "SELECT currency FROM public.commerce_settings WHERE company_id=$1 FOR SHARE",
+                )
+                .bind(company.as_str())
+                .fetch_optional(&mut *c)
+                .await?;
+                let currency = currency.ok_or_else(currency_required)?;
+                let descriptor = self.command.descriptor(self.current)?;
+                self.prepared = Some(Prepared::Qualification {
                     input: input.clone(),
-                    plan,
+                    currency,
+                    link,
                 });
                 Ok(receipt_output(&descriptor)?)
             }
@@ -539,7 +1041,7 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                 Ok(receipt_output(&descriptor)?)
             }
             CrmIntakeCommand::LinkFinance { input, .. } => {
-                let actor = link_finance_actor(self.current);
+                let actor = self.current.link_finance_actor();
                 let plan = PgCrmAccountCreate::new(c)
                     .prepare_link_finance(&actor, input)
                     .await?;
@@ -628,9 +1130,9 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
         let now = self.write_clock.now().get();
-        let company = self.current.selection().workspace().company_id.clone();
-        let user_id = self.current.user_id().as_str().to_owned();
-        let (_, department) = selected_scope(self.current);
+        let company = self.current.company_id.clone();
+        let user_id = self.current.user_id.as_str().to_owned();
+        let (_, department) = self.current.selected_scope();
         let key = self.command.key().as_str().to_owned();
         match self.prepared.take().ok_or_else(command_changed)? {
             Prepared::LeadCreate { input, plan } => {
@@ -657,6 +1159,41 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     )
                     .await?;
                 self.written = Some(Written::LeadCreate { retained });
+            }
+            Prepared::Qualification {
+                input,
+                currency,
+                link,
+            } => {
+                let CrmIntakeCommand::QualifyLead { lead_id, .. } = self.command else {
+                    return Err(command_changed().into());
+                };
+                let actor = self.current.lead_actor();
+                let retained = apply_crm_qualification_retained(
+                    c,
+                    CrmQualificationArgs {
+                        actor: &actor,
+                        lead_id: lead_id.as_str(),
+                        command_key: &key,
+                        input: &input,
+                        currency: &currency,
+                        link: &link,
+                        now,
+                    },
+                )
+                .await?;
+                let facts = qualified_lead_notification_facts(retained.facts());
+                let source = LeadNotificationSource { facts };
+                let notification = prepare_crm_lead_notification(c, &source)
+                    .await?
+                    .persist(c)
+                    .await?;
+                let retained = retained.retain_owned();
+                self.written = Some(Written::Qualification {
+                    retained,
+                    link,
+                    notification,
+                });
             }
             Prepared::CreateAccount { plan } => {
                 PgCrmAccountCreate::new(c)
@@ -726,12 +1263,23 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
         sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
             .execute(&mut *c)
             .await?;
-        let company = self.current.selection().workspace().company_id.clone();
-        let user_id = self.current.user_id().as_str().to_owned();
+        let company = self.current.company_id.clone();
+        let user_id = self.current.user_id.as_str().to_owned();
         let key = self.command.key().as_str().to_owned();
         match self.written.as_ref().ok_or_else(command_changed)? {
             Written::LeadCreate { retained } => {
                 retained.require_current(c).await?;
+            }
+            Written::Qualification {
+                retained,
+                link,
+                notification,
+            } => {
+                retained.require_current(c, link).await?;
+                let source = LeadNotificationSource {
+                    facts: qualified_lead_notification_facts(retained.facts()),
+                };
+                notification.require_current(c, &source).await?;
             }
             Written::CreateAccount { plan } => {
                 let loaded = PgCrmAccountCreate::new(c)
@@ -823,9 +1371,60 @@ pub async fn execute_crm_intake_command<W: Clock + Sync, G: Clock + Sync, I: Ide
     guard_clock: &G,
     identifiers: &mut I,
 ) -> Result<CommandOutcome, Error> {
-    let request = command.request(current)?;
-    let mut authority = Authority {
+    execute_crm_intake_command_with_recipient_port(
+        c,
         current,
+        command,
+        mode,
+        write_clock,
+        guard_clock,
+        identifiers,
+        default_recipient_port(),
+    )
+    .await
+}
+
+pub async fn execute_crm_intake_command_with_recipient_port<
+    W: Clock + Sync,
+    G: Clock + Sync,
+    I: IdentifierSource,
+>(
+    c: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    command: &CrmIntakeCommand,
+    mode: PackageEnforcementMode,
+    write_clock: &W,
+    guard_clock: &G,
+    identifiers: &mut I,
+    recipient_port: Arc<dyn CrmSalesRecipientPort>,
+) -> Result<CommandOutcome, Error> {
+    let facts = IntakeFacts::from_authorized(current).map_err(Error::from)?;
+    execute_intake_facts(
+        c,
+        &facts,
+        command,
+        mode,
+        write_clock,
+        guard_clock,
+        identifiers,
+        recipient_port,
+    )
+    .await
+}
+
+async fn execute_intake_facts<W: Clock + Sync, G: Clock + Sync, I: IdentifierSource>(
+    c: &mut PgConnection,
+    facts: &IntakeFacts,
+    command: &CrmIntakeCommand,
+    mode: PackageEnforcementMode,
+    write_clock: &W,
+    guard_clock: &G,
+    identifiers: &mut I,
+    recipient_port: Arc<dyn CrmSalesRecipientPort>,
+) -> Result<CommandOutcome, Error> {
+    let request = command.request(facts)?;
+    let mut authority = Authority {
+        current: facts,
         command,
         mode,
         clock: guard_clock,
@@ -833,14 +1432,16 @@ pub async fn execute_crm_intake_command<W: Clock + Sync, G: Clock + Sync, I: Ide
         purchase: None,
     };
     let mut effects = Effects {
-        current,
+        current: facts,
         command,
         write_clock,
+        recipient_port,
+        recipient_locks: None,
         prepared: None,
         written: None,
     };
     PgCommandLedger::new(
-        current.selection().workspace().company_id.clone(),
+        facts.company_id.clone(),
         c,
         &mut authority,
         write_clock,
@@ -862,6 +1463,8 @@ pub struct CrmIntakeService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: CrmIntakeConfiguration,
     clock: Arc<C>,
+    recipient_port: Arc<dyn CrmSalesRecipientPort>,
+    pool: Option<DatabasePool>,
 }
 
 impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
@@ -874,11 +1477,46 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
             authorizer,
             configuration,
             clock,
+            recipient_port: default_recipient_port(),
+            pool: None,
         }
+    }
+
+    pub fn new_with_recipient_port(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        configuration: CrmIntakeConfiguration,
+        clock: Arc<C>,
+        recipient_port: Arc<dyn CrmSalesRecipientPort>,
+    ) -> Self {
+        Self {
+            authorizer,
+            configuration,
+            clock,
+            recipient_port,
+            pool: None,
+        }
+    }
+
+    pub fn with_pool(mut self, pool: DatabasePool) -> Self {
+        self.pool = Some(pool);
+        self
+    }
+
+    pub fn with_recipient_port(mut self, recipient_port: Arc<dyn CrmSalesRecipientPort>) -> Self {
+        self.recipient_port = recipient_port;
+        self
     }
 
     pub fn company(&self) -> &CompanyId {
         self.configuration.company()
+    }
+
+    pub fn holding_id(&self) -> &HoldingId {
+        &self.configuration.holding
+    }
+
+    pub fn now(&self) -> i64 {
+        self.clock.now().get()
     }
 
     fn access() -> WorkAuthorizationRequest {
@@ -909,6 +1547,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let recipient_port = self.recipient_port.clone();
         self.authorizer
             .execute_with_sources(
                 host,
@@ -920,6 +1559,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let recipient_port = recipient_port.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -928,15 +1568,18 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("commerce.read")?;
+                        let facts =
+                            IntakeFacts::from_authorized(current).map_err(Error::from)?;
                         let mut identifiers = CrmIntakeIds;
-                        let outcome = execute_crm_intake_command(
+                        let outcome = execute_intake_facts(
                             connection,
-                            current,
+                            &facts,
                             &command,
                             PackageEnforcementMode::Enforced,
                             clock.as_ref(),
                             clock.as_ref(),
                             &mut identifiers,
+                            recipient_port,
                         )
                         .await?;
                         let data: Value =
@@ -949,11 +1592,59 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
                             })?;
                         Ok(CrmCommandHttpReply {
                             data,
-                            context: context(current),
+                            context: context(&facts),
                         })
                     })
                 },
             )
+            .await
+    }
+
+    pub async fn execute_dev(
+        &self,
+        facts: IntakeFacts,
+        command: CrmIntakeCommand,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        let pool = self
+            .pool
+            .clone()
+            .ok_or_else(|| Error::from(unavailable()))?;
+        let clock = self.clock.clone();
+        let recipient_port = self.recipient_port.clone();
+        PgUnitOfWork::new(pool)
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let facts = facts.clone();
+                let command = command.clone();
+                let clock = clock.clone();
+                let recipient_port = recipient_port.clone();
+                Box::pin(async move {
+                    facts.require_permission("commerce.read")?;
+                    let mut identifiers = CrmIntakeIds;
+                    let outcome = execute_intake_facts(
+                        connection,
+                        &facts,
+                        &command,
+                        PackageEnforcementMode::Disabled,
+                        clock.as_ref(),
+                        clock.as_ref(),
+                        &mut identifiers,
+                        recipient_port,
+                    )
+                    .await?;
+                    let data: Value =
+                        serde_json::from_str(outcome.result.as_str()).map_err(|_| {
+                            Error::from(BusinessError::new(
+                                FailureKind::Unavailable,
+                                "CRM_COMMAND_RESULT_INVALID",
+                                "The CRM command result is unavailable.",
+                            ))
+                        })?;
+                    Ok(CrmCommandHttpReply {
+                        data,
+                        context: context(&facts),
+                    })
+                })
+            })
             .await
     }
 
@@ -970,6 +1661,24 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
             proof,
             selection,
             CrmIntakeCommand::CreateLead { key, input },
+        )
+        .await
+    }
+
+    pub async fn qualify_lead(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+        key: CommandKey,
+        lead_id: String,
+        input: LeadChangeInput,
+    ) -> Result<CrmCommandHttpReply, Error> {
+        self.execute(
+            host,
+            proof,
+            selection,
+            CrmIntakeCommand::QualifyLead { key, lead_id, input },
         )
         .await
     }
@@ -1064,6 +1773,7 @@ pub struct CrmIntakeBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     service: Arc<CrmIntakeService<C>>,
+    development: bool,
 }
 
 impl<C: Clock + Send + Sync + 'static> CrmIntakeBackend<C> {
@@ -1076,7 +1786,25 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeBackend<C> {
             policy,
             scopes,
             service,
+            development: false,
         }
+    }
+
+    pub fn with_development(mut self, development: bool) -> Self {
+        self.development = development;
+        self
+    }
+
+    fn development_facts(&self, headers: &HeaderMap) -> Result<IntakeFacts, BusinessError> {
+        let (branch, department) = self.scopes.slugs(headers)?;
+        development_intake_facts(
+            self.development,
+            headers,
+            self.service.holding_id(),
+            branch,
+            department,
+            self.service.now(),
+        )
     }
 
     fn command_context(
@@ -1170,6 +1898,16 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
+            if self.development {
+                let facts = self.development_facts(request.headers)?;
+                let input: AccountCreateInput = serde_json::from_value(request.body.clone())
+                    .map_err(|_| command_request_invalid())?;
+                return self
+                    .service
+                    .execute_dev(facts, CrmIntakeCommand::CreateAccount { key: request.key.clone(), input })
+                    .await
+                    .map_err(business);
+            }
             let (proof, selection) = self.command_context(request.headers)?;
             let input: AccountCreateInput = serde_json::from_value(request.body.clone())
                 .map_err(|_| command_request_invalid())?;
@@ -1185,6 +1923,16 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
+            if self.development {
+                let facts = self.development_facts(request.headers)?;
+                let input: AccountLinkFinanceInput = serde_json::from_value(request.body.clone())
+                    .map_err(|_| command_request_invalid())?;
+                return self
+                    .service
+                    .execute_dev(facts, CrmIntakeCommand::LinkFinance { key: request.key.clone(), input })
+                    .await
+                    .map_err(business);
+            }
             let (proof, selection) = self.command_context(request.headers)?;
             let input: AccountLinkFinanceInput = serde_json::from_value(request.body.clone())
                 .map_err(|_| command_request_invalid())?;
@@ -1200,6 +1948,16 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
+            if self.development {
+                let facts = self.development_facts(request.headers)?;
+                let input: ContactCreateInput = serde_json::from_value(request.body.clone())
+                    .map_err(|_| command_request_invalid())?;
+                return self
+                    .service
+                    .execute_dev(facts, CrmIntakeCommand::CreateContact { key: request.key.clone(), input })
+                    .await
+                    .map_err(business);
+            }
             let (proof, selection) = self.command_context(request.headers)?;
             let input: ContactCreateInput = serde_json::from_value(request.body.clone())
                 .map_err(|_| command_request_invalid())?;
@@ -1215,6 +1973,16 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
+            if self.development {
+                let facts = self.development_facts(request.headers)?;
+                let input: GuestLinkInput = serde_json::from_value(request.body.clone())
+                    .map_err(|_| command_request_invalid())?;
+                return self
+                    .service
+                    .execute_dev(facts, CrmIntakeCommand::LinkGuest { key: request.key.clone(), input })
+                    .await
+                    .map_err(business);
+            }
             let (proof, selection) = self.command_context(request.headers)?;
             let input: GuestLinkInput = serde_json::from_value(request.body.clone())
                 .map_err(|_| command_request_invalid())?;
@@ -1230,6 +1998,16 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
+            if self.development {
+                let facts = self.development_facts(request.headers)?;
+                let input: GuestSharingInput = serde_json::from_value(request.body.clone())
+                    .map_err(|_| command_request_invalid())?;
+                return self
+                    .service
+                    .execute_dev(facts, CrmIntakeCommand::GuestSharing { key: request.key.clone(), input })
+                    .await
+                    .map_err(business);
+            }
             let (proof, selection) = self.command_context(request.headers)?;
             let input: GuestSharingInput = serde_json::from_value(request.body.clone())
                 .map_err(|_| command_request_invalid())?;
@@ -1244,6 +2022,16 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
 impl<C: Clock + Send + Sync + 'static> CrmLeadIntakeHttpBackend for CrmIntakeBackend<C> {
     fn create_lead<'a>(&'a self, request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
         Box::pin(async move {
+            if self.development {
+                let facts = self.development_facts(request.headers)?;
+                let input: LeadCreateInput = serde_json::from_value(request.body.clone())
+                    .map_err(|_| command_request_invalid())?;
+                return self
+                    .service
+                    .execute_dev(facts, CrmIntakeCommand::CreateLead { key: request.key.clone(), input })
+                    .await
+                    .map_err(business);
+            }
             let (proof, selection) = self.command_context(request.headers)?;
             let input: LeadCreateInput = serde_json::from_value(request.body.clone())
                 .map_err(|_| command_request_invalid())?;
@@ -1254,8 +2042,34 @@ impl<C: Clock + Send + Sync + 'static> CrmLeadIntakeHttpBackend for CrmIntakeBac
         })
     }
 
-    fn qualify_lead<'a>(&'a self, _request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
-        Box::pin(async move { Err(qualify_pending()) })
+    fn qualify_lead<'a>(&'a self, request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
+        Box::pin(async move {
+            if self.development {
+                let facts = self.development_facts(request.headers)?;
+                let input: LeadChangeInput = serde_json::from_value(request.body.clone())
+                    .map_err(|_| command_request_invalid())?;
+                let lead_id = request
+                    .lead_id
+                    .ok_or_else(command_request_invalid)?
+                    .to_owned();
+                return self
+                    .service
+                    .execute_dev(facts, CrmIntakeCommand::QualifyLead { key: request.key.clone(), lead_id, input })
+                    .await
+                    .map_err(business);
+            }
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: LeadChangeInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_request_invalid())?;
+            let lead_id = request
+                .lead_id
+                .ok_or_else(command_request_invalid)?
+                .to_owned();
+            self.service
+                .qualify_lead(request.host, proof, selection, request.key.clone(), lead_id, input)
+                .await
+                .map_err(business)
+        })
     }
 }
 
@@ -1353,10 +2167,42 @@ mod tests {
     }
 
     #[test]
-    fn qualify_stub_fails_closed_pending_lead_decision() {
-        let error = qualify_pending();
-        assert_eq!(error.code, "CRM_LEAD_QUALIFY_NOT_NATIVE");
-        assert_eq!(error.kind, FailureKind::Unavailable);
+    fn qualify_descriptor_fingerprints_raw_input_and_receipt_bytes_match_mounted() {
+        let input = LeadChangeInput {
+            action: "qualify".into(),
+            expected_version: 1,
+            owner_id: None,
+            due_date: None,
+            reason: "  Confirmed customer  ".into(),
+            customer_id: Some("customer".into()),
+            expected_value: Some("100.00".into()),
+            close_date: Some("2026-12-01".into()),
+        };
+        let actor = LeadActor {
+            user_id: "owner".into(),
+            company_id: "company".into(),
+            can_read: true,
+            can_sales: true,
+            can_manage: true,
+            can_pms: false,
+            can_support: false,
+            same_person_ids: Vec::new(),
+        };
+        let plan = validate_lead_change(&actor, &input).unwrap();
+        let descriptor =
+            IntakeDescriptor::lead_qualify("key-1", "lead-1", &plan, &input).unwrap();
+        assert_eq!(
+            descriptor.canonical_input,
+            serde_json::to_string(&input).unwrap()
+        );
+        assert!(descriptor
+            .canonical_input
+            .contains(r#""reason":"  Confirmed customer  ""#));
+        let output = receipt_output(&descriptor).unwrap();
+        assert_eq!(
+            output.result.as_str(),
+            r#"{"id":"lead-1","version":2,"opportunityId":"opportunity-key-1"}"#
+        );
     }
 
     #[test]
@@ -1367,5 +2213,149 @@ mod tests {
         );
         assert_eq!(configuration.holding.as_str(), "holding-1");
         assert_eq!(configuration.company().as_str(), "company-1");
+    }
+
+    #[test]
+    fn recipient_gate_blocks_qualify_without_port_but_not_other_commands() {
+        let qualify = CrmIntakeCommand::QualifyLead {
+            key: CommandKey::new("key-0001").unwrap(),
+            lead_id: "lead-1".into(),
+            input: LeadChangeInput {
+                action: "qualify".into(),
+                expected_version: 1,
+                owner_id: None,
+                due_date: None,
+                reason: "Confirmed customer".into(),
+                customer_id: Some("customer".into()),
+                expected_value: Some("100.00".into()),
+                close_date: Some("2026-12-01".into()),
+            },
+        };
+        let create = CrmIntakeCommand::CreateAccount {
+            key: CommandKey::new("key-0002").unwrap(),
+            input: AccountCreateInput {
+                action: "create-account".into(),
+                kind: "business".into(),
+                name: "Acme Pty Ltd".into(),
+            },
+        };
+        assert!(requires_recipient(&qualify));
+        assert!(!requires_recipient(&create));
+        let blocked = recipient_gate(&qualify, false).unwrap_err();
+        assert_eq!(blocked.code, "CRM_UNAVAILABLE");
+        assert!(recipient_gate(&qualify, true).is_ok());
+        assert!(recipient_gate(&create, false).is_ok());
+        assert!(recipient_gate(&create, true).is_ok());
+        assert!(!UnavailableCrmSalesRecipientPort.available());
+    }
+
+    fn seeded_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTEXT_USER,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "user-1",
+            ),
+        );
+        headers.insert(
+            CONTEXT_COMPANY,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "company-1",
+            ),
+        );
+        headers.insert(
+            CONTEXT_ASSIGNMENT,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "assignment-1",
+            ),
+        );
+        headers.insert(
+            CONTEXT_REVISION,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static("1"),
+        );
+        headers.insert(
+            CONTEXT_ASSIGNMENT_VERSION,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static("1"),
+        );
+        headers
+    }
+
+    #[test]
+    fn development_intake_facts_resolve_seeded_context() {
+        let facts = development_intake_facts(
+            true,
+            &seeded_headers(),
+            &HoldingId::new("holding-1").unwrap(),
+            Some("branch-1".into()),
+            None,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        assert_eq!(facts.user_id.as_str(), "user-1");
+        assert_eq!(facts.company_id.as_str(), "company-1");
+        assert_eq!(facts.assignment_id.as_str(), "assignment-1");
+        assert_eq!(facts.revision, 1);
+        assert_eq!(facts.assignment_version, 1);
+        assert_eq!(facts.scope_kind, WorkScopeKind::Branch);
+        assert!(facts.has_permission("commerce.read"));
+        assert!(facts.has_permission("commerce.sales"));
+        assert_eq!(facts.lead_actor().company_id, "company-1");
+    }
+
+    #[test]
+    fn development_intake_facts_deny_missing_duplicate_and_stale_headers() {
+        let holding = HoldingId::new("holding-1").unwrap();
+        let mut missing = seeded_headers();
+        missing.remove(CONTEXT_USER);
+        assert_eq!(
+            development_intake_facts(true, &missing, &holding, None, None, 1).unwrap_err().code,
+            "CRM_SESSION_REQUIRED"
+        );
+        let mut duplicate = seeded_headers();
+        duplicate.append(
+            CONTEXT_USER,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "user-2",
+            ),
+        );
+        assert_eq!(
+            development_intake_facts(true, &duplicate, &holding, None, None, 1).unwrap_err().code,
+            "CRM_SESSION_REQUIRED"
+        );
+        let mut stale = seeded_headers();
+        stale.insert(
+            CONTEXT_REVISION,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static("0"),
+        );
+        assert_eq!(
+            development_intake_facts(true, &stale, &holding, None, None, 1).unwrap_err().code,
+            "CRM_SESSION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn development_intake_facts_selector_denies_outside_test_and_development() {
+        let denied = development_intake_facts(
+            false,
+            &seeded_headers(),
+            &HoldingId::new("holding-1").unwrap(),
+            None,
+            None,
+            1,
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "CRM_SESSION_REQUIRED");
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn default_recipient_port_is_available_when_sales_server_wired() {
+        assert!(default_recipient_port().available());
+    }
+
+    #[cfg(not(feature = "existing-business"))]
+    #[test]
+    fn default_recipient_port_is_unavailable_without_sales_server() {
+        assert!(!default_recipient_port().available());
     }
 }

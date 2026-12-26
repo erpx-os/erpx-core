@@ -6,9 +6,9 @@
 //! that same unit. It never opens a transaction or mints a Workflow receipt.
 use crate::{
     application::asset::{
-        AcquisitionCostPort, Asset, AssetChangeResult, AssetEvent, AssetFuture, AssetRepository,
-        AssetWorkspaceData, FinanceAsset, FinanceCandidate, MaintenanceReference, NodeOption,
-        PersonOption,
+        AcquisitionCostPort, Asset, AssetChangeResult, AssetEvent, AssetFuture, AssetRegisterFilter,
+        AssetRepository, AssetWorkspaceData, FinanceAsset, FinanceCandidate, MaintenanceReference,
+        NodeOption, PersonOption,
     },
     adapters::retirement_work::{AssetRetirementWorkEffect, AssetRetirementWorkSource, prepare_asset_retirement_work},
     domain::asset::{
@@ -17,7 +17,9 @@ use crate::{
     domain::maintenance::MaintenanceAssetLifecycle,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, DecimalAmount, FailureKind, UserId,
+};
 use sqlx::{Connection, PgConnection, Row};
 use std::sync::Arc;
 
@@ -155,6 +157,7 @@ impl AssetChangeReceipt {
 pub struct PgAssetRegister<'c, 's> {
     connection: &'c mut PgConnection,
     actor: crate::application::asset::AssetActor,
+    filter: AssetRegisterFilter,
     cost: Option<Arc<dyn AcquisitionCostProvider>>,
     retained_cost_provider: Option<Arc<dyn RetainedAcquisitionCostProvider>>,
     retained_cost_effect: Option<Box<dyn AcquisitionCostEffect>>,
@@ -169,12 +172,18 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
         Self {
             connection,
             actor,
+            filter: AssetRegisterFilter::default(),
             cost: None,
             retained_cost_provider: None,
             retained_cost_effect: None,
             retirement_source: None,
             retirement_effect: None,
         }
+    }
+
+    pub fn with_filter(mut self, filter: AssetRegisterFilter) -> Self {
+        self.filter = filter;
+        self
     }
 
     /// Bind the Finance acquisition-cost handoff written on this same
@@ -227,16 +236,27 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
 
     async fn rows(&mut self) -> Result<Vec<Asset>, Error> {
         let (company, branch, department) = self.scope_args();
+        let (category, status, unit, search) = self.filter.sql_bindings();
         let rows = sqlx::query(
-            "SELECT a.*,(SELECT legal_name FROM hr_people WHERE company_id=a.company_id AND user_id=a.custodian_id AND merged_into_id IS NULL LIMIT 1) custodian_name \
+            "WITH RECURSIVE unit_tree(id) AS (SELECT trim($7::text) UNION SELECT n.id FROM organization_nodes n JOIN unit_tree t ON trim(n.branch_id)=t.id WHERE n.company_id=$1 AND n.status='active' AND n.kind IN ('branch','headquarters','department') AND ($2::text IS NULL OR n.id=$2 OR trim(n.branch_id)=$2) AND ($3::text IS NULL OR n.id=$3)) \
+             SELECT a.*,(SELECT legal_name FROM hr_people WHERE company_id=a.company_id AND user_id=a.custodian_id AND merged_into_id IS NULL LIMIT 1) custodian_name \
              FROM operational_assets a \
              WHERE a.company_id=$1 AND ($2::text IS NULL OR a.branch_id=$2) AND ($3::text IS NULL OR a.department_id=$3) \
+             AND ($5::text IS NULL OR trim(a.category)=$5) \
+             AND ($6::text IS NULL OR trim(a.lifecycle_status)=$6) \
+             AND ($7::text IS NULL OR trim(a.branch_id) IN (SELECT id FROM unit_tree) OR trim(a.department_id) IN (SELECT id FROM unit_tree)) \
+             AND ($8::text IS NULL OR strpos(lower(a.code),$8)>0 OR strpos(lower(a.name),$8)>0 \
+             OR strpos(lower(a.lifecycle_status),$8)>0) \
              ORDER BY a.updated_at DESC,a.id LIMIT $4",
         )
         .bind(&company)
         .bind(&branch)
         .bind(&department)
         .bind(WORKSPACE_LIMIT + 1)
+        .bind(&category)
+        .bind(&status)
+        .bind(&unit)
+        .bind(&search)
         .fetch_all(&mut *self.connection)
         .await?;
         if i64::try_from(rows.len()).unwrap_or(i64::MAX) > WORKSPACE_LIMIT {
@@ -555,6 +575,8 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                 id: id.to_owned(),
                 version: transition.version,
                 status: transition.lifecycle.as_str().to_owned(),
+                cost: None,
+                currency: None,
             },
             receipt,
         ))
@@ -688,7 +710,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                 .collect::<Result<Vec<_>, sqlx::Error>>()?;
             let finance_assets = if include_finance {
                 let rows = sqlx::query(
-                    "SELECT f.id,f.asset_number,f.name,f.currency,f.cost_minor,f.version,f.status \
+                    "SELECT f.id,f.asset_number,f.name,f.currency,f.cost_minor,f.version,f.status,f.activation_journal_id \
                      FROM finance_assets f WHERE f.company_id=$1 AND f.status IN ('in_service','retired') \
                      AND NOT EXISTS(SELECT 1 FROM operational_assets a WHERE a.finance_asset_id=f.id) ORDER BY f.asset_number LIMIT $2",
                 )
@@ -709,6 +731,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                             cost_minor: row.try_get("cost_minor")?,
                             version: row.try_get("version")?,
                             status: row.try_get("status")?,
+                            activation_journal_id: row.try_get("activation_journal_id")?,
                         })
                     })
                     .collect::<Result<Vec<_>, sqlx::Error>>()?
@@ -815,7 +838,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
     fn finance<'a>(&'a mut self, id: &'a str) -> AssetFuture<'a, Option<FinanceAsset>, Error> {
         Box::pin(async move {
             sqlx::query(
-                "SELECT id,asset_number,name,status,currency,cost_minor,accumulated_depreciation_minor,version \
+                "SELECT id,asset_number,name,status,currency,cost_minor,accumulated_depreciation_minor,version,activation_journal_id \
                  FROM finance_assets WHERE id=$1 AND company_id=$2",
             )
             .bind(id)
@@ -833,6 +856,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                     accumulated_depreciation_minor: row
                         .try_get("accumulated_depreciation_minor")?,
                     version: row.try_get("version")?,
+                    activation_journal_id: row.try_get("activation_journal_id")?,
                 })
             })
             .transpose()
@@ -946,6 +970,17 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                     .into());
                 }
             }
+            let scale = self
+                .currency_scale(asset.currency.as_str())
+                .await?
+                .unwrap_or(2);
+            if scale > 12 {
+                return Err(invalid_source().into());
+            }
+            let scale = u8::try_from(scale).map_err(|_| invalid_source())?;
+            let cost = DecimalAmount::from_units(i128::from(asset.cost_minor), scale)
+                .map_err(|_| invalid_source())?
+                .decimal_string();
             sqlx::query(
                 "INSERT INTO operational_assets(id,company_id,branch_id,department_id,code,name,category,currency,cost_minor,acquired_date,warranty_end,created_by,created_at,updated_at) \
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)",
@@ -1023,6 +1058,8 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                     id: id.to_owned(),
                     version: 1,
                     status: "registered".to_owned(),
+                    cost: Some(cost),
+                    currency: Some(asset.currency.clone()),
                 },
                 receipt,
             ))

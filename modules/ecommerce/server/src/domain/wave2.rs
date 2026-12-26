@@ -57,7 +57,7 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
     };
     if values.len() != arity
         || values.iter().any(|value| match value {
-            Value::String(text) => text.len() > 8192,
+            Value::String(text) => text.chars().count() > 8192,
             Value::Number(_) | Value::Bool(_) | Value::Null => false,
             _ => true,
         })
@@ -65,7 +65,9 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
         return Err(invalid());
     }
     let record_id = match raw.get("recordId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => value.clone(),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => {
+            value.clone()
+        }
         _ => return Err(invalid()),
     };
     let _ = key;
@@ -102,6 +104,28 @@ mod tests {
         assert!(kind_spec("channel.create").is_some());
         assert!(kind_spec("checkout.confirm").is_some());
         assert!(kind_spec("bogus.kind").is_none());
+    }
+
+    #[test]
+    fn parse_counts_text_bounds_in_unicode_scalars() {
+        let fitting = json!({
+            "kind": "cart.abandon",
+            "recordId": "é".repeat(200),
+            "values": [1, "é".repeat(8192)]
+        });
+        assert!(parse_owner_write(&fitting).is_ok());
+        let long_record = json!({
+            "kind": "cart.abandon",
+            "recordId": "é".repeat(201),
+            "values": [1, "c"]
+        });
+        assert!(parse_owner_write(&long_record).is_err());
+        let long_value = json!({
+            "kind": "cart.abandon",
+            "recordId": "c",
+            "values": [1, "😀".repeat(8193)]
+        });
+        assert!(parse_owner_write(&long_value).is_err());
     }
 
     #[test]

@@ -3,10 +3,11 @@
 //! a strict transport, never the retired `acknowledgeHandover` SQL.
 
 pub use crate::adapters::native_r3_handover_ack_write::{
-    AckWriteTarget, PgAckWriteStore, configured, router, router_for_holdings,
+    AckWriteConfiguredTarget, AckWriteTarget, PgAckWriteStore, configured, router,
+    router_for_holdings,
 };
 pub use crate::application::native_r3_handover_ack_write::{
-    AckCommit, AckCommandLedger, AckReceipt, AckWriteHandler, AckWriteStore,
+    AckCommit, AckCommandLedger, AckReceipt, AckRequest, AckWriteHandler, AckWriteStore,
 };
 pub use crate::domain::native_r3_handover_ack_write::{
     ACK_INSERT_SQL, ACK_OPERATION, RECEIPT_SQL, RECIPIENT_GUARD_SQL, invalid_key,

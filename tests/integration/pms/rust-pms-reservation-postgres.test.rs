@@ -14,7 +14,7 @@ use erpx_pms_server::public::reservation::{
     PmsReservationChangeInput, PmsReservationCommand, PmsReservationCommandInput,
     PmsReservationCreateInput, PmsReservationGuestInput, PmsReservationHttpBackend,
     PmsReservationHttpCommandRequest, PmsReservationHttpFuture, PmsReservationHttpResponse,
-    PmsReservationHttpTarget, PmsReservationLine, PmsReservationOperation,
+    PmsReservationHttpTarget, PmsReservationLine, PmsReservationOperation, PmsValidatedParty,
     lock_reservation_sources, pms_reservation, pms_reservation_router, reservation_request_hash,
 };
 use erpx_pms_server::public::room_board::PmsBoardActor;
@@ -104,8 +104,17 @@ async fn record(
     .unwrap();
 }
 
-async fn seed(pool: &DatabasePool) {
+async fn seed(pool: &DatabasePool, party: bool) {
     migrate(pool).await;
+    if party {
+        sqlx::query(
+            "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) \
+             VALUES('party-1','company','customer','party-1','Party One','THB','active',1,1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
     property(pool, "property-1", "company", "north", "Riverside").await;
     property(pool, "property-2", "company", "south", "South Hotel").await;
     property(pool, "property-x", "other", "other", "Foreign Hotel").await;
@@ -289,6 +298,29 @@ async fn execute(
     pms_reservation(&actor(), key, command, &mut repository, now).await
 }
 
+fn party_create(expected_version: i64) -> PmsReservationCommand {
+    let mut command = create(expected_version);
+    if let PmsReservationCommandInput::Create(input) = &mut command.input {
+        input.rooms[0].rate_id = "rate-party".into();
+    }
+    command
+}
+
+async fn execute_split(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    actor: &PmsReservationActor,
+    key: &CommandKey,
+    command: &PmsReservationCommand,
+    now: i64,
+    validated: &[PmsValidatedParty<'_>],
+) -> Result<
+    erpx_pms_server::public::reservation::PmsReservationResult,
+    PgTransactionError<BusinessError>,
+> {
+    let mut repository = PgPmsReservationRepository::with_supplied_parties(&mut **tx, validated);
+    pms_reservation(actor, key, command, &mut repository, now).await
+}
+
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -319,7 +351,7 @@ async fn json_value(
 #[tokio::test]
 async fn create_change_cancel_persist_receipt_audit_outbox_and_replay() {
     fixture::with_database(2, |holding| async move {
-        seed(&holding).await;
+        seed(&holding, true).await;
         let key = CommandKey::new("reservation-create-0001").unwrap();
         let mut create_command = create_with_guest(1);
         if let PmsReservationCommandInput::Create(input) = &mut create_command.input {
@@ -544,7 +576,7 @@ async fn create_change_cancel_persist_receipt_audit_outbox_and_replay() {
 #[tokio::test]
 async fn create_rejects_scope_versions_overlap_and_bounded_reads() {
     fixture::with_database(2, |holding| async move {
-        seed(&holding).await;
+        seed(&holding, true).await;
         let key = CommandKey::new("reservation-guard-0001").unwrap();
 
         let mut tx = serializable(&holding).await;
@@ -684,9 +716,206 @@ async fn create_rejects_scope_versions_overlap_and_bounded_reads() {
 }
 
 #[tokio::test]
+async fn concurrent_confirmation_cannot_double_book_last_room() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding, true).await;
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) \
+             VALUES('stay-overlap-last','property-1','stay',$1,1,1)",
+        )
+        .bind(
+            json!({
+                "reservationId": "reservation-overlap-last",
+                "guestId": "guest-1", "typeId": "type-1", "rateId": "rate-1",
+                "roomId": "", "arrival": "2026-11-04", "departure": "2026-11-06",
+                "adults": 1, "state": "reserved", "guestAccountId": "account-overlap-last",
+                "prices": [], "segments": []
+            })
+            .to_string(),
+        )
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        let winner_key = CommandKey::new("reservation-race-win-0001").unwrap();
+        let loser_key = CommandKey::new("reservation-race-lose-0001").unwrap();
+
+        let mut winner = serializable(&holding).await;
+        lock_reservation_sources(&mut winner).await.unwrap();
+        let confirmed = execute(&mut winner, &winner_key, &create(1), 5_000)
+            .await
+            .unwrap();
+        assert_eq!(confirmed.property_id, "property-1");
+        assert_eq!(confirmed.version, 2);
+
+        let mut contended = serializable(&holding).await;
+        let error = execute(&mut contended, &loser_key, &create(1), 5_000)
+            .await
+            .unwrap_err();
+        assert_eq!(persistence(error), "PRE_SNAPSHOT_LOCK_CONTENDED");
+        contended.rollback().await.unwrap();
+        winner.commit().await.unwrap();
+
+        let mut retry = serializable(&holding).await;
+        lock_reservation_sources(&mut retry).await.unwrap();
+        let error = execute(&mut retry, &loser_key, &create(2), 5_001)
+            .await
+            .unwrap_err();
+        assert_eq!(business(error).code, "PMS_SOLD_OUT");
+        retry.rollback().await.unwrap();
+
+        let property_version: i64 =
+            sqlx::query_scalar("SELECT version FROM pms_properties WHERE id='property-1'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(property_version, 2);
+        let stays: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pms_records WHERE property_id='property-1' AND kind='stay' \
+             AND data_json::jsonb->>'state'='reserved'",
+        )
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(stays, 2);
+        let reservations: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pms_records WHERE property_id='property-1' \
+             AND kind='reservation' AND data_json::jsonb->>'state'='confirmed'",
+        )
+        .fetch_one(holding.raw())
+        .await
+        .unwrap();
+        assert_eq!(reservations, 1);
+        let receipts: (i64, i64) = (
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(winner_key.as_str())
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(loser_key.as_str())
+                .fetch_one(holding.raw())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(receipts, (1, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn split_create_uses_supplied_party_without_finance_parties_and_denies_missing_scope() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding, false).await;
+        let party_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_parties WHERE id='party-1'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(party_count, 0);
+        let validated = [PmsValidatedParty {
+            party_id: "party-1",
+            company_id: "company",
+            currency: "THB",
+        }];
+
+        let missing_key = CommandKey::new("reservation-split-missing-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let error = execute_split(
+            &mut tx,
+            &actor(),
+            &missing_key,
+            &party_create(1),
+            5_000,
+            &[],
+        )
+        .await
+        .unwrap_err();
+        let error = business(error);
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "PMS_RESERVATION_FINANCE_PARTY_PORT_REQUIRED");
+        tx.rollback().await.unwrap();
+
+        let wrong_scope = [PmsValidatedParty {
+            party_id: "party-1",
+            company_id: "other",
+            currency: "THB",
+        }];
+        let wrong_key = CommandKey::new("reservation-split-wrong-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let error = execute_split(
+            &mut tx,
+            &actor(),
+            &wrong_key,
+            &party_create(1),
+            5_000,
+            &wrong_scope,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            business(error).code,
+            "PMS_RESERVATION_FINANCE_PARTY_PORT_REQUIRED"
+        );
+        tx.rollback().await.unwrap();
+
+        let mut foreign = party_create(1);
+        foreign.property_id = "property-2".into();
+        let scope_key = CommandKey::new("reservation-split-scope-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let error = execute_split(
+            &mut tx,
+            &actor(),
+            &scope_key,
+            &foreign,
+            5_000,
+            &validated,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "PMS_NOT_FOUND");
+        tx.rollback().await.unwrap();
+
+        let key = CommandKey::new("reservation-split-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let result = execute_split(
+            &mut tx,
+            &actor(),
+            &key,
+            &party_create(1),
+            5_000,
+            &validated,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.property_id, "property-1");
+        assert_eq!(result.version, 2);
+        let reservation = json_value(
+            &mut tx,
+            "SELECT data_json FROM pms_records WHERE id=$1",
+            &result.id,
+        )
+        .await;
+        assert_eq!(reservation["state"], "confirmed");
+        tx.commit().await.unwrap();
+
+        let party_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_parties WHERE id='party-1'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(party_count, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn change_and_cancel_fail_closed_on_finance_and_provider_paths() {
     fixture::with_database(2, |holding| async move {
-        seed(&holding).await;
+        seed(&holding, true).await;
         let key = CommandKey::new("reservation-create-0002").unwrap();
         let mut tx = serializable(&holding).await;
         lock_reservation_sources(&mut tx).await.unwrap();

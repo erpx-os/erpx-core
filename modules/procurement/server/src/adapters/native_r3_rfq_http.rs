@@ -125,7 +125,7 @@ fn valid_origin(origin: &str) -> bool {
         !host.is_empty()
             && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -145,14 +145,14 @@ fn require_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, "idempotency-key")?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
-    if key.len() > MAX_ID {
+    if key.chars().count() > MAX_ID {
         return Err(request_invalid());
     }
     Ok(key.to_owned())
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= MAX_ID
+    !id.is_empty() && id.chars().count() <= MAX_ID
 }
 
 pub fn rfq_router(targets: Vec<RfqHttpTarget>) -> Result<Router, BusinessError> {
@@ -652,5 +652,11 @@ mod tests {
         assert!(!valid_origin("http://acme.jesadakorn.com"));
         assert!(!valid_origin("https://acme.jesadakorn.com/evil"));
         assert!(valid_origin("https://acme.jesadakorn.com"));
+    }
+
+    #[test]
+    fn id_bound_counts_unicode_scalars() {
+        assert!(valid_id(&"é".repeat(200)));
+        assert!(!valid_id(&"é".repeat(201)));
     }
 }

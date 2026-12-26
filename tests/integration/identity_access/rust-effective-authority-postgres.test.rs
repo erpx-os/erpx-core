@@ -327,7 +327,7 @@ async fn sales_recipient_scoped_current_assignment_is_transaction_bound() {
             join.require_current(&mut tx).await.unwrap();
             let oracle=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
                 .current_dir(concat!(env!("CARGO_MANIFEST_DIR"),"/../../.."))
-                .args(["--conditions=react-server","-e", "import {commercialOwnerProjectionSources as s} from './modules/identity-access/server/src/adapters/commercial-owner-projection-sources.ts'; process.stdout.write(s.assignments)"])
+                .args(["--conditions=react-server","-e", "import {commercialOwnerProjectionSources as s} from './modules/identity-access/server/src/adapters/commercial-owner-projection-sources.ts'; process.stdout.write(await s.assignments())"])
                 .output().unwrap();
             assert!(oracle.status.success());
             let legacy=String::from_utf8(oracle.stdout).unwrap();
@@ -1096,7 +1096,7 @@ async fn effective_authority_requires_all_owner_fences_in_same_unit() {
     use erpx_manage_erpx_server::public::lock_beta_policy_sources;
     use erpx_organization_server::public::lock_organization_authority_sources;
     use erpx_people_payroll_server::public::identity_facts::lock_people_authority_sources;
-    const IDENTITY_LOCKS:&str="LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources IN SHARE MODE";
+    const IDENTITY_LOCKS:&str="LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources,deployment_editions IN SHARE MODE";
     fixture::with_database(2, |control| async move {fixture::with_database(2, move |holding| async move {
         setup(&control,&holding).await;
         let mut outside=holding.raw().acquire().await.unwrap();assert!(require_effective_authority_sources_held(&mut outside).await.is_err());drop(outside);
@@ -1113,7 +1113,7 @@ async fn effective_authority_requires_all_owner_fences_in_same_unit() {
         lock_service_workspace_authority(&mut tx).await.unwrap();require_effective_authority_sources_held(&mut tx).await.unwrap();
         sqlx::query("ROLLBACK TO SAVEPOINT before_authority_sources").execute(&mut *tx).await.unwrap();assert!(require_effective_authority_sources_held(&mut tx).await.is_err());
         // A stronger lock on every source is equally sufficient.
-        sqlx::query("LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources,organization_nodes,authority_seats,organization_positions,hr_people,hr_engagements,people_access_cutoffs,people_lifecycle_cases,people_lifecycle_grants,people_package_revisions,people_applied_packages,people_provision_operations,people_provision_grants,beta_policy IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await.unwrap();
+        sqlx::query("LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources,deployment_editions,organization_nodes,authority_seats,organization_positions,hr_people,hr_engagements,people_access_cutoffs,people_lifecycle_cases,people_lifecycle_grants,people_package_revisions,people_applied_packages,people_provision_operations,people_provision_grants,beta_policy IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await.unwrap();
         require_effective_authority_sources_held(&mut tx).await.unwrap();tx.rollback().await.unwrap();
     }).await;}).await;
 }
@@ -1191,7 +1191,7 @@ async fn selected_transport_typed_token_is_dropped_on_success_and_action_failure
         let(authorizer,_clock)=setup(&control,&holding).await;let attempts=Arc::new(AtomicUsize::new(0));let drops=Arc::new(AtomicUsize::new(0));let (send,_receive)=tokio::sync::mpsc::unbounded_channel();
         let prep=TypedCatalogPreparation{attempts:attempts.clone(),drops:drops.clone(),conflicts:send,conflict_release:None};
         let selected=authorizer.execute_with_selected_typed_transport_ingress_deferred(
-            "acme.example.test",proof(),||Ok(input()),access(),prep.clone(),
+            erpx_identity_access_server::public::effective_authority::SelectedTypedRequest{host:"acme.example.test",proof:proof(),input:||Ok(input()),access:access(),preparation:prep.clone()},
             |_selected|->SelectedIngressFuture<i64,BusinessError>{Box::pin(async{Ok(7)})},
             |_,error|Err(error),
             |c,_actor,value,token|Box::pin(async move {let actual:(String,i32,String,String)=sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?;assert_eq!(actual,token.unit);Ok(Ok(value))}),
@@ -1200,7 +1200,7 @@ async fn selected_transport_typed_token_is_dropped_on_success_and_action_failure
         assert!(matches!(failed,Err(PgTransactionError::Business(ref e)) if e.code=="TEST_ABORT"));assert_eq!(attempts.load(Ordering::SeqCst),2);assert_eq!(drops.load(Ordering::SeqCst),2);
         let mut denied=access(); denied.permission="finance.pay".into();
         let denied_result:Result<(), &'static str>=authorizer.execute_with_selected_typed_transport_ingress_deferred(
-            "acme.example.test",proof(),||Ok(input()),denied,prep,
+            erpx_identity_access_server::public::effective_authority::SelectedTypedRequest{host:"acme.example.test",proof:proof(),input:||Ok(input()),access:denied,preparation:prep},
             |_selected|->SelectedIngressFuture<(), &'static str>{Box::pin(async {Ok(())})},
             |_,error| {assert_eq!(error.code,"PERMISSION_REQUIRED"); Ok("denied")},
             |_c,_actor,_value,_token|Box::pin(async {panic!("denied action must not run")}),
@@ -1282,7 +1282,7 @@ async fn typed_final_guard_rejects_deferred_trigger_fact_drift_and_rolls_back() 
             sqlx::query("INSERT INTO native_owner_effects VALUES ('deferred-action')").execute(c).await?; Ok(())
         })).await;
         assert!(matches!(normal, Err(PgTransactionError::Business(ref e)) if e.code == "TEST_DEFERRED_FACT_CHANGED"));
-        let selected = authorizer.execute_with_selected_typed_transport_ingress_deferred("acme.example.test", proof(), || Ok(input()), access(), prep,
+        let selected = authorizer.execute_with_selected_typed_transport_ingress_deferred(erpx_identity_access_server::public::effective_authority::SelectedTypedRequest{host:"acme.example.test",proof:proof(),input:||Ok(input()),access:access(),preparation:prep},
             |_| -> SelectedIngressFuture<(), &'static str> { Box::pin(async { Ok(()) }) }, |_, _| Ok("denied"),
             |c, _, _, _| Box::pin(async move { sqlx::query("INSERT INTO native_owner_effects VALUES ('deferred-action')").execute(c).await?; Ok(Ok::<(), &'static str>(())) })
         ).await;

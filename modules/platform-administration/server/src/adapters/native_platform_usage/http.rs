@@ -80,7 +80,7 @@ fn bounded(value: serde_json::Value) -> Response {
     response
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: erpx_platform_runtime_server::public::http_support::HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: erpx_platform_runtime_server::public::http_support::HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -130,7 +130,7 @@ impl PlatformUsageService {
                 .ok_or_else(missing)?;
             let reader = self.targets.get(host).ok_or_else(missing)?;
             let company = unique_header(headers, COMPANY)?
-                .filter(|value| valid_company(value) && value.len() <= MAX_COMPANY)
+                .filter(|value| valid_company(value) && value.chars().count() <= MAX_COMPANY)
                 .ok_or_else(invalid)?;
             let role = unique_header(headers, ROLE)?.ok_or_else(invalid)?;
             let raw_permissions = unique_header(headers, PERMISSIONS)?.unwrap_or("");
@@ -138,7 +138,7 @@ impl PlatformUsageService {
             for item in raw_permissions.split(',') {
                 let permission = item.trim();
                 if !permission.is_empty() {
-                    if permission.len() > 120
+                    if permission.chars().count() > 120
                         || permission
                             .bytes()
                             .any(|b| matches!(b, b'\n' | b'\r' | b'\0'))

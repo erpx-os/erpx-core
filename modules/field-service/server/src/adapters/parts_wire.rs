@@ -340,7 +340,7 @@ fn int(v: &CommandJson, name: &str) -> Result<i64, FieldServiceWireFailure> {
 }
 fn iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    if b.len() != 10
+    if s.chars().count() != 10
         || b[4] != b'-'
         || b[7] != b'-'
         || !b
@@ -607,6 +607,14 @@ pub fn normalize_service_request(
 #[cfg(test)]
 mod request_tests {
     use super::*;
+    #[test]
+    fn iso_date_counts_unicode_scalars() {
+        assert!(iso_date("2024-02-29"));
+        assert!(!iso_date("2026-02-29"));
+        assert!(!iso_date(&"é".repeat(10)));
+        assert!(!iso_date(&"é".repeat(5)));
+        assert!(iso_date("2026-01-01"));
+    }
     #[test]
     fn agreement_create_normalizes_defaults_and_retained_validation_messages() {
         let input = br#"{"entity":"agreement","branchId":"branch","customerId":"customer","title":"  Visit  ","startDate":"2026-01-01","endDate":"2026-12-31","currency":"thb","visitRateMinor":0}"#;

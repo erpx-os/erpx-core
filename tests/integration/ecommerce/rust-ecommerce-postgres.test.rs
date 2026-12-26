@@ -82,7 +82,8 @@ fn review(kind: ReviewKind, action: ReviewAction, id: &str, version: i64) -> Rev
 }
 
 async fn migrate(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -730,20 +731,43 @@ fn catalog_reads_company_isolated_descending_rows_with_transaction_guards() {
 
 #[test]
 fn created_channel_with_multiline_astral_name_survives_catalog_readback() {
-    with_database(|pool| Box::pin(async move {
-        setup(&pool).await;
-        let name=format!("{}\n{}", "😀".repeat(79), "😀".repeat(80));
-        let input=CreateChannel {name:name.clone(),..create_command("ecommerce-multiline-astral")};
-        let receipt=run_create(&pool,actor("company",None),input.clone()).await.unwrap();
-        let persisted:String=sqlx::query_scalar("SELECT name FROM ecommerce_channels WHERE id=$1 AND company_id='company'").bind(&receipt.id).fetch_one(pool.raw()).await.unwrap();
-        assert_eq!(persisted,name);
-        let catalog=read_catalog(&pool,actor("company",None)).await.unwrap();
-        assert_eq!(catalog.channels.iter().find(|row|row.id==receipt.id).unwrap().name,name);
-        let replay=run_create(&pool,actor("company",None),input).await.unwrap();
-        assert_eq!(replay.id,receipt.id);
-        let foreign=read_catalog(&pool,actor("foreign",None)).await.unwrap();
-        assert!(foreign.channels.iter().all(|row|row.id!=receipt.id));
-    }));
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            let name = format!("{}\n{}", "😀".repeat(79), "😀".repeat(80));
+            let input = CreateChannel {
+                name: name.clone(),
+                ..create_command("ecommerce-multiline-astral")
+            };
+            let receipt = run_create(&pool, actor("company", None), input.clone())
+                .await
+                .unwrap();
+            let persisted: String = sqlx::query_scalar(
+                "SELECT name FROM ecommerce_channels WHERE id=$1 AND company_id='company'",
+            )
+            .bind(&receipt.id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(persisted, name);
+            let catalog = read_catalog(&pool, actor("company", None)).await.unwrap();
+            assert_eq!(
+                catalog
+                    .channels
+                    .iter()
+                    .find(|row| row.id == receipt.id)
+                    .unwrap()
+                    .name,
+                name
+            );
+            let replay = run_create(&pool, actor("company", None), input)
+                .await
+                .unwrap();
+            assert_eq!(replay.id, receipt.id);
+            let foreign = read_catalog(&pool, actor("foreign", None)).await.unwrap();
+            assert!(foreign.channels.iter().all(|row| row.id != receipt.id));
+        })
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -767,18 +791,18 @@ impl MoneySnapshotWriter for TestMoney {
                 match value {
                     serde_json::Value::Null => "NULL".into(),
                     serde_json::Value::Bool(flag) => {
-                        if *flag { "TRUE".into() } else { "FALSE".into() }
+                        if *flag {
+                            "TRUE".into()
+                        } else {
+                            "FALSE".into()
+                        }
                     }
                     serde_json::Value::Number(number) => number.to_string(),
                     serde_json::Value::String(text) => format!("'{}'", text.replace('\'', "''")),
                     other => format!("'{}'", other.to_string().replace('\'', "''")),
                 }
             };
-            let rendered = values
-                .iter()
-                .map(literal)
-                .collect::<Vec<_>>()
-                .join(",");
+            let rendered = values.iter().map(literal).collect::<Vec<_>>().join(",");
             let sql = format!(
                 "INSERT INTO money_transaction_snapshots\
                  (company_id,source_type,source_id,amount_kind,transaction_date,currency,\
@@ -839,8 +863,8 @@ async fn run_wave2(
             Box::pin({
                 let company = company.clone();
                 async move {
-                    let mut write = PgOwnerWrite::new(connection, &company)
-                        .with_money(Arc::new(TestMoney));
+                    let mut write =
+                        PgOwnerWrite::new(connection, &company).with_money(Arc::new(TestMoney));
                     execute_owner_write("actor", &raw, Some(&key), &mut write, NOW).await
                 }
             })
@@ -850,35 +874,37 @@ async fn run_wave2(
 
 #[test]
 fn wave2_cart_create_requires_active_channel_and_customer() {
-    with_database(|pool| Box::pin(async move {
-        setup(&pool).await;
-        setup_wave2(&pool).await;
-        let values = |channel: &str, party: &str| {
-            json!({
-                "kind": "cart.create",
-                "recordId": "cart-new",
-                "values": ["cart-new", "company", "branch", null, channel, party, "warehouse", "THB", "actor", NOW.get(), NOW.get()],
-            })
-        };
-        let created = run_wave2(
-            &pool,
-            "company",
-            values("channel-active", "customer"),
-            "wave2-cart-create-ok",
-        )
-        .await
-        .unwrap();
-        assert_eq!(created["id"], "cart-new");
-        assert_eq!(
-            count(&pool, "ecommerce_carts", "id='cart-new'").await,
-            1
-        );
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            setup_wave2(&pool).await;
+            let values = |channel: &str, party: &str| {
+                json!({
+                    "kind": "cart.create",
+                    "recordId": "cart-new",
+                    "values": ["cart-new", "company", "branch", null, channel, party, "warehouse", "THB", "actor", NOW.get(), NOW.get()],
+                })
+            };
+            let created = run_wave2(
+                &pool,
+                "company",
+                values("channel-active", "customer"),
+                "wave2-cart-create-ok",
+            )
+            .await
+            .unwrap();
+            assert_eq!(created["id"], "cart-new");
+            assert_eq!(count(&pool, "ecommerce_carts", "id='cart-new'").await, 1);
 
-        for (channel, party, key) in [
-            ("channel-draft", "customer", "wave2-cart-draft-channel"),
-            ("channel-active", "blocked-party", "wave2-cart-blocked-party"),
-        ] {
-            let result = run_wave2(
+            for (channel, party, key) in [
+                ("channel-draft", "customer", "wave2-cart-draft-channel"),
+                (
+                    "channel-active",
+                    "blocked-party",
+                    "wave2-cart-blocked-party",
+                ),
+            ] {
+                let result = run_wave2(
                 &pool,
                 "company",
                 json!({
@@ -889,21 +915,23 @@ fn wave2_cart_create_requires_active_channel_and_customer() {
                 key,
             )
             .await;
-            assert_eq!(
-                business(result.unwrap_err()).code,
-                "ECOMMERCE_CART_SOURCE_CHANGED"
-            );
-            assert_eq!(count(&pool, "ecommerce_carts", "id='cart-bad'").await, 0);
-        }
-    }));
+                assert_eq!(
+                    business(result.unwrap_err()).code,
+                    "ECOMMERCE_CART_SOURCE_CHANGED"
+                );
+                assert_eq!(count(&pool, "ecommerce_carts", "id='cart-bad'").await, 0);
+            }
+        })
+    });
 }
 
 #[test]
 fn wave2_checkout_create_rejects_a_stale_cart_without_side_effects() {
-    with_database(|pool| Box::pin(async move {
-        setup(&pool).await;
-        setup_wave2(&pool).await;
-        let result = run_wave2(
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            setup_wave2(&pool).await;
+            let result = run_wave2(
             &pool,
             "company",
             json!({
@@ -914,55 +942,57 @@ fn wave2_checkout_create_rejects_a_stale_cart_without_side_effects() {
             "wave2-checkout-stale",
         )
         .await;
-        assert_eq!(
-            business(result.unwrap_err()).code,
-            "ECOMMERCE_CART_SOURCE_CHANGED"
-        );
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM ecommerce_carts WHERE id='cart-stale'")
-                .fetch_one(pool.raw())
-                .await
-                .unwrap();
-        assert_eq!(status, "open");
-        assert_eq!(
-            count(&pool, "ecommerce_checkouts", "id='checkout-new'").await,
-            0
-        );
-    }));
+            assert_eq!(
+                business(result.unwrap_err()).code,
+                "ECOMMERCE_CART_SOURCE_CHANGED"
+            );
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM ecommerce_carts WHERE id='cart-stale'")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(status, "open");
+            assert_eq!(
+                count(&pool, "ecommerce_checkouts", "id='checkout-new'").await,
+                0
+            );
+        })
+    });
 }
 
 #[test]
 fn wave2_fulfillment_and_return_reject_a_stale_checkout() {
-    with_database(|pool| Box::pin(async move {
-        setup(&pool).await;
-        setup_wave2(&pool).await;
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            setup_wave2(&pool).await;
 
-        let fulfillment = run_wave2(
-            &pool,
-            "company",
-            json!({
-                "kind": "checkout.fulfillment",
-                "recordId": "checkout-stale",
-                "values": ["confirmed", 2, NOW.get(), "checkout-stale", "[]", 2],
-            }),
-            "wave2-fulfillment-stale",
-        )
-        .await;
-        assert_eq!(
-            business(fulfillment.unwrap_err()).code,
-            "ECOMMERCE_CHECKOUT_SOURCE_CHANGED"
-        );
-        assert_eq!(
-            count(
+            let fulfillment = run_wave2(
                 &pool,
-                "ecommerce_fulfillment_links",
-                "checkout_id='checkout-stale'"
+                "company",
+                json!({
+                    "kind": "checkout.fulfillment",
+                    "recordId": "checkout-stale",
+                    "values": ["confirmed", 2, NOW.get(), "checkout-stale", "[]", 2],
+                }),
+                "wave2-fulfillment-stale",
             )
-            .await,
-            0
-        );
+            .await;
+            assert_eq!(
+                business(fulfillment.unwrap_err()).code,
+                "ECOMMERCE_CHECKOUT_SOURCE_CHANGED"
+            );
+            assert_eq!(
+                count(
+                    &pool,
+                    "ecommerce_fulfillment_links",
+                    "checkout_id='checkout-stale'"
+                )
+                .await,
+                0
+            );
 
-        let returned = run_wave2(
+            let returned = run_wave2(
             &pool,
             "company",
             json!({
@@ -973,28 +1003,30 @@ fn wave2_fulfillment_and_return_reject_a_stale_checkout() {
             "wave2-return-stale",
         )
         .await;
-        assert_eq!(
-            business(returned.unwrap_err()).code,
-            "ECOMMERCE_CHECKOUT_SOURCE_CHANGED"
-        );
-        assert_eq!(
-            count(
-                &pool,
-                "ecommerce_return_links",
-                "checkout_id='checkout-stale'"
-            )
-            .await,
-            0
-        );
-    }));
+            assert_eq!(
+                business(returned.unwrap_err()).code,
+                "ECOMMERCE_CHECKOUT_SOURCE_CHANGED"
+            );
+            assert_eq!(
+                count(
+                    &pool,
+                    "ecommerce_return_links",
+                    "checkout_id='checkout-stale'"
+                )
+                .await,
+                0
+            );
+        })
+    });
 }
 
 #[test]
 fn wave2_review_requires_version_status_and_an_independent_creator() {
-    with_database(|pool| Box::pin(async move {
-        setup(&pool).await;
-        setup_wave2(&pool).await;
-        let stale = run_wave2(
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            setup_wave2(&pool).await;
+            let stale = run_wave2(
             &pool,
             "company",
             json!({
@@ -1005,18 +1037,19 @@ fn wave2_review_requires_version_status_and_an_independent_creator() {
             "wave2-review-stale",
         )
         .await;
-        assert_eq!(
-            business(stale.unwrap_err()).code,
-            "ECOMMERCE_REVIEW_SOURCE_CHANGED"
-        );
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM ecommerce_channels WHERE id='channel-active'")
-                .fetch_one(pool.raw())
-                .await
-                .unwrap();
-        assert_eq!(status, "active");
+            assert_eq!(
+                business(stale.unwrap_err()).code,
+                "ECOMMERCE_REVIEW_SOURCE_CHANGED"
+            );
+            let status: String = sqlx::query_scalar(
+                "SELECT status FROM ecommerce_channels WHERE id='channel-active'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(status, "active");
 
-        let self_review = run_wave2(
+            let self_review = run_wave2(
             &pool,
             "company",
             json!({
@@ -1027,230 +1060,227 @@ fn wave2_review_requires_version_status_and_an_independent_creator() {
             "wave2-review-self",
         )
         .await;
-        assert_eq!(
-            business(self_review.unwrap_err()).code,
-            "ECOMMERCE_REVIEW_SOURCE_CHANGED"
-        );
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM ecommerce_channels WHERE id='channel-draft'")
-                .fetch_one(pool.raw())
-                .await
-                .unwrap();
-        assert_eq!(status, "draft");
-    }));
+            assert_eq!(
+                business(self_review.unwrap_err()).code,
+                "ECOMMERCE_REVIEW_SOURCE_CHANGED"
+            );
+            let status: String = sqlx::query_scalar(
+                "SELECT status FROM ecommerce_channels WHERE id='channel-draft'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(status, "draft");
+        })
+    });
 }
 
 #[test]
 fn wave2_cart_add_line_guards_and_commits_quote_evidence_atomically() {
-    with_database(|pool| Box::pin(async move {
-        setup(&pool).await;
-        setup_wave2(&pool).await;
-        let money = json!([
-            "company",
-            "ecommerce_cart_command",
-            "wave2-line-ok",
-            "added_subtotal",
-            "2026-01-01",
-            "THB",
-            2,
-            "12500000",
-            "380000",
-            null,
-            false,
-            NOW.get()
-        ])
-        .to_string();
-        run_wave2(
-            &pool,
-            "company",
-            json!({
-                "kind": "cart.add-line",
-                "recordId": "cart-open",
-                "values": [
-                    "line-1", "cart-open", "listing-active", 2, "product-1",
-                    1000, 12500, NOW.get(), 1, money
-                ],
-            }),
-            "wave2-line-ok",
-        )
-        .await
-        .unwrap();
-        let ordinal: i64 = sqlx::query_scalar(
-            "SELECT ordinal FROM ecommerce_cart_lines WHERE id='line-1'",
-        )
-        .fetch_one(pool.raw())
-        .await
-        .unwrap();
-        assert_eq!(ordinal, 0);
-        let version: i64 =
-            sqlx::query_scalar("SELECT version FROM ecommerce_carts WHERE id='cart-open'")
-                .fetch_one(pool.raw())
-                .await
-                .unwrap();
-        assert_eq!(version, 2);
-        assert_eq!(
-            count(
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            setup_wave2(&pool).await;
+            let money = json!([
+                "company",
+                "ecommerce_cart_command",
+                "wave2-line-ok",
+                "added_subtotal",
+                "2026-01-01",
+                "THB",
+                2,
+                "12500000",
+                "380000",
+                null,
+                false,
+                NOW.get()
+            ])
+            .to_string();
+            run_wave2(
                 &pool,
-                "money_transaction_snapshots",
-                "source_id='wave2-line-ok'"
+                "company",
+                json!({
+                    "kind": "cart.add-line",
+                    "recordId": "cart-open",
+                    "values": [
+                        "line-1", "cart-open", "listing-active", 2, "product-1",
+                        1000, 12500, NOW.get(), 1, money
+                    ],
+                }),
+                "wave2-line-ok",
             )
-            .await,
-            1
-        );
+            .await
+            .unwrap();
+            let ordinal: i64 =
+                sqlx::query_scalar("SELECT ordinal FROM ecommerce_cart_lines WHERE id='line-1'")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(ordinal, 0);
+            let version: i64 =
+                sqlx::query_scalar("SELECT version FROM ecommerce_carts WHERE id='cart-open'")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(version, 2);
+            assert_eq!(
+                count(
+                    &pool,
+                    "money_transaction_snapshots",
+                    "source_id='wave2-line-ok'"
+                )
+                .await,
+                1
+            );
 
-        let stale_money = money.replace("wave2-line-ok", "wave2-line-stale");
-        let stale = run_wave2(
-            &pool,
-            "company",
-            json!({
-                "kind": "cart.add-line",
-                "recordId": "cart-open",
-                "values": [
-                    "line-2", "cart-open", "listing-active", 2, "product-1",
-                    1000, 12500, NOW.get(), 1, stale_money
-                ],
-            }),
-            "wave2-line-stale",
-        )
-        .await;
-        assert_eq!(
-            business(stale.unwrap_err()).code,
-            "ECOMMERCE_CART_SOURCE_CHANGED"
-        );
-        assert_eq!(
-            count(&pool, "ecommerce_cart_lines", "id='line-2'").await,
-            0
-        );
-        assert_eq!(
-            count(
+            let stale_money = money.replace("wave2-line-ok", "wave2-line-stale");
+            let stale = run_wave2(
                 &pool,
-                "money_transaction_snapshots",
-                "source_id='wave2-line-stale'"
+                "company",
+                json!({
+                    "kind": "cart.add-line",
+                    "recordId": "cart-open",
+                    "values": [
+                        "line-2", "cart-open", "listing-active", 2, "product-1",
+                        1000, 12500, NOW.get(), 1, stale_money
+                    ],
+                }),
+                "wave2-line-stale",
             )
-            .await,
-            0
-        );
+            .await;
+            assert_eq!(
+                business(stale.unwrap_err()).code,
+                "ECOMMERCE_CART_SOURCE_CHANGED"
+            );
+            assert_eq!(count(&pool, "ecommerce_cart_lines", "id='line-2'").await, 0);
+            assert_eq!(
+                count(
+                    &pool,
+                    "money_transaction_snapshots",
+                    "source_id='wave2-line-stale'"
+                )
+                .await,
+                0
+            );
 
-        let draft_money = money.replace("wave2-line-ok", "wave2-line-draft");
-        let draft = run_wave2(
-            &pool,
-            "company",
-            json!({
-                "kind": "cart.add-line",
-                "recordId": "cart-open",
-                "values": [
-                    "line-3", "cart-open", "listing-draft", 1, "product-1",
-                    1000, 12500, NOW.get(), 2, draft_money
-                ],
-            }),
-            "wave2-line-draft",
-        )
-        .await;
-        assert_eq!(
-            business(draft.unwrap_err()).code,
-            "ECOMMERCE_CART_SOURCE_CHANGED"
-        );
-        assert_eq!(
-            count(&pool, "ecommerce_cart_lines", "id='line-3'").await,
-            0
-        );
-        assert_eq!(
-            count(
+            let draft_money = money.replace("wave2-line-ok", "wave2-line-draft");
+            let draft = run_wave2(
                 &pool,
-                "money_transaction_snapshots",
-                "source_id='wave2-line-draft'"
+                "company",
+                json!({
+                    "kind": "cart.add-line",
+                    "recordId": "cart-open",
+                    "values": [
+                        "line-3", "cart-open", "listing-draft", 1, "product-1",
+                        1000, 12500, NOW.get(), 2, draft_money
+                    ],
+                }),
+                "wave2-line-draft",
             )
-            .await,
-            0
-        );
-    }));
+            .await;
+            assert_eq!(
+                business(draft.unwrap_err()).code,
+                "ECOMMERCE_CART_SOURCE_CHANGED"
+            );
+            assert_eq!(count(&pool, "ecommerce_cart_lines", "id='line-3'").await, 0);
+            assert_eq!(
+                count(
+                    &pool,
+                    "money_transaction_snapshots",
+                    "source_id='wave2-line-draft'"
+                )
+                .await,
+                0
+            );
+        })
+    });
 }
 
 #[test]
 fn wave2_listing_create_guards_and_commits_unit_price_evidence_atomically() {
-    with_database(|pool| Box::pin(async move {
-        setup(&pool).await;
-        let money = json!([
-            "company",
-            "ecommerce_listing",
-            "listing-new",
-            "unit_price",
-            "2026-01-01",
-            "THB",
-            2,
-            "2500",
-            "70",
-            null,
-            false,
-            NOW.get()
-        ])
-        .to_string();
-        run_wave2(
-            &pool,
-            "company",
-            json!({
-                "kind": "listing.create",
-                "recordId": "listing-new",
-                "values": [
-                    "listing-new", "channel-active", "product-2", "New listing",
-                    "THB", 2500, "owner", NOW.get(), NOW.get(), money
-                ],
-            }),
-            "wave2-listing-ok",
-        )
-        .await
-        .unwrap();
-        let status: String = sqlx::query_scalar(
-            "SELECT status FROM ecommerce_listings WHERE id='listing-new'",
-        )
-        .fetch_one(pool.raw())
-        .await
-        .unwrap();
-        assert_eq!(status, "draft");
-        assert_eq!(
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            let money = json!([
+                "company",
+                "ecommerce_listing",
+                "listing-new",
+                "unit_price",
+                "2026-01-01",
+                "THB",
+                2,
+                "2500",
+                "70",
+                null,
+                false,
+                NOW.get()
+            ])
+            .to_string();
+            run_wave2(
+                &pool,
+                "company",
+                json!({
+                    "kind": "listing.create",
+                    "recordId": "listing-new",
+                    "values": [
+                        "listing-new", "channel-active", "product-2", "New listing",
+                        "THB", 2500, "owner", NOW.get(), NOW.get(), money
+                    ],
+                }),
+                "wave2-listing-ok",
+            )
+            .await
+            .unwrap();
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM ecommerce_listings WHERE id='listing-new'")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(status, "draft");
+            assert_eq!(
             count(&pool, "money_transaction_snapshots", "source_type='ecommerce_listing' AND source_id='listing-new' AND amount_kind='unit_price'").await,
             1
         );
 
-        let draft_money = money.replace("listing-new", "listing-draft-created");
-        let draft = run_wave2(
-            &pool,
-            "company",
-            json!({
-                "kind": "listing.create",
-                "recordId": "listing-draft-created",
-                "values": [
-                    "listing-draft-created", "channel-draft", "product-1", "Draft listing",
-                    "THB", 2500, "owner", NOW.get(), NOW.get(), draft_money
-                ],
-            }),
-            "wave2-listing-draft",
-        )
-        .await;
-        assert_eq!(
-            business(draft.unwrap_err()).code,
-            "ECOMMERCE_LISTING_SOURCE_CHANGED"
-        );
-        assert_eq!(
-            count(&pool, "ecommerce_listings", "id='listing-draft-created'").await,
-            0
-        );
-        assert_eq!(
-            count(
+            let draft_money = money.replace("listing-new", "listing-draft-created");
+            let draft = run_wave2(
                 &pool,
-                "money_transaction_snapshots",
-                "source_id='listing-draft-created'"
+                "company",
+                json!({
+                    "kind": "listing.create",
+                    "recordId": "listing-draft-created",
+                    "values": [
+                        "listing-draft-created", "channel-draft", "product-1", "Draft listing",
+                        "THB", 2500, "owner", NOW.get(), NOW.get(), draft_money
+                    ],
+                }),
+                "wave2-listing-draft",
             )
-            .await,
-            0
-        );
+            .await;
+            assert_eq!(
+                business(draft.unwrap_err()).code,
+                "ECOMMERCE_LISTING_SOURCE_CHANGED"
+            );
+            assert_eq!(
+                count(&pool, "ecommerce_listings", "id='listing-draft-created'").await,
+                0
+            );
+            assert_eq!(
+                count(
+                    &pool,
+                    "money_transaction_snapshots",
+                    "source_id='listing-draft-created'"
+                )
+                .await,
+                0
+            );
 
-        sqlx::query("UPDATE commerce_products SET status='archived' WHERE id='product-2'")
-            .execute(pool.raw())
-            .await
-            .unwrap();
-        let product_money = money.replace("listing-new", "listing-inactive-product");
-        let inactive = run_wave2(
+            sqlx::query("UPDATE commerce_products SET status='archived' WHERE id='product-2'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let product_money = money.replace("listing-new", "listing-inactive-product");
+            let inactive = run_wave2(
             &pool,
             "company",
             json!({
@@ -1264,27 +1294,23 @@ fn wave2_listing_create_guards_and_commits_unit_price_evidence_atomically() {
             "wave2-listing-product",
         )
         .await;
-        assert_eq!(
-            business(inactive.unwrap_err()).code,
-            "ECOMMERCE_LISTING_SOURCE_CHANGED"
-        );
-        assert_eq!(
-            count(
-                &pool,
-                "ecommerce_listings",
-                "id='listing-inactive-product'"
-            )
-            .await,
-            0
-        );
-        assert_eq!(
-            count(
-                &pool,
-                "money_transaction_snapshots",
-                "source_id='listing-inactive-product'"
-            )
-            .await,
-            0
-        );
-    }));
+            assert_eq!(
+                business(inactive.unwrap_err()).code,
+                "ECOMMERCE_LISTING_SOURCE_CHANGED"
+            );
+            assert_eq!(
+                count(&pool, "ecommerce_listings", "id='listing-inactive-product'").await,
+                0
+            );
+            assert_eq!(
+                count(
+                    &pool,
+                    "money_transaction_snapshots",
+                    "source_id='listing-inactive-product'"
+                )
+                .await,
+                0
+            );
+        })
+    });
 }

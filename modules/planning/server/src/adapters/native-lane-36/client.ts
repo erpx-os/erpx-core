@@ -36,10 +36,10 @@ const fail = (
 const record = (value: unknown): value is Row =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
-const identifier = (value: unknown): value is string => text(value, 200) && value.length > 0;
+  typeof value === 'string' && [...value].length <= max;
+const identifier = (value: unknown): value is string => text(value, 200) && [...value].length > 0;
 const hostId = (value: unknown): value is string =>
-  text(value, 512) && value.length > 0 && !/[\s/?#@]/.test(String(value));
+  text(value, 512) && [...value].length > 0 && !/[\s/?#@]/.test(String(value));
 
 function settings(raw: string): Config {
   let value: unknown;
@@ -101,18 +101,24 @@ async function targetFor(config: Config): Promise<Holding> {
   return target;
 }
 
-export type NativePlanningPlan = Readonly<{ sql: string; values: readonly unknown[] }>;
+export type NativePlanningPlan = Readonly<{
+  sql: string;
+  values: readonly unknown[];
+  rows?: readonly Record<string, unknown>[];
+  value?: boolean | null;
+  affected?: number;
+}>;
 
 const planValue = (value: unknown): boolean =>
   value === null
-  || (typeof value === 'string' && new TextEncoder().encode(value).length <= 4096)
+  || (typeof value === 'string' && [...value].length <= 4096)
   || (typeof value === 'number' && Number.isSafeInteger(value))
   || typeof value === 'boolean';
 
 /** Resolve one registered owner read, guard or version-step plan. The mounted
- * owner route is the sole SQL authority: this bridge sends only the closed kind
- * and positional values, validates the exact single-statement envelope and
- * never executes it. */
+ * owner route is the sole SQL authority and executes the registered statement
+ * in Rust: this bridge sends only the closed kind and positional values and
+ * validates the exact single-statement envelope with its executed payload. */
 export async function nativePlanningPlan(
   kind: string,
   values: readonly unknown[],
@@ -168,7 +174,24 @@ export async function nativePlanningPlan(
   if (!record(statement) || !text(statement.sql, 16_384) || !Array.isArray(statement.values) ||
     statement.values.length !== values.length || !statement.values.every(planValue))
     return fail('NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 502);
-  return { sql: String(statement.sql), values: statement.values as readonly unknown[] };
+  const rows = parsed.data.rows;
+  if (rows !== undefined && (!Array.isArray(rows) || rows.length > 5000 || !rows.every(record)))
+    return fail('NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 502);
+  const affected = parsed.data.affected;
+  if (affected !== undefined && (!Number.isSafeInteger(affected) || (affected as number) < 0))
+    return fail('NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 502);
+  const guardValue = parsed.data.value;
+  if (guardValue !== undefined && guardValue !== null && typeof guardValue !== 'boolean')
+    return fail('NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 502);
+  if (parsed.data.kind !== undefined && parsed.data.kind !== kind)
+    return fail('NATIVE_PLANNING_LANE36_RESPONSE_INVALID', 502);
+  return {
+    sql: String(statement.sql),
+    values: statement.values as readonly unknown[],
+    ...(rows === undefined ? {} : { rows: rows as readonly Record<string, unknown>[] }),
+    ...(guardValue === undefined ? {} : { value: guardValue as boolean | null }),
+    ...(affected === undefined ? {} : { affected: affected as number }),
+  };
 }
 
 /** Comparison row through the owner lane-36 rows route. The mounted route

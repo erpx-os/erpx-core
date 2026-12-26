@@ -5,7 +5,7 @@ import type {PostgresDatabase} from "@erpx/platform-runtime-server/public/runtim
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {packageSettlementSource,type PackageSettlementSourceLock} from "@erpx/commercial-server/public/package-settlement-sources";
 import {assertAssetPackageObligationSources} from "@erpx/assets-server/public/package-obligations";
-import {assertMaintenancePackageObligationSources} from "@erpx/maintenance-server/adapters/package-obligations";
+import {assertMaintenancePackageObligationSources} from "@erpx/maintenance-server/public/package-obligations";
 import {maintenanceSettlementInventoryReadLocks} from "@erpx/inventory-server/public/maintenance-settlement-sources";
 import {nativeFinanceReadAll} from './native-finance-read';
 type Input={companyId:string;packageId:string;packageVersion:number;moduleId:string;now:number};const sources=new WeakMap<SqlDatabase,string>();

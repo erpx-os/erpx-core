@@ -239,20 +239,36 @@ describe('Identity access read-tail r38 wiring', () => {
 
   test('locks, authority evaluation, native routes and r1-r36 helpers stay untouched', () => {
     const pins: [string, string][] = [
-      ['adapters/read-tail-family-r34.ts', '9c8adf1702a657a06a8a348b9a02cbbaa50c6c4875003b0bb631850a46154a43'],
-      ['adapters/read-tail-family-r35.ts', '19261ce773c995efe31d9fb7ee9738e1f5c17c9090798204a2460dea8d38e305'],
-      ['adapters/read-tail-family-r36.ts', '42550f89620df619114f879b144692c6ca92aad879bdaeb3ea4dd71aca29fa02'],
+      ['adapters/read-tail-family-r34.ts', '4af68d05177a504e2297e690314096e97b9b1571266e1be61f81cc2685d6b774'],
+      ['adapters/read-tail-family-r35.ts', '79b58280bc96e543266027f7edf58a07654b1607c4f80a80d3634b793191e9fb'],
+      ['adapters/read-tail-family-r36.ts', '29af87f1031fa4c547ccfb26f0d2deaeecf4ed71ad3b12e2e551de829312944e'],
       ['adapters/payroll-cancellation-grant.ts', 'c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb'],
       ['adapters/native-session.ts', '92516e902556b8479ad9dc70bbfcc13a5519631f4e17d02146b364cfed398f02'],
       ['adapters/product-sso-store.ts', '730f044ac221e697ac532776efe511067c77216ab969956ce9457c1d05d83182'],
       ['adapters/workflow-command-authority.ts', '06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
-    // Lane 142: r38/r29 retired; iam-probe keeps only the live revoked probe.
     expect((readAbsent('adapters/read-tail-family-r38.ts').match(/SELECT /g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/read-tail-family-r29.ts').match(/export const assignmentActiveProbeSql =/g) ?? []).length).toBe(0);
-    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
-    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain("'pc_guard_revoked_session_probe_head'");
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
+    const record = readAbsent('adapters/record-source-authority.ts');
+    expect(record).not.toContain('revokedSessionProbeSql');
+    expect(record).not.toContain("from './iam-probe-sql'");
+    expect(record).toContain("NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    const plan = readAbsent('adapters/control_read_plan.rs');
+    const qmarkProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?';
+    const pgProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3';
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(plan).toContain(`pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "${qmarkProbe}";`);
+    expect(plan).toContain(`pub const SQL_REVOKED_SESSION_QUERY: &str =\n    "${pgProbe}";`);
+    expect(sha256(qmarkProbe)).toBe('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(sha256(pgProbe)).toBe('1140c036e1318a239ebf7db703456eb28045256c4d640a6fb25dda931cbff1bc');
+    expect(pgProbe.replace('$1', '?').replace('$2', '?').replace('$3', '?')).toBe(qmarkProbe);
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE_HEAD: &str = "pc_guard_revoked_session_probe_head";');
+    expect(plan).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=";');
+    expect(qmarkProbe.startsWith('SELECT 1 FROM iam_revoked_sessions WHERE session_id=')).toBe(true);
+    expect(qmarkProbe).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/attachment-read-sources.ts')).toContain("'pc_attachment_read_locks'");

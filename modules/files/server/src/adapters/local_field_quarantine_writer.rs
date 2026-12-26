@@ -46,6 +46,11 @@ pub(crate) struct FieldCleanupObject {
     pub bytes: usize,
 }
 
+pub(crate) struct FieldObjectLock {
+    flock: Flock<File>,
+    digest: String,
+}
+
 #[derive(Clone)]
 pub struct LocalFieldQuarantineWriter {
     pub(crate) io: SanitizationIo,
@@ -69,7 +74,7 @@ impl LocalFieldQuarantineWriter {
     pub async fn drain(&self) {
         self.io.drain().await;
     }
-    pub(crate) async fn lock_object(&self, key: &str) -> Result<Flock<File>, BusinessError> {
+    pub(crate) async fn lock_object(&self, key: &str) -> Result<FieldObjectLock, BusinessError> {
         let key = key.to_owned();
         self.io
             .run(move |root| lock_field_object(root, &key))
@@ -82,9 +87,10 @@ impl LocalFieldQuarantineWriter {
     pub(crate) async fn inspect_locked(
         &self,
         key: String,
-        object_lock: Flock<File>,
+        object_lock: FieldObjectLock,
         staged: Option<FieldCleanupObject>,
-    ) -> Result<(Flock<File>, Option<FieldCleanupObject>), BusinessError> {
+    ) -> Result<(FieldObjectLock, Option<FieldCleanupObject>), BusinessError> {
+        require_object_lock(&object_lock, &key)?;
         self.io
             .run(move |root| {
                 let identity = inspect_cleanup_state(root, &key, staged.as_ref())?;
@@ -116,8 +122,9 @@ impl LocalFieldQuarantineWriter {
         &self,
         key: String,
         expected: Option<FieldCleanupObject>,
-        object_lock: Flock<File>,
-    ) -> Result<Flock<File>, BusinessError> {
+        object_lock: FieldObjectLock,
+    ) -> Result<FieldObjectLock, BusinessError> {
+        require_object_lock(&object_lock, &key)?;
         self.io
             .run_critical(move |root| {
                 delete_cleanup_object(root, &key, expected.as_ref())?;
@@ -132,9 +139,10 @@ impl LocalFieldQuarantineWriter {
     pub(crate) async fn publish_locked(
         &self,
         publication: FieldQuarantinePublication,
-        object_lock: Flock<File>,
+        object_lock: FieldObjectLock,
     ) -> Result<FieldQuarantineReceipt, BusinessError> {
         validate(&publication)?;
+        require_object_lock(&object_lock, &publication.key)?;
         self.io
             .run(move |root| {
                 let _lock = object_lock;
@@ -196,7 +204,7 @@ fn validate(p: &FieldQuarantinePublication) -> Result<(), BusinessError> {
 }
 /// Per-object OS lock spans every physical publication/deletion critical
 /// section, even when a database cleanup lease has expired.
-pub(crate) fn lock_field_object(root: &File, key: &str) -> Result<Flock<File>, BusinessError> {
+pub(crate) fn lock_field_object(root: &File, key: &str) -> Result<FieldObjectLock, BusinessError> {
     if key.is_empty()
         || key.len() > 4096
         || key.contains('\0')
@@ -229,7 +237,14 @@ pub(crate) fn lock_field_object(root: &File, key: &str) -> Result<Flock<File>, B
         .map_err(|_| failure())?,
     );
     private(&file, false)?;
-    Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| failure())
+    let flock = Flock::lock(file, FlockArg::LockExclusiveNonblock).map_err(|_| failure())?;
+    Ok(FieldObjectLock { flock, digest: hash })
+}
+fn require_object_lock(lock: &FieldObjectLock, key: &str) -> Result<(), BusinessError> {
+    if lock.digest != hex::encode(Sha256::digest(key.as_bytes())) {
+        return Err(failure());
+    }
+    Ok(())
 }
 fn publish(root: &File, p: &FieldQuarantinePublication) -> Result<bool, BusinessError> {
     let hash = hex::encode(Sha256::digest(p.key.as_bytes()));
@@ -687,5 +702,79 @@ mod tests {
         assert!(
             writer.destroy_preserved("../escape").await.is_err()
         );
+    }
+
+    fn publication(key: &str, bytes: &[u8]) -> FieldQuarantinePublication {
+        use sha2::{Digest, Sha256};
+        FieldQuarantinePublication {
+            key: key.to_owned(),
+            bytes: bytes.to_vec(),
+            media_type: "application/pdf".to_owned(),
+            checksum_sha256: hex::encode(Sha256::digest(bytes)),
+            uploaded_at: 1_700_000_000_000,
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_rejects_lock_minted_for_another_key() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let writer = LocalFieldQuarantineWriter::open(root.path(), 1).unwrap();
+        let bytes = b"%PDF-1.4\n%%EOF";
+        let wrong = writer
+            .lock_object("holding-a/quarantine/upload-a/original")
+            .await
+            .unwrap();
+        let rejected = writer
+            .publish_locked(
+                publication("holding-b/quarantine/upload-b/original", bytes),
+                wrong,
+            )
+            .await;
+        assert!(rejected.is_err());
+        let lock = writer
+            .lock_object("holding-b/quarantine/upload-b/original")
+            .await
+            .unwrap();
+        let receipt = writer
+            .publish_locked(
+                publication("holding-b/quarantine/upload-b/original", bytes),
+                lock,
+            )
+            .await
+            .unwrap();
+        assert!(receipt.created());
+    }
+
+    #[tokio::test]
+    async fn duplicate_publish_reuses_object_and_rejects_different_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let writer = LocalFieldQuarantineWriter::open(root.path(), 1).unwrap();
+        let key = "holding-a/quarantine/upload-a/original";
+        let bytes = b"%PDF-1.4\n%%EOF";
+        let first = writer
+            .publish_locked(
+                publication(key, bytes),
+                writer.lock_object(key).await.unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(first.created());
+        let replay = writer
+            .publish_locked(
+                publication(key, bytes),
+                writer.lock_object(key).await.unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!replay.created());
+        let conflict = writer
+            .publish_locked(
+                publication(key, b"%PDF-1.4\nother\n%%EOF"),
+                writer.lock_object(key).await.unwrap(),
+            )
+            .await;
+        assert!(conflict.is_err());
     }
 }

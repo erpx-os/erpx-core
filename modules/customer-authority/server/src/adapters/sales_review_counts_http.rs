@@ -285,7 +285,9 @@ mod tests {
         assert!(!valid_count(&count("unknown", 3)));
         assert!(!valid_count(&count("identity", -1)));
         assert!(!valid_count(&json!({"kind": "identity"})));
-        assert!(!valid_count(&json!({"kind": "identity", "count": 1, "extra": true})));
+        assert!(!valid_count(
+            &json!({"kind": "identity", "count": 1, "extra": true})
+        ));
     }
 
     #[test]

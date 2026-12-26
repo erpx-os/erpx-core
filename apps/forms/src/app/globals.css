@@ -17,6 +17,8 @@
 @source "../../../../modules/commercial/server/src/domain/capability-decision.ts";
 @source "../../../../modules/commercial/server/src/domain/package-dependencies.ts";
 @source "../../../../modules/commercial/server/src/domain/packages.ts";
+@source "../../../../modules/commercial/server/src/public/development-package-enforcement.ts";
+@source "../../../../modules/commercial/server/src/public/native-owner-read.ts";
 @source "../../../../modules/commercial/server/src/public/package-locks.ts";
 @source "../../../../modules/commercial/server/src/public/product-registry.ts";
 @source "../../../../modules/commercial/server/src/public/purchase-boundary-client.ts";

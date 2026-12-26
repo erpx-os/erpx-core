@@ -16,10 +16,10 @@ mod http;
 mod postgres;
 
 pub use application::{
-    BatchFuture, BatchPorts, BatchReads, BatchUnit, FailClosedFile, FailClosedFinanceStmts,
-    FailClosedJournal, FailClosedStatutory, FilePort, FinanceStmtPort, JournalPort, StatutoryPort,
-    approve_batch, confirm_batch, create_batch, export_batch, import_results, key_invalid,
-    retry_batch,
+    BatchFuture, BatchPorts, BatchReads, BatchUnit, ConfirmCommit, ExportCommit, FailClosedFile,
+    FailClosedFinanceStmts, FailClosedJournal, FailClosedStatutory, FilePort, FinanceStmtPort,
+    JournalPort, JournalPrepare, StatutoryPort, approve_batch, confirm_batch, create_batch,
+    export_batch, import_results, key_invalid, retry_batch,
 };
 pub use domain::{
     ApproveBatchRow, ApproveResult, BankTxRow, BatchActor, Bind, ConfirmBatchRow, ConfirmItemRow,

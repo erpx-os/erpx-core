@@ -1,6 +1,6 @@
 import { nativeCrmDetail, nativeCrmWorkspace } from './native-crm-workspace-detail';
 import { nativeCrmReadAll, nativeCrmReadFirst } from './native-crm-read';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import 'server-only';
 import {headers} from 'next/headers';
 import {nativeBaseConfiguration,nativeConfiguration,nativeRequest}from "@erpx/platform-runtime-server/public/native-http";
@@ -43,10 +43,10 @@ const crmCommandVersion=(v:unknown):v is number=>typeof v==="number"&&Number.isS
 async function nativeCrmCommandPost<Result>(a:WorkContext,path:string,key:string,body:unknown,validate:(data:Record<string,unknown>)=>Result):Promise<Result>{
  const config=nativeConfiguration(process.env.ERPX_NATIVE_CRM_CONFIG,crmCommandUnavailable);
  const holding=config.holdings.find(h=>h.holdingSlug===a.holdingSlug&&h.holdingId===a.holdingId&&h.companyId===a.companyId);
- if(!holding||!a.authority)return crmCommandUnavailable();
+ if(!holding)return crmCommandUnavailable();
  let cookie:string|null=null;try{cookie=(await headers()).get('cookie');}catch{cookie=null;}
- if(!cookie)throw new ApiError(401,'UNAUTHENTICATED','Sign in to use CRM commands.');
- const sent:Record<string,string>={host:new URL(holding.origin).host,origin:holding.origin,cookie,'content-type':'application/json',accept:'application/json','cache-control':'no-cache','idempotency-key':key,'x-erpx-context-company':a.companyId,'x-erpx-context-holding':a.holdingId,'x-erpx-context-assignment':a.assignmentId,'x-erpx-context-revision':String(a.authority.revision),'x-erpx-context-assignment-version':String(a.authority.assignmentVersion)};
+ const sent:Record<string,string>={host:new URL(holding.origin).host,origin:holding.origin,...(cookie?{cookie}:{}),'content-type':'application/json',accept:'application/json','cache-control':'no-cache','idempotency-key':key,'x-erpx-context-user':a.userId,'x-erpx-context-company':a.companyId,'x-erpx-context-holding':a.holdingId,'x-erpx-context-assignment':a.assignmentId};
+ if(a.authority){sent['x-erpx-context-revision']=String(a.authority.revision);sent['x-erpx-context-assignment-version']=String(a.authority.assignmentVersion);}
  if(a.scope.kind!=="holding"&&a.scope.branchSlug)sent['x-erpx-workspace-branch']=a.scope.branchSlug;
  if(a.scope.kind==="department")sent['x-erpx-workspace-department']=a.scope.departmentSlug;
  const url=new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}${path}`,config.privateBaseUrl);

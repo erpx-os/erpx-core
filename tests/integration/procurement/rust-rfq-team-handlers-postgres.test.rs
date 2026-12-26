@@ -1,7 +1,5 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
-#[path = "../../../platform/composition/src/procurement_rfq_approval.rs"]
-mod procurement_rfq_approval;
 #[path = "../../../platform/composition/src/procurement_rfq_access.rs"]
 mod request_access;
 

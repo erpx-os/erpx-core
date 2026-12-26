@@ -6,7 +6,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";

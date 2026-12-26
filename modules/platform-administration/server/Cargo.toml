@@ -15,6 +15,7 @@ erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 erpx-organization-server.workspace = true
 erpx-identity-access-server.workspace = true
+erpx-files-server.workspace = true
 sqlx.workspace = true
 serde.workspace = true
 serde_json.workspace = true

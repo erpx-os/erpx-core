@@ -30,17 +30,17 @@ async function filterSql(companyId: string, filter: FeedFilter) {
         return nativeInboxSqlFragment(companyId, 'social_feed_filter_following');
     return "";
 }
-function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[]}) {
+function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[],prefixKey:'pa:open:0',whereKey:'ws:open'}) {
     return createSocialApplication({ async feed(context, filter) {
             const scope = await scopeSql(context);
             const followingBindings = filter === "following" ? [context.userId, context.userId, context.userId] : [];
-            const response = await nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter)} AND ${purchase.where}`});
+            const response = await nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefixKey,runtimePredicate:`${purchase.whereKey}|scope:${context.departmentId?'department':'branch'}:${context.assignmentId?1:0}|filter:${filter==='records'?'record':filter==='all'?'':filter}`});
             const rows = response.results;
             const comments = await Promise.all(rows.map((row) => nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed_comments_by_post',[row.id])));
             return { rows, comments };
         }, async stories(context) {
             const scope = await scopeSql(context, "social_stories");
-            return nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_stories',[...purchase.args,...scope.bindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql} AND ${purchase.where}`});
+            return nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_stories',[...purchase.args,...scope.bindings],{ctePrefix:purchase.prefixKey,runtimePredicate:`${purchase.whereKey}|scope:${context.departmentId?'department':'branch'}:${context.assignmentId?1:0}`});
         } });
 }
 function listFeed(holdingId: string, context: WorkContext, filter: FeedFilter = "all") { return holdingResources(holdingId).then(async({ write: db }) => exposed(() => workSocialReadScope(db,context).then(scope=>application(db,scope).listFeed(holdingId, context, filter)))); }

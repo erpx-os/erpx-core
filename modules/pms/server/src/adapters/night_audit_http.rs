@@ -140,7 +140,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -255,9 +255,9 @@ fn context(
     let revision = whole(&header(CONTEXT[1])?, 0)?;
     let assignment_id = AssignmentId::new(header(CONTEXT[2])?).map_err(|_| context_changed())?;
     let assignment_version = whole(&header(CONTEXT[3])?, 1)?;
-    let (branch_slug, department_slug) = match query {
+    let (mut branch_slug, mut department_slug) = match query {
         Some(query) if !query.is_empty() => {
-            if query.len() > QUERY_LIMIT {
+            if query.chars().count() > QUERY_LIMIT {
                 return Err(malformed());
             }
             let mut branch = None;
@@ -283,6 +283,18 @@ fn context(
         }
         _ => (None, None),
     };
+    for (name, slot) in [
+        ("x-erpx-workspace-branch", &mut branch_slug),
+        ("x-erpx-workspace-department", &mut department_slug),
+    ] {
+        if let Some(value) = unique_header(headers, HeaderName::from_static(name))? {
+            let value = selector(value.to_owned())?;
+            match slot {
+                Some(existing) if *existing != value => return Err(malformed()),
+                _ => *slot = Some(value),
+            }
+        }
+    }
     Ok(PmsNightAuditHttpContext {
         company_id: company_id.as_str().to_owned(),
         branch_slug,
@@ -934,6 +946,62 @@ mod tests {
                 "uri: {uri}"
             );
         }
+    }
+
+    #[test]
+    fn context_accepts_workspace_branch_headers() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-revision", "3"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-assignment-version", "2"),
+            ("x-erpx-workspace-branch", "main"),
+            ("x-erpx-workspace-department", "front-office"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        let selected = context(&headers, None).unwrap();
+        assert_eq!(selected.branch_slug.as_deref(), Some("main"));
+        assert_eq!(selected.department_slug.as_deref(), Some("front-office"));
+        let queried = context(&headers, Some("branch=main&department=front-office")).unwrap();
+        assert_eq!(queried.branch_slug.as_deref(), Some("main"));
+        let conflict = context(&headers, Some("branch=other")).unwrap_err();
+        assert_eq!(conflict.code, "PMS_NIGHT_AUDIT_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn workspace_branch_headers_reach_backend_and_conflicts_are_rejected() {
+        let (state, captured) = setup();
+        let mut headers = happy_headers();
+        headers.push(("x-erpx-workspace-branch", "main".into()));
+        headers.push(("x-erpx-workspace-department", "front-office".into()));
+        let response = call(state.clone(), "acme", URI, START.into(), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let captured = captured.lock().unwrap().clone().expect("backend called");
+        assert_eq!(captured.context.branch_slug.as_deref(), Some("main"));
+        assert_eq!(
+            captured.context.department_slug.as_deref(),
+            Some("front-office")
+        );
+        let mut headers = happy_headers();
+        headers.push(("x-erpx-workspace-branch", "other".into()));
+        let (status, code) = error_code(
+            call(
+                state,
+                "acme",
+                &format!("{URI}?branch=main"),
+                START.into(),
+                headers,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(code, "PMS_NIGHT_AUDIT_REQUEST_INVALID");
     }
 
     async fn raw_request(port: u16, raw: &str) -> (u16, String, String) {

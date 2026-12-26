@@ -8,12 +8,23 @@ vi.mock('server-only', () => ({}));
 import { derivedSourceExistsSql } from '../../../modules/platform-administration/server/src/adapters/release-predicate';
 import { platformOwnerProjectionSources as identityAccessSources } from '@erpx/identity-access-server/public/platform-owner-projection-sources';
 import { productionScope, criteriaForScope } from '@erpx/platform-catalogue/production-scope';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/platform-administration/server/src');
 const source = (relative: string) => readFileSync(resolve(srcRoot, relative), 'utf8');
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
-const assignments = identityAccessSources.assignments;
+const oracle: Record<string, string> = {};
+const planRust = readFileSync(resolve(__dirname, '../../../modules/identity-access/server/src/adapters/control_read_plan.rs'), 'utf8');
+for (const match of planRust.matchAll(/pub const SQL_SRC_([A-Z_]+): &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/g)) {
+  const name = match[1];
+  const sql = match[2];
+  if (name !== undefined && sql !== undefined)
+    oracle[`pc_src_${name.toLowerCase()}`] = sql.replace(/\\"/g, '"');
+}
+setIdentityControlReadForTest(async kind => ({ sql: oracle[kind] ?? '', values: [] }));
+
+const assignments = (await identityAccessSources()).assignments;
 const criteria = criteriaForScope(productionScope.version)
   .map(row => `('${row.id.replaceAll("'", "''")}','${row.permission.replaceAll("'", "''")}')`).join(',');
 

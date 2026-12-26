@@ -7,7 +7,7 @@ import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
 import {isNativeWorkflowWrite} from "@erpx/workflow-server/public/native-workflow-evidence";
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {manufacturingPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {isTransactionalSqlDatabase,type SqlDatabase,type SqlResult,type SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
@@ -22,12 +22,12 @@ export type ManufacturingPurchaseControls={newWork:boolean;settleExisting:boolea
  * effects run in place, and only real statements share one batch. The fixed
  * lock order never reverses: receipt replay/lock, doc row lock, stock/lot,
  * quality hold, finance journal, outbox. */
-async function runOwnerUnitEffects(database:SqlDatabase,companyId:string,key:string,effects:readonly SqlStatement[]):Promise<SqlResult[]>{
+async function runOwnerUnitEffects(database:SqlDatabase,companyId:string,key:string,effects:readonly SqlStatement[],actor?:Readonly<{userId:string;assignmentId:string}>):Promise<SqlResult[]>{
  const observed:SqlResult[]=[];
  let pending:SqlStatement[]=[];
  const flush=async()=>{if(!pending.length)return;const batch=pending;pending=[];observed.push(...await database.batch(batch));};
  for(const effect of effects){
- if(isNativeWorkflowWrite(effect)){await flush();await effect.withContext({db:database,companyId,key,now:Date.now()}).run();continue;}
+ if(isNativeWorkflowWrite(effect)){await flush();await effect.withContext({db:database,companyId,userId:actor?.userId,assignmentId:actor?.assignmentId,key,now:Date.now()}).run();continue;}
  const candidate=effect as SqlStatement&{sql?:unknown};
  if(typeof candidate.run==="function"&&typeof candidate.sql!=="string"){await flush();observed.push(await candidate.run());continue;}
  pending.push(effect);
@@ -55,7 +55,7 @@ async function current(database:SqlDatabase,actor:WorkContext,key:string,permiss
  const kind=required==="records.read"?"purchase-assignment-read":required==="records.write"?"purchase-assignment-write":required==="records.review"?"purchase-assignment-review":null;if(!kind)throw new ApiError(503,"MANUFACTURING_READ_PLAN_INVALID","Review the Manufacturing owner read plan.");const row=await nativeManufacturingReadFirst<{allowed:boolean}>(kind,{assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role,companyId:actor.companyId,branchId:actor.branchId??undefined,departmentId:actor.departmentId??undefined},database);
  if(!row?.allowed)throw new ApiError(403,"MANUFACTURING_ACCESS_CHANGED","The original production assignment is no longer current.");}
  if(module){const selection=await nativeManufacturingReadFirst<{allowed:boolean}>("production-module-current",{module,assignmentId:actor.assignmentId},database);if(!selection?.allowed)throw new ApiError(403,"MANUFACTURING_ACCESS_CHANGED","The current assignment no longer selects the original production module.");}
- await runOwnerUnitEffects(database,actor.companyId,key,[...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database,key)]);
+ await runOwnerUnitEffects(database,actor.companyId,key,[...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database,key)],actor);
 }
 async function source(database:SqlDatabase,actor:WorkContext,target:ManufacturingPurchaseTarget){const kind=target.kind==="specification"?"purchase-source-specification":target.kind==="scenario"?"purchase-source-scenario":target.kind==="recommendation"?"purchase-source-recommendation":target.kind==="order"?"purchase-source-order":target.kind==="resource"?"purchase-source-resource":"purchase-source-accounting";const row=await nativeManufacturingReadFirst<{id:string;advanced:boolean;witness:string}>(kind,{id:target.id,companyId:actor.companyId,branchId:actor.branchId??undefined},database);if(!row)throw new ApiError(404,"PRODUCTION_SOURCE_NOT_FOUND","The original production source is unavailable in this workspace.");return row;}
 function base(kind:ManufacturingPurchaseTarget["kind"]){return kind==="specification"?["manufacturing.bom"]:kind==="accounting"?["manufacturing.costs","finance.production-costing"]:kind==="order"?["manufacturing.execution"]:["planning.basic"];}
@@ -82,11 +82,11 @@ export async function withManufacturingPurchasedCommand<Result>(owner:SqlDatabas
  const replay=await nativeManufacturingReadFirst("command-receipt",{commandId:command.key,operation:command.operation,recordId:command.target.id,actorId:actor.userId,companyId:actor.companyId},database),purpose=replay?"history" as const:command.purpose,before=command.existing||replay?await source(database,actor,command.target):null;
  const sources=await Promise.all((command.sources??[]).map(async target=>({target,value:await source(database,actor,target)}))),advanced=before?.advanced||sources.some(item=>item.value.advanced)||command.advanced,
  capabilities=[...new Set([...(command.capabilities??base(command.target.kind)),...(advanced?["planning.advanced-mrp"]:[])])],scopes=capabilities.map(capability=>({companyId:actor.companyId,capability,purpose})),boundaries=await Promise.all(scopes.map(async (scope,index)=>({key:`${key}:${index}`,boundary:(await primePurchaseBoundary(database,mode,`${key}:${index}`,scope))!})));
- for(const scope of scopes)await checkPurchasedCapability(database,mode,scope);await runOwnerUnitEffects(database,actor.companyId,key,boundaries.flatMap(item=>item.boundary.before));const result=await run(database);await flushFinanceDeferredEffects(database);
+ for(const scope of scopes)await checkPurchasedCapability(database,mode,scope);await runOwnerUnitEffects(database,actor.companyId,key,boundaries.flatMap(item=>item.boundary.before),actor);const result=await run(database);await flushFinanceDeferredEffects(database);
  if(!replay&&purpose==="new-work"&&(command.target.kind==="scenario"||command.target.kind==="recommendation")){const actual=await nativeManufacturingReadFirst(command.target.kind==="scenario"?"purchase-approved-scenario":"purchase-approved-recommendation",{id:command.target.id,companyId:actor.companyId},database);if(!actual)throw new ApiError(409,"PRODUCTION_SOURCE_CHANGED","The original approved specification changed before production release.");}
  const after=await source(database,actor,command.target);if(before&&after.witness!==before.witness||advanced&&!after.advanced&&command.target.kind!=="resource"&&command.target.kind!=="accounting")throw new ApiError(409,"PRODUCTION_SOURCE_CHANGED","The original production source changed before commit.");
  for(const item of sources){if((await source(database,actor,item.target)).witness!==item.value.witness)throw new ApiError(409,"PRODUCTION_SOURCE_CHANGED","The captured production source changed before commit.");}
- await current(database,actor,key,command.permission,command.module);const observed=await runOwnerUnitEffects(database,actor.companyId,key,boundaries.flatMap(item=>[...item.boundary.after,clearWorkflowCommandAssertions(database,item.key)]));boundaries[0]?.boundary.observe?.(observed);return result;
+ await current(database,actor,key,command.permission,command.module);const observed=await runOwnerUnitEffects(database,actor.companyId,key,boundaries.flatMap(item=>[...item.boundary.after,clearWorkflowCommandAssertions(database,item.key)]),actor);boundaries[0]?.boundary.observe?.(observed);return result;
  });}catch(error){throw purchaseCommandFailure(error)??financialConstraintError(error)??error;}
 }
 

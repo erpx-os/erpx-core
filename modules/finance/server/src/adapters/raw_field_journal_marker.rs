@@ -125,7 +125,7 @@ async fn batch_marker<
         .strip_prefix("pg_temp.\"erpx_files_ancestry_")
         .and_then(|v| v.strip_suffix('"'))
         .ok_or_else(batch_changed)?;
-    if nonce.len() != 32
+    if nonce.chars().count() != 32
         || !nonce
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -205,7 +205,7 @@ async fn direct_batch_marker<
         .strip_prefix("pg_temp.\"erpx_files_ancestry_")
         .and_then(|v| v.strip_suffix('"'))
         .ok_or_else(batch_changed)?;
-    if nonce.len() != 32
+    if nonce.chars().count() != 32
         || !nonce
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

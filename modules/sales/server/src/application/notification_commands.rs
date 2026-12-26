@@ -121,11 +121,11 @@ pub trait NotificationCommandRepository: Send {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn validate_key(key: &str) -> Result<(), BusinessError> {
-    if key.is_empty() || key.len() > 200 || key.chars().any(char::is_control) {
+    if key.is_empty() || key.chars().count() > 200 || key.chars().any(char::is_control) {
         return Err(crate::domain::notifications::request_invalid());
     }
     Ok(())

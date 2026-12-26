@@ -99,7 +99,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })
@@ -107,7 +107,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -191,9 +191,9 @@ async fn read(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
@@ -212,11 +212,10 @@ async fn read(
             .get("kind")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(malformed)?;
-        let values = body
-            .get("values")
-            .and_then(serde_json::Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let values = match body.get("values") {
+            None => Vec::new(),
+            Some(value) => value.as_array().cloned().ok_or_else(malformed)?,
+        };
         if values.len() > 64 {
             return Err(malformed());
         }
@@ -224,6 +223,9 @@ async fn read(
             return Ok(reply);
         }
         if !is_owner_read(kind) {
+            return Err(malformed());
+        }
+        if !values.is_empty() {
             return Err(malformed());
         }
         target.backend.read(kind).await
@@ -238,7 +240,10 @@ async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::owner_read::{USAGE_METER, statement, unavailable};
+    use crate::domain::owner_read::{
+        PROJECTION_PRINCIPAL_EVENTS_EVAL, PURCHASE_CAPABILITY_PREDICATE_EVAL, USAGE_METER,
+        plan_dynamic as domain_plan_dynamic, statement, unavailable,
+    };
 
     #[test]
     fn registry_and_configuration_guards() {
@@ -265,5 +270,225 @@ mod tests {
         assert!(is_owner_read(USAGE_METER));
         assert!(!is_owner_read("bogus"));
         assert!(!unavailable().code.is_empty());
+    }
+
+    struct Probe;
+
+    impl OwnerReadBackend for Probe {
+        fn read<'a>(&'a self, kind: &'a str) -> OwnerReadFuture<'a, OwnerReadResponse> {
+            Box::pin(async move {
+                let sql = statement(kind).ok_or_else(invalid)?;
+                Ok(OwnerReadResponse {
+                    data: serde_json::json!({"sql": sql}),
+                })
+            })
+        }
+
+        fn plan_dynamic<'a>(
+            &'a self,
+            kind: &'a str,
+            values: &'a [serde_json::Value],
+        ) -> Pin<
+            Box<dyn Future<Output = Result<Option<OwnerReadResponse>, BusinessError>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                Ok(
+                    domain_plan_dynamic(kind, values).map(|(sql, binds)| OwnerReadResponse {
+                        data: serde_json::json!({"sql": sql, "values": binds}),
+                    }),
+                )
+            })
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    fn post(_addr: std::net::SocketAddr, slug: &str, origin: &str, body: &str) -> String {
+        format!(
+            "POST /api/v1/holdings/{slug}/commercial/owner-read HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn owner_read_route_plans_through_backend_with_full_payload() {
+        let router = commercial_owner_read_router(vec![OwnerReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Probe),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let (status, body) = http(
+            addr,
+            post(
+                addr,
+                "acme",
+                "https://acme.example.test",
+                r#"{"kind":"purchase.facts"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.starts_with("SELECT COALESCE"))
+        );
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.contains("company_id=?"))
+        );
+        let (status, body) = http(
+            addr,
+            post(
+                addr,
+                "acme",
+                "https://acme.example.test",
+                r#"{"kind":"projection.principal-events-eval","values":[1000,"user-1","user-2"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.contains("IN (?,?)"))
+        );
+        assert_eq!(
+            body["data"]["values"],
+            serde_json::json!([1000, "user-1", "user-2"])
+        );
+        let (status, body) = http(
+            addr,
+            post(
+                addr,
+                "acme",
+                "https://acme.example.test",
+                r#"{"kind":"purchase.capability-predicate-eval","values":["purchase_scope.company_id","supply.receiving","new-work","purchase_scope.now"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            body["data"]["sql"]
+                .as_str()
+                .is_some_and(|sql| !sql.is_empty())
+        );
+        assert_eq!(body["data"]["values"], serde_json::json!([]));
+        let forbidden = http(
+            addr,
+            post(
+                addr,
+                "acme",
+                "https://other.example.test",
+                r#"{"kind":"purchase.facts","values":["company-1","company-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(forbidden.0, 403);
+        let missing_slug = http(
+            addr,
+            post(
+                addr,
+                "unknown",
+                "https://acme.example.test",
+                r#"{"kind":"purchase.facts","values":["company-1","company-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(missing_slug.0, 404);
+        let unknown = http(
+            addr,
+            post(
+                addr,
+                "acme",
+                "https://acme.example.test",
+                r#"{"kind":"bogus","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(unknown.0, 422);
+        let wrong_arity = http(
+            addr,
+            post(
+                addr,
+                "acme",
+                "https://acme.example.test",
+                r#"{"kind":"purchase.facts","values":["only-one"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(wrong_arity.0, 422);
+        server.abort();
+        assert_eq!(
+            PROJECTION_PRINCIPAL_EVENTS_EVAL,
+            "projection.principal-events-eval"
+        );
+        assert_eq!(
+            PURCHASE_CAPABILITY_PREDICATE_EVAL,
+            "purchase.capability-predicate-eval"
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_read_route_fails_closed_when_backend_unavailable() {
+        struct Noop;
+        impl OwnerReadBackend for Noop {
+            fn read<'a>(&'a self, _kind: &'a str) -> OwnerReadFuture<'a, OwnerReadResponse> {
+                Box::pin(async move { Err(unavailable()) })
+            }
+        }
+        let router = commercial_owner_read_router(vec![OwnerReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Noop),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let (status, body) = http(
+            addr,
+            post(
+                addr,
+                "acme",
+                "https://acme.example.test",
+                r#"{"kind":"usage.snapshot","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 503);
+        assert_eq!(body["error"]["code"], "COMMERCIAL_OWNER_READ_UNAVAILABLE");
+        server.abort();
     }
 }

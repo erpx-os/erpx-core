@@ -13,7 +13,7 @@ import { getSupplierBill } from "@erpx/procurement-server/public/supplier-bill-m
 import { nativeQualityHoldDetail } from "../../../../../../modules/quality/ui/src/public/server";
 import {nativeFieldEvidenceRequest} from "@erpx/platform-native-sdk/field-service-parts";
 import { productionDetail } from "@erpx/manufacturing-server/public/production";
-import { maintenanceDowntimeEvidenceRows } from "@erpx/maintenance-server/adapters/work";
+import { maintenanceDowntimeEvidenceRows } from "@erpx/maintenance-server/public/work";
 import {getSupportIncident} from '@erpx/support-server/public/support-incident-read';
 import { canReadOrganizationChanges } from "@erpx/organization-server/public/organization-work";
 import { loadPms } from "../../../../../../modules/pms/server/src/public/pms";

@@ -183,7 +183,6 @@ pub struct PreparedBookRuleDecision {
 }
 
 struct ChartRow {
-    id: String,
     base_currency: String,
 }
 
@@ -294,7 +293,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -613,20 +612,31 @@ async fn replay_decide(
 /// effects commit or roll back together. The receipt statement is a
 /// ledger-only `SELECT 1`, so only the stored result is verified
 /// (the retained kind writes no business rows).
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &FinanceBookRuleCommandActor,
-    operation: &str,
-    record_id: &str,
+struct ReceiptCommit<'a, T> {
+    actor: &'a FinanceBookRuleCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    command: &CommandKey,
+    request_hash: &'a str,
+    command: &'a CommandKey,
     now: i64,
-    result: &T,
-) -> Result<T, Error>
+    result: &'a T,
+}
+
+async fn commit_receipt<T>(c: &mut PgConnection, commit: ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -724,7 +734,6 @@ async fn read_charts(
     rows.into_iter()
         .map(|row| {
             Ok(ChartRow {
-                id: row.try_get("id")?,
                 base_currency: row.try_get("base_currency")?,
             })
         })
@@ -1261,16 +1270,28 @@ pub async fn prepare_book_rule(
     let request_hash = fingerprint(actor, PREPARE_OPERATION, &id, &input_json);
     commit_receipt(
         c,
-        actor,
-        PREPARE_OPERATION,
-        &id,
-        1,
-        &request_hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            actor,
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
+}
+
+pub struct DecideBookRule<'a> {
+    pub actor: &'a FinanceBookRuleCommandActor,
+    pub facts: &'a FinanceBookRuleCommandFacts,
+    pub command: &'a CommandKey,
+    pub rule_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a BookRuleDecisionInput,
+    pub now: i64,
 }
 
 /// Decide a book-rule draft (`approve` / `reject`) on the caller's
@@ -1284,14 +1305,17 @@ pub async fn prepare_book_rule(
 #[allow(clippy::too_many_lines)]
 pub async fn decide_book_rule(
     c: &mut PgConnection,
-    actor: &FinanceBookRuleCommandActor,
-    facts: &FinanceBookRuleCommandFacts,
-    command: &CommandKey,
-    rule_id: &str,
-    action: &str,
-    input: &BookRuleDecisionInput,
-    now: i64,
+    args: DecideBookRule<'_>,
 ) -> Result<DecidedBookRuleResult, Error> {
+    let DecideBookRule {
+        actor,
+        facts,
+        command,
+        rule_id,
+        action,
+        input,
+        now,
+    } = args;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1410,14 +1434,16 @@ pub async fn decide_book_rule(
     let request_hash = fingerprint(actor, operation, rule_id, &input_json);
     commit_receipt(
         c,
-        actor,
-        operation,
-        rule_id,
-        result.version,
-        &request_hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            actor,
+            operation,
+            record_id: rule_id,
+            version: result.version,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }

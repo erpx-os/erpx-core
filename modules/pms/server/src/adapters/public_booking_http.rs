@@ -93,7 +93,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -265,7 +265,7 @@ fn client_ip(headers: &HeaderMap) -> Result<String, BusinessError> {
     let ip = header_value(headers, cf_name)
         .map(|value| value.trim().to_owned())
         .unwrap_or_else(|| "local".to_owned());
-    if ip.len() > 200
+    if ip.chars().count() > 200
         || ip
             .chars()
             .any(|ch| ch.is_whitespace() || ch == ',' || ch.is_control())

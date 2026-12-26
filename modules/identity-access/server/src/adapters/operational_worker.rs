@@ -107,6 +107,7 @@ pub async fn inspect_operational_worker_raw(
         observed_at: now.get(),
     })
 }
+const ELIGIBLE_SQL: &str = "SELECT true FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3) AND iam_role_allows(a.role,a.company_id,$4) AND ((a.scope_kind='holding' AND a.scope_node_id IS NULL) OR (a.scope_kind='branch' AND a.scope_node_id=$5) OR (a.scope_kind='department' AND a.scope_node_id=$6 AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=$6 AND n.company_id=$1 AND n.kind='department' AND n.branch_id=$5 AND n.status='active'))) ORDER BY a.id LIMIT 1 FOR SHARE OF a";
 async fn assignment_eligible(
     c: &mut PgConnection,
     r: &RawOperationalWorkerRequest,
@@ -115,7 +116,7 @@ async fn assignment_eligible(
     // The permission vocabulary is closed; actor role, assignment ID and
     // permission strings cannot be supplied as historical authority. Scope
     // nodes come from the actual Work record, not a submitted consumption label.
-    Ok(sqlx::query_scalar::<_,bool>("SELECT true FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND iam_assignment_active(a.id,$3) AND iam_principal_active(a.user_id,a.company_id,$3) AND iam_role_allows(a.role,a.company_id,$4) AND ((a.scope_kind='holding' AND a.scope_node_id IS NULL) OR (a.scope_kind='branch' AND a.scope_node_id=$5) OR (a.scope_kind='department' AND a.scope_node_id=$6)) ORDER BY a.id LIMIT 1 FOR SHARE OF a")
+    Ok(sqlx::query_scalar::<_,bool>(ELIGIBLE_SQL)
         .bind(r.company_id.as_str()).bind(r.user_id.as_str()).bind(now.get()).bind(r.permission.as_str()).bind(r.branch_id.as_str()).bind(r.department_id.as_ref().map(RecordId::as_str)).fetch_optional(c).await?.unwrap_or(false))
 }
 async fn transaction(c: &mut PgConnection) -> Result<Transaction, Error> {
@@ -137,4 +138,12 @@ fn changed() -> BusinessError {
         "IAM_OPERATIONAL_WORKER_CHANGED",
         "The current operational worker reference changed.",
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn department_scope_requires_department_in_requested_branch() {
+        assert!(ELIGIBLE_SQL.contains("a.scope_kind='department' AND a.scope_node_id=$6 AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=$6 AND n.company_id=$1 AND n.kind='department' AND n.branch_id=$5 AND n.status='active')"));
+    }
 }

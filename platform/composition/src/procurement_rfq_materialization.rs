@@ -1,15 +1,18 @@
 //! Unmounted Postgres driver materialization probes, after replay. These do not
 //! authorize commands. Parallel detail error precedence remains pending under
 //! retire.procurement.rfq-writers; do not assemble these into a route result.
+#[cfg(test)]
 use sqlx::{Column, PgConnection, Row, TypeInfo, ValueRef, postgres::PgRow};
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum RfqMaterialization {
     Safe,
     NumberOutOfRange,
     UnsupportedNumeric,
 }
 
+#[cfg(test)]
 fn inspect_rows(rows: &[PgRow]) -> Result<RfqMaterialization, sqlx::Error> {
     const MAX: i64 = 9_007_199_254_740_991;
     for row in rows {
@@ -36,6 +39,7 @@ fn inspect_rows(rows: &[PgRow]) -> Result<RfqMaterialization, sqlx::Error> {
 
 /// Exact RFQ get projection and scope. None represents the original 404 path;
 /// call only after the original purchase admission and replay ordering.
+#[cfg(test)]
 pub(crate) async fn rfq_row_materialization(
     c: &mut PgConnection,
     id: &str,
@@ -54,6 +58,7 @@ pub(crate) async fn rfq_row_materialization(
 
 /// Records detail's SELECT * runs before requestAccess; sourceState runs after
 /// RFQ detail and before sourceBlocked. The caller must preserve that order.
+#[cfg(test)]
 pub(crate) async fn rfq_records_materialization(
     c: &mut PgConnection,
     id: &str,
@@ -79,6 +84,7 @@ pub(crate) async fn rfq_records_materialization(
 /// Inspect one of the four original detail projections. These individual
 /// results must not be combined into an authoritative detail response until
 /// Promise.all error ordering and all payload conversion are implemented.
+#[cfg(test)]
 pub(crate) enum RfqDetailProjection {
     Lines,
     Offers,
@@ -89,6 +95,7 @@ pub(crate) enum RfqDetailProjection {
 /// Source observation only; a successful result is not the full TS detail
 /// payload and a raw SQL error must reach the eventual command error boundary.
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) enum RfqDetailAndSourceProbe {
     DetailNumberOutOfRange,
     NumericMaterializationPending,
@@ -102,6 +109,7 @@ pub(crate) enum RfqDetailAndSourceProbe {
 /// still aborts the transaction. Preserve the first settled error, and query
 /// sourceState only when all four complete successfully. Disabled pool mode
 /// has different error/transaction semantics and cannot use this function.
+#[cfg(test)]
 pub(crate) async fn rfq_enabled_detail_then_source_state(
     c: &mut PgConnection,
     id: &str,
@@ -140,6 +148,7 @@ pub(crate) async fn rfq_enabled_detail_then_source_state(
         },
     }
 }
+#[cfg(test)]
 pub(crate) async fn rfq_detail_materialization(
     c: &mut PgConnection,
     id: &str,

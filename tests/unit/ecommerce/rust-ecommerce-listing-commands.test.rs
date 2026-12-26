@@ -542,7 +542,7 @@ fn create_listing_replays_idempotently_and_rejects_another_input() {
     let mut probe = ListingProbe {
         receipt: Some(CommandReceipt {
             request_hash: "a".repeat(64),
-            result_json: prior.clone(),
+            result_json: Some(prior.clone()),
             operation: Some("ecommerce.listing.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(LISTING_ID.into()),
@@ -558,7 +558,7 @@ fn create_listing_replays_idempotently_and_rejects_another_input() {
     let mut conflict = ListingProbe {
         receipt: Some(CommandReceipt {
             request_hash: "b".repeat(64),
-            result_json: prior,
+            result_json: Some(prior),
             operation: Some("ecommerce.listing.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(LISTING_ID.into()),
@@ -769,7 +769,9 @@ fn change_listing_requires_the_draft_author_and_exact_version() {
             ..ListingProbe::ready()
         };
         assert_eq!(
-            run_change(&mut probe, &actor(), &change(KEY)).unwrap_err().code,
+            run_change(&mut probe, &actor(), &change(KEY))
+                .unwrap_err()
+                .code,
             code
         );
         assert!(!probe.calls.contains(&"commit".to_string()));
@@ -881,7 +883,7 @@ fn change_listing_replays_and_rejects_a_stale_commit_or_invalid_input() {
     let mut probe = ListingProbe {
         receipt: Some(CommandReceipt {
             request_hash: "a".repeat(64),
-            result_json: prior,
+            result_json: Some(prior),
             operation: Some("ecommerce.listing.change".into()),
             actor_id: Some("user".into()),
             record_id: Some("listing-1".into()),
@@ -928,9 +930,7 @@ fn change_listing_replays_and_rejects_a_stale_commit_or_invalid_input() {
     }
 }
 
-fn http_target(
-    backend: Arc<dyn EcommerceListingHttpBackend>,
-) -> EcommerceListingHttpTarget {
+fn http_target(backend: Arc<dyn EcommerceListingHttpBackend>) -> EcommerceListingHttpTarget {
     EcommerceListingHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
@@ -1064,7 +1064,10 @@ fn listing_http_routes_forward_validated_commands() {
             "private, no-store"
         );
         let (_, value) = reply(response).await;
-        assert_eq!(value["data"], json!({"id":LISTING_ID,"status":"draft","version":1}));
+        assert_eq!(
+            value["data"],
+            json!({"id":LISTING_ID,"status":"draft","version":1})
+        );
         assert_eq!(value["context"], json!({"userId":"user"}));
 
         let response = state
@@ -1081,7 +1084,10 @@ fn listing_http_routes_forward_validated_commands() {
                     "create|acme.example.test|acme|{}|channel-1|product-1|Online product|THB|12.5|__Host-erpx-product=session",
                     KEY
                 ),
-                format!("change|acme.example.test|acme|{}|listing-1|1|Revised online product", KEY),
+                format!(
+                    "change|acme.example.test|acme|{}|listing-1|1|Revised online product",
+                    KEY
+                ),
             ]
         );
     });
@@ -1104,16 +1110,15 @@ fn listing_http_rejects_targets_origins_keys_bodies_and_bad_receipts() {
             (
                 {
                     let mut headers = HeaderMap::new();
-                    headers.insert(
-                        "host",
-                        HeaderValue::from_static("acme.example.test"),
-                    );
+                    headers.insert("host", HeaderValue::from_static("acme.example.test"));
                     headers
                 },
                 StatusCode::UNPROCESSABLE_ENTITY,
             ),
         ] {
-            let response = state.create_listing(&headers, "acme", None, &create_body()).await;
+            let response = state
+                .create_listing(&headers, "acme", None, &create_body())
+                .await;
             assert_eq!(response.status(), expected);
         }
         let no_key = headers(&[("idempotency-key", "")]);
@@ -1159,13 +1164,7 @@ fn listing_http_rejects_targets_origins_keys_bodies_and_bad_receipts() {
         }
         assert_eq!(
             state
-                .change_listing(
-                    &headers(&[]),
-                    "acme",
-                    "bad\u{7}id",
-                    None,
-                    &change_body()
-                )
+                .change_listing(&headers(&[]), "acme", "bad\u{7}id", None, &change_body())
                 .await
                 .status(),
             StatusCode::UNPROCESSABLE_ENTITY
@@ -1239,9 +1238,8 @@ fn listing_http_configuration_requires_distinct_https_targets() {
 fn listing_mount_router_accepts_valid_and_rejects_duplicate_targets() {
     let backend: Arc<dyn EcommerceListingHttpBackend> = Arc::new(HttpProbe::default());
     assert!(ecommerce_listing_router(vec![http_target(backend.clone())]).is_ok());
-    assert!(ecommerce_listing_router(vec![
-        http_target(backend.clone()),
-        http_target(backend),
-    ])
-    .is_err());
+    assert!(
+        ecommerce_listing_router(vec![http_target(backend.clone()), http_target(backend),])
+            .is_err()
+    );
 }

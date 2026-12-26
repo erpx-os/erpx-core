@@ -167,8 +167,8 @@ mod tests {
     use super::*;
     use crate::adapters::legal_records_use_cases::LegalRecordsFuture;
     use crate::domain::legal_records::{
-        LegalCommandPlan, LegalCommandSource, LegalDetail, LegalExport, LegalRegister,
-        LegalRegisterQuery,
+        LegalCommandEnvelope, LegalCommandPlan, LegalCommandSource, LegalDetail, LegalExport,
+        LegalRegister, LegalRegisterQuery,
     };
     use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
     use serde_json::Value;
@@ -207,6 +207,8 @@ mod tests {
         }
         fn replay<'a>(
             &'a mut self,
+            _: &'a LegalRecordsActor,
+            _: &'a LegalCommandEnvelope,
             _: &'a str,
             _: &'a str,
         ) -> LegalRecordsFuture<'a, Option<Value>> {

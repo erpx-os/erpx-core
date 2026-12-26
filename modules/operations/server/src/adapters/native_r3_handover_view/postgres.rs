@@ -67,7 +67,6 @@ impl HandoverVersionsRead for PgHandoverVersionsSource {
                 .map_err(|_| unavailable_error())?;
             Ok(rows
                 .into_iter()
-                .map(|(id, version)| (id, version))
                 .collect())
         })
     }

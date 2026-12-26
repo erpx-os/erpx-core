@@ -1,5 +1,7 @@
 # Verification and recorded evidence
 
+For source changes and focused checks, start in the [Foundation Dev Container](../../.devcontainer/foundation/README.md#contributor-quickstart). Use fictional data for public contributions. The Service Count demo uses a separate workspace.
+
 The [production plan](../production-plan.md) owns current migration scope and deferred full acceptance. [Owner contracts](../contracts/next/README.md) define behavior. Daily development and exact-candidate CI produce verification with `acceptance:false`; they do not certify a provider, Company release or installed deployment.
 
 ## Run and inspect

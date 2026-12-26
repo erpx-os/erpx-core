@@ -4,7 +4,7 @@ import type { CustomerActivityItem } from '@erpx/customer-360-server/public/cust
 import type { SocialActivityEvent } from '@erpx/collaboration-server/public/social-activity';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import { operationsMetrics, type OperationsMetricId } from '@erpx/platform-runtime-server/domain/executive/operations-metric-ids';
-import type { maintenanceDowntimeEvidenceRows } from '@erpx/maintenance-server/adapters/work';
+import type { maintenanceDowntimeEvidenceRows } from '@erpx/maintenance-server/public/work';
 export const providerId = "finance-invoices";
 export const payrollSummaryMetric = "payroll-summary" as const;
 export const payrollSummaryProviderId = "people-payroll-posted-runs";

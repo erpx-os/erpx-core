@@ -752,6 +752,22 @@ async fn goods_delivery_posts_stock_journal_order_state_and_exact_replay() {
         .unwrap();
         assert_eq!(counts, (1, 1, 1, 1, 3_000));
 
+        assert_eq!(
+            code(run(&pool, owner(), goods_command("delivery-goods-one", 3)).await.unwrap_err()),
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let denied_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM commerce_fulfillments WHERE order_id='sales-1'),\
+             (SELECT count(*) FROM finance_journals WHERE source_type='delivery'),\
+             (SELECT count(*) FROM commerce_goods_valuations),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='delivery-goods-one'),\
+             (SELECT quantity_milli FROM commerce_stock WHERE product_id='product-stock' AND warehouse_id='warehouse-1')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_counts, (1, 1, 1, 1, 3_000));
+
         let mut changed = goods_command("delivery-goods-one", 3);
         changed.lines[0].quantity_milli = 1_000;
         assert_eq!(

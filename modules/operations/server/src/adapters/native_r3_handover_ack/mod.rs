@@ -4,5 +4,5 @@
 mod http;
 mod postgres;
 
-pub use http::{configured, router, router_for_holdings, AckTarget};
+pub use http::{AckConfiguredTarget, AckTarget, configured, router, router_for_holdings};
 pub use postgres::PgHandoverAckSource;

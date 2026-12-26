@@ -87,6 +87,10 @@ name = "order_postgres"
 path = "../../../tests/integration/commerce/rust-commerce-order-postgres.test.rs"
 
 [[test]]
+name = "commerce_purchase_order_postgres"
+path = "../../../tests/integration/commerce/rust-commerce-purchase-order-postgres.test.rs"
+
+[[test]]
 name = "sales_delivery_postgres"
 path = "../../../tests/integration/commerce/rust-sales-delivery-postgres.test.rs"
 
@@ -121,3 +125,15 @@ path = "../../../tests/unit/commerce/rust-commerce-employee-request-order.test.r
 [[test]]
 name = "sales_service_products"
 path = "../../../tests/unit/commerce/rust-sales-service-products.test.rs"
+
+[[test]]
+name = "sales_service_products_postgres"
+path = "../../../tests/integration/sales/rust-sales-service-products-postgres.test.rs"
+
+[[test]]
+name = "commerce_posting_setup_postgres"
+path = "../../../tests/integration/commerce/rust-commerce-posting-setup-postgres.test.rs"
+
+[[test]]
+name = "wave2_warehouse_postgres"
+path = "../../../tests/integration/commerce/rust-commerce-wave2-warehouse-postgres.test.rs"

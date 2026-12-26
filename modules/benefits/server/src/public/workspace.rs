@@ -3,7 +3,8 @@
 pub use crate::adapters::workspace::PgBenefitsWorkspaceRead;
 pub use crate::application::workspace::{
     BenefitsDetailRepository, BenefitsEntitlementPort, BenefitsFuture, BenefitsPeoplePort,
-    BenefitsWorkspaceRepository, benefits_election_detail, benefits_workspace,
+    BenefitsRecordRepository, BenefitsWorkspaceRepository, benefits_dependent_detail,
+    benefits_election_detail, benefits_plan_detail, benefits_window_detail, benefits_workspace,
 };
 pub use crate::domain::workspace::{
     BenefitDependentRow, BenefitElectionDetail, BenefitElectionDetailElection,

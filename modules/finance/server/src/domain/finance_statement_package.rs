@@ -492,7 +492,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && time::Date::parse(
             value,
             &time::macros::format_description!("[year]-[month]-[day]"),
@@ -526,11 +526,10 @@ pub fn validate_statement_input(
     {
         return Err(bad());
     }
-    if let Some(previous) = &input.previous_package_id {
-        if utf16_len(previous) < 1 {
+    if let Some(previous) = &input.previous_package_id
+        && utf16_len(previous) < 1 {
             return Err(bad());
         }
-    }
     if !(1..=1000).contains(&input.presentation.len()) {
         return Err(bad());
     }

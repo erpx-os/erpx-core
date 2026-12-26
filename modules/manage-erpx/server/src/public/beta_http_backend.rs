@@ -8,5 +8,6 @@ pub use crate::adapters::beta_http_backend::{
     BetaTaskListPort, PgBetaBranches, PgBetaHttpBackend, beta_http_actor, workspace_base,
 };
 pub use crate::adapters::beta_http_owners::{
-    BetaRecordSearchPort, PgBetaAgentRetry, PgBetaAudience, PgBetaSuggestions, PgBetaTaskList,
+    BetaRecordSearchPort, PgBetaAgentRetry, PgBetaAudience, PgBetaPostDrafts, PgBetaStaffPeople,
+    PgBetaSuggestions, PgBetaTaskList,
 };

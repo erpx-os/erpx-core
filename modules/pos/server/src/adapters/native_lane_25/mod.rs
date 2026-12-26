@@ -14,6 +14,7 @@ pub use domain::{
     METRIC_NET_POS_SALES, METRIC_POS_PAYMENT_MIX, METRIC_POS_SALES, METRICS, ROW_KEYS,
 };
 pub use http::{
-    LaneTarget, router, router_for_holdings, router_with_reader, router_with_readers,
+    LaneTarget, router, router_for_holdings, router_for_holdings_with_actor, router_with_actor,
+    router_with_reader, router_with_reader_and_actor, router_with_readers, router_with_readers_and_actor,
 };
 pub use postgres::{DAY_CLOSES_SQL, PgEvidenceReader, render, render_day_closes};

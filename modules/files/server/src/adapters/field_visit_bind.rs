@@ -98,11 +98,13 @@ impl CurrentFieldBindSet {
             c,
             &self.company,
             &self.data,
-            "record_document",
-            manifest,
-            actor,
-            key,
-            now,
+            FieldBindCall {
+                binding_type: "record_document",
+                manifest,
+                actor,
+                key,
+                now,
+            },
         )
         .await?;
         let (after, _, stable) = image(c, &self.company, &self.data.id, self.owner).await?;
@@ -112,16 +114,27 @@ impl CurrentFieldBindSet {
         Ok(())
     }
 }
+struct FieldBindCall<'a> {
+    binding_type: &'a str,
+    manifest: &'a [FieldBindManifestItem],
+    actor: &'a str,
+    key: &'a str,
+    now: i64,
+}
+
 async fn apply_bind(
     c: &mut PgConnection,
     company: &CompanyId,
     set: &FieldBindSet,
-    binding_type: &str,
-    manifest: &[FieldBindManifestItem],
-    actor: &str,
-    key: &str,
-    now: i64,
+    call: FieldBindCall<'_>,
 ) -> Result<FieldBindSet, Error> {
+    let FieldBindCall {
+        binding_type,
+        manifest,
+        actor,
+        key,
+        now,
+    } = call;
     for item in manifest {
         let result=sqlx::query("UPDATE attachment_links SET state='bound',bound_at=$1,binding_type=$2,binding_id=$3 WHERE id=$4 AND set_id=$5 AND state='draft'").bind(now).bind(binding_type).bind(&set.target_id).bind(&item.link_id).bind(&set.id).execute(&mut *c).await?;
         if result.rows_affected() != 1 {
@@ -343,11 +356,13 @@ impl CurrentGenericBindSet {
             c,
             &self.company,
             self.data(),
-            binding_type,
-            &manifest,
-            actor,
-            key,
-            now,
+            FieldBindCall {
+                binding_type,
+                manifest: &manifest,
+                actor,
+                key,
+                now,
+            },
         )
         .await?;
         let (after, _, stable) = read_image(c, &self.company, &self.data().id).await?;

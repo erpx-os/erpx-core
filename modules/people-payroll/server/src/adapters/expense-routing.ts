@@ -55,7 +55,7 @@ function nativeExpenseRoutingPorts(db: SqlDatabase): ExpenseRoutingPorts {
     reportingChain,
     engagementGuard: staff => ({ native: { query: PP_RD19_ACTIVE_ENGAGEMENT_EXISTS_SQL, args: [staff.engagement_id, staff.engagement_version] } }),
     roleUsers: (scope, role) => expenseRoleUsers(db, scope, role),
-    identities: (companyId, users, actor) => personIdentityIds(db, companyId, users, actor?.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId } : undefined),
+    identities: (companyId, users, actor) => personIdentityIds(db, companyId, users, actor?.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId, userId: actor.userId } : undefined),
     roster: companyId => reportingRosterFacts(db, companyId),
     today: () => new Date().toISOString().slice(0, 10),
     template: companyId => spendingTemplate(db, companyId),

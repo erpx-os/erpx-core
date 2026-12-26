@@ -141,21 +141,39 @@ mod tests {
             // held by this backend before any snapshot read.
             let mut tx = connection.begin().await.unwrap();
             lock_queued_command_authority(&mut tx).await.unwrap();
-            let held: Vec<Option<String>> = sqlx::query_scalar(
-                "SELECT relation::regclass::text FROM pg_locks \
+            let held: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT relation::regclass::text, mode FROM pg_locks \
                  WHERE pid = pg_backend_pid() AND locktype = 'relation' AND granted",
             )
             .fetch_all(&mut *tx)
             .await
             .unwrap();
-            let held: Vec<String> = held.into_iter().flatten().collect();
+            let held: Vec<(String, String)> = held
+                .into_iter()
+                .filter_map(|(relation, mode)| match (relation, mode) {
+                    (Some(name), Some(mode)) => Some((name, mode)),
+                    _ => None,
+                })
+                .collect();
             for table in [
                 // Identity share group.
                 "assignments",
                 "iam_roles",
+                "iam_role_revisions",
                 "iam_members",
+                "iam_identities",
+                "iam_connections",
+                "iam_revoked_sessions",
+                "iam_emergency_sessions",
                 "active_work_contexts",
+                "iam_access_subjects",
+                "um_attributes",
+                "um_values",
                 "um_groups",
+                "um_memberships",
+                "um_policies",
+                "um_attachments",
+                "um_candidates",
                 // Organization group.
                 "organization_nodes",
                 "authority_seats",
@@ -163,14 +181,24 @@ mod tests {
                 // People group.
                 "hr_people",
                 "hr_engagements",
+                "people_access_cutoffs",
                 "people_lifecycle_cases",
+                "people_lifecycle_grants",
+                "people_package_revisions",
+                "people_applied_packages",
+                "people_provision_operations",
                 "people_provision_grants",
             ] {
                 assert!(
-                    held.iter().any(|name| name == table),
-                    "missing lock for {table}: {held:?}"
+                    held.iter()
+                        .any(|(name, mode)| name == table && mode == "ShareLock"),
+                    "missing share lock for {table}: {held:?}"
                 );
             }
+            let mut second = pool.raw().acquire().await.unwrap();
+            let mut second_tx = second.begin().await.unwrap();
+            lock_queued_command_authority(&mut second_tx).await.unwrap();
+            second_tx.rollback().await.unwrap();
             tx.rollback().await.unwrap();
         })
         .await;

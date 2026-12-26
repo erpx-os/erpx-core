@@ -1,4 +1,6 @@
 pub mod capacity;
+pub mod command_backend;
+pub mod evidence_backend;
 pub mod evidence_http;
 pub mod evidence_postgres;
 pub mod manufacturing_release;
@@ -12,4 +14,5 @@ pub(crate) mod planning_read_tail_sources;
 pub mod read_source;
 pub mod resources;
 pub mod scenario;
+pub mod workspace_backend;
 pub mod native_lane_36;

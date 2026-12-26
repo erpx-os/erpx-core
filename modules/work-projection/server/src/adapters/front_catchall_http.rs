@@ -16,7 +16,7 @@ use crate::application::front_catchall::{
 };
 use crate::domain::destination_links::canonical_destination_links;
 use erpx_platform_runtime_server::public::http_support::{
-    body::to_bytes, header, routing::get, routing::post, routing::put, serde_json, HeaderMap,
+    body::to_bytes, header, routing::get, serde_json, HeaderMap,
     HeaderName, HeaderValue, IntoResponse, Json, Request, Response, Router, State, StatusCode,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -72,7 +72,7 @@ fn status(kind: FailureKind, code: &str) -> StatusCode {
 
 fn error_response(error: BusinessError) -> Response {
     (
-        status(error.kind, &error.code),
+        status(error.kind, error.code),
         Json(serde_json::json!({"error": {"code": error.code, "message": error.message}})),
     )
         .into_response()
@@ -82,10 +82,10 @@ fn duplicate_header() -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", "Duplicate header.")
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -114,7 +114,7 @@ fn registered_origin_ok(origin: &str, host: &str) -> bool {
         return true;
     }
     rest.strip_prefix(host).is_some_and(|port| {
-        port.len() > 1
+        port.chars().count() > 1
             && port.starts_with(':')
             && port[1..].bytes().all(|byte| byte.is_ascii_digit())
     })

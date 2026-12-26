@@ -364,16 +364,29 @@ async fn hr_still_eligible(
     }
 }
 
+struct StepCtx<'a> {
+    company_id: &'a str,
+    record_type: &'static str,
+    record_id: &'a str,
+    instance: &'a InstanceRow,
+    step: &'a StepRow,
+    steps: &'a [StepRow],
+    now: i64,
+}
+
 async fn step_block(
     connection: &mut PgConnection,
-    company_id: &str,
-    record_type: &'static str,
-    record_id: &str,
-    instance: &InstanceRow,
-    step: &StepRow,
-    steps: &[StepRow],
-    now: i64,
+    ctx: StepCtx<'_>,
 ) -> Result<Option<String>, Error> {
+    let StepCtx {
+        company_id,
+        record_type,
+        record_id,
+        instance,
+        step,
+        steps,
+        now,
+    } = ctx;
     let snapshot = step.snapshot();
     if step.stage.as_deref() == Some("department_approval")
         && snapshot
@@ -388,21 +401,19 @@ async fn step_block(
             return Ok(Some(MSG_DEPT_STALE.to_owned()));
         }
     }
-    if step.stage.as_deref() == Some("hr_approval") {
-        if let Some(appointed) = snapshot.get("appointedPersonId").and_then(Value::as_str) {
-            if appointed.is_empty()
-                || !hr_still_eligible(
-                    connection,
-                    company_id,
-                    &step.approver_user_id,
-                    appointed,
-                    now,
-                )
-                .await?
-            {
-                return Ok(Some(MSG_HR_STALE.to_owned()));
-            }
-        }
+    if step.stage.as_deref() == Some("hr_approval")
+        && let Some(appointed) = snapshot.get("appointedPersonId").and_then(Value::as_str)
+        && (appointed.is_empty()
+            || !hr_still_eligible(
+                connection,
+                company_id,
+                &step.approver_user_id,
+                appointed,
+                now,
+            )
+            .await?)
+    {
+        return Ok(Some(MSG_HR_STALE.to_owned()));
     }
     if record_type == "expense" && step.has_pool() {
         let candidates = pool_candidates(
@@ -435,13 +446,14 @@ async fn step_block(
         }
         return Err(Error::Business(error));
     }
-    if let Some(assignee) = &instance.assignee_user_id {
-        if let Err(Error::Business(error)) = active_person(connection, company_id, assignee).await {
-            if error.code == "STAFF_LINK_REQUIRED" {
-                return Ok(Some(MSG_UNAVAILABLE_STEP.to_owned()));
-            }
-            return Err(Error::Business(error));
+    if let Some(assignee) = &instance.assignee_user_id
+        && let Err(Error::Business(error)) =
+            active_person(connection, company_id, assignee).await
+    {
+        if error.code == "STAFF_LINK_REQUIRED" {
+            return Ok(Some(MSG_UNAVAILABLE_STEP.to_owned()));
         }
+        return Err(Error::Business(error));
     }
     let approver_principal = principal(&step.approver_user_id);
     let self_approval = instance
@@ -459,7 +471,7 @@ async fn step_block(
     {
         let eligible_now =
             eligible_role_users_at(connection, company_id, instance, &step.authority, now).await?;
-        if !eligible_now.iter().any(|id| *id == approver_principal) {
+        if !eligible_now.contains(&approver_principal) {
             return Ok(Some(MSG_AUTHORITY.to_owned()));
         }
         if step.authority == "hr_admin"
@@ -516,7 +528,7 @@ async fn pool_candidates(
     let facts: Vec<PoolStepFact> = steps.iter().map(StepRow::pool_fact).collect();
     let mut department = PgExpenseDepartmentPort;
     let mut identities = PgExpenseIdentityPort;
-    Ok(expense_pool_candidates(
+    expense_pool_candidates(
         connection,
         &mut department,
         &mut identities,
@@ -525,7 +537,7 @@ async fn pool_candidates(
         &facts,
         TimestampMillis::new(now),
     )
-    .await?)
+    .await
 }
 
 /// Full-parity PG approval port. See the module docs for
@@ -714,13 +726,15 @@ async fn approval_view_core(
                 None => {
                     step_block(
                         connection,
-                        company_id,
-                        record_type,
-                        record_id,
-                        &instance,
-                        step,
-                        &steps,
-                        now,
+                        StepCtx {
+                            company_id,
+                            record_type,
+                            record_id,
+                            instance: &instance,
+                            step,
+                            steps: &steps,
+                            now,
+                        },
                     )
                     .await?
                 }

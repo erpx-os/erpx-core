@@ -114,7 +114,10 @@ mod tests {
     #[test]
     fn sql_is_executable_placeholder_form_not_a_plan() {
         assert!(SOURCES.starts_with("SELECT o.id,o.number,o.version,p.name"));
-        assert!(!SOURCES.contains('?'), "a bound statement uses $n, not ?: {SOURCES}");
+        assert!(
+            !SOURCES.contains('?'),
+            "a bound statement uses $n, not ?: {SOURCES}"
+        );
         assert!(!SOURCES.contains("%PREDICATE%"));
         assert_eq!(SOURCES.matches("$1").count(), 1);
         assert_eq!(SOURCES.matches("$2").count(), 1);

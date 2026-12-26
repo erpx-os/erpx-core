@@ -14,10 +14,12 @@ mod postgres;
 mod preview;
 
 pub use application::{
-    LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead, decide_leave_override,
+    LeaveActor, LeaveCommand, LeaveFuture, LeaveOverrideDecision, LeaveRequestsBackend,
+    LeaveRequestsRead, decide_leave_override,
 };
 pub use backend::{
-    LeaveActorResolver, LeaveApprovalOpenStep, LeaveEvidenceBindPort, LeaveEvidenceBinding,
+    LeaveActorResolver, LeaveApprovalOpenStep, LeaveCommandOn, LeaveEvidenceBindPort,
+    LeaveEvidenceBinding,
     LeaveWorkflowApprovalPort, LeaveWorkflowCloseRequest, LeaveWorkflowDecisionOutcome,
     LeaveWorkflowOpenRequest, LeaveWorkflowPrepareRequest, NoLeaveEvidenceBindPort,
     NoLeaveWorkflowApprovalPort, PgLeaveApprovalAdapter, PgLeaveEvidencePort,

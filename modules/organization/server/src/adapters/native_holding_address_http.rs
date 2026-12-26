@@ -82,7 +82,7 @@ async fn read(
     if request
         .uri()
         .query()
-        .is_some_and(|query| query.len() > 1024)
+        .is_some_and(|query| query.chars().count() > 1024)
     {
         return missing();
     }

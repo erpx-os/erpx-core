@@ -253,6 +253,7 @@ fn order(kind: &str, state: &str, version: i64, created_by: &str) -> SalesOrderR
         kind: kind.into(),
         number: if kind == "quote" { "QT-1" } else { "SO-1" }.into(),
         party_id: "party-1".into(),
+        party_name: "Acme Customer".into(),
         warehouse_id: Some("warehouse-1".into()),
         currency: "THB".into(),
         order_date: "2026-11-01".into(),
@@ -808,6 +809,7 @@ fn read_returns_only_the_exact_owner_columns() {
     let value = serde_json::to_value(document.to_wire()).unwrap();
     assert_eq!(value["order"]["id"], "order-1");
     assert_eq!(value["order"]["party_id"], "party-1");
+    assert_eq!(value["order"]["party_name"], "Acme Customer");
     assert_eq!(
         value["order"]
             .as_object()
@@ -834,6 +836,7 @@ fn read_returns_only_the_exact_owner_columns() {
             "number",
             "order_date",
             "party_id",
+            "party_name",
             "price_list_id",
             "price_list_version",
             "source_id",

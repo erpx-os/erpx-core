@@ -19,7 +19,7 @@ use erpx_support_server::public::field_service_source_record::CurrentFieldSource
 use serde::Serialize;
 use sqlx::PgConnection;
 type Error = PgTransactionError<BusinessError>;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceRecordMode {
     Disabled,
     Shadow,

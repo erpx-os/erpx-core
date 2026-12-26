@@ -1059,13 +1059,14 @@ impl<R: ExecutiveReportRepository> ExecutiveReportBackend for ExecutiveReportSer
 pub struct ExecutiveReportHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company: String,
     #[allow(dead_code)]
     pub origin: String,
     pub backend: Arc<dyn ExecutiveReportBackend>,
 }
 
 pub struct ExecutiveReportHttpState {
-    targets: BTreeMap<(String, String), ExecutiveReportHttpTarget>,
+    targets: BTreeMap<(String, String, String), ExecutiveReportHttpTarget>,
 }
 
 impl ExecutiveReportHttpState {
@@ -1074,9 +1075,17 @@ impl ExecutiveReportHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
+                || target.company.is_empty()
                 || !valid_origin(&target.host, &target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -1105,10 +1114,31 @@ fn target<'a>(
         .and_then(|v| v.to_str().ok())
         .filter(|v| !v.is_empty())
         .ok_or_else(missing_target)?;
-    state
+    let mut companies = headers.get_all("x-erpx-context-company").iter();
+    let requested = companies.next();
+    if companies.next().is_some() {
+        return Err(missing_target());
+    }
+    if let Some(value) = requested {
+        let company = value.to_str().map_err(|_| missing_target())?;
+        return state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+            .ok_or_else(missing_target);
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing_target)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, found) = candidates.next().ok_or_else(missing_target)?;
+    if candidates.next().is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ));
+    }
+    Ok(found)
 }
 
 /// Raw query pairs preserving duplicates: `get` mirrors
@@ -1806,6 +1836,7 @@ mod tests {
         let router = executive_report_router(vec![ExecutiveReportHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
+            company: "company-1".into(),
             origin: "https://acme.example.test".into(),
             backend: backend.clone(),
         }])
@@ -2509,5 +2540,67 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(raw_body(&text), r#"{"data":[{"id":"u9","name":"Nora"}]}"#);
         assert_eq!(*seen_q.lock().unwrap(), vec!["x".repeat(100)]);
+    }
+
+    #[test]
+    fn two_companies_one_holding_resolve_by_context_company() {
+        let backend: Arc<dyn ExecutiveReportBackend> = Arc::new(
+            ExecutiveReportService::with_clock(
+                FakeRepo::default(),
+                Arc::new(ports_with(vec![owner_actor()])),
+                || NOW,
+            ),
+        );
+        let make = |company: &str| ExecutiveReportHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company: company.into(),
+            origin: "https://acme.example.test".into(),
+            backend: backend.clone(),
+        };
+        let headers = |company: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, "acme.example.test".parse().unwrap());
+            if let Some(company) = company {
+                headers.insert(
+                    header::HeaderName::from_static("x-erpx-context-company"),
+                    company.parse().unwrap(),
+                );
+            }
+            headers
+        };
+        let state =
+            ExecutiveReportHttpState::new(vec![make("company-1"), make("company-2")]).unwrap();
+        assert_eq!(
+            target(&state, &headers(Some("company-2")), "acme")
+                .unwrap()
+                .company,
+            "company-2"
+        );
+        assert_eq!(
+            target(&state, &headers(Some("company-1")), "acme")
+                .unwrap()
+                .company,
+            "company-1"
+        );
+        let wrong = match target(&state, &headers(Some("company-9")), "acme") {
+            Ok(_) => panic!("wrong company must not resolve"),
+            Err(error) => error,
+        };
+        assert_eq!(wrong.code, "NOT_FOUND");
+        let missing = match target(&state, &headers(None), "acme") {
+            Ok(_) => panic!("missing company must not resolve"),
+            Err(error) => error,
+        };
+        assert_eq!(missing.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing.kind, FailureKind::Conflict);
+        assert!(
+            ExecutiveReportHttpState::new(vec![make("company-1"), make("company-1")]).is_err()
+        );
+        let single = ExecutiveReportHttpState::new(vec![make("company-1")]).unwrap();
+        assert_eq!(
+            target(&single, &headers(None), "acme").unwrap().company,
+            "company-1"
+        );
     }
 }

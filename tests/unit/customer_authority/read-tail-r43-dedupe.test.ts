@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import { resolve } from 'node:path';
-import { finalRootOwnerProjectionSources as financeProjectionSources } from '@erpx/finance-server/public/final-root-owner-projection-sources';
 const srcRoot = resolve(__dirname, '../../../modules/customer-authority/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const selectHead = 'SELECT {projection}{tail}';
@@ -15,26 +14,27 @@ const WORKFORCE = 'SELECT ?::text company_id,?::text branch_id,?::text departmen
 const WORKFORCE_COLUMNS = ',?::text branch_id,?::text department_id';
 const PROJECTION_BINDINGS = 'SELECT * FROM customer_access_bindings WHERE email=?';
 const PROJECTION_SUPPORT = (table: string) => `SELECT * FROM customer_portal_support_${table}`;
+const financeParties = 'SELECT "id","company_id","kind","code","name","currency","tax_registration","payment_terms_days","credit_limit_minor","status","version","created_at","updated_at","person_id","notification_email","notification_consent","merged_into_id","merged_at","merged_by","phone","address_json" FROM finance_parties';
 const IDENTITY_ORIGINAL = `SELECT e.id,e.change_id,e.action,e.customer_version,e.created_at,e.version,c.status change_status,c.version change_version,p.name customer_name,p.code customer_code
   FROM customer_identity_change_events e
   JOIN customer_identity_changes c ON c.id=e.change_id
-  JOIN (${financeProjectionSources.finance_parties}) p ON p.id=c.customer_id AND p.company_id=c.company_id AND p.kind='customer'
+  JOIN (${financeParties}) p ON p.id=c.customer_id AND p.company_id=c.company_id AND p.kind='customer'
   WHERE c.company_id=? AND e.created_at>=? AND e.created_at<?`;
 const DUPLICATE_ORIGINAL = `SELECT r.id,l.name left_name,l.code left_code,q.name right_name,q.code right_code,r.status,r.created_at,r.updated_at,r.version
     FROM customer_duplicate_reviews r
-    JOIN (${financeProjectionSources.finance_parties}) l ON l.id=r.left_customer_id AND l.company_id=r.company_id AND l.kind='customer'
-    JOIN (${financeProjectionSources.finance_parties}) q ON q.id=r.right_customer_id AND q.company_id=r.company_id AND q.kind='customer'`;
+    JOIN (${financeParties}) l ON l.id=r.left_customer_id AND l.company_id=r.company_id AND l.kind='customer'
+    JOIN (${financeParties}) q ON q.id=r.right_customer_id AND q.company_id=r.company_id AND q.kind='customer'`;
 const IDENTITY_COLS = 'e.id,e.change_id,e.action,e.customer_version,e.created_at,e.version,c.status change_status,c.version change_version,p.name customer_name,p.code customer_code';
 const IDENTITY_TAIL = `
   FROM customer_identity_change_events e
   JOIN customer_identity_changes c ON c.id=e.change_id
-  JOIN (${financeProjectionSources.finance_parties}) p ON p.id=c.customer_id AND p.company_id=c.company_id AND p.kind='customer'
+  JOIN (${financeParties}) p ON p.id=c.customer_id AND p.company_id=c.company_id AND p.kind='customer'
   WHERE c.company_id=? AND e.created_at>=? AND e.created_at<?`;
 const DUPLICATE_COLS = 'r.id,l.name left_name,l.code left_code,q.name right_name,q.code right_code,r.status,r.created_at,r.updated_at,r.version';
 const DUPLICATE_TAIL = `
     FROM customer_duplicate_reviews r
-    JOIN (${financeProjectionSources.finance_parties}) l ON l.id=r.left_customer_id AND l.company_id=r.company_id AND l.kind='customer'
-    JOIN (${financeProjectionSources.finance_parties}) q ON q.id=r.right_customer_id AND q.company_id=r.company_id AND q.kind='customer'`;
+    JOIN (${financeParties}) l ON l.id=r.left_customer_id AND l.company_id=r.company_id AND l.kind='customer'
+    JOIN (${financeParties}) q ON q.id=r.right_customer_id AND q.company_id=r.company_id AND q.kind='customer'`;
 const SOURCE_COLS = 'request.*,binding.version binding_version,binding.created_by binding_prepared_by,binding.email,binding.status,binding.expires_at,original.branch_id,original.department_id,original.state,original.version order_version,jsonb_build_array(to_jsonb(request),to_jsonb(binding),to_jsonb(identity),to_jsonb(original))::text image';
 const SOURCE_TAIL = `JOIN customer_access_bindings binding ON binding.id=request.binding_id AND binding.company_id=request.company_id AND binding.order_id=request.order_id AND binding.customer_id=request.customer_id JOIN customer_access_identities identity ON identity.binding_id=binding.id AND identity.user_id=request.user_id AND identity.email=binding.email JOIN commerce_orders original ON original.id=request.order_id AND original.company_id=request.company_id AND original.party_id=request.customer_id AND original.kind IN ('quote','sales') WHERE request.id=? AND request.action='request_support'`;
 const THREADS_COLS = 'request.id,request.created_at,request.note,response.id response_id,response.response_version,response.message,response.created_at published_at,ack.created_at acknowledged_at,closure.created_at closed_at';

@@ -23,6 +23,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
+type LotRow = (String, String, String, i64, i64, i64, i64, i64);
+type PreparedRow = (String, String, i64, i64, i64, i64, i64, i64, Vec<LotRow>);
 
 fn unavailable() -> Error {
     BusinessError::new(
@@ -96,17 +98,28 @@ async fn receipt(
     }
 }
 
-async fn write_receipt(
-    c: &mut PgConnection,
-    key: &str,
-    operation: &str,
-    actor_id: &str,
-    company_id: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &Value,
+struct ReceiptWrite<'a> {
+    key: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    company_id: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a Value,
     now: i64,
-) -> Result<(), Error> {
+}
+
+async fn write_receipt(c: &mut PgConnection, w: ReceiptWrite<'_>) -> Result<(), Error> {
+    let ReceiptWrite {
+        key,
+        operation,
+        actor_id,
+        company_id,
+        record_id,
+        request_hash,
+        result,
+        now,
+    } = w;
     let authority = json!({"companyId": company_id});
     let rows = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) \
@@ -162,7 +175,7 @@ pub async fn request_return(
         return Ok(prev);
     }
     let fulfillment = sqlx::query(
-        "SELECT f.id,f.order_id,f.invoice_id,f.kind,f.fulfillment_date,f.warehouse_id,f.branch_id, \
+        "SELECT f.id,f.order_id,f.invoice_id,o.kind,f.fulfillment_date,o.warehouse_id,o.branch_id, \
          f.version, i.status invoice_status, i.party_id \
          FROM commerce_fulfillments f \
          JOIN commerce_orders o ON o.id=f.order_id \
@@ -219,17 +232,7 @@ pub async fn request_return(
     let warehouse_id: Option<String> = f.try_get("warehouse_id").ok();
     let mut subtotal: i64 = 0;
     let mut tax: i64 = 0;
-    let mut prepared: Vec<(
-        String,
-        String,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        i64,
-        Vec<(String, String, String, i64, i64, i64, i64, i64)>,
-    )> = Vec::new();
+    let mut prepared: Vec<PreparedRow> = Vec::new();
     for (index, line) in input.lines.iter().enumerate() {
         let row = sqlx::query(
             "SELECT fl.id,ol.product_id,ol.item_type,p.tracking_mode,fl.quantity_milli,fl.value_minor,fl.subtotal_minor,fl.tax_minor, \
@@ -267,7 +270,7 @@ pub async fn request_return(
                 )
                 .into());
             }
-            if line.condition_note.encode_utf16().count() < 3 {
+            if line.condition_note.chars().count() < 3 {
                 return Err(BusinessError::invalid(
                     "RETURN_CONDITION_EVIDENCE_REQUIRED",
                     "Describe the returned item condition for Quality review.",
@@ -277,7 +280,7 @@ pub async fn request_return(
         }
         let (financial_subtotal, financial_tax) = if kind == "purchase" {
             match sqlx::query(
-                "SELECT subtotal_minor,tax_minor FROM procurement_bill_match_lines l \
+                "SELECT l.subtotal_minor,l.tax_minor FROM procurement_bill_match_lines l \
                  JOIN procurement_bill_matches m ON m.id=l.match_id \
                  WHERE m.invoice_id=$1 AND m.status='posted' AND l.fulfillment_line_id=$2",
             )
@@ -313,7 +316,7 @@ pub async fn request_return(
         }
         let exact = qty == remaining;
         let tracking_mode: String = row.try_get("tracking_mode").unwrap_or_default();
-        let mut lots: Vec<(String, String, String, i64, i64, i64, i64, i64)> = Vec::new();
+        let mut lots: Vec<LotRow> = Vec::new();
         let value = if tracking_mode == "none" {
             if !line.allocations.is_empty() {
                 return Err(BusinessError::invalid(
@@ -573,14 +576,16 @@ pub async fn request_return(
     let result = json!({"id": return_id, "orderId": order_id, "status": "requested", "version": 1});
     write_receipt(
         c,
-        key,
-        REQUEST_OPERATION,
-        actor_id,
-        company_id,
-        &return_id,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation: REQUEST_OPERATION,
+            actor_id,
+            company_id,
+            record_id: &return_id,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)
@@ -606,20 +611,37 @@ async fn return_row(
 /// base credit and goods-FX journal id (TS `prepareCommerceReturns4`);
 /// stock/journal effects stay with the composition backend inside the
 /// same unit.
+pub struct DecideReturn<'a> {
+    pub company_id: &'a str,
+    pub actor_id: &'a str,
+    pub return_id: &'a str,
+    pub approve: bool,
+    pub raw: &'a Value,
+    pub key: &'a str,
+    pub now: i64,
+    pub stock_journal_id: Option<&'a str>,
+    pub credit_journal_id: Option<&'a str>,
+    pub base_credit_minor: Option<i64>,
+    pub goods_fx_journal_id: Option<&'a str>,
+}
+
 pub async fn decide_return(
     c: &mut PgConnection,
-    company_id: &str,
-    actor_id: &str,
-    return_id: &str,
-    approve: bool,
-    raw: &Value,
-    key: &str,
-    now: i64,
-    stock_journal_id: Option<&str>,
-    credit_journal_id: Option<&str>,
-    base_credit_minor: Option<i64>,
-    goods_fx_journal_id: Option<&str>,
+    args: DecideReturn<'_>,
 ) -> Result<Value, Error> {
+    let DecideReturn {
+        company_id,
+        actor_id,
+        return_id,
+        approve,
+        raw,
+        key,
+        now,
+        stock_journal_id,
+        credit_journal_id,
+        base_credit_minor,
+        goods_fx_journal_id,
+    } = args;
     let input: ReturnDecisionInput = parse_return_decision(raw).map_err(Error::from)?;
     serializable(c).await?;
     let operation = if approve {
@@ -673,6 +695,9 @@ pub async fn decide_return(
             .into());
         }
     };
+    if approve && credit_journal_id.is_none() {
+        return Err(unavailable());
+    }
     let order_id: String = row.try_get("order_id").unwrap_or_default();
     let result = {
         let mut v = result;
@@ -724,14 +749,16 @@ pub async fn decide_return(
     }
     write_receipt(
         c,
-        key,
-        operation,
-        actor_id,
-        company_id,
-        return_id,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation,
+            actor_id,
+            company_id,
+            record_id: return_id,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)
@@ -741,18 +768,33 @@ pub async fn decide_return(
 /// credit/refund split, posts the Commerce return state and receipt.
 /// Invoice credit application and refund obligations stay with the
 /// composition backend in the same unit.
+pub struct CompleteReturn<'a> {
+    pub company_id: &'a str,
+    pub actor_id: &'a str,
+    pub return_id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a str,
+    pub now: i64,
+    pub carried_base_credit_minor: i64,
+    pub invoice_outstanding_minor: i64,
+    pub invoice_base_outstanding_minor: i64,
+}
+
 pub async fn complete_return(
     c: &mut PgConnection,
-    company_id: &str,
-    actor_id: &str,
-    return_id: &str,
-    raw: &Value,
-    key: &str,
-    now: i64,
-    carried_base_credit_minor: i64,
-    invoice_outstanding_minor: i64,
-    invoice_base_outstanding_minor: i64,
+    args: CompleteReturn<'_>,
 ) -> Result<Value, Error> {
+    let CompleteReturn {
+        company_id,
+        actor_id,
+        return_id,
+        raw,
+        key,
+        now,
+        carried_base_credit_minor,
+        invoice_outstanding_minor,
+        invoice_base_outstanding_minor,
+    } = args;
     let input: ReturnCompleteInput = parse_return_complete(raw).map_err(Error::from)?;
     serializable(c).await?;
     let request_hash = hash(&raw.to_string());
@@ -824,14 +866,16 @@ pub async fn complete_return(
     });
     write_receipt(
         c,
-        key,
-        COMPLETE_OPERATION,
-        actor_id,
-        company_id,
-        return_id,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation: COMPLETE_OPERATION,
+            actor_id,
+            company_id,
+            record_id: return_id,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)

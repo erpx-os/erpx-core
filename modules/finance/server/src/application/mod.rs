@@ -14,3 +14,4 @@ pub(crate) mod pms_import_opening;
 pub(crate) mod pms_money_capture;
 pub(crate) mod pos_startup_prerequisites;
 pub(crate) mod finance_statement_package;
+pub(crate) mod receivable_post;

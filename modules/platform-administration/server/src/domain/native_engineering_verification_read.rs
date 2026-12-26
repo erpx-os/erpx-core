@@ -21,7 +21,7 @@ pub struct ActiveVerificationQuery<'a> {
 }
 
 fn hexadecimal(value: &str, length: usize) -> bool {
-    value.len() == length
+    value.chars().count() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -42,7 +42,7 @@ impl ActiveVerificationQuery<'_> {
             || !hexadecimal(self.file_manifest_sha256, 64)
             || self.software_version != format!("release-{}", self.source_fingerprint)
             || self.company_id.is_empty()
-            || self.company_id.len() > 200
+            || self.company_id.chars().count() > 200
         {
             return Err(invalid());
         }
@@ -81,6 +81,20 @@ mod tests {
         .is_err());
         assert!(ActiveVerificationQuery {
             software_version: "other",
+            ..valid
+        }
+        .validate()
+        .is_err());
+        let company = "ก".repeat(200);
+        assert!(ActiveVerificationQuery {
+            company_id: &company,
+            ..valid
+        }
+        .validate()
+        .is_ok());
+        let company = "ก".repeat(201);
+        assert!(ActiveVerificationQuery {
+            company_id: &company,
             ..valid
         }
         .validate()

@@ -155,6 +155,120 @@ describe('native Commerce read transport', () => {
     expect(calls).toEqual([]);
   });
 
+  it('sends the validated actor session headers on a complete actor read', async () => {
+    let request: { headers: Record<string, unknown>; url?: string; body: string } | undefined;
+    const base = await listen(req => {
+      request = req;
+      return { status: 200, value: { data: { results: [{ one: 1 }] } } };
+    });
+    process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: 'user-1',
+        companyId: 'company-actor',
+        assignmentId: 'assignment-1',
+      }),
+    ).resolves.toEqual({ one: 1 });
+    expect(request!.headers).toMatchObject({
+      'x-erpx-context-user': 'user-1',
+      'x-erpx-context-company': 'company-actor',
+      'x-erpx-context-assignment': 'assignment-1',
+    });
+  });
+
+  it('rejects a supplied actor without a company instead of using the default holding company', async () => {
+    let hits = 0;
+    const base = await listen(() => {
+      hits += 1;
+      return { status: 200, value: { data: { results: [{ one: 1 }] } } };
+    });
+    process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = JSON.stringify({
+      privateBaseUrl: base,
+      timeoutMs: 1000,
+      holdings: [{ host, holdingSlug: 'acme', origin, companyId: 'acme-co' }],
+    });
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: 'user-1',
+        assignmentId: 'assignment-1',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMERCE_READ_SESSION_REQUIRED', status: 401 });
+    expect(hits).toBe(0);
+  });
+
+  it('rejects partial actors without a request', async () => {
+    let hits = 0;
+    const base = await listen(() => {
+      hits += 1;
+      return { status: 200, value: { data: { results: [{ one: 1 }] } } };
+    });
+    process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: 'user-1',
+        companyId: 'company-actor',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMERCE_READ_SESSION_REQUIRED', status: 401 });
+    await expect(
+      nativeCommerceReadFirst('commerce_rd_attachment_witness_order', ['order-1'], database([]), {
+        userId: '',
+        companyId: 'company-actor',
+        assignmentId: 'assignment-1',
+      }),
+    ).rejects.toMatchObject({ code: 'COMMERCE_READ_SESSION_REQUIRED', status: 401 });
+    expect(hits).toBe(0);
+  });
+
+  it('threads the WorkContext actor into the Files attachment witness read', () => {
+    const text = readFileSync(
+      new URL('../../../modules/commerce/server/src/adapters/attachment-purchases.ts', import.meta.url),
+      'utf8',
+    );
+    expect(text).toContain('{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}');
+    expect(text).toContain('await witness(database,target,actor)');
+  });
+
+  it('threads the WorkContext actor through every Commerce attachment source image', () => {
+    const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+    const commerceRead = read('../../../modules/commerce/server/src/adapters/attachment-read.ts');
+    expect(commerceRead).toContain('commerceAttachmentReadSourceImage(database,actor,target,source.targetId)');
+    expect(commerceRead).toContain('nativeCommerceReadFirst<Record<string,unknown>>(scopeKind,[actor.companyId,actor.branchId,actor.departmentId,...current.args],database,{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId})');
+    const procurementSources = read('../../../modules/commerce/server/src/adapters/procurement-attachment-sources.ts');
+    expect(procurementSources).toContain('{actor:input.actor,warehouseIds:');
+    expect(procurementSources).toContain("commerceAttachmentReadSourceImage(database,input.actor,'purchase_order',input.orderId)");
+    expect(procurementSources).toContain("commerceAttachmentReadSourceImage(database,input.actor,'commerce_fulfillment',id)");
+    const procurementReadSources = read('../../../modules/procurement/server/src/adapters/attachment-read-sources.ts');
+    expect(procurementReadSources).toContain('procurementAttachmentCommerceSourceImage(database,{actor,warehouseId:source.warehouse_id');
+    const inventoryReadSources = read('../../../modules/inventory/server/src/adapters/attachment-read-sources.ts');
+    expect(inventoryReadSources).toContain('inventoryAttachmentCommerceSourceImage(database,{actor,warehouseIds:native.warehouse_ids');
+    for (const [path, name] of [
+      ['../../../modules/procurement/server/src/adapters/attachment-read.ts', 'procurementAttachmentReadSourceImage(database,actor,target,source.targetId)'],
+      ['../../../modules/inventory/server/src/adapters/attachment-read.ts', 'inventoryAttachmentReadSourceImage(database,actor,target,source.targetId)'],
+    ] as const) expect(read(path), name).toContain(name);
+  });
+
+  it('scopes the attachment witness reads to the actor company on the owning table', () => {
+    const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
+    const exec = readFileSync(adapters('native_commerce_read_exec.rs'), 'utf8');
+    const purchases = readFileSync(adapters('attachment-purchases.ts'), 'utf8');
+    const serviceFacts = readFileSync(adapters('attachments-service-facts.ts'), 'utf8');
+    expect(plans).toContain("FROM commerce_orders commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?");
+    expect(plans).toContain("FROM commerce_returns commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?");
+    expect(plans).toContain("FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=? AND EXISTS(SELECT 1 FROM commerce_orders parent WHERE parent.id=commerce_file_target.order_id AND parent.company_id=?)");
+    expect(plans).not.toContain('FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=?)::text witness');
+    for (const kind of ['RD_ATTACHMENT_WITNESS_ORDER', 'RD_ATTACHMENT_WITNESS_FULFILLMENT', 'RD_ATTACHMENT_WITNESS_RETURN']) {
+      expect(plans, kind).toContain(`kind: ${kind},`);
+      expect(exec, kind).toContain(kind);
+    }
+    expect(exec).toContain('fn scoped_by_id_attachment_purchase_kinds_append_actor_company()');
+    expect(purchases).toContain('[target.id]');
+    expect(serviceFacts).toContain("'commerce_rd_guard_attachment_purchase_order_version'");
+    expect(serviceFacts).toContain('[targetId,companyId,version]');
+    expect(plans).toContain("EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND version=? AND kind='purchase')");
+    expect(exec).toContain('"PERMISSION_REQUIRED"');
+    expect(exec).toContain('actor.validate()?');
+  });
+
   it('returns null when the natively executed read yields no rows', async () => {
     const base = await listen(() => ({ status: 200, value: { data: { results: [] } } }));
     process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
@@ -173,11 +287,14 @@ describe('native Commerce read transport', () => {
 
   it('plans a caller-unit guard and runs it through the workflow assertion writer', async () => {
     const guardSql = "EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND version=? AND status='active')";
+    let workflowRequest: { headers: Record<string, unknown>; url?: string; body: string } | undefined;
     const base = await listen(req => {
       if (req.url?.endsWith('/commerce/command-plan'))
         return { status: 200, value: { data: { statements: [{ sql: guardSql, values: ['product', 3] }] } } };
-      if (req.url?.includes('/workflow/wave3-command'))
+      if (req.url?.includes('/workflow/wave3-command')) {
+        workflowRequest = req;
         return { status: 200, value: { data: { sql: 'SELECT 1', values: [] } } };
+      }
       return { status: 404, value: {} };
     });
     process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);
@@ -194,8 +311,13 @@ describe('native Commerce read transport', () => {
       'guard',
       'commerce_rd_guard_product_active_version',
       ['product', 3],
-    ) as unknown as { withContext(context: { companyId: string; db: SqlDatabase; now: number }): { run(): Promise<unknown> } };
-    await guard.withContext({ companyId: company, db, now: 1 }).run();
+    ) as unknown as { withContext(context: { companyId: string; userId: string; assignmentId: string; db: SqlDatabase; now: number }): { run(): Promise<unknown> } };
+    await guard.withContext({ companyId: company, userId: 'user-1', assignmentId: 'assignment-1', db, now: 1 }).run();
+    expect(workflowRequest!.headers).toMatchObject({
+      'x-erpx-context-company': company,
+      'x-erpx-context-user': 'user-1',
+      'x-erpx-context-assignment': 'assignment-1',
+    });
     expect(calls).toEqual([{ sql: 'SELECT 1', values: [], first: false }]);
     delete process.env.ERPX_NATIVE_WORKFLOW_WAVE3_CONFIG;
   });
@@ -341,7 +463,8 @@ describe('commerce read-tail r11 warehouse/product guard dedupe', () => {
     for (const name of ['RD_MASTER_PRODUCT_SOURCE', 'RD_MASTER_WAREHOUSE_SOURCE', 'RD_EXPENSE_RECEIPT_IMAGE']) expect(posStartupSource, name).not.toContain(name);
     expect(posStartupSource).toContain("'commerce_rd_posting_receipt'");
     expect(posStartupSource).not.toContain('RD_POSTING_RECEIPT');
-    expect(plans).toContain('pub const RD_EXEC_METRIC_SALES_FULFILLMENT_RATE_BRANCH: &str = "commerce_rd_exec_metric_sales_fulfillment_rate_branch";');
+    expect(plans).toContain('pub const RD_EXEC_METRIC_SALES_FULFILLMENT_RATE_BRANCH: &str =');
+    expect(plans).toContain('"commerce_rd_exec_metric_sales_fulfillment_rate_branch"');
     expect(plans).toContain(`COALESCE((SELECT n.display_name FROM (SELECT "id","kind","slug","display_name","parent_id","company_id","branch_id","status","hierarchy_revision" FROM organization_nodes) n WHERE n.id=o.branch_id AND n.company_id=o.company_id),'Company-wide')`);
     expect(plans).toContain('kind: RD_EXEC_METRIC_SALES_FULFILLMENT_RATE_BRANCH,');
     const lockPlans = JSON.parse(
@@ -611,11 +734,11 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
       expect(shared, name).not.toContain(name);
     }
     expect(plans).toContain('pub const RD_FULFILLMENT_ORDER_ID: &str = "commerce_rd_fulfillment_order_id";');
-    expect(plans).toContain('"SELECT order_id FROM commerce_fulfillments WHERE id=?"');
+    expect(plans).toContain('"SELECT f.order_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=?"');
     expect(plans).toContain('kind: RD_FULFILLMENT_ORDER_ID,');
     expect(bridge).not.toContain("export const RD_FULFILLMENT_ORDER_ID = 'commerce_rd_fulfillment_order_id';");
     const projection = await readFile(adapters('projection-source-dedupe-sql.ts'), 'utf8');
-    expect(projection.split('SELECT order_id FROM commerce_fulfillments WHERE id=?').length - 1).toBe(0);
+    expect(projection.split('SELECT f.order_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=?').length - 1).toBe(0);
     expect(projection).not.toContain('COMMERCE_FULFILLMENT_ORDER_ID_SQL');
   });
 
@@ -631,11 +754,8 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
       }
       const text = await readFile(adapters(file), 'utf8');
       expect(text.split(literal).length - 1, `${name} inline in ${file}`).toBe(0);
-      if (name === 'COMMERCE_PURCHASE_ORDER_VERSION_GUARD_SQL') expect(text, `${name} native kind in ${file}`).toContain('RD_GUARD_PURCHASE_ORDER_VERSION');
-      else {
-        expect(text, `${name} native kind in ${file}`).toContain("'commerce_rd_guard_return_invoice_unrejected'");
-        expect(text, `${name} native kind in ${file}`).not.toContain('RD_GUARD_RETURN_INVOICE_UNREJECTED');
-      }
+      expect(text, `${name} native kind in ${file}`).toContain("'commerce_rd_guard_return_invoice_unrejected'");
+      expect(text, `${name} native kind in ${file}`).not.toContain('RD_GUARD_RETURN_INVOICE_UNREJECTED');
       if (call) expect(text.split(call).length - 1, `${name} call sites`).toBe(uses);
     }
     const withholding = await readFile(adapters('finance-withholding-source.ts'), 'utf8');
@@ -645,7 +765,7 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
 
     for (const file of ['commerce.ts', 'workflow-flow-routing-facts.ts']) {
       const text = await readFile(adapters(file), 'utf8');
-      expect(text.split('SELECT order_id FROM commerce_fulfillments WHERE id=?').length - 1, file).toBe(0);
+      expect(text.split('SELECT f.order_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.id=? AND o.company_id=?').length - 1, file).toBe(0);
       expect(text).toContain("'commerce_rd_fulfillment_order_id'");
       if (file !== 'commerce.ts') expect(text).not.toContain('RD_FULFILLMENT_ORDER_ID');
     }
@@ -663,7 +783,13 @@ describe('commerce read-tail r14 projection guard / adapter pair dedupe', () => 
     expect(attachment.split('FULFILLMENT_LINE_PARENT_GUARD').length - 1).toBe(0);
     expect(attachment.split('RETURN_LINE_PARENT_GUARD').length - 1).toBe(0);
     expect(attachment).toContain("'commerce_rd_attachment_source_image_purchase'");
-    expect(attachment).toContain('nativeCommerceReadFirst<Native>(kind,[id,companyId],database)');
+    expect(attachment).toContain('nativeCommerceReadFirst<Native>(kind,[id,companyId],database,readActor)');
+    expect(attachment).toContain('{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}');
+    expect(attachment.split('nativeCommerceReadFirst').length - 2).toBe(attachment.split(',database,readActor)').length - 1);
+    const inventoryAttachment = await readFile(adapters('inventory-attachment-sources.ts'), 'utf8');
+    expect(inventoryAttachment).toContain('{userId:input.actor.userId,companyId:input.actor.companyId,assignmentId:input.actor.assignmentId}');
+    expect(inventoryAttachment.split('nativeCommerceReadFirst').length - 2).toBe(4);
+    expect(inventoryAttachment.split(',database,readActor)').length - 1).toBe(4);
   });
 });
 
@@ -1132,7 +1258,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     );
     const source = await readFile(adapters('attachment-read-sources.ts'), 'utf8');
     expect(source).not.toContain(sql);
-    expect(source).toContain("nativeCommerceReadFirst<string>('commerce_rd_attachment_product_image',[id,companyId],database)");
+    expect(source).toContain("nativeCommerceReadFirst<string>('commerce_rd_attachment_product_image',[id,companyId],database,readActor)");
     expect(source).toContain('commerceAttachmentPosSourceImage(database,companyId,id)');
   });
 
@@ -1144,7 +1270,8 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       ['RD_EXEC_SALES_CANCELLATION_VALUE_EVIDENCE', 'commerce_rd_exec_sales_cancellation_value_evidence', 'o.approved_by IS NOT NULL AND o.currency=?', 16],
       ['RD_EXEC_SALES_FULFILLMENT_EVIDENCE', 'commerce_rd_exec_sales_fulfillment_evidence', 'EXISTS(SELECT 1 FROM commerce_order_lines l WHERE l.order_id=o.id)', 15],
     ] as const) {
-      expect(plans).toContain(`pub const ${kind}: &str = "${wire}";`);
+      expect(plans).toContain(`pub const ${kind}: &str =`);
+      expect(plans).toContain(`"${wire}"`);
       expect(plans).toContain(marker);
       expect(plans).toContain(`kind: ${kind},`);
       expect(plans).toContain(`${binds}usize`);
@@ -1257,10 +1384,12 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       'SELECT company_id,NULL::text branch_id,NULL::text department_id,version FROM commerce_products WHERE id=? AND company_id=?',
     ]) expect(source).not.toContain(sql);
     expect(source).toContain("nativeCommerceReadFirst<{ company_id: string; branch_id: string | null; department_id: string | null; version: number; }>('commerce_rd_policy_purchase_receipt'");
-    expect(source).toContain("('commerce_rd_policy_fulfillment',[facts.targetId,facts.companyId],db)");
-    expect(source).toContain("('commerce_rd_policy_product',[facts.targetId,facts.companyId],db)");
-    expect(source).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db)");
-    expect(source).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db)");
+    expect(source).toContain('policyCommerceFacts(db:SqlDatabase,actor:WorkContext)');
+    expect(source).toContain('const readActor={userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}');
+    expect(source).toContain("('commerce_rd_policy_fulfillment',[facts.targetId,facts.companyId],db,readActor)");
+    expect(source).toContain("('commerce_rd_policy_product',[facts.targetId,facts.companyId],db,readActor)");
+    expect(source).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db,readActor)");
+    expect(source).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db,readActor)");
     expect(source).not.toContain('commerceOrdersReadSql');
   });
 
@@ -1301,10 +1430,10 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     expect(plans).toContain('fn inventory_attachment_images_keep_their_exact_literals()');
     const source = await readFile(adapters('inventory-attachment-sources.ts'), 'utf8');
     expect(source).not.toContain('SELECT ');
-    expect(source).toContain("('commerce_rd_inventory_attachment_warehouses',[input.companyId,JSON.stringify(input.warehouseIds)],database)");
-    expect(source).toContain("('commerce_rd_inventory_attachment_products',[input.companyId,JSON.stringify(input.productIds)],database)");
-    expect(source).toContain("('commerce_rd_inventory_attachment_stock',[input.companyId,JSON.stringify(input.warehouseIds),JSON.stringify(input.productIds)],database)");
-    expect(source).toContain("('commerce_rd_inventory_attachment_receipt',[input.companyId,input.receiptId],database)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_warehouses',[companyId,JSON.stringify(input.warehouseIds)],database,readActor)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_products',[companyId,JSON.stringify(input.productIds)],database,readActor)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_stock',[companyId,JSON.stringify(input.warehouseIds),JSON.stringify(input.productIds)],database,readActor)");
+    expect(source).toContain("('commerce_rd_inventory_attachment_receipt',[companyId,input.receiptId],database,readActor)");
     expect(source).toContain('COMMERCE_LOCK_INVENTORY_ATTACHMENT_SOURCES');
     expect(source).toContain('nativeCommerceLock(COMMERCE_LOCK_INVENTORY_ATTACHMENT_SOURCES,database)');
   });
@@ -1336,7 +1465,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
   it('owns the order source-id lookup as a native kind', async () => {
     const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
     expect(plans).toContain('pub const RD_ORDER_BY_SOURCE_ID: &str = "commerce_rd_order_by_source_id";');
-    expect(plans).toContain('"SELECT id,number FROM commerce_orders WHERE source_id=?"');
+    expect(plans).toContain('"SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?"');
     expect(plans).toContain('kind: RD_ORDER_BY_SOURCE_ID,');
     expect(plans).toContain('fn order_by_source_id_keeps_its_exact_literal()');
     // Lane483 P1 cutover round6: order-read bridge consts retired; the
@@ -1345,7 +1474,7 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
       "export const RD_ORDER_BY_SOURCE_ID = 'commerce_rd_order_by_source_id';",
     );
     const source = await readFile(adapters('commerce-order-read.ts'), 'utf8');
-    expect(source).not.toContain('SELECT id,number FROM commerce_orders WHERE source_id=?');
+    expect(source).not.toContain('SELECT id,number FROM commerce_orders WHERE source_id=? AND company_id=?');
     expect(source).toContain("nativeCommerceReadAll<Row>('commerce_rd_order_by_source_id',[facts.id],db)");
     expect(source).not.toContain('people_payrollProjectionSources');
     expect(source).not.toMatch(/db\.prepare\(/);
@@ -1368,7 +1497,8 @@ describe('commerce read-tail r15 settlement / schema-ready dedupe', () => {
     // Lane483 P1 cutover round6: attachment-scope bridge consts retired; the
     // attachment-read scopeKind ternary carries the exact wire literals.
     for (const [kind, wire] of [['RD_ATTACHMENT_CURRENT_SCOPE_BASE','commerce_rd_attachment_current_scope_base'],['RD_ATTACHMENT_CURRENT_SCOPE_AUTHORITY','commerce_rd_attachment_current_scope_authority'],['RD_ATTACHMENT_CURRENT_SCOPE_HR','commerce_rd_attachment_current_scope_hr'],['RD_ATTACHMENT_CURRENT_SCOPE_AUTHORITY_HR','commerce_rd_attachment_current_scope_authority_hr']] as const) {
-      expect(plans).toContain(`pub const ${kind}: &str = "${wire}";`);
+      expect(plans).toContain(`pub const ${kind}: &str =`);
+      expect(plans).toContain(`"${wire}"`);
       expect(plans).toContain(`kind: ${kind},`);
       expect(bridge).not.toContain(`export const ${kind} = '${wire}';`);
     }
@@ -1542,8 +1672,8 @@ describe('Commerce guards and probes are native command-plan kinds', () => {
     const bridge = source('native-commerce-read.ts');
     for (const [kind, wire, sql] of [
       ['RD_SERVICE_REFUND_CASH_OWNER_SHAPE', 'commerce_rd_service_refund_cash_owner_shape', "SELECT 1 FROM (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"return_id\",\"invoice_id\",\"party_id\",\"direction\",\"currency\",\"chart_id\",\"balance_account_id\",\"amount_minor\",\"outstanding_minor\",\"status\",\"beneficiary_name\",\"beneficiary_account\",\"approval_reason\",\"created_by\",\"approved_by\",\"approved_at\",\"version\",\"created_at\",\"updated_at\",\"base_amount_minor\",\"base_outstanding_minor\",\"source_credit_journal_id\",\"billing_correction_id\" FROM finance_refund_obligations) refund\n JOIN commerce_returns returned ON returned.id=refund.return_id AND returned.company_id=refund.company_id\n JOIN commerce_orders sale ON sale.id=returned.order_id AND sale.company_id=refund.company_id AND sale.kind='sales'\n JOIN commerce_fulfillments fulfilled ON fulfilled.id=returned.fulfillment_id AND fulfilled.order_id=sale.id\n WHERE refund.id=? AND refund.company_id=? AND refund.billing_correction_id IS NULL AND refund.direction='outgoing' AND refund.branch_id IS NULL AND refund.department_id IS NULL\n AND returned.kind='customer_return' AND returned.branch_id IS NULL AND sale.branch_id IS NULL AND sale.department_id IS NULL AND sale.warehouse_id IS NULL AND fulfilled.completion_kind='service' AND fulfilled.journal_id IS NULL\n AND NOT EXISTS(SELECT 1 FROM commerce_settings configured WHERE configured.company_id=refund.company_id)"],
-      ['RD_FLOW_DEFINITIONS_READY', 'commerce_rd_flow_definitions_ready', "SELECT 1 FROM commerce_fulfillments f WHERE f.order_id=? AND f.invoice_id IS NULL AND (NOT EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br WHERE br.fulfillment_id=f.id AND br.active=TRUE) OR EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"order_id\",\"fulfillment_id\",\"supplier_id\",\"currency\",\"chart_id\",\"clearing_account_id\",\"payable_account_id\",\"tax_account_id\",\"reference\",\"invoice_date\",\"due_date\",\"evidence\",\"expected_subtotal_minor\",\"subtotal_minor\",\"tax_minor\",\"quantity_matches\",\"variance_account_id\",\"reviewed_by\",\"review_reason\",\"invoice_id\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\" FROM procurement_bill_matches) m ON m.id=br.match_id WHERE br.fulfillment_id=f.id AND br.active=TRUE AND m.status='approved')) LIMIT 1"],
-      ['RD_FLOW_DEFINITIONS_STOCK_GL', 'commerce_rd_flow_definitions_stock_gl', "SELECT 1 FROM commerce_fulfillments f JOIN (SELECT \"id\",\"company_id\",\"chart_id\",\"period_id\",\"journal_number\",\"entry_date\",\"currency\",\"fx_rate_micros\",\"source_type\",\"source_id\",\"memo\",\"status\",\"is_opening\",\"version\",\"created_by\",\"posted_by\",\"posted_at\",\"reversed_by\",\"reversed_at\",\"created_at\",\"updated_at\" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=? AND j.status IN ('draft','in_review') LIMIT 1"],
+      ['RD_FLOW_DEFINITIONS_READY', 'commerce_rd_flow_definitions_ready', "SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE f.order_id=? AND o.company_id=? AND f.invoice_id IS NULL AND (NOT EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br WHERE br.fulfillment_id=f.id AND br.active=TRUE) OR EXISTS(SELECT 1 FROM (SELECT \"id\",\"match_id\",\"fulfillment_id\",\"captured_version\",\"active\" FROM procurement_bill_match_receipts) br JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"order_id\",\"fulfillment_id\",\"supplier_id\",\"currency\",\"chart_id\",\"clearing_account_id\",\"payable_account_id\",\"tax_account_id\",\"reference\",\"invoice_date\",\"due_date\",\"evidence\",\"expected_subtotal_minor\",\"subtotal_minor\",\"tax_minor\",\"quantity_matches\",\"variance_account_id\",\"reviewed_by\",\"review_reason\",\"invoice_id\",\"status\",\"version\",\"created_by\",\"created_at\",\"updated_at\" FROM procurement_bill_matches) m ON m.id=br.match_id WHERE br.fulfillment_id=f.id AND br.active=TRUE AND m.status='approved')) LIMIT 1"],
+      ['RD_FLOW_DEFINITIONS_STOCK_GL', 'commerce_rd_flow_definitions_stock_gl', "SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id JOIN (SELECT \"id\",\"company_id\",\"chart_id\",\"period_id\",\"journal_number\",\"entry_date\",\"currency\",\"fx_rate_micros\",\"source_type\",\"source_id\",\"memo\",\"status\",\"is_opening\",\"version\",\"created_by\",\"posted_by\",\"posted_at\",\"reversed_by\",\"reversed_at\",\"created_at\",\"updated_at\" FROM finance_journals) j ON j.id=f.journal_id WHERE f.order_id=? AND o.company_id=? AND j.status IN ('draft','in_review') LIMIT 1"],
       ['RD_FLOW_PARENT', 'commerce_rd_flow_parent', "SELECT f.order_id FROM commerce_fulfillments f JOIN (SELECT \"id\",\"company_id\",\"chart_id\",\"period_id\",\"journal_number\",\"entry_date\",\"currency\",\"fx_rate_micros\",\"source_type\",\"source_id\",\"memo\",\"status\",\"is_opening\",\"version\",\"created_by\",\"posted_by\",\"posted_at\",\"reversed_by\",\"reversed_at\",\"created_at\",\"updated_at\" FROM finance_journals) j ON j.id=f.journal_id WHERE j.id=? AND j.company_id=?"],
     ] as const) {
       expect(plans).toContain(`pub const ${kind}: &str = "${wire}";`);
@@ -1643,8 +1773,8 @@ describe('Commerce r32 source witnesses are native command-plan kinds', () => {
     expect(af).not.toContain('commerceOrdersReadSql');
 
     const ap = source('attachments-policy-facts.ts');
-    expect(ap).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db)");
-    expect(ap).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db)");
+    expect(ap).toContain("('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db,readActor)");
+    expect(ap).toContain("('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db,readActor)");
     expect(ap).not.toContain('commerceOrdersReadSql');
 
     expect(source('attachments-service-facts.ts')).toContain(
@@ -1885,7 +2015,7 @@ describe('native Commerce hospitality-setup reads', () => {
     const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
     for (const { rd, wire, sqlConst, binds, literal } of cases) {
       expect(plans, wire).toContain(`pub const ${rd}: &str = "${wire}";`);
-      const match = plans.match(new RegExp(`const ${sqlConst}: &str =\\s*\\n\\s*"((?:[^"\\\\]|\\\\.)*)";`));
+      const match = plans.match(new RegExp(`const ${sqlConst}: &str =\\s*"((?:[^"\\\\]|\\\\.)*)";`));
       expect(match, sqlConst).not.toBeNull();
       const sql = JSON.parse(`"${match![1]}"`) as string;
       expect(sql, wire).toBe(literal);

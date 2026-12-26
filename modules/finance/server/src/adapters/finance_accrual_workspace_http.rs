@@ -13,10 +13,14 @@
 //! remain composition responsibilities supplied through the backend
 //! trait; the router never mints a session, actor, Company scope or
 //! permission. The composition backend runs the owner read on the
-//! Holding unit and returns its object.
+//! Holding unit and returns its object as `data`, together with the
+//! authorized read context built from that same work context
+//! (authenticated company and viewer, effective role and held
+//! permissions) as `context`. The router validates that context
+//! fail-closed and never grants a permission itself.
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -32,16 +36,23 @@ pub struct FinanceAccrualWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceAccrualWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. The
 /// backend resolves the full selected WorkContext (including
 /// `finance.read` and the Company scope), locks the accrual workspace
 /// sources, and runs `read_finance_accrual_workspace` on that unit.
-/// The value is the route's `data` object.
+/// The returned data is the route's `data` payload and the returned
+/// context is the route's `context` envelope, built by composition
+/// from that same authorized work context.
 pub trait FinanceAccrualWorkspaceHttpBackend: Send + Sync {
     fn accrual_workspace<'a>(
         &'a self,
         request: FinanceAccrualWorkspaceHttpRequest<'a>,
-    ) -> FinanceAccrualWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceAccrualWorkspaceHttpFuture<'a, FinanceAccrualWorkspaceHttpResponse>;
 }
 
 pub struct FinanceAccrualWorkspaceHttpTarget {
@@ -135,6 +146,82 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_ACCRUAL_WORKSPACE_CONTEXT_INVALID",
+        "The Finance accrual workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn scoped_runs(data: &Value, company_id: &str) -> Result<(), BusinessError> {
+    let Some(runs) = data.get("runs") else {
+        return Ok(());
+    };
+    let runs = runs.as_array().ok_or_else(context_invalid)?;
+    for row in runs {
+        match row.get("company_id") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(owner)) if !owner.is_empty() && owner == company_id => {}
+            _ => return Err(context_invalid()),
+        }
+        if let Some(amount) = row.get("amount_minor") {
+            let valid = amount
+                .as_i64()
+                .is_some_and(|value| (1..=9_007_199_254_740_991).contains(&value));
+            if !valid {
+                return Err(context_invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn envelope(response: FinanceAccrualWorkspaceHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    let company_id = response
+        .context
+        .get("companyId")
+        .and_then(Value::as_str)
+        .ok_or_else(context_invalid)?;
+    scoped_runs(&response.data, company_id)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
+}
+
 fn bounded(body: impl serde::Serialize) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
@@ -162,7 +249,7 @@ impl FinanceAccrualWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -216,7 +303,7 @@ impl FinanceAccrualWorkspaceHttpState {
             .accrual_workspace_inner(headers, holding_slug, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(envelope) => bounded(envelope),
             Err(error) => error_response(error),
         }
     }
@@ -229,7 +316,7 @@ impl FinanceAccrualWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         parse_query(query_raw)?;
-        target
+        let response = target
             .target
             .backend
             .accrual_workspace(FinanceAccrualWorkspaceHttpRequest {
@@ -237,7 +324,8 @@ impl FinanceAccrualWorkspaceHttpState {
                 holding_slug: &target.target.holding_slug,
                 headers,
             })
-            .await
+            .await?;
+        envelope(response)
     }
 }
 
@@ -278,6 +366,7 @@ pub fn finance_accrual_workspace_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
 
     #[test]
     fn parse_query_accepts_only_the_empty_query() {
@@ -294,19 +383,38 @@ mod tests {
 
     struct FakeBackend {
         data: Value,
+        context: Option<Value>,
         error: Option<(FailureKind, &'static str, &'static str)>,
+    }
+
+    fn fake_authorized_context() -> Value {
+        serde_json::json!({
+            "companyId": "company-1",
+            "role": "accountant",
+            "userId": "user-1",
+            "permissions": ["finance.read", "finance.write"],
+        })
     }
 
     impl FinanceAccrualWorkspaceHttpBackend for FakeBackend {
         fn accrual_workspace<'a>(
             &'a self,
             _request: FinanceAccrualWorkspaceHttpRequest<'a>,
-        ) -> FinanceAccrualWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceAccrualWorkspaceHttpFuture<'a, FinanceAccrualWorkspaceHttpResponse> {
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => Box::pin(async move { Ok(self.data.clone()) }),
+                None => {
+                    let context = self
+                        .context
+                        .clone()
+                        .unwrap_or_else(fake_authorized_context);
+                    let data = self.data.clone();
+                    Box::pin(async move {
+                        Ok(FinanceAccrualWorkspaceHttpResponse { data, context })
+                    })
+                }
             }
         }
     }
@@ -350,6 +458,7 @@ mod tests {
             origin: "https://acme.jesadakorn.com".to_owned(),
             backend: Arc::new(FakeBackend {
                 data: Value::Null,
+                context: None,
                 error: None,
             }),
         };
@@ -382,6 +491,7 @@ mod tests {
                 "runs": [],
                 "accounts": []
             }),
+            context: None,
             error: None,
         });
         let (status, headers, body) = body_text(
@@ -393,7 +503,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            r#"{"data":{"accounts":[],"runs":[],"schedules":[{"id":"accrual-1"}]}}"#
+            r#"{"context":{"companyId":"company-1","permissions":["finance.read","finance.write"],"role":"accountant","userId":"user-1"},"data":{"accounts":[],"runs":[],"schedules":[{"id":"accrual-1"}]}}"#
         );
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
@@ -404,6 +514,7 @@ mod tests {
     async fn transport_errors_pin_exact_status_and_body() {
         let state = fake_state(FakeBackend {
             data: Value::Null,
+            context: None,
             error: None,
         });
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
@@ -479,6 +590,7 @@ mod tests {
         for (error, want_status, want_body) in cases {
             let state = fake_state(FakeBackend {
                 data: Value::Null,
+                context: None,
                 error: Some(error),
             });
             let (status, _headers, body) = body_text(
@@ -489,6 +601,251 @@ mod tests {
             .await;
             assert_eq!(status, want_status, "{body}");
             assert_eq!(body, want_body);
+        }
+    }
+
+    #[tokio::test]
+    async fn authorized_context_scope_passes_through_and_denial_fails_closed() {
+        let data = serde_json::json!({
+            "schedules": [{"id": "accrual-1"}],
+            "runs": [],
+            "accounts": []
+        });
+        let scoped = serde_json::json!({
+            "companyId": "company-9",
+            "role": "treasurer",
+            "userId": "user-9",
+            "permissions": ["finance.read"],
+        });
+        let state = fake_state(FakeBackend {
+            data: data.clone(),
+            context: Some(scoped.clone()),
+            error: None,
+        });
+        let (status, _, body) = body_text(
+            state
+                .accrual_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let envelope: Value = serde_json::from_str(&body).unwrap();
+        let root = envelope.as_object().unwrap();
+        assert_eq!(root.len(), 2);
+        assert!(root.contains_key("context"));
+        assert!(root.contains_key("data"));
+        assert_eq!(envelope["context"], scoped);
+        assert_eq!(envelope["context"]["companyId"], "company-9");
+        assert_eq!(envelope["context"]["role"], "treasurer");
+        assert_eq!(envelope["context"]["userId"], "user-9");
+        assert_eq!(envelope["data"], data);
+        let permissions = envelope["context"]["permissions"].as_array().unwrap();
+        assert_eq!(permissions.len(), 1);
+        assert_eq!(permissions[0].as_str(), Some("finance.read"));
+
+        let denied = r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#;
+        let state = fake_state(FakeBackend {
+            data: Value::Null,
+            context: None,
+            error: Some((
+                FailureKind::Forbidden,
+                "FINANCE_PERMISSION_REQUIRED",
+                "Finance read permission is required.",
+            )),
+        });
+        let (status, _, body) = body_text(
+            state
+                .accrual_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, denied));
+        assert!(!body.contains("\"data\""));
+
+        let state = fake_state(FakeBackend {
+            data,
+            context: Some(serde_json::json!({
+                "companyId": "company-9",
+                "role": "treasurer",
+                "userId": "user-9",
+                "permissions": ["finance.write"],
+            })),
+            error: None,
+        });
+        let (status, _, body) = body_text(
+            state
+                .accrual_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, denied));
+        assert!(!body.contains("\"data\""));
+
+        for permissions in [
+            serde_json::json!([]),
+            serde_json::json!(["Finance.Read"]),
+            serde_json::json!(["finance.read "]),
+        ] {
+            let state = fake_state(FakeBackend {
+                data: Value::Null,
+                context: Some(serde_json::json!({
+                    "companyId": "company-9",
+                    "role": "treasurer",
+                    "userId": "user-9",
+                    "permissions": permissions,
+                })),
+                error: None,
+            });
+            let (status, _, body) = body_text(
+                state
+                    .accrual_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, denied));
+            assert!(!body.contains("\"data\""));
+        }
+
+        let invalid = r#"{"error":{"code":"FINANCE_ACCRUAL_WORKSPACE_CONTEXT_INVALID","message":"The Finance accrual workspace context is unavailable."}}"#;
+        for context in [
+            serde_json::json!(null),
+            serde_json::json!([]),
+            serde_json::json!("treasurer"),
+            serde_json::json!(7),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": null, "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": 9, "permissions": ["finance.read"]}),
+            serde_json::json!({"role": "treasurer", "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "", "role": "treasurer", "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": 9, "role": "treasurer", "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": null, "role": "treasurer", "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": "", "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": null, "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": ["treasurer"], "userId": "user-9", "permissions": ["finance.read"]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": "finance.read"}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": null}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": {"0": "finance.read"}}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": [7]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": [""]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": [null]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": [["finance.read"]]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9", "permissions": ["finance.read", ""]}),
+            serde_json::json!({"companyId": "company-9", "role": "treasurer", "userId": "user-9"}),
+        ] {
+            let state = fake_state(FakeBackend {
+                data: Value::Null,
+                context: Some(context),
+                error: None,
+            });
+            let (status, _, body) = body_text(
+                state
+                    .accrual_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, invalid)
+            );
+            assert!(!body.contains("\"data\""));
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_accrual_runs_pass_through_and_unscoped_runs_fail_closed() {
+        let context = serde_json::json!({
+            "companyId": "company-9",
+            "role": "accountant",
+            "userId": "user-9",
+            "permissions": ["finance.read"],
+        });
+        let run = |company_id: Value, amount_minor: Value| {
+            serde_json::json!({
+                "id": "run-1",
+                "schedule_id": "sched-1",
+                "period_start": "2025-01-01",
+                "period_end": "2025-01-31",
+                "amount_minor": amount_minor,
+                "currency": "THB",
+                "journal_id": "journal-1",
+                "schedule_version": 1,
+                "status": "prepared",
+                "version": 1,
+                "prepared_by": "user-2",
+                "company_id": company_id,
+            })
+        };
+        let data = |row: Value| {
+            serde_json::json!({
+                "schedules": [],
+                "runs": [row],
+                "accounts": [],
+            })
+        };
+        for row in [
+            run(serde_json::json!("company-9"), serde_json::json!(10004)),
+            run(
+                serde_json::json!("company-9"),
+                serde_json::json!(9007199254740991_i64),
+            ),
+            {
+                let mut row = run(serde_json::json!("company-9"), serde_json::json!(10004));
+                row.as_object_mut().unwrap().remove("company_id");
+                row
+            },
+            run(Value::Null, serde_json::json!(10004)),
+        ] {
+            let want = data(row);
+            let state = fake_state(FakeBackend {
+                data: want.clone(),
+                context: Some(context.clone()),
+                error: None,
+            });
+            let (status, _, body) = body_text(
+                state
+                    .accrual_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let envelope: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(envelope["data"], want);
+            assert_eq!(envelope["context"], context);
+        }
+        let invalid = r#"{"error":{"code":"FINANCE_ACCRUAL_WORKSPACE_CONTEXT_INVALID","message":"The Finance accrual workspace context is unavailable."}}"#;
+        for payload in [
+            data(run(serde_json::json!("company-1"), serde_json::json!(10004))),
+            data(run(serde_json::json!(7), serde_json::json!(10004))),
+            data(run(serde_json::json!(""), serde_json::json!(10004))),
+            data(run(serde_json::json!("company-9"), serde_json::json!("10004"))),
+            data(run(serde_json::json!("company-9"), serde_json::json!(0))),
+            data(run(serde_json::json!("company-9"), serde_json::json!(-1))),
+            data(run(serde_json::json!("company-9"), serde_json::json!(100.5))),
+            data(run(
+                serde_json::json!("company-9"),
+                serde_json::json!(9007199254740992_i64),
+            )),
+            serde_json::json!({"schedules": [], "runs": {}, "accounts": []}),
+        ] {
+            let state = fake_state(FakeBackend {
+                data: payload,
+                context: Some(context.clone()),
+                error: None,
+            });
+            let (status, _, body) = body_text(
+                state
+                    .accrual_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, invalid)
+            );
+            assert!(!body.contains("\"data\""));
+            assert!(!body.contains("10004"));
         }
     }
 }

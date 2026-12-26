@@ -13,11 +13,17 @@ use erpx_platform_runtime_server::public::http_support::{
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
+#[cfg(test)]
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+
+pub type DetailAuthorityFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<crate::domain::native_command::ActorScope, BusinessError>> + Send + 'a>>;
+
+pub trait InitialStockDetailAuthority: Send + Sync {
+    fn resolve<'a>(&'a self, host: &'a str, headers: &'a HeaderMap) -> DetailAuthorityFuture<'a>;
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DetailTarget {
@@ -25,8 +31,13 @@ pub struct DetailTarget {
     pub holding_slug: String,
 }
 
+struct DetailEntry {
+    reader: Arc<dyn InitialStockDetailRead>,
+    authority: Arc<dyn InitialStockDetailAuthority>,
+}
+
 struct DetailState {
-    readers: BTreeMap<(String, String), Arc<dyn InitialStockDetailRead>>,
+    readers: BTreeMap<(String, String), DetailEntry>,
 }
 
 fn missing() -> BusinessError {
@@ -44,10 +55,10 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -96,17 +107,20 @@ fn bounded(value: serde_json::Value) -> Response {
 }
 
 fn state(
-    targets: Vec<DetailTarget>,
-    reader: Arc<dyn InitialStockDetailRead>,
+    targets: Vec<(
+        DetailTarget,
+        Arc<dyn InitialStockDetailRead>,
+        Arc<dyn InitialStockDetailAuthority>,
+    )>,
 ) -> Result<DetailState, BusinessError> {
     let mut readers = BTreeMap::new();
-    for target in targets {
+    for (target, reader, authority) in targets {
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || readers
                 .insert(
                     (target.host.clone(), target.holding_slug.clone()),
-                    reader.clone(),
+                    DetailEntry { reader, authority },
                 )
                 .is_some()
         {
@@ -120,38 +134,41 @@ fn state(
 }
 
 /// Mount entry point with one shared pool-backed owner reader.
-pub fn router(pool: DatabasePool, targets: Vec<DetailTarget>) -> Result<Router, BusinessError> {
+pub fn router(
+    pool: DatabasePool,
+    targets: Vec<DetailTarget>,
+    authority: Arc<dyn InitialStockDetailAuthority>,
+) -> Result<Router, BusinessError> {
     let reader: Arc<dyn InitialStockDetailRead> = Arc::new(PgInitialStockDetailRead::new(pool));
+    let entries = targets
+        .into_iter()
+        .map(|target| (target, reader.clone(), authority.clone()))
+        .collect();
     Ok(Router::new()
         .route(READ_PATH, get(read))
-        .with_state(Arc::new(state(targets, reader)?)))
+        .with_state(Arc::new(state(entries)?)))
 }
 
-/// Per-Holding reader injection: each `(target, pool)` pair owns its own pool.
 pub fn router_for_holdings(
-    targets: Vec<(DetailTarget, DatabasePool)>,
+    targets: Vec<(
+        DetailTarget,
+        DatabasePool,
+        Arc<dyn InitialStockDetailAuthority>,
+    )>,
 ) -> Result<Router, BusinessError> {
-    let mut readers = BTreeMap::new();
-    for (target, pool) in targets {
-        if target.host.is_empty()
-            || !valid_slug(&target.holding_slug)
-            || readers
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    Arc::new(PgInitialStockDetailRead::new(pool))
-                        as Arc<dyn InitialStockDetailRead>,
-                )
-                .is_some()
-        {
-            return Err(configuration_invalid());
-        }
-    }
-    if readers.is_empty() {
-        return Err(configuration_invalid());
-    }
+    let entries = targets
+        .into_iter()
+        .map(|(target, pool, authority)| {
+            (
+                target,
+                Arc::new(PgInitialStockDetailRead::new(pool)) as Arc<dyn InitialStockDetailRead>,
+                authority,
+            )
+        })
+        .collect();
     Ok(Router::new()
         .route(READ_PATH, get(read))
-        .with_state(Arc::new(DetailState { readers })))
+        .with_state(Arc::new(state(entries)?)))
 }
 
 async fn read(
@@ -166,35 +183,22 @@ async fn read(
         let host = unique_header(request.headers(), header::HOST)?
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?;
-        let reader = state
+        let entry = state
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("POS_INITIAL_STOCK_DETAIL_COMPANY_INVALID"))?
-            .to_owned();
-        let branch = unique_header(request.headers(), CONTEXT_BRANCH)?
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                if valid_id(value) {
-                    Ok(value.to_owned())
-                } else {
-                    Err(invalid("POS_INITIAL_STOCK_DETAIL_BRANCH_INVALID"))
-                }
-            })
-            .transpose()?;
-        let actor_id = unique_header(request.headers(), CONTEXT_USER)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("POS_INITIAL_STOCK_DETAIL_ACTOR_INVALID"))?
-            .to_owned();
+        let scope = entry.authority.resolve(&host, request.headers()).await?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
+        let company = scope.company.clone();
+        let branch = scope.branch.clone();
+        let actor_id = scope.user.clone();
         let query = DetailQuery {
             company_id: company,
             branch_id: branch,
             count_id,
             actor_id,
         };
-        read_detail(reader.as_ref(), &query)
+        read_detail(entry.reader.as_ref(), &query)
             .await?
             .ok_or_else(missing)
     }
@@ -208,6 +212,174 @@ async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_r3_initial_stock_detail::domain::{
+        CountRow, DecisionRow, DetailRow, LineRow, LotRow,
+    };
+    use erpx_platform_runtime_server::public::http_support::body::Body;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct FakeAuthority {
+        result: Result<crate::domain::native_command::ActorScope, BusinessError>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl InitialStockDetailAuthority for FakeAuthority {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> DetailAuthorityFuture<'a> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                match &self.result {
+                    Ok(scope) => Ok(scope.clone()),
+                    Err(error) => Err(error.clone()),
+                }
+            })
+        }
+    }
+
+    struct FakeReader {
+        calls: Arc<AtomicUsize>,
+        query: Arc<Mutex<Option<DetailQuery>>>,
+    }
+
+    impl InitialStockDetailRead for FakeReader {
+        fn read<'a>(
+            &'a self,
+            query: &'a DetailQuery,
+        ) -> crate::adapters::native_r3_initial_stock_detail::application::DetailFuture<'a>
+        {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                *self.query.lock().unwrap() = Some(query.clone());
+                Ok(Some(DetailRow {
+                    count: CountRow {
+                        id: "count-1".into(),
+                        number: "CNT-1".into(),
+                        status: "draft".into(),
+                        version: 1,
+                        count_date: "2026-01-10".into(),
+                        reason: "Opening".into(),
+                        warehouse_id: "warehouse-1".into(),
+                        warehouse_name: "Main".into(),
+                        created_by: "user-1".into(),
+                        prepared_by: "user-1".into(),
+                        journal_id: None,
+                    },
+                    line: Some(LineRow {
+                        product_id: "product-1".into(),
+                        sku: "SKU-1".into(),
+                        description: "Product".into(),
+                        unit: "ea".into(),
+                        tracking_mode: "none".into(),
+                        counted_quantity_milli: 1500,
+                        counted_value_minor: 1250,
+                        unit_cost_minor: None,
+                    }),
+                    lots: vec![LotRow {
+                        lot_code: None,
+                        serial_number: None,
+                        manufactured_date: None,
+                        expiry_date: None,
+                        counted_quantity_milli: 1500,
+                        unit_cost_minor: None,
+                    }],
+                    decisions: vec![DecisionRow {
+                        action: "created".into(),
+                        reason: None,
+                        actor_name: "User One".into(),
+                        created_at: 1,
+                    }],
+                }))
+            })
+        }
+    }
+
+    fn scope(permissions: Vec<String>) -> crate::domain::native_command::ActorScope {
+        crate::domain::native_command::ActorScope::from_session(
+            "user-1".into(),
+            "company-1".into(),
+            Some("branch-1".into()),
+            "assignment-1".into(),
+            2,
+            3,
+            permissions,
+            vec!["inventory".into(), "pos".into()],
+        )
+        .unwrap()
+    }
+
+    async fn call(
+        result: Result<crate::domain::native_command::ActorScope, BusinessError>,
+    ) -> (StatusCode, Arc<AtomicUsize>, Arc<Mutex<Option<DetailQuery>>>) {
+        let authority_calls = Arc::new(AtomicUsize::new(0));
+        let reader_calls = Arc::new(AtomicUsize::new(0));
+        let query = Arc::new(Mutex::new(None));
+        let authority: Arc<dyn InitialStockDetailAuthority> = Arc::new(FakeAuthority {
+            result,
+            calls: authority_calls.clone(),
+        });
+        let reader: Arc<dyn InitialStockDetailRead> = Arc::new(FakeReader {
+            calls: reader_calls.clone(),
+            query: query.clone(),
+        });
+        let built = state(vec![(
+            DetailTarget {
+                host: "h.test".into(),
+                holding_slug: "acme".into(),
+            },
+            reader,
+            authority,
+        )])
+        .unwrap();
+        let request = Request::builder()
+            .uri("/api/v1/holdings/acme/pos/initial-physical-stock/count-1")
+            .header("host", "h.test")
+            .body(Body::empty())
+            .unwrap();
+        let response = read(
+            State(Arc::new(built)),
+            Path(("acme".to_owned(), "count-1".to_owned())),
+            request,
+        )
+        .await;
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        (response.status(), reader_calls, query)
+    }
+
+    #[tokio::test]
+    async fn session_actor_without_stamp_headers_reads_detail() {
+        let (status, reader_calls, query) =
+            call(Ok(scope(vec!["inventory.read".into()]))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 1);
+        let query = query.lock().unwrap().clone().unwrap();
+        assert_eq!(query.company_id, "company-1");
+        assert_eq!(query.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(query.actor_id, "user-1");
+        assert_eq!(query.count_id, "count-1");
+    }
+
+    #[tokio::test]
+    async fn denied_session_actor_never_reaches_reader() {
+        let (status, reader_calls, query) =
+            call(Err(crate::domain::native_command::unauthenticated())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+        assert!(query.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn wrong_permission_session_actor_never_reaches_reader() {
+        let (status, reader_calls, query) = call(Ok(scope(vec!["pos.read".into()]))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+        assert!(query.lock().unwrap().is_none());
+    }
 
     #[test]
     fn rejects_duplicate_context_headers() {
@@ -215,6 +387,13 @@ mod tests {
         headers.append(CONTEXT_COMPANY, HeaderValue::from_static("company-1"));
         headers.append(CONTEXT_COMPANY, HeaderValue::from_static("company-2"));
         assert!(unique_header(&headers, CONTEXT_COMPANY).is_err());
-        assert_eq!(unique_header(&headers, CONTEXT_BRANCH).unwrap(), None);
+        assert_eq!(
+            unique_header(
+                &headers,
+                HeaderName::from_static("x-erpx-workspace-branch")
+            )
+            .unwrap(),
+            None
+        );
     }
 }

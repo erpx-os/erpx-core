@@ -384,3 +384,56 @@ async fn goods_journal_requires_the_caller_transaction() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn goods_receipt_retry_after_commit_cannot_create_second_posting() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping goods receipt committed retry: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        let id = post_commerce_goods_journal(
+            &mut tx,
+            &TestClock,
+            &receipt("journal-goods-retry", 10_000, 355_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(id, "journal-goods-retry");
+        tx.commit().await.unwrap();
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        assert_eq!(
+            post_commerce_goods_journal(
+                &mut tx,
+                &TestClock,
+                &receipt("journal-goods-retry", 10_000, 355_000)
+            )
+            .await
+            .unwrap(),
+            "journal-goods-retry"
+        );
+        let mut changed = receipt("journal-goods-retry", 10_000, 355_000);
+        changed.fulfillment_id = "delivery-other-receipt".into();
+        denied(
+            post_commerce_goods_journal(&mut tx, &TestClock, &changed).await,
+            "GOODS_FINANCE_JOURNAL_CHANGED",
+        );
+        tx.rollback().await.unwrap();
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM finance_journals),\
+             (SELECT count(*) FROM finance_journal_lines WHERE journal_id=$1),\
+             (SELECT count(*) FROM finance_journals \
+              WHERE source_type='goods_receipt' AND source_id='delivery-goods-receipt')",
+        )
+        .bind(&id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 2, 1));
+    })
+    .await;
+}

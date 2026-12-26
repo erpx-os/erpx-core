@@ -9,7 +9,7 @@ autotests = false
 [dependencies]
 erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
-jiff = { version = "=0.2.35", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff = { workspace = true, features = ["std", "tzdb-bundle-always"] }
 sqlx.workspace = true
 serde.workspace = true
 serde_json.workspace = true

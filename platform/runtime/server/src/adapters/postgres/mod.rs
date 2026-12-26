@@ -4,6 +4,11 @@ pub(crate) mod control_plane;
 pub(crate) mod development_lease;
 pub(crate) mod jobs;
 pub(crate) mod migrations;
+pub use migrations::{
+    MigrationFile, MigrationPreflight, MigrationTrack, preflight_from_receipts,
+    preflight_migrations, validate_n_minus_1_from_receipts, validate_n_minus_1_migrations,
+    validate_restore_from_receipts, validate_restore_migrations,
+};
 pub(crate) mod outbox_supervisor;
 pub(crate) mod pool;
 pub(crate) mod request_lease;
@@ -87,3 +92,65 @@ impl From<sqlx::Error> for PersistenceError {
 }
 
 pub(crate) mod development_schema;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err(code: &'static str, state: Option<&str>) -> PersistenceError {
+        PersistenceError {
+            code,
+            sql_state: state.map(|value| value.to_owned()),
+            context: None,
+        }
+    }
+
+    #[test]
+    fn retryable_covers_serialization_deadlock_and_lock_contention_only() {
+        assert!(err("ANY", Some("40001")).retryable());
+        assert!(err("ANY", Some("40P01")).retryable());
+        assert!(err("PRE_SNAPSHOT_LOCK_CONTENDED", Some("55P03")).retryable());
+        assert!(!err("POSTGRES_OPERATION_FAILED", Some("55P03")).retryable());
+        assert!(!err("PRE_SNAPSHOT_LOCK_CONTENDED", Some("23505")).retryable());
+        assert!(!err("POSTGRES_OPERATION_FAILED", Some("23505")).retryable());
+        assert!(!err("POSTGRES_OPERATION_FAILED", None).retryable());
+        assert!(!PersistenceError::new("POSTGRES_OPERATION_FAILED").retryable());
+    }
+
+    mod public_consumer {
+        use crate::public::postgres::{BoundPools, DatabasePool, PoolLimits};
+
+        pub fn empty_pools() -> BoundPools {
+            BoundPools::new([]).unwrap()
+        }
+        pub fn pool_type() -> Option<DatabasePool> {
+            None
+        }
+        pub fn limits() -> PoolLimits {
+            PoolLimits::default()
+        }
+    }
+
+    #[test]
+    fn bound_pools_reexported_for_public_consumers() {
+        let pools = public_consumer::empty_pools();
+        assert_eq!(
+            pools.lookup("owner-a").err().unwrap().code,
+            "DATABASE_BINDING_UNKNOWN"
+        );
+        assert_eq!(
+            pools.lookup("").err().unwrap().code,
+            "DATABASE_BINDING_UNKNOWN"
+        );
+        assert!(public_consumer::pool_type().is_none());
+        assert_eq!(public_consumer::limits().max_connections, 5);
+    }
+
+    #[test]
+    fn serialization_failure_carries_sqlstate_40001_and_retries() {
+        let error = PersistenceError::serialization_failure("TEST_SER");
+        assert_eq!(error.code, "TEST_SER");
+        assert_eq!(error.sql_state(), Some("40001"));
+        assert!(error.retryable());
+    }
+}

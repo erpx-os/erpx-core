@@ -20,8 +20,7 @@
     "./routes/holdings/[holdingSlug]/@record/knowledge/learning/records/learning_course/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/knowledge/learning/records/learning_course/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/knowledge/learning/records/learning_course/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/knowledge/learning/records/learning_course/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/knowledge/learning/assignments/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/knowledge/learning/assignments/[id]/[recordSection]/page.tsx",
-    "./routes/holdings/[holdingSlug]/@record/knowledge/learning/assignments/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/knowledge/learning/assignments/[id]/page.tsx",
-    "./routes/api/v1/holdings/[holdingSlug]/people/learning-worker-startup/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/people/learning-worker-startup/[[...path]]/route.ts"
+    "./routes/holdings/[holdingSlug]/@record/knowledge/learning/assignments/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/knowledge/learning/assignments/[id]/page.tsx"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

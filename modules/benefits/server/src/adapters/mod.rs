@@ -1,5 +1,6 @@
 pub mod benefit_source_read_scope;
 pub mod benefit_work;
+pub mod benefits_plan_execute;
 pub mod command;
 pub mod command_http;
 #[path = "executive-evidence.rs"]

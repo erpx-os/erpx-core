@@ -448,7 +448,7 @@ pub fn startup_value(
 
 fn valid_context_key(value: &Option<String>) -> bool {
     value.as_ref().is_none_or(|key| {
-        key.len() == 64
+        key.chars().count() == 64
             && key
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -456,7 +456,7 @@ fn valid_context_key(value: &Option<String>) -> bool {
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_charts(charts: &[StartupChart]) -> bool {

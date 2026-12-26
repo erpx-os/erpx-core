@@ -6,10 +6,10 @@
 //! (first-step recipients), then
 //! [`execute_approval_open_statements`] in unit order.
 pub use crate::adapters::approval_open_guards::{
-    ApprovalGuardConditions, ApprovalOpenGuardFacts, ApprovalOpenGuardPort, RouteGuardCheck,
-    execute_approval_open_guards, execute_approval_open_statements, guard_denied, map_guard_error,
-    plan_open_approval_guards, plan_open_approval_notifications, stage_and_execute_open_guards,
-    stage_open_approval_guards,
+    ApprovalGuardConditions, ApprovalOpenGuardFacts, ApprovalOpenGuardPort, PgApprovalOpenGuards,
+    RouteGuardCheck, approval_open_guard_conditions, execute_approval_open_guards,
+    execute_approval_open_statements, guard_denied, map_guard_error, plan_open_approval_guards,
+    plan_open_approval_notifications, stage_and_execute_open_guards, stage_open_approval_guards,
 };
 
 /// Contract version of this owner-local port.

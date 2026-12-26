@@ -49,6 +49,8 @@ describe('crm route gone (native-owned)', () => {
     expect(gateway.holdingPaths).toContainEqual({ method: 'GET', path: 'crm' });
     expect(gateway.holdingPaths).toContainEqual({ method: 'POST', path: 'crm' });
     expect(gateway.holdingPaths.filter((e) => e.path === 'crm')).toHaveLength(2);
+    expect(gateway.holdingPaths).toContainEqual({ method: 'GET', path: 'crm/work' });
+    expect(gateway.holdingPaths).toContainEqual({ method: 'GET', path: 'crm/case-events' });
   });
 
   it('keeps retained boundaries intact', () => {

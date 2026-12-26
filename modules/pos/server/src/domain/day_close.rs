@@ -29,7 +29,7 @@ pub struct PreparedDayClose {
 
 fn valid_date(value: &str) -> bool {
     let b = value.as_bytes();
-    if b.len() != 10
+    if value.chars().count() != 10
         || b[4] != b'-'
         || b[7] != b'-'
         || !b

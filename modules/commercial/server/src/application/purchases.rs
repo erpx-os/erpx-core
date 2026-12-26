@@ -52,7 +52,7 @@ pub fn validate_purchase_request(request: &PurchaseRequest) -> Result<(), Busine
         || request
             .capabilities
             .iter()
-            .any(|capability| capability.is_empty() || capability.len() > 128)
+            .any(|capability| capability.is_empty() || capability.chars().count() > 128)
     {
         return Err(BusinessError::invalid(
             "COMMERCIAL_CAPABILITIES_REQUIRED",
@@ -101,4 +101,31 @@ fn changed() -> BusinessError {
         "COMMERCIAL_PURCHASE_CHANGED",
         "The current purchase source or transaction changed.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_bound_counts_unicode_scalars() {
+        let at_limit = PurchaseRequest {
+            capabilities: vec!["ก".repeat(128)],
+            purpose: CapabilityPurpose::NewWork,
+            mode: PackageEnforcementMode::Enforced,
+        };
+        assert!(validate_purchase_request(&at_limit).is_ok());
+        let emoji = PurchaseRequest {
+            capabilities: vec!["😀".repeat(128)],
+            purpose: CapabilityPurpose::NewWork,
+            mode: PackageEnforcementMode::Enforced,
+        };
+        assert!(validate_purchase_request(&emoji).is_ok());
+        let over = PurchaseRequest {
+            capabilities: vec!["ก".repeat(129)],
+            purpose: CapabilityPurpose::NewWork,
+            mode: PackageEnforcementMode::Enforced,
+        };
+        assert!(validate_purchase_request(&over).is_err());
+    }
 }

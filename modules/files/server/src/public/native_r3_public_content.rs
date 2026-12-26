@@ -5,6 +5,7 @@
 //! route or shared config is changed by this module.
 pub use crate::adapters::native_r3_public_content::{
     APPROVED_SQL, ApprovedDerivative, CONTENT_LOCK_SQL, ContentFuture, IMAGE_SQL,
-    PgPublicationContentRead, PublicContent, PublicContentTarget, PublicationContentRead,
+    PgPublicationContentRead, PublicContent, PublicContentEntry, PublicContentTarget,
+    PublicationContentRead, PublicationStores,
     content_from, public_content_router_per_target, public_content_router_with_readers,
 };

@@ -1,25 +1,38 @@
 //! Actual native Transit dispatch/receive/cancel and generic Count
 //! create/revision effects over leased PostgreSQL. These cases prove owner
-//! reads and writes only; they do not prove IAM, purchase admission, Workflow
-//! receipts, Finance journals or Files evidence.
+//! reads and writes only; the mounted transit-dispatch ledger command also
+//! proves Workflow receipt replay scoping. They do not prove session IAM,
+//! purchase admission, Finance journals or Files evidence.
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
+#[path = "../../support/workflow/command-actor.rs"]
+mod command_actor_fixture;
 
 use erpx_inventory_server::public::counts::{
     CountAllocationInput, CountLineInput, CountSaveInput, apply_count_save, lock_count_sources,
     plan_count_save, read_count_save_source,
 };
 use erpx_inventory_server::public::transit::{
-    TransitCancelInput, TransitDispatchInput, TransitLotAllocationInput, TransitReceiveInput,
-    TransitReceiveLineInput, apply_transit_cancel, apply_transit_dispatch, apply_transit_receive,
-    lock_transit_sources, plan_cancel, plan_dispatch, plan_receive, read_transit_source,
+    TransitCancelInput, TransitCancelPlan, TransitDispatchInput, TransitDispatchPlan,
+    TransitLossDecision, TransitLossDecisionInput, TransitLossDecisionPlan, TransitLossInput,
+    TransitLossPlan, TransitLotAllocationInput, TransitReceiveInput, TransitReceiveLineInput,
+    TransitReceivePlan, TransitSource, apply_transit_cancel, apply_transit_dispatch,
+    apply_transit_loss_decision, apply_transit_loss_request, apply_transit_receive,
+    lock_transit_sources, plan_cancel, plan_dispatch, plan_loss_decision, plan_loss_request,
+    plan_receive, read_transit_source,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
-    migrate_database,
+    DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, IdentifierSource, RecordId, TimestampMillis,
+};
+use erpx_workflow_server::public::commands::{
+    CommandActor, CommandDisposition, CommandJson, CommandOutcome, PgCommandAuthority,
+    PgCommandLedger, PgOwnerCommandEffects, WorkflowOutput, WorkflowRequest,
+};
 
 struct ActualLineageCounts;
 impl erpx_quality_server::public::purchase_lineage::QualityLineageCountPort
@@ -1281,4 +1294,683 @@ fn large_internal_projection_matches_pinned_bun_without_changing_command_limit()
             "incoming command cap must remain enforced"
         );
     }
+}
+
+fn transit_business<T>(
+    result: Result<T, PgTransactionError<BusinessError>>,
+) -> Result<T, BusinessError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(PgTransactionError::Business(error)) => Err(error),
+        Err(other) => panic!("expected an owner business failure, got {other:?}"),
+    }
+}
+
+async fn transit_read(pool: &DatabasePool) -> TransitSource {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+            Box::pin(async move {
+                lock_transit_sources(c).await?;
+                Ok(read_transit_source(c, "company", Some("branch"), "transit-1").await?)
+            })
+        })
+        .await
+        .unwrap()
+}
+
+async fn transit_do_dispatch(
+    pool: &DatabasePool,
+    expected: i64,
+) -> Result<TransitDispatchPlan, BusinessError> {
+    transit_business(
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                Box::pin(async move {
+                    lock_transit_sources(c).await?;
+                    let source =
+                        read_transit_source(c, "company", Some("branch"), "transit-1").await?;
+                    let mut input = dispatch("2026-11-02");
+                    input.expected_version = expected;
+                    let plan = plan_dispatch(&source, &input)?;
+                    apply_transit_dispatch(
+                        c,
+                        "transit-1",
+                        &plan,
+                        "supply-transit-dispatch-1",
+                        "dispatcher",
+                        10,
+                    )
+                    .await?;
+                    Ok(plan)
+                })
+            })
+            .await,
+    )
+}
+
+async fn transit_do_receive(
+    pool: &DatabasePool,
+    actor: &str,
+    expected: i64,
+) -> Result<TransitReceivePlan, BusinessError> {
+    let actor = actor.to_owned();
+    transit_business(
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                Box::pin(async move {
+                    lock_transit_sources(c).await?;
+                    let source =
+                        read_transit_source(c, "company", Some("branch"), "transit-1").await?;
+                    let input = TransitReceiveInput {
+                        expected_version: expected,
+                        expected_transfer_version: None,
+                        attachment_set_ids: vec![],
+                        date: "2026-11-04".into(),
+                        evidence: "Received in full".into(),
+                        lines: vec![TransitReceiveLineInput {
+                            line_id: "line-1".into(),
+                            quantity: "10.000".into(),
+                            allocations: vec![TransitLotAllocationInput {
+                                transit_lot_id: "tl-a".into(),
+                                quantity: "10.000".into(),
+                            }],
+                        }],
+                    };
+                    let plan = plan_receive(&source, &input, &actor, &[])?;
+                    apply_transit_receive(
+                        c,
+                        "transit-1",
+                        &plan,
+                        "supply-transit-receive-1",
+                        &actor,
+                        40,
+                    )
+                    .await?;
+                    Ok(plan)
+                })
+            })
+            .await,
+    )
+}
+
+async fn transit_do_loss(
+    pool: &DatabasePool,
+    actor: &str,
+    expected: i64,
+) -> Result<TransitLossPlan, BusinessError> {
+    let actor = actor.to_owned();
+    transit_business(
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                Box::pin(async move {
+                    lock_transit_sources(c).await?;
+                    let source =
+                        read_transit_source(c, "company", Some("branch"), "transit-1").await?;
+                    let input = TransitLossInput {
+                        expected_version: expected,
+                        expected_transfer_version: None,
+                        attachment_set_ids: vec![],
+                        date: "2026-11-03".into(),
+                        line_id: "line-1".into(),
+                        quantity: "4.000".into(),
+                        allocations: vec![TransitLotAllocationInput {
+                            transit_lot_id: "tl-a".into(),
+                            quantity: "4.000".into(),
+                        }],
+                        evidence: "Four units missing at seal".into(),
+                    };
+                    let plan = plan_loss_request(&source, &input, &actor, &[])?;
+                    apply_transit_loss_request(
+                        c,
+                        "transit-1",
+                        &plan,
+                        "supply-transit-loss-1",
+                        &actor,
+                        30,
+                    )
+                    .await?;
+                    Ok(plan)
+                })
+            })
+            .await,
+    )
+}
+
+async fn transit_do_loss_reject(
+    pool: &DatabasePool,
+    actor: &str,
+    aliases: &[&str],
+    has_branch: bool,
+    expected: i64,
+) -> Result<TransitLossDecisionPlan, BusinessError> {
+    let actor = actor.to_owned();
+    let aliases: Vec<String> = aliases.iter().map(|alias| alias.to_string()).collect();
+    transit_business(
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                let aliases = aliases.clone();
+                Box::pin(async move {
+                    lock_transit_sources(c).await?;
+                    let source =
+                        read_transit_source(c, "company", Some("branch"), "transit-1").await?;
+                    let input = TransitLossDecisionInput {
+                        expected_version: expected,
+                        date: "2026-11-03".into(),
+                        proposal_id: "loss-supply-transit-loss-1".into(),
+                        decision: TransitLossDecision::Reject,
+                        expense_account_id: None,
+                        period_id: None,
+                        evidence: "Seal intact; recount required".into(),
+                    };
+                    let plan =
+                        plan_loss_decision(&source, &input, &[], &actor, &aliases, has_branch)?;
+                    apply_transit_loss_decision(
+                        c,
+                        "transit-1",
+                        &plan,
+                        "supply-transit-loss-decide-1",
+                        "reviewer",
+                        None,
+                        35,
+                    )
+                    .await?;
+                    Ok(plan)
+                })
+            })
+            .await,
+    )
+}
+
+async fn transit_do_cancel(
+    pool: &DatabasePool,
+    expected: i64,
+) -> Result<TransitCancelPlan, BusinessError> {
+    transit_business(
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                Box::pin(async move {
+                    lock_transit_sources(c).await?;
+                    let source =
+                        read_transit_source(c, "company", Some("branch"), "transit-1").await?;
+                    let plan = plan_cancel(
+                        &source,
+                        &TransitCancelInput {
+                            expected_version: expected,
+                            reason: "Supplier cancelled pickup".into(),
+                        },
+                    )?;
+                    apply_transit_cancel(
+                        c,
+                        "transit-1",
+                        &plan,
+                        "supply-transit-cancel-1",
+                        "dispatcher",
+                        50,
+                    )
+                    .await?;
+                    Ok(plan)
+                })
+            })
+            .await,
+    )
+}
+
+async fn transit_counts(pool: &DatabasePool) -> (i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+         (SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-1' AND kind='dispatch'),\
+         (SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-1' AND kind='loss_requested'),\
+         (SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-1' AND kind='loss_rejected'),\
+         (SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-1' AND kind='receipt'),\
+         (SELECT count(*) FROM inventory_transit_lot_events le JOIN inventory_transit_events e ON e.id=le.event_id WHERE e.transit_id='transit-1')",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn transit_stock(pool: &DatabasePool, warehouse: &str) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT quantity_milli,value_minor FROM commerce_stock \
+         WHERE warehouse_id=$1 AND product_id='product'",
+    )
+    .bind(warehouse)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn transit_dispatch_read_conflict_denied_actor_and_loss() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        assert_eq!(transit_counts(&pool).await, (0, 0, 0, 0, 0));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (10_000, 5_000));
+
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.id, "transit-1");
+        assert_eq!(source.transit.transfer_id, "transfer-1");
+        assert_eq!(source.transit.status, "awaiting_dispatch");
+        assert_eq!(source.transit.version, 1);
+        assert_eq!(source.transit.created_by, "maker");
+        assert_eq!(source.transit.approved_by, "approver");
+        assert_eq!(source.transit.source_warehouse_id, "warehouse");
+        assert_eq!(source.transit.target_warehouse_id, "warehouse-two");
+        assert_eq!(source.transit.source_branch_id, "branch");
+        assert_eq!(source.transit.target_branch_id, "branch-two");
+        assert_eq!(source.transit.number, "TR-1");
+        assert_eq!(source.transit.dispatched_by, None);
+        assert_eq!(source.lines.len(), 1);
+        assert_eq!(source.lines[0].id, "line-1");
+        assert_eq!(source.lines[0].product_id, "product");
+        assert_eq!(source.lines[0].tracking_mode, "lot");
+        assert_eq!(source.lines[0].quantity_milli, 10_000);
+        assert_eq!(source.lines[0].value_minor, 5_000);
+        assert_eq!(source.lines[0].received_milli, 0);
+        assert_eq!(source.lines[0].pending_loss_milli, 0);
+        assert_eq!(source.lots.len(), 1);
+        assert_eq!(source.lots[0].id, "tl-a");
+        assert_eq!(source.lots[0].lot_id, "lot-a");
+        assert_eq!(source.lots[0].quantity_milli, 10_000);
+        assert_eq!(source.lots[0].pending_loss_milli, 0);
+        assert_eq!(source.events.len(), 0);
+
+        let stale = transit_do_dispatch(&pool, 99).await.unwrap_err();
+        assert_eq!(stale.code, "TRANSIT_SOURCE_CHANGED");
+        assert_eq!(stale.kind, FailureKind::Conflict);
+        assert_eq!(transit_counts(&pool).await, (0, 0, 0, 0, 0));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (10_000, 5_000));
+
+        let denied = transit_do_receive(&pool, "maker", 1).await.unwrap_err();
+        assert_eq!(denied.code, "INDEPENDENT_RECEIVER_REQUIRED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        let denied = transit_do_loss(&pool, "maker", 1).await.unwrap_err();
+        assert_eq!(denied.code, "INDEPENDENT_RECEIVER_REQUIRED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(transit_counts(&pool).await, (0, 0, 0, 0, 0));
+
+        let plan = transit_do_dispatch(&pool, 1).await.unwrap();
+        assert_eq!(plan.version, 2);
+        assert_eq!(plan.date, "2026-11-02");
+        assert_eq!(plan.tracking_reference, "TRK-1");
+        assert_eq!(plan.lines.len(), 1);
+        assert_eq!(plan.lines[0].line_id, "line-1");
+        assert_eq!(plan.lines[0].quantity_milli, 10_000);
+        assert_eq!(plan.lines[0].value_minor, 5_000);
+        assert_eq!(plan.lines[0].lots.len(), 1);
+        assert_eq!(plan.lines[0].lots[0].transit_lot_id, "tl-a");
+        assert_eq!(plan.lines[0].lots[0].lot_id, "lot-a");
+        assert_eq!(plan.lines[0].lots[0].quantity_milli, 10_000);
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+        let balance: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_lot_balances WHERE lot_id='lot-a' AND warehouse_id='warehouse'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(balance, (0, 0));
+
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.status, "in_transit");
+        assert_eq!(source.transit.version, 2);
+        assert_eq!(source.transit.dispatched_by.as_deref(), Some("dispatcher"));
+        assert_eq!(source.transit.dispatch_date.as_deref(), Some("2026-11-02"));
+        assert_eq!(source.transit.tracking_reference.as_deref(), Some("TRK-1"));
+        assert_eq!(source.events.len(), 1);
+        assert_eq!(source.events[0].kind, "dispatch");
+        assert_eq!(source.events[0].actor_id, "dispatcher");
+
+        let replay = transit_do_dispatch(&pool, 1).await.unwrap_err();
+        assert_eq!(replay.code, "TRANSIT_SOURCE_CHANGED");
+        let stale = transit_do_receive(&pool, "receiver", 1).await.unwrap_err();
+        assert_eq!(stale.code, "TRANSIT_SOURCE_CHANGED");
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+
+        for actor in ["dispatcher", "maker"] {
+            let denied = transit_do_receive(&pool, actor, 2).await.unwrap_err();
+            assert_eq!(denied.code, "INDEPENDENT_RECEIVER_REQUIRED", "{actor}");
+            assert_eq!(denied.kind, FailureKind::Forbidden, "{actor}");
+        }
+        let denied = transit_do_loss(&pool, "dispatcher", 2).await.unwrap_err();
+        assert_eq!(denied.code, "INDEPENDENT_RECEIVER_REQUIRED");
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        let target_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_stock WHERE warehouse_id='warehouse-two' AND product_id='product'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target_rows, 0);
+
+        let loss = transit_do_loss(&pool, "receiver", 2).await.unwrap();
+        assert_eq!(loss.version, 3);
+        assert_eq!(loss.date, "2026-11-03");
+        assert_eq!(loss.line_id, "line-1");
+        assert_eq!(loss.quantity_milli, 4_000);
+        assert_eq!(loss.lots.len(), 1);
+        assert_eq!(loss.lots[0].transit_lot_id, "tl-a");
+        assert_eq!(loss.lots[0].lot_id, "lot-a");
+        assert_eq!(loss.lots[0].quantity_milli, 4_000);
+        assert_eq!(loss.lots[0].value_minor, 2_000);
+        assert_eq!(transit_counts(&pool).await, (1, 1, 0, 0, 2));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.status, "in_transit");
+        assert_eq!(source.transit.version, 3);
+        assert_eq!(source.lines[0].pending_loss_milli, 4_000);
+        assert_eq!(source.lines[0].received_milli, 0);
+        assert_eq!(source.lines[0].lost_milli, 0);
+        assert_eq!(source.lots[0].pending_loss_milli, 4_000);
+        assert_eq!(source.events.len(), 2);
+        assert_eq!(source.events[1].id, "loss-supply-transit-loss-1");
+        assert_eq!(source.events[1].kind, "loss_requested");
+        assert_eq!(source.events[1].quantity_milli, 4_000);
+        assert_eq!(source.events[1].actor_id, "receiver");
+        assert_eq!(source.events[1].resolved, false);
+
+        for (actor, aliases, has_branch) in [
+            ("dispatcher", vec![], false),
+            ("receiver", vec![], false),
+            ("reviewer", vec!["dispatcher"], false),
+            ("reviewer", vec!["receiver"], false),
+            ("reviewer", vec![], true),
+        ] {
+            let denied = transit_do_loss_reject(&pool, actor, &aliases, has_branch, 3)
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code, "INDEPENDENT_FINANCE_REQUIRED", "{actor}");
+            assert_eq!(denied.kind, FailureKind::Forbidden, "{actor}");
+        }
+        assert_eq!(transit_counts(&pool).await, (1, 1, 0, 0, 2));
+
+        let stale = transit_do_loss_reject(&pool, "reviewer", &[], false, 99)
+            .await
+            .unwrap_err();
+        assert_eq!(stale.code, "TRANSIT_SOURCE_CHANGED");
+        assert_eq!(transit_counts(&pool).await, (1, 1, 0, 0, 2));
+
+        let decision = transit_do_loss_reject(&pool, "reviewer", &[], false, 3)
+            .await
+            .unwrap();
+        assert_eq!(decision.version, 4);
+        assert_eq!(decision.proposal_id, "loss-supply-transit-loss-1");
+        assert_eq!(decision.line_id, "line-1");
+        assert_eq!(decision.quantity_milli, 4_000);
+        assert_eq!(decision.approved, false);
+        assert_eq!(decision.value_minor, 0);
+        assert_eq!(transit_counts(&pool).await, (1, 1, 1, 0, 2));
+
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.status, "in_transit");
+        assert_eq!(source.transit.version, 4);
+        assert_eq!(source.lines[0].pending_loss_milli, 0);
+        assert_eq!(source.lots[0].pending_loss_milli, 0);
+        assert_eq!(source.events.len(), 3);
+        assert_eq!(source.events[1].resolved, true);
+        assert_eq!(source.events[2].kind, "loss_rejected");
+        assert_eq!(source.events[2].actor_id, "reviewer");
+        assert_eq!(source.events[2].proposal_id.as_deref(), Some("loss-supply-transit-loss-1"));
+
+        let replay = transit_do_loss_reject(&pool, "reviewer", &[], false, 3)
+            .await
+            .unwrap_err();
+        assert_eq!(replay.code, "TRANSIT_SOURCE_CHANGED");
+        assert_eq!(transit_counts(&pool).await, (1, 1, 1, 0, 2));
+
+        let receipt = transit_do_receive(&pool, "receiver", 4).await.unwrap();
+        assert_eq!(receipt.version, 5);
+        assert_eq!(receipt.date, "2026-11-04");
+        assert_eq!(receipt.lines.len(), 1);
+        assert_eq!(receipt.lines[0].line_id, "line-1");
+        assert_eq!(receipt.lines[0].quantity_milli, 10_000);
+        assert_eq!(receipt.lines[0].value_minor, 5_000);
+        assert_eq!(transit_counts(&pool).await, (1, 1, 1, 1, 3));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+        assert_eq!(transit_stock(&pool, "warehouse-two").await, (10_000, 5_000));
+
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.status, "completed");
+        assert_eq!(source.transit.version, 5);
+        assert_eq!(source.lines[0].received_milli, 10_000);
+        assert_eq!(source.lines[0].lost_milli, 0);
+        assert_eq!(source.lines[0].settled_value_minor, 5_000);
+        assert_eq!(source.lines[0].pending_loss_milli, 0);
+        assert_eq!(source.lots[0].received_milli, 10_000);
+        assert_eq!(source.lots[0].settled_value_minor, 5_000);
+        assert_eq!(source.events.len(), 4);
+        assert_eq!(source.events[3].kind, "receipt");
+        assert_eq!(source.events[3].actor_id, "receiver");
+
+        let cancel = transit_do_cancel(&pool, 5).await.unwrap_err();
+        assert_eq!(cancel.code, "DISPATCHED_TRANSPORT");
+        assert_eq!(cancel.kind, FailureKind::Conflict);
+        assert_eq!(transit_counts(&pool).await, (1, 1, 1, 1, 3));
+        assert_eq!(transit_stock(&pool, "warehouse-two").await, (10_000, 5_000));
+
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.status, "completed");
+        assert_eq!(source.transit.version, 5);
+    })
+    .await;
+}
+
+type LedgerError = PgTransactionError<BusinessError>;
+
+struct LedgerClock;
+impl Clock for LedgerClock {
+    fn now(&self) -> TimestampMillis {
+        TimestampMillis::new(1)
+    }
+}
+
+struct LedgerIds;
+impl IdentifierSource for LedgerIds {
+    fn next(&mut self) -> RecordId {
+        RecordId::new(uuid::Uuid::new_v4().to_string()).unwrap()
+    }
+}
+
+struct LedgerAuthority(CommandActor);
+impl PgCommandAuthority for LedgerAuthority {
+    async fn lock_sources(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        Ok(())
+    }
+    async fn authorize(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<CommandActor, LedgerError> {
+        Ok(self.0.clone())
+    }
+    async fn verify_command(
+        &mut self,
+        _: &mut sqlx::PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+        _: CommandDisposition,
+    ) -> Result<(), LedgerError> {
+        Ok(())
+    }
+}
+
+struct DispatchLedgerEffects {
+    plan: Option<TransitDispatchPlan>,
+}
+impl PgOwnerCommandEffects for DispatchLedgerEffects {
+    async fn lock_sources(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        _: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        lock_transit_sources(c).await
+    }
+    async fn prepare(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<WorkflowOutput, LedgerError> {
+        let source = read_transit_source(c, "company", Some("branch"), "transit-1").await?;
+        let plan = plan_dispatch(&source, &dispatch("2026-11-02"))?;
+        let version = plan.version;
+        self.plan = Some(plan);
+        Ok(WorkflowOutput {
+            version,
+            result: CommandJson::parse(
+                r#"{"id":"transit-1","status":"in_transit","version":2}"#,
+            )?,
+            event_scope: None,
+        })
+    }
+    async fn apply(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        actor: &CommandActor,
+        command: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        let plan = self.plan.take().expect("prepared dispatch plan");
+        apply_transit_dispatch(
+            c,
+            "transit-1",
+            &plan,
+            &command.key,
+            actor.user_id.as_str(),
+            10,
+        )
+        .await
+    }
+    async fn retain(
+        &mut self,
+        c: &mut sqlx::PgConnection,
+        _: &CommandActor,
+        _: &WorkflowRequest,
+    ) -> Result<(), LedgerError> {
+        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+            .execute(&mut *c)
+            .await?;
+        Ok(())
+    }
+}
+
+async fn ledger_dispatch(
+    pool: &DatabasePool,
+    actor: CommandActor,
+    company: &str,
+) -> Result<CommandOutcome, BusinessError> {
+    let company = CompanyId::new(company).unwrap();
+    transit_business(
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                let company = company.clone();
+                Box::pin(async move {
+                    let request = WorkflowRequest {
+                        key: "supply-transit-dispatch-ledger-1".into(),
+                        operation: "inventory.transit.dispatch".into(),
+                        record_id: "transit-1".into(),
+                        input: CommandJson::parse(
+                            r#"{"expectedVersion":1,"date":"2026-11-02","trackingReference":"TRK-1","evidence":"Loaded onto carrier","attachmentSetIds":[]}"#,
+                        )?,
+                    };
+                    let mut authority = LedgerAuthority(actor);
+                    let mut effects = DispatchLedgerEffects { plan: None };
+                    let mut ids = LedgerIds;
+                    let mut ledger = PgCommandLedger::new(
+                        company,
+                        c,
+                        &mut authority,
+                        &LedgerClock,
+                        &mut ids,
+                    );
+                    ledger.execute(&request, &mut effects).await
+                })
+            })
+            .await,
+    )
+}
+
+async fn ledger_dispatch_receipt_counts(pool: &DatabasePool) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT \
+         (SELECT count(*) FROM command_receipts WHERE command_id='supply-transit-dispatch-ledger-1'),\
+         (SELECT count(*) FROM audit_events WHERE command_id='supply-transit-dispatch-ledger-1'),\
+         (SELECT count(*) FROM outbox_events WHERE command_id='supply-transit-dispatch-ledger-1'),\
+         (SELECT count(*) FROM command_receipts)",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn transit_dispatch_ledger_replay_is_scoped_to_tenant_and_user() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let original = command_actor_fixture::parse_frozen_actor(
+            r#"{"userId":"dispatcher","assignmentId":"assignment","role":"holding_owner","companyId":"company","branchId":"branch","departmentId":null,"authority":{"sessionId":"session","revision":1,"assignmentVersion":1}}"#,
+        );
+        let other_user = command_actor_fixture::parse_frozen_actor(
+            r#"{"userId":"other-dispatcher","assignmentId":"assignment-other","role":"holding_owner","companyId":"company","branchId":"branch","departmentId":null,"authority":{"sessionId":"session-other","revision":1,"assignmentVersion":1}}"#,
+        );
+        let foreign = command_actor_fixture::parse_frozen_actor(
+            r#"{"userId":"foreign-dispatcher","assignmentId":"assignment-foreign","role":"holding_owner","companyId":"foreign","branchId":"foreign-branch","departmentId":null,"authority":{"sessionId":"session-foreign","revision":1,"assignmentVersion":1}}"#,
+        );
+
+        let first = ledger_dispatch(&pool, original.clone(), "company")
+            .await
+            .unwrap();
+        assert!(!first.replayed);
+        assert!(first.result.as_str().contains("\"in_transit\""));
+        assert_eq!(ledger_dispatch_receipt_counts(&pool).await, (1, 1, 1, 1));
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+
+        let retry = ledger_dispatch(&pool, original.clone(), "company")
+            .await
+            .unwrap();
+        assert!(retry.replayed);
+        assert_eq!(retry.result.as_str(), first.result.as_str());
+        assert_eq!(ledger_dispatch_receipt_counts(&pool).await, (1, 1, 1, 1));
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+
+        let denied = ledger_dispatch(&pool, other_user, "company")
+            .await
+            .err()
+            .expect("other-user dispatch must be denied");
+        assert_eq!(denied.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(denied.kind, FailureKind::Conflict);
+
+        let denied = ledger_dispatch(&pool, foreign.clone(), "foreign")
+            .await
+            .err()
+            .expect("foreign-tenant dispatch must be denied");
+        assert_eq!(denied.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(denied.kind, FailureKind::Conflict);
+
+        let denied = ledger_dispatch(&pool, foreign, "company")
+            .await
+            .err()
+            .expect("foreign actor on company ledger must be denied");
+        assert_eq!(denied.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(denied.kind, FailureKind::Conflict);
+
+        assert_eq!(ledger_dispatch_receipt_counts(&pool).await, (1, 1, 1, 1));
+        assert_eq!(transit_counts(&pool).await, (1, 0, 0, 0, 1));
+        assert_eq!(transit_stock(&pool, "warehouse").await, (0, 0));
+        let source = transit_read(&pool).await;
+        assert_eq!(source.transit.status, "in_transit");
+        assert_eq!(source.transit.version, 2);
+    })
+    .await;
 }

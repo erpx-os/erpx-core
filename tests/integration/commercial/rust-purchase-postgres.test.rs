@@ -1,4 +1,5 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::purchases::*;
 use erpx_platform_runtime_server::public::postgres::{
@@ -29,6 +30,74 @@ fn history_now() -> TimestampMillis {
     now(4_000_000_000_000)
 }
 
+struct PurchaseFacts;
+
+impl erpx_commercial_server::public::owner_read_http::OwnerReadBackend for PurchaseFacts {
+    fn read<'a>(
+        &'a self,
+        kind: &'a str,
+    ) -> erpx_commercial_server::public::owner_read_http::OwnerReadFuture<
+        'a,
+        erpx_commercial_server::public::owner_read_http::OwnerReadResponse,
+    > {
+        use erpx_commercial_server::public::{owner_read, owner_read_http::OwnerReadResponse};
+        Box::pin(async move {
+            if kind != owner_read::PURCHASE_FACTS {
+                return Err(owner_read::invalid());
+            }
+            Ok(OwnerReadResponse {
+                data: serde_json::json!({"sql":owner_read::SQL_PURCHASE_FACTS}),
+            })
+        })
+    }
+}
+
+fn run_purchase_oracle(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::Output> {
+    use erpx_commercial_server::public::owner_read_http::{
+        OwnerReadTarget, commercial_owner_read_router,
+    };
+    use erpx_platform_runtime_server::public::http_support::serve;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    listener.set_nonblocking(true)?;
+    let host = "purchase.erpxbrowser.test";
+    let origin = format!("https://{host}");
+    let config = serde_json::json!({"privateBaseUrl":format!("http://{}",listener.local_addr()?),"host":host,"holdingSlug":"purchase","origin":origin,"timeoutMs":5000});
+    let router = commercial_owner_read_router(vec![OwnerReadTarget {
+        host: host.into(),
+        holding_slug: "purchase".into(),
+        origin,
+        backend: std::sync::Arc::new(PurchaseFacts),
+    }])
+    .unwrap();
+    let (stop, finished) = tokio::sync::oneshot::channel::<()>();
+    std::thread::scope(|scope| {
+        let server = scope.spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener)?;
+                    serve(listener, router)
+                        .with_graceful_shutdown(async {
+                            let _ = finished.await;
+                        })
+                        .await
+                })
+        });
+        let output = command
+            .env(
+                "ERPX_NATIVE_COMMERCIAL_OWNER_READ_CONFIG",
+                config.to_string(),
+            )
+            .output();
+        drop(stop);
+        server.join().unwrap()?;
+        output
+    })
+}
+
 // Existing leased database only. Node executes the real ordered presentation
 // source and runtime PG parser; credentials remain in the inherited env.
 fn node_presentation_revision(database: &str, company: &str, timestamp: i64) -> String {
@@ -44,10 +113,22 @@ try { const company=process.argv[2], facts=await readCompanyPurchaseFacts(db,com
   process.stdout.write(createHash('sha256').update(capabilityRevisionSource(company,facts.grants,Number(process.argv[3]),facts.history)).digest('hex'));
 } finally { await db.close(); }
 "#;
-    let output = std::process::Command::new(node)
-        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-        .args(["--conditions=react-server", "--import", "tsx", "--input-type=module", "--eval", script, database, company, &timestamp.to_string()])
-        .output().expect("Node presentation oracle unavailable");
+    let output = run_purchase_oracle(
+        std::process::Command::new(node)
+            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .args([
+                "--conditions=react-server",
+                "--import",
+                "tsx",
+                "--input-type=module",
+                "--eval",
+                script,
+                database,
+                company,
+                &timestamp.to_string(),
+            ]),
+    )
+    .expect("Node presentation oracle unavailable");
     assert!(output.status.success(), "Node presentation oracle failed");
     String::from_utf8(output.stdout).unwrap()
 }
@@ -207,10 +288,10 @@ try {
   process.stdout.write(JSON.stringify(result));
 } finally { await db.close(); }
 "#;
-        let output = std::process::Command::new(&node)
+        let output = run_purchase_oracle(std::process::Command::new(&node)
             .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
             .args(["--conditions=react-server", "--import", "tsx", "--input-type=module", "--eval", script, &database])
-            .output().expect("Node oracle unavailable");
+            ).expect("Node oracle unavailable");
         // Never emit child stderr: it can contain connection configuration.
         assert!(output.status.success(), "Node presentation oracle failed");
         let oracle: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -979,7 +1060,10 @@ async fn absent_purchase_reader_holds_company_fence_until_its_unit_finishes() {
 
 #[tokio::test]
 async fn guarded_purchase_read_retries_before_snapshot_and_sees_real_new_grant_and_history() {
-    use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     use std::time::Duration;
     fixture::with_database(3,|pool|async move {
         setup_commands(&pool).await;
@@ -1013,7 +1097,10 @@ async fn guarded_purchase_read_retries_before_snapshot_and_sees_real_new_grant_a
 
 #[tokio::test]
 async fn guarded_purchase_retry_exhaustion_has_no_owner_effect() {
-    use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     fixture::with_database(3,|pool|async move {
         setup_commands(&pool).await;sqlx::query("CREATE TABLE purchase_retry_effects(id text primary key)").execute(pool.raw()).await.unwrap();
         let mut writer=pool.raw().begin().await.unwrap();sqlx::query("LOCK TABLE company_package_grants IN ROW EXCLUSIVE MODE").execute(&mut *writer).await.unwrap();
@@ -1094,22 +1181,66 @@ async fn guarded_purchase_read_accepts_stronger_locks_and_rejects_cross_unit() {
 async fn guarded_presentation_retains_same_denial_across_shadow_and_enforced_modes() {
     fixture::with_database(3, |pool| async move {
         setup(&pool).await;
-        let database: String = sqlx::query_scalar("SELECT current_database()").fetch_one(pool.raw()).await.unwrap();
+        let database: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
         let absent_company = CompanyId::new("company-without-grant").unwrap();
         let mut tx = pool.raw().begin().await.unwrap();
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
-        let locks = lock_purchase_read_sources(&mut tx).await.unwrap().bind().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let locks = lock_purchase_read_sources(&mut tx)
+            .await
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
         let catalogue = current_package_catalogue().unwrap();
-        let mut reader = PgReadOnlyCompanyPurchaseReader::new(holding(), absent_company.clone(), &mut tx, &catalogue, &locks);
-        let shadow = reader.inspect_presentation(&request(CapabilityPurpose::NewWork, PackageEnforcementMode::Shadow), now(1000)).await.unwrap();
-        let enforced = reader.inspect_presentation(&request(CapabilityPurpose::NewWork, PackageEnforcementMode::Enforced), now(1000)).await.unwrap();
+        let mut reader = PgReadOnlyCompanyPurchaseReader::new(
+            holding(),
+            absent_company.clone(),
+            &mut tx,
+            &catalogue,
+            &locks,
+        );
+        let shadow = reader
+            .inspect_presentation(
+                &request(CapabilityPurpose::NewWork, PackageEnforcementMode::Shadow),
+                now(1000),
+            )
+            .await
+            .unwrap();
+        let enforced = reader
+            .inspect_presentation(
+                &request(CapabilityPurpose::NewWork, PackageEnforcementMode::Enforced),
+                now(1000),
+            )
+            .await
+            .unwrap();
         assert_eq!(shadow.wire_revision(), enforced.wire_revision());
-        assert_eq!(shadow.wire_revision(), node_presentation_revision(&database, absent_company.as_str(), 1000));
+        assert_eq!(
+            shadow.wire_revision(),
+            node_presentation_revision(&database, absent_company.as_str(), 1000)
+        );
         assert_eq!(shadow.inspection().revision, enforced.inspection().revision);
-        assert_ne!(shadow.inspection().witness.as_str(), enforced.inspection().witness.as_str(), "the existing token remains bound to mode");
-        assert_eq!(shadow.inspection().access.len(), enforced.inspection().access.len());
+        assert_ne!(
+            shadow.inspection().witness.as_str(),
+            enforced.inspection().witness.as_str(),
+            "the existing token remains bound to mode"
+        );
+        assert_eq!(
+            shadow.inspection().access.len(),
+            enforced.inspection().access.len()
+        );
         assert!(!shadow.inspection().access.is_empty());
-        for (observed, denied) in shadow.inspection().access.iter().zip(&enforced.inspection().access) {
+        for (observed, denied) in shadow
+            .inspection()
+            .access
+            .iter()
+            .zip(&enforced.inspection().access)
+        {
             assert_eq!(observed.capability, denied.capability);
             assert_eq!(observed.purpose, denied.purpose);
             assert_eq!(observed.decision, denied.decision);
@@ -1118,23 +1249,57 @@ async fn guarded_presentation_retains_same_denial_across_shadow_and_enforced_mod
             assert!(!denied.allowed_by_mode);
         }
         assert!(shadow.inspection().require_allowed().is_ok());
-        let denial = enforced.inspection().require_allowed().err().expect("enforced denial required");
-        assert_eq!(denial.code, enforced.inspection().access[0].decision.code.as_code());
-        let retained_shadow = reader.revalidate_presentation(&shadow, now(1000)).await.unwrap();
-        let retained_enforced = reader.revalidate_presentation(&enforced, now(1000)).await.unwrap();
-        assert_eq!(retained_shadow.inspection().access, shadow.inspection().access);
-        assert_eq!(retained_enforced.inspection().access, enforced.inspection().access);
+        let denial = enforced
+            .inspection()
+            .require_allowed()
+            .err()
+            .expect("enforced denial required");
+        assert_eq!(
+            denial.code,
+            enforced.inspection().access[0].decision.code.as_code()
+        );
+        let retained_shadow = reader
+            .revalidate_presentation(&shadow, now(1000))
+            .await
+            .unwrap();
+        let retained_enforced = reader
+            .revalidate_presentation(&enforced, now(1000))
+            .await
+            .unwrap();
+        assert_eq!(
+            retained_shadow.inspection().access,
+            shadow.inspection().access
+        );
+        assert_eq!(
+            retained_enforced.inspection().access,
+            enforced.inspection().access
+        );
         assert_eq!(retained_shadow.wire_revision(), shadow.wire_revision());
-        assert_eq!(retained_enforced.inspection().witness.as_str(), enforced.inspection().witness.as_str());
+        assert_eq!(
+            retained_enforced.inspection().witness.as_str(),
+            enforced.inspection().witness.as_str()
+        );
         drop(reader);
 
         // Commercial proves Company purchase facts only, never a user identity.
-        let mut other = PgReadOnlyCompanyPurchaseReader::new(holding(), company(), &mut tx, &catalogue, &locks);
-        assert!(other.revalidate_presentation(&shadow, now(1000)).await.is_err());
-        assert!(other.revalidate_presentation(&enforced, now(1000)).await.is_err());
+        let mut other =
+            PgReadOnlyCompanyPurchaseReader::new(holding(), company(), &mut tx, &catalogue, &locks);
+        assert!(
+            other
+                .revalidate_presentation(&shadow, now(1000))
+                .await
+                .is_err()
+        );
+        assert!(
+            other
+                .revalidate_presentation(&enforced, now(1000))
+                .await
+                .is_err()
+        );
         drop(other);
         tx.rollback().await.unwrap();
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1220,7 +1385,10 @@ async fn writer_capable_purchase_fence_serializes_real_grants_and_is_unit_bound(
 
 #[tokio::test]
 async fn writer_purchase_fence_retries_whole_unit_after_real_grant_commit() {
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     use std::time::Duration;
     fixture::with_database(3, |pool| async move {
         setup_commands(&pool).await;
@@ -1260,7 +1428,10 @@ async fn writer_purchase_fence_retries_whole_unit_after_real_grant_commit() {
 
 #[tokio::test]
 async fn writer_purchase_fence_retry_exhaustion_leaves_no_partial_effects() {
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     fixture::with_database(3, |pool| async move {
         setup_commands(&pool).await;
         sqlx::query("CREATE TABLE fixture_write_fence_effects(id text PRIMARY KEY)").execute(pool.raw()).await.unwrap();
@@ -1403,10 +1574,19 @@ async fn purchase_after_decision_matches_ts_sql_in_same_fenced_unit() {
 #[tokio::test]
 async fn writer_shadow_read_matches_actual_typescript_observation() {
     use erpx_commercial_server::public::canonical_purchase_write::inspect_canonical_purchase_write_boundary;
-    use erpx_commercial_server::public::purchase_shadow_read::{inspect_purchase_shadow_read, write_purchase_shadow_read_observation};
-    use erpx_commercial_server::public::purchase_pre_command::inspect_purchase_pre_command;
+    use erpx_commercial_server::public::purchase_pre_command::{
+        PurchasePreCommandInput, inspect_purchase_pre_command,
+    };
+    use erpx_commercial_server::public::purchase_shadow_read::{
+        PurchaseShadowReadInput, inspect_purchase_shadow_read,
+        write_purchase_shadow_read_observation,
+    };
     struct CaseClock(i64);
-    impl Clock for CaseClock {fn now(&self)->TimestampMillis{now(self.0)}}
+    impl Clock for CaseClock {
+        fn now(&self) -> TimestampMillis {
+            now(self.0)
+        }
+    }
     fixture::with_database(3, |pool| async move {
         setup(&pool).await;
         let database: String = sqlx::query_scalar("SELECT current_database()").fetch_one(pool.raw()).await.unwrap();
@@ -1424,8 +1604,8 @@ const cases=[['legal.contracts','new-work',1000],['legal.contracts','new-work',3
 process.stdout.write(JSON.stringify(cases.map(([capability,purpose,now])=>({event:'commercial.purchase.shadow',phase:'read',companyId:'company',capability,purpose,code:purchasedCapability(facts.grants,'company',capability,purpose,now,facts.history).code,purchaseRevision:createHash('sha256').update(capabilityRevisionSource('company',facts.grants,now,facts.history)).digest('hex')}))));
 } finally { await db.close(); }
 "#;
-        let output=std::process::Command::new(node).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server","--import","tsx","--input-type=module","--eval",script,&database]).output().expect("Node oracle unavailable");
+        let output=run_purchase_oracle(std::process::Command::new(node).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .args(["--conditions=react-server","--import","tsx","--input-type=module","--eval",script,&database])).expect("Node oracle unavailable");
         assert!(output.status.success(), "actual TypeScript oracle failed");
         let expected: Vec<serde_json::Value>=serde_json::from_slice(&output.stdout).unwrap();
         let mut tx=pool.raw().begin().await.unwrap();
@@ -1434,11 +1614,11 @@ process.stdout.write(JSON.stringify(cases.map(([capability,purpose,now])=>({even
         let boundary=inspect_canonical_purchase_write_boundary(&mut tx,&locks).await.unwrap();
         let catalogue=current_package_catalogue().unwrap();
         for (index,(capability,purpose,time)) in [("legal.contracts",CapabilityPurpose::NewWork,1000),("legal.contracts",CapabilityPurpose::NewWork,3000),("legal.contracts",CapabilityPurpose::History,3000),("unknown.capability",CapabilityPurpose::SettleExisting,1000)].into_iter().enumerate() {
-            let observation=inspect_purchase_shadow_read(&mut tx,&boundary,&holding(),&company(),&catalogue,capability,purpose,PackageEnforcementMode::Shadow,now(time)).await.unwrap().unwrap();
+            let observation=inspect_purchase_shadow_read(&mut tx,&boundary,&PurchaseShadowReadInput{holding:&holding(),company:&company(),catalogue:&catalogue,capability,purpose,mode:PackageEnforcementMode::Shadow,now:now(time)}).await.unwrap().unwrap();
             assert_eq!(serde_json::to_value(&observation).unwrap(),expected[index]);
-            let pre=inspect_purchase_pre_command(&mut tx,Some(&boundary),&holding(),&company(),&catalogue,capability,purpose,PackageEnforcementMode::Shadow,&CaseClock(time)).await.unwrap().unwrap();
+            let pre=inspect_purchase_pre_command(&mut tx,Some(&boundary),&PurchasePreCommandInput{holding:&holding(),company:&company(),catalogue:&catalogue,capability,purpose,mode:PackageEnforcementMode::Shadow,clock:&CaseClock(time)}).await.unwrap().unwrap();
             assert_eq!(serde_json::to_value(pre.shadow.as_ref().unwrap()).unwrap(),expected[index]);assert!(pre.require_allowed().is_ok());
-            let enforced=inspect_purchase_pre_command(&mut tx,Some(&boundary),&holding(),&company(),&catalogue,capability,purpose,PackageEnforcementMode::Enforced,&CaseClock(time)).await.unwrap().unwrap();
+            let enforced=inspect_purchase_pre_command(&mut tx,Some(&boundary),&PurchasePreCommandInput{holding:&holding(),company:&company(),catalogue:&catalogue,capability,purpose,mode:PackageEnforcementMode::Enforced,clock:&CaseClock(time)}).await.unwrap().unwrap();
             assert!(enforced.shadow.is_none());assert_eq!(enforced.decision.code.as_code(),expected[index]["code"].as_str().unwrap());
             if enforced.decision.allowed {assert!(enforced.require_allowed().is_ok());} else {let err=enforced.require_allowed().unwrap_err();assert_eq!(err.kind,FailureKind::Forbidden);assert_eq!(err.code,expected[index]["code"].as_str().unwrap());assert_eq!(err.message,"This package does not permit the requested work.");}
             let mut buffer=Vec::new();write_purchase_shadow_read_observation(&mut buffer,&observation);
@@ -1451,14 +1631,14 @@ process.stdout.write(JSON.stringify(cases.map(([capability,purpose,now])=>({even
             }
             write_purchase_shadow_read_observation(&mut BrokenSink,&observation);
         }
-        assert!(inspect_purchase_pre_command(&mut tx,None,&holding(),&company(),&catalogue,"legal.contracts",CapabilityPurpose::NewWork,PackageEnforcementMode::Disabled,&CaseClock(0)).await.unwrap().is_none());
+        assert!(inspect_purchase_pre_command(&mut tx,None,&PurchasePreCommandInput{holding:&holding(),company:&company(),catalogue:&catalogue,capability:"legal.contracts",purpose:CapabilityPurpose::NewWork,mode:PackageEnforcementMode::Disabled,clock:&CaseClock(0)}).await.unwrap().is_none());
         let mut other=pool.raw().begin().await.unwrap();
         sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *other).await.unwrap();
-        assert!(inspect_purchase_pre_command(&mut other,Some(&boundary),&holding(),&company(),&catalogue,"legal.contracts",CapabilityPurpose::NewWork,PackageEnforcementMode::Enforced,&CaseClock(1000)).await.is_err());
-        assert!(inspect_purchase_shadow_read(&mut other,&boundary,&holding(),&company(),&catalogue,"legal.contracts",CapabilityPurpose::NewWork,PackageEnforcementMode::Shadow,now(1000)).await.is_err());
+        assert!(inspect_purchase_pre_command(&mut other,Some(&boundary),&PurchasePreCommandInput{holding:&holding(),company:&company(),catalogue:&catalogue,capability:"legal.contracts",purpose:CapabilityPurpose::NewWork,mode:PackageEnforcementMode::Enforced,clock:&CaseClock(1000)}).await.is_err());
+        assert!(inspect_purchase_shadow_read(&mut other,&boundary,&PurchaseShadowReadInput{holding:&holding(),company:&company(),catalogue:&catalogue,capability:"legal.contracts",purpose:CapabilityPurpose::NewWork,mode:PackageEnforcementMode::Shadow,now:now(1000)}).await.is_err());
         other.rollback().await.unwrap();
         for mode in [PackageEnforcementMode::Disabled,PackageEnforcementMode::Enforced] {
-            assert!(inspect_purchase_shadow_read(&mut tx,&boundary,&holding(),&company(),&catalogue,"legal.contracts",CapabilityPurpose::NewWork,mode,now(1000)).await.unwrap().is_none());
+            assert!(inspect_purchase_shadow_read(&mut tx,&boundary,&PurchaseShadowReadInput{holding:&holding(),company:&company(),catalogue:&catalogue,capability:"legal.contracts",purpose:CapabilityPurpose::NewWork,mode,now:now(1000)}).await.unwrap().is_none());
         }
         tx.rollback().await.unwrap();
     }).await;
@@ -1467,7 +1647,9 @@ process.stdout.write(JSON.stringify(cases.map(([capability,purpose,now])=>({even
 #[tokio::test]
 async fn writer_shadow_read_matches_typescript_bigint_number_boundaries() {
     use erpx_commercial_server::public::canonical_purchase_write::inspect_canonical_purchase_write_boundary;
-    use erpx_commercial_server::public::purchase_shadow_read::inspect_purchase_shadow_read;
+    use erpx_commercial_server::public::purchase_shadow_read::{
+        PurchaseShadowReadInput, inspect_purchase_shadow_read,
+    };
     fixture::with_database(3, |pool| async move {
         setup(&pool).await;
         // Each case is a legal persisted grant with the normal deferred audit
@@ -1500,8 +1682,8 @@ const facts=await readCompanyPurchaseFacts(db,company), now=Number(time), capabi
 out.push({event:'commercial.purchase.shadow',phase:'read',companyId:company,capability,purpose,code:purchasedCapability(facts.grants,company,capability,purpose,now,facts.history).code,purchaseRevision:createHash('sha256').update(capabilityRevisionSource(company,facts.grants,now,facts.history)).digest('hex')});
 } process.stdout.write(JSON.stringify(out)); } finally { await db.close(); }
 "#;
-        let output=std::process::Command::new(node).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(["--conditions=react-server","--import","tsx","--input-type=module","--eval",script,&database]).output().expect("Node oracle unavailable");
+        let output=run_purchase_oracle(std::process::Command::new(node).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .args(["--conditions=react-server","--import","tsx","--input-type=module","--eval",script,&database])).expect("Node oracle unavailable");
         assert!(output.status.success(),"actual TypeScript bigint oracle failed");
         let expected:Vec<serde_json::Value>=serde_json::from_slice(&output.stdout).unwrap();
         let mut tx=pool.raw().begin().await.unwrap();
@@ -1510,7 +1692,7 @@ out.push({event:'commercial.purchase.shadow',phase:'read',companyId:company,capa
         let boundary=inspect_canonical_purchase_write_boundary(&mut tx,&locks).await.unwrap();
         let catalogue=current_package_catalogue().unwrap();
         for (index,(id,_,_,time)) in cases.into_iter().enumerate() {
-            let observed=inspect_purchase_shadow_read(&mut tx,&boundary,&holding(),&CompanyId::new(id).unwrap(),&catalogue,"legal.contracts",CapabilityPurpose::NewWork,PackageEnforcementMode::Shadow,now(time)).await.unwrap().unwrap();
+            let observed=inspect_purchase_shadow_read(&mut tx,&boundary,&PurchaseShadowReadInput{holding:&holding(),company:&CompanyId::new(id).unwrap(),catalogue:&catalogue,capability:"legal.contracts",purpose:CapabilityPurpose::NewWork,mode:PackageEnforcementMode::Shadow,now:now(time)}).await.unwrap().unwrap();
             assert_eq!(serde_json::to_value(observed).unwrap(),expected[index],"{id}");
         }
         // The rounding cases exercise opposite start and expiry outcomes.

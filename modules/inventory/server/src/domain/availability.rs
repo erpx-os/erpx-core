@@ -37,6 +37,10 @@ impl AvailabilityRow {
 pub const MAX_ROWS: usize = 1_000;
 pub const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
+pub fn valid_company(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 200
+}
+
 pub fn validate_row(mut row: AvailabilityRow) -> Result<AvailabilityRow, BusinessError> {
     let bounded = |value: i64| (0..=MAX_SAFE).contains(&value);
     if row.warehouse_id.is_empty()
@@ -56,6 +60,14 @@ pub fn validate_row(mut row: AvailabilityRow) -> Result<AvailabilityRow, Busines
     }
     row.available_milli = row.available_milli();
     Ok(row)
+}
+
+pub fn not_found() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::NotFound,
+        "INVENTORY_AVAILABILITY_NOT_FOUND",
+        "Stock position not found in this workspace.",
+    )
 }
 
 #[cfg(test)]
@@ -87,6 +99,14 @@ mod tests {
         assert_eq!(row(10_000, 3_000, 4_000, 0).available_milli(), 6_000);
         assert_eq!(row(10_000, 4_000, 3_000, 0).available_milli(), 6_000);
         assert_eq!(row(2_000, 3_000, 0, 0).available_milli(), 0);
+    }
+
+    #[test]
+    fn company_bound_counts_unicode_scalars() {
+        assert!(valid_company(&"ก".repeat(200)));
+        assert!(valid_company(&"😀".repeat(200)));
+        assert!(!valid_company(&"ก".repeat(201)));
+        assert!(!valid_company(""));
     }
 
     #[test]

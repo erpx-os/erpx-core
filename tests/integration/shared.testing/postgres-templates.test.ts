@@ -12,6 +12,11 @@ const root=process.cwd(),admin=new Pool({connectionString:testAdministratorUrl()
 const prefixes:string[]=[];
 const prefix=()=>{const value='erpx_test_'+randomUUID().replaceAll('-','').slice(0,10);prefixes.push(value);return value;};
 const lease=(value:string)=>join(root,'.scratch/dev/postgres-templates',value+'.lease.json');
+it('accepts the Docker-mapped test administrator port and rejects foreign ports',()=>{
+ expect(testAdministratorUrl('postgresql://erpx_test_admin:x@127.0.0.1:49152/postgres')).toContain(':49152/');
+ expect(testAdministratorUrl('postgresql://erpx_test_admin:x@127.0.0.1:5432/postgres')).toContain(':5432/');
+ expect(()=>testAdministratorUrl('postgresql://erpx_test_admin:x@127.0.0.1:5433/postgres')).toThrow('LOCAL_TEST_DATABASE_REQUIRED');
+});
 it('shares an immutable migrated schema with browser namespaces while refusing foreign targets and isolating rows',async()=>{
  const template=await ensureSchemaTemplate(root,'control','browser-shared-schema-probe/v1');
  expect(await ensureSchemaTemplate(root,'control','browser-shared-schema-probe/v1')).toEqual(template);

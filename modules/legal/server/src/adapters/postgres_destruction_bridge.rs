@@ -15,7 +15,7 @@
 //! [`FailClosedLegalDestructionBridge`], which refuses every operation.
 use erpx_files_server::public::attachment_destruction::{
     AttachmentDestructionLedgerEntry, AttachmentDestructionSource, PgAttachmentDestruction,
-    PgAttachmentDestructionPort,
+    PgAttachmentDestructionPort, RecordRetirement,
 };
 use erpx_files_server::public::canonical_original::{
     OriginalDestructionStore, lock_canonical_original_sources,
@@ -26,7 +26,7 @@ use sqlx::PgConnection;
 
 use crate::adapters::destruction_queued_authority::read_legal_queued_authority;
 use crate::adapters::postgres_destruction::{
-    PgLegalDestructionBridge, PgLegalDestructionManifestBridge,
+    PgLegalDestructionBridge, PgLegalDestructionManifestBridge, RetirementRecord,
 };
 use crate::adapters::retention_execution::{PgIndependentReview, require_independent_review};
 use crate::application::destruction_sources::{
@@ -242,15 +242,20 @@ impl<S: OriginalDestructionStore, F: PgLegalDestructionExternalFence> PgLegalDes
     async fn record_retirement(
         &mut self,
         c: &mut PgConnection,
-        company: &str,
-        source: &str,
-        action: &str,
-        event_id: &str,
-        details: &str,
-        now: i64,
+        req: RetirementRecord<'_>,
     ) -> Result<(), Error> {
         self.files
-            .record_retirement(c, company, source, action, event_id, details, now)
+            .record_retirement(
+                c,
+                req.company,
+                req.source,
+                RecordRetirement {
+                    action: req.action,
+                    event_id: req.event_id,
+                    details: req.details,
+                    now: req.now,
+                },
+            )
             .await
     }
     // No `seal` override: the trait default drives the application seal over
@@ -427,12 +432,7 @@ impl PgLegalDestructionBridge for FailClosedLegalDestructionBridge {
     async fn record_retirement(
         &mut self,
         _c: &mut PgConnection,
-        _company: &str,
-        _source: &str,
-        _action: &str,
-        _event_id: &str,
-        _details: &str,
-        _now: i64,
+        _req: RetirementRecord<'_>,
     ) -> Result<(), Error> {
         Err(unavailable())
     }

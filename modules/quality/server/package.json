@@ -10,7 +10,6 @@
     "./adapters/attachment-read": "./src/adapters/attachment-read.ts",
     "./adapters/attachment-read-sources": "./src/adapters/attachment-read-sources.ts",
     "./adapters/attachments-operational-facts": "./src/adapters/attachments-operational-facts.ts",
-    "./adapters/attachments-policy-facts": "./src/adapters/attachments-policy-facts.ts",
     "./adapters/calendar-quality-facts": "./src/adapters/calendar-quality-facts.ts",
     "./adapters/commerce-owner-sources": "./src/adapters/commerce-owner-sources.ts",
     "./adapters/executive-main-evidence-sources": "./src/adapters/executive-main-evidence-sources.ts",

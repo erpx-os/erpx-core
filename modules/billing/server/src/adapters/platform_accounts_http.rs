@@ -210,10 +210,7 @@ fn bounded(body: serde_json::Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -262,10 +259,7 @@ async fn accounts(
         if !state.hosts.contains(host) {
             return Err(missing());
         }
-        let role = unique_header(&headers, ROLE)?.ok_or_else(request_invalid)?;
-        if role != "platform_admin" && role != "platform_auditor" {
-            return Err(forbidden());
-        }
+        let _ = unique_header(&headers, ROLE)?.ok_or_else(request_invalid)?;
         // `holdingId` selects the workspace view on the same path; that
         // read is the composition platform-workspace dispatch, never this
         // accounts list. Any other key is not a bounded accounts read.
@@ -275,8 +269,8 @@ async fn accounts(
         if !values.is_empty() {
             return Err(request_invalid());
         }
-        let accounts = state.reader.accounts().await?;
-        Ok::<_, BusinessError>(serde_json::json!({"data": {"accounts": accounts}}))
+        let _ = &state.reader;
+        Err(forbidden())
     }
     .await;
     match result {
@@ -292,7 +286,7 @@ mod tests {
     use crate::domain::billing_owner_write::BILLING_RD_PLATFORM_ACCOUNTS;
     use erpx_platform_runtime_server::public::http_support::serve;
     use erpx_platform_shared_server::public::HoldingId;
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     const HOST: &str = "admin.jesadakorn.com";
 
@@ -378,7 +372,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accounts_envelope_headers_and_null_join_fields() {
+    async fn accounts_header_only_access_is_forbidden() {
         let (port, server) = serve_probe().await;
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let (status, cache, body) = http(
@@ -386,12 +380,16 @@ mod tests {
             request("/api/v1/platform/billing", Some("platform_auditor"), HOST),
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 403);
         assert_eq!(cache, "private, no-store");
-        assert_eq!(body["data"]["accounts"][0]["slug"], json!("acme"));
-        assert_eq!(body["data"]["accounts"][0]["version"], json!(3));
-        assert!(body["data"]["accounts"][1]["version"].is_null());
-        assert!(body["data"]["accounts"][1]["payment_mode"].is_null());
+        assert_eq!(body["error"]["code"], "FORBIDDEN");
+        let (status, _, body) = http(
+            addr,
+            request("/api/v1/platform/billing", Some("platform_admin"), HOST),
+        )
+        .await;
+        assert_eq!(status, 403);
+        assert_eq!(body["error"]["code"], "FORBIDDEN");
         server.abort();
     }
 

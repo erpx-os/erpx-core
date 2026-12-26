@@ -33,6 +33,204 @@ pub const PMS_ROOM_CHARGES: &str =
     "SELECT p.company_id,s.property_id,s.source_key FROM pms_sources s JOIN pms_properties p ON p.id=s.property_id WHERE s.source_key LIKE 'pos:%'";
 pub const PMS_PROPERTIES: &str = "SELECT id,company_id,branch_id,config_json FROM pms_properties";
 
+pub const FOREIGN_KINDS: &[&str] = &[ADDON_HOTEL, PMS_PACKAGE];
+
+pub fn is_foreign(kind: &str) -> bool {
+    FOREIGN_KINDS.contains(&kind)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObligationReadMode {
+    Split,
+    LegacyMigration,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PmsPropertyFact {
+    pub company_id: String,
+    pub property_id: String,
+    pub branch_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PmsRoomChargeFact {
+    pub company_id: String,
+    pub property_id: String,
+    pub source_key: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PmsObligationFacts {
+    pub properties: Vec<PmsPropertyFact>,
+    pub room_charges: Vec<PmsRoomChargeFact>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitSql {
+    pub sql: String,
+    pub binds: Vec<String>,
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 200
+}
+
+fn facts_valid(company_id: &str, facts: &PmsObligationFacts) -> bool {
+    if !valid_id(company_id) {
+        return false;
+    }
+    let mut properties: Vec<&str> = Vec::new();
+    for property in &facts.properties {
+        if property.company_id != company_id
+            || !valid_id(&property.property_id)
+            || !valid_id(&property.branch_id)
+            || properties.contains(&property.property_id.as_str())
+        {
+            return false;
+        }
+        properties.push(&property.property_id);
+    }
+    let mut charges: Vec<(&str, &str)> = Vec::new();
+    for charge in &facts.room_charges {
+        if charge.company_id != company_id
+            || !valid_id(&charge.property_id)
+            || !valid_id(&charge.source_key)
+            || !properties.contains(&charge.property_id.as_str())
+            || charges.contains(&(charge.property_id.as_str(), charge.source_key.as_str()))
+        {
+            return false;
+        }
+        charges.push((&charge.property_id, &charge.source_key));
+    }
+    true
+}
+
+fn values_sql(alias: &str, cols: &[&str], rows: &[Vec<String>]) -> (String, Vec<String>) {
+    if rows.is_empty() {
+        let selected = cols
+            .iter()
+            .map(|col| format!("NULL::text AS {col}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        return (
+            format!("(SELECT {selected} WHERE FALSE) AS {alias}({})", cols.join(",")),
+            Vec::new(),
+        );
+    }
+    let tuples = rows
+        .iter()
+        .map(|row| format!("({})", vec!["?"; row.len()].join(",")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let binds = rows.iter().flat_map(|row| row.iter().cloned()).collect();
+    (format!("(VALUES {tuples}) AS {alias}({})", cols.join(",")), binds)
+}
+
+fn legacy_hotel_inner() -> String {
+    format!(
+        "FROM ({room_charges}) source JOIN ({properties}) p ON p.id=source.property_id AND p.company_id=source.company_id\n    WHERE source.company_id=s.company_id AND p.branch_id=s.branch_id AND source.source_key='pos:'||s.id||':'||s.id",
+        room_charges = PMS_ROOM_CHARGES,
+        properties = PMS_PROPERTIES,
+    )
+}
+
+fn scope_binds(kind: &str, company_id: &str) -> Option<Vec<String>> {
+    Some(match kind {
+        ADDON_RESTAURANT => vec![company_id.to_owned(), POS_RESTAURANT.to_owned()],
+        ADDON_HOTEL => vec![company_id.to_owned(), POS_HOTEL_CHARGE.to_owned()],
+        PACKAGE | PMS_PACKAGE => vec![company_id.to_owned()],
+        _ => return None,
+    })
+}
+
+fn split_hotel_sql(company_id: &str, facts: &PmsObligationFacts) -> Option<SplitSql> {
+    if !facts_valid(company_id, facts) {
+        return None;
+    }
+    let rows = facts
+        .room_charges
+        .iter()
+        .map(|charge| {
+            let property = facts
+                .properties
+                .iter()
+                .find(|property| property.property_id == charge.property_id)?;
+            Some(vec![
+                charge.company_id.clone(),
+                property.branch_id.clone(),
+                charge.source_key.clone(),
+            ])
+        })
+        .collect::<Option<Vec<Vec<String>>>>()?;
+    let (values, link_binds) = values_sql("link", &["company_id", "branch_id", "source_key"], &rows);
+    let inner = format!(
+        "FROM {values} WHERE link.company_id=s.company_id AND link.branch_id=s.branch_id AND link.source_key='pos:'||s.id||':'||s.id"
+    );
+    let text = addon_facts_with(POS_HOTEL_CHARGE, &inner)?;
+    let occurrences = text.matches(&inner).count();
+    let mut binds = vec![company_id.to_owned(), POS_HOTEL_CHARGE.to_owned()];
+    for _ in 0..occurrences {
+        binds.extend(link_binds.iter().cloned());
+    }
+    Some(SplitSql { sql: text, binds })
+}
+
+fn split_pms_sql(company_id: &str, facts: &PmsObligationFacts) -> Option<SplitSql> {
+    if !facts_valid(company_id, facts) {
+        return None;
+    }
+    let property_rows = facts
+        .properties
+        .iter()
+        .map(|property| vec![property.company_id.clone(), property.property_id.clone()])
+        .collect::<Vec<_>>();
+    let (properties, property_binds) = values_sql("p", &["company_id", "id"], &property_rows);
+    let charge_rows = facts
+        .room_charges
+        .iter()
+        .map(|charge| {
+            vec![
+                charge.company_id.clone(),
+                charge.property_id.clone(),
+                charge.source_key.clone(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let (charges, charge_binds) =
+        values_sql("c", &["company_id", "property_id", "source_key"], &charge_rows);
+    let text = pms_package_facts(&properties, &charges);
+    let mut binds = vec![company_id.to_owned()];
+    binds.extend(property_binds);
+    binds.extend(charge_binds);
+    Some(SplitSql { sql: text, binds })
+}
+
+pub fn sql_for_mode(
+    kind: &str,
+    mode: ObligationReadMode,
+    company_id: &str,
+    facts: &PmsObligationFacts,
+) -> Option<SplitSql> {
+    if !valid_id(company_id) {
+        return None;
+    }
+    match mode {
+        ObligationReadMode::LegacyMigration => Some(SplitSql {
+            sql: sql(kind)?.to_owned(),
+            binds: scope_binds(kind, company_id)?,
+        }),
+        ObligationReadMode::Split => match kind {
+            ADDON_HOTEL => split_hotel_sql(company_id, facts),
+            PMS_PACKAGE => split_pms_sql(company_id, facts),
+            ADDON_RESTAURANT | PACKAGE => Some(SplitSql {
+                sql: sql(kind)?.to_owned(),
+                binds: scope_binds(kind, company_id)?,
+            }),
+            _ => None,
+        },
+    }
+}
+
 /// All closed fragments for one addon package. `sales` carries the two
 /// registered addon scopes, `events` feeds Stripe callback detection and the
 /// remaining fragments are reused by the facts read and the settlement
@@ -50,7 +248,7 @@ pub struct Fragments {
     pub posting_keys: String,
 }
 
-fn addon_fragments(package_id: &str) -> Option<Fragments> {
+fn addon_fragments(package_id: &str, hotel_inner: &str) -> Option<Fragments> {
     let sales = match package_id {
         POS_RESTAURANT => concat!(
             "SELECT 'pos-restaurant'::text package_id,s.* FROM pos_sales s JOIN pos_registers r ON r.id=s.register_id AND r.company_id=s.company_id\n",
@@ -60,12 +258,10 @@ fn addon_fragments(package_id: &str) -> Option<Fragments> {
         POS_HOTEL_CHARGE => format!(
             concat!(
                 "SELECT 'pos-hotel-charge'::text package_id,s.* FROM pos_sales s WHERE EXISTS(\n",
-                "    SELECT 1 FROM ({room_charges}) source JOIN ({properties}) p ON p.id=source.property_id AND p.company_id=source.company_id\n",
-                "    WHERE source.company_id=s.company_id AND p.branch_id=s.branch_id AND source.source_key='pos:'||s.id||':'||s.id)\n",
+                "    SELECT 1 {hotel_inner})\n",
                 "    OR EXISTS(SELECT 1 FROM pos_room_charge_reversal_requests request WHERE request.company_id=s.company_id AND request.sale_id=s.id)",
             ),
-            room_charges = PMS_ROOM_CHARGES,
-            properties = PMS_PROPERTIES,
+            hotel_inner = hotel_inner,
         ),
         _ => return None,
     };
@@ -130,7 +326,11 @@ fn addon_fragments(package_id: &str) -> Option<Fragments> {
 }
 
 fn addon_facts(package_id: &str) -> Option<String> {
-    let f = addon_fragments(package_id)?;
+    addon_facts_with(package_id, &legacy_hotel_inner())
+}
+
+fn addon_facts_with(package_id: &str, hotel_inner: &str) -> Option<String> {
+    let f = addon_fragments(package_id, hotel_inner)?;
     Some(format!(
         concat!(
             "WITH scope AS (SELECT ?::text company_id,?::text package_id),\n",
@@ -190,13 +390,13 @@ fn package_facts() -> String {
     .to_owned()
 }
 
-fn pms_package_facts() -> String {
+fn pms_package_facts(properties: &str, room_charges: &str) -> String {
     format!(
         concat!(
             "WITH scope AS (SELECT ?::text company_id),\n",
-            "    hotels AS MATERIALIZED (SELECT p.id FROM ({properties}) p,scope WHERE p.company_id=scope.company_id),\n",
+            "    hotels AS MATERIALIZED (SELECT p.id FROM {properties},scope WHERE p.company_id=scope.company_id),\n",
             "    linked_sales AS MATERIALIZED (SELECT s.* FROM pos_sales s JOIN pos_registers r ON r.id=s.register_id,scope WHERE s.company_id=scope.company_id\n",
-            "      AND (r.property_id IN (SELECT id FROM hotels) OR EXISTS(SELECT 1 FROM ({room_charges}) c WHERE c.company_id=s.company_id AND c.source_key LIKE 'pos:'||s.id||':%')))\n",
+            "      AND (r.property_id IN (SELECT id FROM hotels) OR EXISTS(SELECT 1 FROM {room_charges} WHERE c.company_id=s.company_id AND c.source_key LIKE 'pos:'||s.id||':%')))\n",
             "    SELECT 'sale' kind,s.id,s.version,s.state FROM linked_sales s WHERE s.state NOT IN ('completed','cancelled','merged')\n",
             "    UNION ALL SELECT 'shift',s.id,s.version,s.state FROM pos_shifts s JOIN pos_registers r ON r.id=s.register_id,scope WHERE s.company_id=scope.company_id AND r.property_id IN (SELECT id FROM hotels) AND s.state<>'reviewed'\n",
             "    UNION ALL SELECT 'kitchen',f.id,f.version,f.state FROM pos_fulfillments f JOIN pos_lines l ON l.fulfillment_id=f.id JOIN linked_sales s ON s.id=l.sale_id WHERE f.state NOT IN ('delivered','cancelled') AND f.kind='recipe'\n",
@@ -209,8 +409,15 @@ fn pms_package_facts() -> String {
             "    UNION ALL SELECT 'provider-settlement',s.id,0,s.state FROM pos_settlements s,scope WHERE s.company_id=scope.company_id AND (s.state IN ('unmapped','pending','exception','needs_response','under_review','warning_needs_response','warning_under_review') OR s.journal_id IS NULL AND s.amount_minor<>0)\n",
             "    ORDER BY kind,id",
         ),
-        properties = PMS_PROPERTIES,
-        room_charges = PMS_ROOM_CHARGES,
+        properties = properties,
+        room_charges = room_charges,
+    )
+}
+
+fn legacy_pms_package_facts() -> String {
+    pms_package_facts(
+        &format!("({PMS_PROPERTIES}) p"),
+        &format!("({PMS_ROOM_CHARGES}) c"),
     )
 }
 
@@ -219,11 +426,15 @@ static ADDON_RESTAURANT_SQL: LazyLock<String> =
 static ADDON_HOTEL_SQL: LazyLock<String> =
     LazyLock::new(|| addon_facts(POS_HOTEL_CHARGE).expect("registered addon"));
 static PACKAGE_SQL: LazyLock<String> = LazyLock::new(package_facts);
-static PMS_PACKAGE_SQL: LazyLock<String> = LazyLock::new(pms_package_facts);
+static PMS_PACKAGE_SQL: LazyLock<String> = LazyLock::new(legacy_pms_package_facts);
 
 /// Authoritative, parameter-free SQL for one mounted obligation read kind.
 /// Company/package scope is supplied only as positional values by the bridge.
 pub fn sql(kind: &str) -> Option<&'static str> {
+    sql_legacy(kind)
+}
+
+pub fn sql_legacy(kind: &str) -> Option<&'static str> {
     Some(match kind {
         ADDON_RESTAURANT => ADDON_RESTAURANT_SQL.as_str(),
         ADDON_HOTEL => ADDON_HOTEL_SQL.as_str(),
@@ -252,7 +463,7 @@ pub fn settlement_sources(package_id: &str) -> Option<SettlementSources> {
     if package_id == POS_RESTAURANT || package_id == POS_HOTEL_CHARGE {
         return None;
     }
-    let f = addon_fragments(package_id)?;
+    let f = addon_fragments(package_id, &legacy_hotel_inner())?;
     let required_postings = format!(
         concat!(
             "SELECT s.package_id,s.company_id,prefix||s.id source_key FROM ({sales}) s CROSS JOIN (VALUES ('sale:'),('allocate:')) source(prefix) WHERE s.invoice_id IS NOT NULL AND s.total_minor>0\n",
@@ -328,5 +539,69 @@ mod tests {
         assert!(settlement_sources(POS_RESTAURANT).is_none());
         assert!(addon_facts(POS_HOTEL_CHARGE).is_some());
         assert!(settlement_sources(POS_HOTEL_CHARGE).is_none());
+    }
+
+    fn supplied_facts() -> PmsObligationFacts {
+        PmsObligationFacts {
+            properties: vec![PmsPropertyFact {
+                company_id: "co".to_owned(),
+                property_id: "prop1".to_owned(),
+                branch_id: "br1".to_owned(),
+            }],
+            room_charges: vec![PmsRoomChargeFact {
+                company_id: "co".to_owned(),
+                property_id: "prop1".to_owned(),
+                source_key: "pos:sale1:sale1".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn split_kinds_exclude_foreign_tables_and_bind_in_order() {
+        let facts = supplied_facts();
+        for kind in FOREIGN_KINDS {
+            assert!(is_foreign(kind));
+            let split = sql_for_mode(kind, ObligationReadMode::Split, "co", &facts)
+                .unwrap_or_else(|| panic!("split SQL missing for {kind}"));
+            assert!(!split.sql.contains("pms_properties"), "split must not read PMS properties: {kind}");
+            assert!(!split.sql.contains("pms_sources"), "split must not read PMS sources: {kind}");
+            assert!(split.sql.starts_with("WITH scope AS (SELECT "), "split kind must be scoped: {kind}");
+            assert_eq!(split.binds.len(), split.sql.matches('?').count(), "bind count drifted for {kind}");
+            assert_eq!(split.binds[0], "co");
+            for forbidden in ["INSERT", "UPDATE ", "DELETE", "RETURNING", ";"] {
+                assert!(!split.sql.contains(forbidden), "split kind must not mutate: {kind} contains {forbidden}");
+            }
+        }
+        let hotel = sql_for_mode(ADDON_HOTEL, ObligationReadMode::Split, "co", &facts).unwrap();
+        assert_eq!(hotel.binds[1], POS_HOTEL_CHARGE);
+        assert!(hotel.binds[2..].contains(&"pos:sale1:sale1".to_owned()));
+        assert!(hotel.binds[2..].contains(&"br1".to_owned()));
+        let legacy = sql_for_mode(ADDON_HOTEL, ObligationReadMode::LegacyMigration, "co", &facts).unwrap();
+        assert_eq!(legacy.sql, sql(ADDON_HOTEL).unwrap());
+        assert_eq!(legacy.binds, vec!["co".to_owned(), POS_HOTEL_CHARGE.to_owned()]);
+        assert!(legacy.sql.contains("pms_properties"));
+    }
+
+    #[test]
+    fn split_fails_closed_on_unvalidated_facts() {
+        let empty = PmsObligationFacts::default();
+        for kind in FOREIGN_KINDS {
+            assert!(sql_for_mode(kind, ObligationReadMode::Split, "co", &empty).is_some(), "empty supplied facts must stay valid: {kind}");
+        }
+        let mut wrong_company = supplied_facts();
+        wrong_company.properties[0].company_id = "other".to_owned();
+        let mut orphan = supplied_facts();
+        orphan.room_charges[0].property_id = "missing".to_owned();
+        let mut duplicate = supplied_facts();
+        duplicate.properties.push(duplicate.properties[0].clone());
+        for facts in [&wrong_company, &orphan, &duplicate] {
+            for kind in FOREIGN_KINDS {
+                assert!(sql_for_mode(kind, ObligationReadMode::Split, "co", facts).is_none(), "unvalidated facts must fail closed: {kind}");
+            }
+        }
+        assert!(sql_for_mode("pos_obligation_unlisted", ObligationReadMode::Split, "co", &empty).is_none());
+        assert!(sql_for_mode(ADDON_HOTEL, ObligationReadMode::Split, "", &empty).is_none());
+        assert!(!is_foreign(ADDON_RESTAURANT));
+        assert!(!is_foreign(PACKAGE));
     }
 }

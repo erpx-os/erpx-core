@@ -89,6 +89,7 @@ pub async fn read_service_workspace_assets(
         image,
     })
 }
+const WORKSPACE_CAPTURE_SQL: &str = "WITH source AS MATERIALIZED (SELECT a.*,a.id=ANY($2::text[]) AS display,($3 AND a.lifecycle_status NOT IN ('retired','retirement_pending') AND ($4::text IS NULL OR a.branch_id=$4) AND ($5::text IS NULL OR a.department_id=$5)) AS picker FROM operational_assets a WHERE a.company_id=$1 AND (a.id=ANY($2::text[]) OR ($3 AND a.lifecycle_status NOT IN ('retired','retirement_pending') AND ($4::text IS NULL OR a.branch_id=$4) AND ($5::text IS NULL OR a.department_id=$5)))), measured AS (SELECT *,sum(char_length(to_jsonb(source)::text)) OVER () chars,count(*) OVER () count,row_number() OVER () ordinal FROM source) SELECT CASE WHEN chars<=2097152 AND count<=10000 THEN id END id,CASE WHEN chars<=2097152 AND count<=10000 THEN code END code,CASE WHEN chars<=2097152 AND count<=10000 THEN name END name,CASE WHEN chars<=2097152 AND count<=10000 THEN version END version,CASE WHEN chars<=2097152 AND count<=10000 THEN branch_id END branch_id,CASE WHEN chars<=2097152 AND count<=10000 THEN department_id END department_id,display,picker,encode(sha256(convert_to((to_jsonb(measured)-'chars'-'count'-'ordinal')::text,'UTF8')),'hex') digest FROM measured WHERE (chars<=2097152 AND count<=10000) OR ordinal=1 ORDER BY code,id";
 async fn capture(
     c: &mut PgConnection,
     company: &CompanyId,
@@ -100,12 +101,12 @@ async fn capture(
     if ids.len() > 10000
         || ids
             .iter()
-            .try_fold(0usize, |n, id| n.checked_add(id.len()))
+            .try_fold(0usize, |n, id| n.checked_add(id.chars().count()))
             .is_none_or(|n| n > 2097152)
     {
         return Err(limited());
     }
-    let rows=sqlx::query("WITH source AS MATERIALIZED (SELECT a.*,a.id=ANY($2::text[]) AS display,($3 AND a.lifecycle_status NOT IN ('retired','retirement_pending') AND ($4::text IS NULL OR a.branch_id=$4) AND ($5::text IS NULL OR a.department_id=$5)) AS picker FROM operational_assets a WHERE a.company_id=$1 AND (a.id=ANY($2::text[]) OR ($3 AND a.lifecycle_status NOT IN ('retired','retirement_pending') AND ($4::text IS NULL OR a.branch_id=$4) AND ($5::text IS NULL OR a.department_id=$5)))), measured AS (SELECT *,sum(octet_length(to_jsonb(source)::text)) OVER () bytes,count(*) OVER () count,row_number() OVER () ordinal FROM source) SELECT CASE WHEN bytes<=2097152 AND count<=10000 THEN id END id,CASE WHEN bytes<=2097152 AND count<=10000 THEN code END code,CASE WHEN bytes<=2097152 AND count<=10000 THEN name END name,CASE WHEN bytes<=2097152 AND count<=10000 THEN version END version,CASE WHEN bytes<=2097152 AND count<=10000 THEN branch_id END branch_id,CASE WHEN bytes<=2097152 AND count<=10000 THEN department_id END department_id,display,picker,encode(sha256(convert_to((to_jsonb(measured)-'bytes'-'count'-'ordinal')::text,'UTF8')),'hex') digest FROM measured WHERE (bytes<=2097152 AND count<=10000) OR ordinal=1 ORDER BY code,id").bind(company.as_str()).bind(ids).bind(include_picker).bind(branch).bind(department).fetch_all(c).await?;
+    let rows=sqlx::query(WORKSPACE_CAPTURE_SQL).bind(company.as_str()).bind(ids).bind(include_picker).bind(branch).bind(department).fetch_all(c).await?;
     let mut display = Vec::new();
     let mut picker = Vec::new();
     let mut digests = Vec::new();
@@ -226,6 +227,7 @@ pub async fn lock_service_asset_settlement(c: &mut PgConnection) -> Result<(), E
         .await?;
     Ok(())
 }
+const SETTLEMENT_CAPTURE_SQL: &str = "WITH refs AS MATERIALIZED(SELECT * FROM jsonb_to_recordset($2::jsonb) AS r(id text,company_id text,branch_id text,department_id text,asset_id text)),facts AS(SELECT source.id,to_jsonb(source)::text fact FROM refs source LEFT JOIN operational_assets asset ON asset.id=source.asset_id AND asset.company_id=source.company_id AND asset.branch_id=source.branch_id AND (source.department_id IS NULL OR asset.department_id=source.department_id) WHERE asset.id IS NULL),snapshot AS(SELECT coalesce(jsonb_agg(to_jsonb(facts) ORDER BY id,fact),'[]'::jsonb) value FROM facts) SELECT CASE WHEN char_length(value::text)<=2097152 THEN value::text END payload,(SELECT encode(sha256(convert_to(coalesce(string_agg(encode(sha256(convert_to(to_jsonb(a)::text,'UTF8')),'hex'),'' ORDER BY a.id),''),'UTF8')),'hex') FROM operational_assets a WHERE a.company_id=$1 AND EXISTS(SELECT 1 FROM refs r WHERE r.asset_id=a.id)) digest FROM snapshot";
 async fn capture_service_asset_settlement(
     c: &mut PgConnection,
     company: &CompanyId,
@@ -235,7 +237,7 @@ async fn capture_service_asset_settlement(
         return Err(changed());
     }
     let input = serde_json::to_value(sources).map_err(|_| limited())?;
-    let row=sqlx::query("WITH refs AS MATERIALIZED(SELECT * FROM jsonb_to_recordset($2::jsonb) AS r(id text,company_id text,branch_id text,department_id text,asset_id text)),facts AS(SELECT source.id,to_jsonb(source)::text fact FROM refs source LEFT JOIN operational_assets asset ON asset.id=source.asset_id AND asset.company_id=source.company_id AND asset.branch_id=source.branch_id AND (source.department_id IS NULL OR asset.department_id=source.department_id) WHERE asset.id IS NULL),snapshot AS(SELECT coalesce(jsonb_agg(to_jsonb(facts) ORDER BY id,fact),'[]'::jsonb) value FROM facts) SELECT CASE WHEN octet_length(value::text)<=2097152 THEN value::text END payload,(SELECT encode(sha256(convert_to(coalesce(string_agg(encode(sha256(convert_to(to_jsonb(a)::text,'UTF8')),'hex'),'' ORDER BY a.id),''),'UTF8')),'hex') FROM operational_assets a WHERE a.company_id=$1 AND EXISTS(SELECT 1 FROM refs r WHERE r.asset_id=a.id)) digest FROM snapshot").bind(company.as_str()).bind(input).fetch_one(c).await?;
+    let row=sqlx::query(SETTLEMENT_CAPTURE_SQL).bind(company.as_str()).bind(input).fetch_one(c).await?;
     let payload: Option<String> = row.try_get("payload")?;
     let facts = serde_json::from_str(&payload.ok_or_else(limited)?).map_err(|_| limited())?;
     Ok((facts, row.try_get("digest")?))
@@ -272,4 +274,24 @@ pub async fn read_service_asset_settlement(
         facts,
         digest,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_capture_sql_counts_text_in_scalars() {
+        assert!(WORKSPACE_CAPTURE_SQL.contains("sum(char_length(to_jsonb(source)::text)) OVER () chars"));
+        assert_eq!(WORKSPACE_CAPTURE_SQL.matches("chars<=2097152").count(), 7);
+        assert!(WORKSPACE_CAPTURE_SQL.contains("-'chars'-'count'-'ordinal'"));
+        assert!(!WORKSPACE_CAPTURE_SQL.contains("octet_length"));
+        assert!(!WORKSPACE_CAPTURE_SQL.contains("bytes"));
+    }
+
+    #[test]
+    fn settlement_capture_sql_counts_text_in_scalars() {
+        assert!(SETTLEMENT_CAPTURE_SQL.contains("char_length(value::text)<=2097152"));
+        assert!(!SETTLEMENT_CAPTURE_SQL.contains("octet_length"));
+    }
 }

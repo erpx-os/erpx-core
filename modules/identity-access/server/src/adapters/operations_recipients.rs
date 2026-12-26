@@ -17,7 +17,7 @@ pub async fn operations_recipient_allowed(
     review: bool,
     now: i64,
 ) -> Result<bool, Error> {
-    if !c.is_in_transaction() || company.is_empty() || user_id.is_empty() || user_id.len() > 200 {
+    if !c.is_in_transaction() || company.is_empty() || user_id.is_empty() || user_id.chars().count() > 200 {
         return Err(PersistenceError::new("OPERATIONS_RECIPIENT_INVALID").into());
     }
     let allowed: bool = sqlx::query_scalar(

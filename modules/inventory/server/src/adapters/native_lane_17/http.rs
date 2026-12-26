@@ -7,7 +7,7 @@
 
 use crate::adapters::native_lane_17::application::InventoryLane17Read;
 use crate::adapters::native_lane_17::domain::{
-    LaneReadKind, LaneReadRequest, READ_PATH, valid_id, valid_slug,
+    LaneReadKind, LaneReadRequest, READ_PATH, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -19,8 +19,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::adapters::native_lane_17::postgres::PgInventoryLane17Read as PgReader;
+use crate::domain::native_command::{ActorScope, forbidden};
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
 const MAX_BODY: usize = 16 * 1024;
 
 /// Exact registered Holding target injected by composition.
@@ -175,6 +176,7 @@ fn parse_body(bytes: &[u8]) -> Result<LaneReadRequest, BusinessError> {
         .ok_or_else(|| invalid("INVENTORY_LANE17_REQUEST_INVALID"))?;
     Ok(LaneReadRequest {
         company: String::new(),
+        branch: None,
         kind,
         values,
     })
@@ -193,15 +195,17 @@ async fn read(
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("INVENTORY_LANE17_COMPANY_INVALID"))?
-            .to_owned();
+        let scope = ActorScope::from_headers(request.headers(), CONTEXT_BRANCH)?;
+        if !scope.has("inventory.read") && !scope.has("finance.read") {
+            return Err(forbidden());
+        }
+        let (company, branch) = (scope.company.clone(), scope.branch.clone());
         let bytes = to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid("INVENTORY_LANE17_REQUEST_INVALID"))?;
         let mut request = parse_body(&bytes)?;
         request.company = company;
+        request.branch = branch;
         request.validate()?;
         let rows = reader.read(&request).await?;
         Ok::<_, BusinessError>(serde_json::json!({"rows": rows}))
@@ -238,6 +242,7 @@ mod tests {
         // A non-scalar is rejected by request validation, not by parsing.
         let bad = LaneReadRequest {
             company: "company-1".into(),
+            branch: None,
             kind: LaneReadKind::LandedCostScoped,
             values: vec![
                 json!({"x": 1}),

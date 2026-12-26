@@ -47,7 +47,10 @@ pub mod postgres;
 pub use application::{
     BetaBillingLinkPort, BetaBillingPort, BetaBillingPortFuture, BetaCatchallBackend,
     BetaCatchallFuture, BetaFilesPort, BetaFilesPortFuture, BetaInvitationIamPort,
-    BetaInvitationMailPort, BetaInvitationMaterial, BetaReportsPort, BetaReportsPortFuture,
+    BetaInvitationMailPort, BetaInvitationMaterial, BetaInvitationRequest, BetaReportsPort,
+    BetaReportsPortFuture,
 };
 pub use http::{BetaCatchallTarget, beta_catchall_router};
-pub use postgres::PgBetaCatchallBackend;
+pub use postgres::{
+    PgBetaBillingStatus, PgBetaCatchallBackend, PgBetaReports, PgBetaStorage,
+};

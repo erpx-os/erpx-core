@@ -50,14 +50,19 @@ fn router() -> Router {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Probe { conflict_on_rework: true }),
+        backend: Arc::new(Probe {
+            conflict_on_rework: true,
+        }),
     }])
     .unwrap()
 }
 
 #[test]
 fn owner_sql_is_pinned() {
-    assert!(SCOPED_ORDER_SQL.contains("FROM manufacturing_orders o JOIN manufacturing_specifications s"));
+    assert!(
+        SCOPED_ORDER_SQL
+            .contains("FROM manufacturing_orders o JOIN manufacturing_specifications s")
+    );
     assert!(SCOPED_ORDER_SQL.contains("JOIN commerce_products p ON p.id=s.output_product_id"));
     assert!(SCOPED_ORDER_SQL.contains("p.tracking_mode output_tracking_mode"));
     assert!(SCOPED_ORDER_SQL.contains("WHERE o.id=$1 AND o.company_id=$2"));
@@ -65,7 +70,9 @@ fn owner_sql_is_pinned() {
     assert!(SPECIFICATION_LINES_SQL.contains("FROM manufacturing_specification_lines l"));
     assert!(SPECIFICATION_LINES_SQL.contains("ORDER BY l.ordinal"));
     assert!(REPORT_ACTOR_SQL.contains("action='report' AND version=$2"));
-    assert!(OPERATION_SQL.contains("FROM manufacturing_specification_operations WHERE id=$1 AND specification_id=$2"));
+    assert!(OPERATION_SQL.contains(
+        "FROM manufacturing_specification_operations WHERE id=$1 AND specification_id=$2"
+    ));
     assert!(ATTACHMENT_SETS_SQL.contains("FROM attachment_sets WHERE company_id=$1"));
 }
 
@@ -73,7 +80,9 @@ async fn call(router: Router, raw: String) -> (u16, Value, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+    let server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(raw.as_bytes()).await.unwrap();
     let mut bytes = Vec::new();
@@ -87,7 +96,11 @@ async fn call(router: Router, raw: String) -> (u16, Value, String) {
         .and_then(|value| value.parse().ok())
         .unwrap();
     let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-    (status, serde_json::from_str(body).unwrap_or(Value::Null), text)
+    (
+        status,
+        serde_json::from_str(body).unwrap_or(Value::Null),
+        text,
+    )
 }
 
 const HOST: &str = "Host: acme.example.test\r\n";
@@ -111,7 +124,10 @@ async fn valid_reserve_returns_200_data_envelope_with_key() {
         body,
         json!({"data": {"action": "reserve", "operation": "manufacturing.order.reserve", "key": "order-key-1", "echoId": "order-1"}})
     );
-    assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+    assert!(
+        head.to_lowercase()
+            .contains("cache-control: private, no-store")
+    );
 }
 
 #[tokio::test]
@@ -165,15 +181,17 @@ async fn schema_violations_are_422_with_the_slice_code() {
     ] {
         let (status, parsed, _) = call(router(), post(body)).await;
         assert_eq!(status, 422, "{body}");
-        assert_eq!(parsed["error"]["code"], "MANUFACTURING_ORDER_REQUEST_INVALID", "{body}");
+        assert_eq!(
+            parsed["error"]["code"], "MANUFACTURING_ORDER_REQUEST_INVALID",
+            "{body}"
+        );
     }
 }
 
 #[tokio::test]
 async fn get_on_the_command_route_is_405() {
-    let raw = format!(
-        "GET /api/v1/holdings/acme/production HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"
-    );
+    let raw =
+        format!("GET /api/v1/holdings/acme/production HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n");
     let (status, _, _) = call(router(), raw).await;
     assert_eq!(status, 405);
 }
@@ -184,14 +202,20 @@ fn duplicate_registered_targets_are_rejected() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Probe { conflict_on_rework: false }),
+        backend: Arc::new(Probe {
+            conflict_on_rework: false,
+        }),
     };
     assert!(production_order_command_router(vec![target(), target()]).is_err());
-    assert!(production_order_command_router(vec![ProductionOrderHttpTarget {
-        host: "acme.example.test".into(),
-        holding_slug: "acme".into(),
-        origin: "http://acme.example.test".into(),
-        backend: Arc::new(Probe { conflict_on_rework: false }),
-    }])
-    .is_err());
+    assert!(
+        production_order_command_router(vec![ProductionOrderHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "http://acme.example.test".into(),
+            backend: Arc::new(Probe {
+                conflict_on_rework: false
+            }),
+        }])
+        .is_err()
+    );
 }

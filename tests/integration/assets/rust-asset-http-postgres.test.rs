@@ -10,7 +10,7 @@ mod fixture;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::{HeaderMap, HeaderValue, Request, StatusCode},
 };
 use erpx_assets_server::public::asset_http::{AssetHttpTarget, asset_router};
 use erpx_assets_server::public::asset_register::{AcquisitionCostProvider, AssetFuture, NewAsset};
@@ -23,6 +23,13 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
 use tower::ServiceExt;
+use erpx_platform_composition::assets_read::{
+    AssetsActorResolver, assets_read_execute_all_composed_router,
+};
+use erpx_platform_composition::business_http::BusinessScopeSlugs;
+use erpx_platform_composition::workspace_query::assets::{
+    PgAssetsReadActorEntry, PgAssetsReadActorResolver,
+};
 
 const MAKER_PRODUCT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MAKER_BROWSER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -978,6 +985,193 @@ async fn stale_versions_disposal_guards_and_foreign_scope_refuse_without_writes(
                 .unwrap(),
                 "retirement_pending"
             );
+        })
+        .await
+    })
+    .await;
+}
+
+struct NoSlugs;
+
+impl BusinessScopeSlugs for NoSlugs {
+    fn slugs(
+        &self,
+        _headers: &HeaderMap,
+    ) -> Result<(Option<String>, Option<String>), BusinessError> {
+        Ok((None, None))
+    }
+}
+
+fn read_resolver(f: &Fixture) -> Arc<PgAssetsReadActorResolver> {
+    Arc::new(
+        PgAssetsReadActorResolver::new(vec![
+            PgAssetsReadActorEntry::new(
+                f.authorizer.clone(),
+                HoldingId::new("h001").unwrap(),
+                "acme.example.test".into(),
+                "acme".into(),
+                Arc::new(auth::policy()),
+                Arc::new(NoSlugs),
+            )
+            .unwrap(),
+        ])
+        .unwrap(),
+    )
+}
+
+fn resolve_headers(cookie: Option<String>, forged_company: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("host", HeaderValue::from_static("acme.example.test"));
+    if let Some(cookie) = cookie {
+        headers.insert(
+            "cookie",
+            HeaderValue::from_str(&cookie).unwrap(),
+        );
+    }
+    headers.insert(
+        "x-erpx-context-company",
+        HeaderValue::from_str(forged_company).unwrap(),
+    );
+    headers.insert("x-erpx-context-user", HeaderValue::from_static("attacker"));
+    headers.insert(
+        "x-erpx-context-assignment",
+        HeaderValue::from_static("forged"),
+    );
+    headers.insert("x-erpx-context-role", HeaderValue::from_static("owner"));
+    headers
+}
+
+#[tokio::test]
+async fn assets_read_resolver_uses_verified_session_and_ignores_forged_headers() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let f = seed(&control, &holding).await;
+            let resolver = read_resolver(&f);
+            let cookie = format!(
+                "__Host-erpx-product={}; erpx_company_h001=company",
+                f.maker
+            );
+            let actor = resolver
+                .resolve(
+                    "acme.example.test",
+                    "acme",
+                    &resolve_headers(Some(cookie.clone()), "company-b"),
+                )
+                .await
+                .unwrap();
+            assert_eq!(actor.company_id, "company");
+            assert_eq!(actor.user_id.as_deref(), Some("user"));
+            assert_eq!(actor.assignment_id.as_deref(), Some("assets-grant"));
+            assert_eq!(actor.assignment_version, Some(3));
+            assert_eq!(actor.role_revision, Some(1));
+            let app = assets_read_execute_all_composed_router(
+                vec![(
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "https://acme.example.test".to_owned(),
+                    f.holding.clone(),
+                )],
+                resolver.clone(),
+            )
+            .unwrap();
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/assets/lock-plan")
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("content-type", "application/json")
+                .header("cookie", cookie)
+                .header("x-erpx-context-company", "company-b")
+                .header("x-erpx-context-user", "attacker")
+                .header("x-erpx-context-assignment", "forged")
+                .header("x-erpx-context-role", "owner")
+                .body(Body::from(r#"{"kind":"asset-lock-assignment","scope":{}}"#))
+                .unwrap();
+            let (status, payload) = call(&app, request).await;
+            assert_eq!(status, StatusCode::OK, "{payload}");
+            assert_eq!(payload["data"]["kind"], "asset-lock-assignment");
+        })
+        .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn assets_read_resolver_denies_forged_missing_and_ungranted_actors() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let f = seed(&control, &holding).await;
+            let resolver = read_resolver(&f);
+            let error = resolver
+                .resolve(
+                    "acme.example.test",
+                    "acme",
+                    &resolve_headers(None, "company"),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unauthenticated);
+            assert_eq!(error.code, "UNAUTHENTICATED");
+            let app = assets_read_execute_all_composed_router(
+                vec![(
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "https://acme.example.test".to_owned(),
+                    f.holding.clone(),
+                )],
+                resolver.clone(),
+            )
+            .unwrap();
+            let request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/assets/lock-plan")
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("content-type", "application/json")
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-user", "user")
+                .header("x-erpx-context-assignment", "assets-grant")
+                .header("x-erpx-context-role", "owner")
+                .body(Body::from(r#"{"kind":"asset-lock-assignment","scope":{}}"#))
+                .unwrap();
+            let (status, payload) = call(&app, request).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{payload}");
+            assert_eq!(payload["error"]["code"], "UNAUTHENTICATED");
+            assert!(payload.get("data").is_none());
+            let without_company = resolver
+                .resolve(
+                    "acme.example.test",
+                    "acme",
+                    &resolve_headers(
+                        Some(format!("__Host-erpx-product={}", f.maker)),
+                        "company",
+                    ),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(without_company.code, "UNAUTHENTICATED");
+            sqlx::raw_sql(
+                "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','custom_assets_denied_read','Denied read',false,1,'active');\
+                 INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_assets_denied_read',1,'[]','[]','[\"holding\"]','fixture',0);\
+                 UPDATE assignments SET role='custom_assets_denied_read' WHERE id='reviewer-grant';",            )
+            .execute(holding.raw())
+            .await
+            .unwrap();
+            let denied = resolver
+                .resolve(
+                    "acme.example.test",
+                    "acme",
+                    &resolve_headers(
+                        Some(format!(
+                            "__Host-erpx-product={}; erpx_company_h001=company",
+                            f.reviewer
+                        )),
+                        "company",
+                    ),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(denied.kind, FailureKind::Forbidden);
         })
         .await
     })

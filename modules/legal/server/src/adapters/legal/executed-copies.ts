@@ -1,4 +1,4 @@
-import {legalPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {legalPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {withLegalPurchasedCommand,requireLegalItemPurchasedRead,inLegacyLegalOperationsUnit} from '@erpx/legal-server/adapters/purchases';
 import "server-only";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";

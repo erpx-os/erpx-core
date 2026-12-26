@@ -22,7 +22,7 @@ fn field_purposes_keep_the_legacy_classification() {
 }
 
 #[test]
-fn component_context_matches_javascript_utf16_limit() {
+fn component_context_matches_unicode_scalar_limit() {
     assert_eq!(component_ref(Some("   ")), None);
     assert_eq!(component_ref(Some("  room  ")), Some("room"));
     assert_eq!(component_ref(Some("\u{feff}room\u{feff}")), Some("room"));
@@ -31,6 +31,8 @@ fn component_context_matches_javascript_utf16_limit() {
         Some("\u{0085}room\u{0085}")
     );
     assert_eq!(component_ref(Some("\u{feff}")), None);
-    assert!(validate_component_ref(Some(&"😀".repeat(90))).is_ok());
-    assert!(validate_component_ref(Some(&"😀".repeat(91))).is_err());
+    assert!(validate_component_ref(Some(&"😀".repeat(180))).is_ok());
+    assert!(validate_component_ref(Some(&"😀".repeat(181))).is_err());
+    assert!(validate_component_ref(Some(&"ก".repeat(180))).is_ok());
+    assert!(validate_component_ref(Some(&"ก".repeat(181))).is_err());
 }

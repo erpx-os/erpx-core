@@ -97,6 +97,25 @@ pub trait NativeCommandHttpBackend: Send + Sync {
     }
 }
 
+pub type PeoplePayrollPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct PeoplePayrollPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [serde_json::Value],
+}
+
+pub trait PeoplePayrollPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: PeoplePayrollPlanExecuteRequest<'a>,
+    ) -> PeoplePayrollPlanExecuteFuture<'a>;
+}
+
 #[derive(Clone)]
 pub struct NativeCommandHttpTarget {
     pub host: String,
@@ -107,10 +126,24 @@ pub struct NativeCommandHttpTarget {
 
 struct AppState {
     targets: BTreeMap<(String, String), NativeCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn PeoplePayrollPlanExecutePort>>,
     companies: BTreeMap<String, Arc<dyn NativeCommandHttpBackend>>,
     /// Test-profile fallback for unregistered fixture companies; the
     /// backend's default pool serves them on the caller's unit.
     default_company: Option<Arc<dyn NativeCommandHttpBackend>>,
+}
+
+fn merge_executed(statement: &mut serde_json::Value, executed: serde_json::Value) {
+    match executed {
+        serde_json::Value::Object(object) => {
+            if let serde_json::Value::Object(planned) = statement {
+                planned.extend(object);
+            }
+        }
+        other => {
+            statement["rows"] = other;
+        }
+    }
 }
 
 fn invalid() -> BusinessError {
@@ -153,7 +186,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin[8..].contains('/')
         && !origin.contains('@')
@@ -161,7 +194,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -308,7 +341,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -322,79 +355,103 @@ async fn plan_read(
         // MAX_VALUES cap, so this branch parses the read envelope directly
         // under the same kind/value bounds and the exact assembled arity
         // check below; the bounded body caps total size.
-        if let Some(runtime_predicate) = value.get("runtimePredicate") {
-            let fragment = runtime_predicate.as_str().ok_or_else(invalid)?;
-            let kind = value
-                .get("kind")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(invalid)?;
-            if kind.is_empty()
-                || kind.len() > 120
-                || !kind
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-            {
-                return Err(invalid());
-            }
-            if let Some(now) = value.get("now") {
-                match now {
-                    serde_json::Value::Null => {}
-                    serde_json::Value::Number(number) => {
-                        if !number.as_i64().is_some_and(|now| now >= 0) {
-                            return Err(invalid());
-                        }
-                    }
-                    _ => return Err(invalid()),
-                }
-            }
-            let values = value
-                .get("values")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .ok_or_else(invalid)?;
-            if values.iter().any(|item| item.to_string().len() > 16 * 1024) {
-                return Err(invalid());
-            }
-            let statement =
-                crate::adapters::native_read_sql::read_statement(kind).ok_or_else(invalid)?;
-            let sql = crate::adapters::native_read_sql::assembled_fragment_read(kind, fragment)
-                .and_then(|result| result.ok())
-                .ok_or_else(invalid)?;
-            if values.len() != statement.bind_count + fragment.matches('?').count() {
-                return Err(invalid());
-            }
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": sql, "values": values }]
-            }));
-        }
-        let command = NativeCommand::parse_read(&value)?;
-        if !crate::adapters::native_read_sql::is_read(&command.kind) {
-            return Err(invalid());
-        }
-        if crate::adapters::native_read_sql::is_fragment_read(&command.kind) {
-            return Err(invalid());
-        }
-        // Dynamic startup/financial entry kinds (built/eng production
-        // shapes) are planned from the stamped/validated segment in the
-        // owner registry; a dynamic kind that does not plan fails closed
-        // here and never falls through to the static template statement.
-        // Fragment kinds above keep the assembled_fragment_read guards.
-        if crate::adapters::native_read_sql::is_dynamic_read(&command.kind) {
-            let (sql, values) =
-                crate::adapters::native_read_sql::dynamic_statement(&command.kind, &command.values)
+        let (kind, sql, values): (String, String, Vec<serde_json::Value>) =
+            if let Some(runtime_predicate) = value.get("runtimePredicate") {
+                let fragment = runtime_predicate.as_str().ok_or_else(invalid)?;
+                let kind = value
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
                     .ok_or_else(invalid)?;
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": sql, "values": values }]
-            }));
+                if kind.is_empty()
+                    || kind.chars().count() > 120
+                    || !kind
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+                {
+                    return Err(invalid());
+                }
+                if let Some(now) = value.get("now") {
+                    match now {
+                        serde_json::Value::Null => {}
+                        serde_json::Value::Number(number) => {
+                            if !number.as_i64().is_some_and(|now| now >= 0) {
+                                return Err(invalid());
+                            }
+                        }
+                        _ => return Err(invalid()),
+                    }
+                }
+                let values = value
+                    .get("values")
+                    .and_then(serde_json::Value::as_array)
+                    .cloned()
+                    .ok_or_else(invalid)?;
+                if values
+                    .iter()
+                    .any(|item| item.to_string().chars().count() > 16 * 1024)
+                {
+                    return Err(invalid());
+                }
+                let statement =
+                    crate::adapters::native_read_sql::read_statement(kind).ok_or_else(invalid)?;
+                let sql =
+                    crate::adapters::native_read_sql::assembled_fragment_read(kind, fragment)
+                        .and_then(|result| result.ok())
+                        .ok_or_else(invalid)?;
+                if values.len() != statement.bind_count + fragment.matches('?').count() {
+                    return Err(invalid());
+                }
+                (kind.to_owned(), sql, values)
+            } else {
+                let command = NativeCommand::parse_read(&value)?;
+                if !crate::adapters::native_read_sql::is_read(&command.kind) {
+                    return Err(invalid());
+                }
+                if crate::adapters::native_read_sql::is_fragment_read(&command.kind) {
+                    return Err(invalid());
+                }
+                if crate::adapters::native_read_sql::is_dynamic_read(&command.kind) {
+                    let (sql, values) = crate::adapters::native_read_sql::dynamic_statement(
+                        &command.kind,
+                        &command.values,
+                    )
+                    .ok_or_else(invalid)?;
+                    (command.kind.clone(), sql, values)
+                } else {
+                    let statement = crate::adapters::native_read_sql::read_statement(
+                        &command.kind,
+                    )
+                    .ok_or_else(invalid)?;
+                    if command.values.len() != statement.bind_count {
+                        return Err(invalid());
+                    }
+                    (
+                        command.kind.clone(),
+                        statement.sql.to_owned(),
+                        command.values.clone(),
+                    )
+                }
+            };
+        let executed = match &state.plan_executor {
+            Some(executor) => Some(
+                executor
+                    .execute_plan(PeoplePayrollPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &kind,
+                        sql: &sql,
+                        values: &values,
+                    })
+                    .await?,
+            ),
+            None => None,
+        };
+        let mut planned = serde_json::json!({ "sql": sql, "values": values });
+        if let Some(executed) = executed {
+            merge_executed(&mut planned, executed);
         }
-        let statement =
-            crate::adapters::native_read_sql::read_statement(&command.kind).ok_or_else(invalid)?;
-        if command.values.len() != statement.bind_count {
-            return Err(invalid());
-        }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": statement.sql, "values": command.values }]
-        }))
+        Ok(serde_json::json!({ "statements": [planned] }))
     }
     .await;
     match result {
@@ -413,7 +470,7 @@ async fn plan_write(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -443,6 +500,36 @@ async fn plan_write(
                 "sql": next_sql,
                 "values": next_values,
             }));
+        }
+        if let Some(executor) = &state.plan_executor {
+            for planned_statement in &mut statements {
+                let kind = planned_statement
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_owned();
+                let sql = planned_statement
+                    .get("sql")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(invalid)?
+                    .to_owned();
+                let values = planned_statement
+                    .get("values")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or_else(invalid)?
+                    .clone();
+                let executed = executor
+                    .execute_plan(PeoplePayrollPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind: &kind,
+                        sql: &sql,
+                        values: &values,
+                    })
+                    .await?;
+                merge_executed(planned_statement, executed);
+            }
         }
         Ok(serde_json::json!({ "statements": statements }))
     }
@@ -620,50 +707,69 @@ async fn guard_plan(
         // write-envelope MAX_VALUES cap (65 binds), so this branch parses
         // the envelope directly under the same kind/value bounds and the
         // exact registered arity check; the bounded body caps total size.
-        if let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str) {
-            if let Some(guard) = crate::adapters::native_read_sql::flow_source_guard_statement(kind) {
-                let step = value
-                    .get("operation")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|step| !step.is_empty() && step.len() <= 180)
-                    .ok_or_else(invalid)?;
-                if let Some(now) = value.get("now") {
-                    match now {
-                        serde_json::Value::Null => {}
-                        serde_json::Value::Number(number) => {
-                            if !number.as_i64().is_some_and(|now| now >= 0) {
-                                return Err(invalid());
-                            }
+        if let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str)
+            && let Some(guard) =
+                crate::adapters::native_read_sql::flow_source_guard_statement(kind)
+        {
+            let step = value
+                .get("operation")
+                .and_then(serde_json::Value::as_str)
+                .filter(|step| !step.is_empty() && step.chars().count() <= 180)
+                .ok_or_else(invalid)?;
+            if let Some(now) = value.get("now") {
+                match now {
+                    serde_json::Value::Null => {}
+                    serde_json::Value::Number(number) => {
+                        if !number.as_i64().is_some_and(|now| now >= 0) {
+                            return Err(invalid());
                         }
-                        _ => return Err(invalid()),
                     }
+                    _ => return Err(invalid()),
                 }
-                let values = value
-                    .get("values")
-                    .and_then(serde_json::Value::as_array)
-                    .cloned()
-                    .ok_or_else(invalid)?;
-                if values.len() != guard.bind_count
-                    || values.iter().any(|item| item.to_string().len() > 16 * 1024)
-                {
-                    return Err(invalid());
-                }
-                let company = headers
-                    .get("x-erpx-context-company")
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let sql = format!(
-                    "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
-                    guard.sql
-                );
-                let mut planned = vec![serde_json::json!(key.as_str()), serde_json::json!(step)];
-                planned.extend(values);
-                return Ok(serde_json::json!({
-                    "data": { "sql": sql, "values": planned },
-                    "context": { "companyId": company },
-                }));
             }
+            let values = value
+                .get("values")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .ok_or_else(invalid)?;
+            if values.len() != guard.bind_count
+                || values
+                    .iter()
+                    .any(|item| item.to_string().chars().count() > 16 * 1024)
+            {
+                return Err(invalid());
+            }
+            let company = headers
+                .get("x-erpx-context-company")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let sql = format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
+                guard.sql
+            );
+            let mut data = serde_json::json!({ "sql": sql, "values": [] });
+            if let Some(executor) = &state.plan_executor {
+                let condition = format!("SELECT ({}) AS allowed", guard.sql);
+                let executed = executor
+                    .execute_plan(PeoplePayrollPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &target.holding_slug,
+                        headers: &headers,
+                        kind,
+                        sql: &condition,
+                        values: &values,
+                    })
+                    .await?;
+                merge_executed(&mut data, executed);
+            }
+            let mut planned = vec![serde_json::json!(key.as_str()), serde_json::json!(step)];
+            planned.extend(values);
+            data["values"] = serde_json::Value::Array(planned);
+            return Ok(serde_json::json!({
+                "data": data,
+                "context": { "companyId": company },
+            }));
         }
         let kind = value
             .get("kind")
@@ -746,7 +852,8 @@ async fn lock_plan(
         if !(command.kind.starts_with("pp_lock_") || command.kind.starts_with("pp_tx_")) {
             return Err(invalid());
         }
-        target
+        let kind = command.kind.clone();
+        let reply = target
             .backend
             .plan_lock(NativeCommandHttpRequest {
                 host: &target.host,
@@ -755,8 +862,39 @@ async fn lock_plan(
                 command: &command,
                 key: &key,
             })
-            .await
-            .map(|reply| reply.value())
+            .await?;
+        let mut value = reply.value();
+        if let Some(executor) = &state.plan_executor {
+            let data = value
+                .get("data")
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(invalid)?;
+            let sql = data
+                .get("sql")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(invalid)?
+                .to_owned();
+            let values = data
+                .get("values")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(invalid)?
+                .clone();
+            let executed = executor
+                .execute_plan(PeoplePayrollPlanExecuteRequest {
+                    host: &target.host,
+                    holding_slug: &target.holding_slug,
+                    headers: &headers,
+                    kind: &kind,
+                    sql: &sql,
+                    values: &values,
+                })
+                .await?;
+            let data = value
+                .get_mut("data")
+                .ok_or_else(invalid)?;
+            merge_executed(data, executed);
+        }
+        Ok(value)
     }
     .await;
     match result {
@@ -805,6 +943,13 @@ async fn company_lock_plan(
 pub fn native_command_router(
     targets: Vec<NativeCommandHttpTarget>,
 ) -> Result<Router, BusinessError> {
+    native_command_router_with_plan_executor(targets, None)
+}
+
+pub fn native_command_router_with_plan_executor(
+    targets: Vec<NativeCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn PeoplePayrollPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         let host = target.host.split(':').next().unwrap_or_default().to_owned();
@@ -848,6 +993,7 @@ pub fn native_command_router(
         )
         .with_state(Arc::new(AppState {
             targets: configured,
+            plan_executor,
             companies: BTreeMap::new(),
             default_company: None,
         })))
@@ -891,6 +1037,7 @@ pub fn native_command_company_router_with_default(
         )
         .with_state(Arc::new(AppState {
             targets: BTreeMap::new(),
+            plan_executor: None,
             companies,
             default_company,
         })))
@@ -958,11 +1105,60 @@ mod tests {
     }
 
     fn state(target: NativeCommandHttpTarget) -> Arc<AppState> {
+        state_with_executor(target, None)
+    }
+
+    fn state_with_executor(
+        target: NativeCommandHttpTarget,
+        plan_executor: Option<Arc<dyn PeoplePayrollPlanExecutePort>>,
+    ) -> Arc<AppState> {
         Arc::new(AppState {
             targets: BTreeMap::from([((target.host.clone(), target.holding_slug.clone()), target)]),
+            plan_executor,
             companies: BTreeMap::new(),
             default_company: None,
         })
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<Mutex<Vec<String>>>,
+        deny: bool,
+    }
+
+    impl PeoplePayrollPlanExecutePort for ProbeExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: PeoplePayrollPlanExecuteRequest<'a>,
+        ) -> PeoplePayrollPlanExecuteFuture<'a> {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.kind,
+                request.sql,
+                serde_json::to_string(request.values).unwrap()
+            ));
+            let deny = self.deny;
+            Box::pin(async move {
+                if deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(json!({"rows": [{"id": "person-1"}]}))
+            })
+        }
+    }
+
+    fn executor_target(backend: Arc<dyn NativeCommandHttpBackend>) -> NativeCommandHttpTarget {
+        NativeCommandHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }
     }
 
     fn post(origin: Option<&str>, key: Option<&str>, body: &str) -> Request {
@@ -1249,5 +1445,309 @@ mod tests {
         let response = run(state.clone(), body).await;
         assert_eq!(response.status(), Code::UNPROCESSABLE_ENTITY);
         assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    async fn plan_body(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
+            response.into_body(),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn plan_read_executes_static_and_fragment_reads_with_full_payload() {
+        let backend = Arc::new(Probe::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = state_with_executor(
+            executor_target(backend.clone()),
+            Some(executor),
+        );
+        let response = plan_read(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("pp-key-0010"),
+                r#"{"kind":"people_payroll_rd_exec_active_person","values":["company-1","user-1"],"now":1}"#,
+            ),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::OK, "{payload}");
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            json!(["company-1", "user-1"])
+        );
+        assert_eq!(
+            payload["data"]["statements"][0]["rows"][0]["id"],
+            "person-1"
+        );
+        assert!(
+            payload["data"]["statements"][0]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.starts_with("SELECT legal_name FROM hr_people")),
+            "{payload}"
+        );
+        let response = plan_read(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("pp-key-0011"),
+                r#"{"kind":"people_payroll_rd_people_clearance_notification_frag","values":["id-1","company-1"],"now":1,"runtimePredicate":"FALSE"}"#,
+            ),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::OK, "{payload}");
+        assert!(payload["data"]["statements"][0]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.contains("(FALSE)")));
+        assert_eq!(payload["data"]["statements"][0]["rows"][0]["id"], "person-1");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_read_executor_preserves_not_found_origin_and_denial() {
+        let backend = Arc::new(Probe::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let state = state_with_executor(executor_target(backend), Some(executor));
+        let body = r#"{"kind":"people_payroll_rd_exec_active_person","values":["company-1","user-1"],"now":1}"#;
+        let response = plan_read(
+            State(state.clone()),
+            Path("unknown".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0012"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::NOT_FOUND, "{payload}");
+        assert_eq!(payload["error"]["code"], "NOT_FOUND");
+        let response = plan_read(
+            State(state.clone()),
+            Path("acme".into()),
+            post(Some("https://evil.test"), Some("pp-key-0012"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::FORBIDDEN, "{payload}");
+        assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+        let response = plan_read(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("pp-key-0012"),
+                r#"{"kind":"not_a_real_read","values":[1],"now":1}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), Code::UNPROCESSABLE_ENTITY);
+        assert!(seen.lock().unwrap().is_empty());
+        let denying: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: true,
+        });
+        let denied_state = state_with_executor(
+            executor_target(Arc::new(Probe::default())),
+            Some(denying),
+        );
+        let response = plan_read(
+            State(denied_state),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0013"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::FORBIDDEN, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+    }
+
+    #[tokio::test]
+    async fn plan_read_without_executor_stays_plan_only() {
+        let state = state(executor_target(Arc::new(Probe::default())));
+        let response = plan_read(
+            State(state),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("pp-key-0014"),
+                r#"{"kind":"people_payroll_rd_exec_active_person","values":["company-1","user-1"],"now":1}"#,
+            ),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::OK, "{payload}");
+        assert!(payload["data"]["statements"][0].get("rows").is_none());
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+    }
+
+    #[test]
+    fn origin_and_slug_bounds_count_unicode_scalars() {
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(valid_origin("https://é.example.test"));
+        assert!(!valid_origin("https://"));
+    }
+
+    #[tokio::test]
+    async fn plan_write_executes_primary_and_followups_with_full_payload() {
+        let backend = Arc::new(Probe::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let write_state = state_with_executor(executor_target(backend.clone()), Some(executor));
+        let body = r#"{"kind":"tech_provision_stmt_4","values":["id-1",[]],"now":1,"statements":[{"kind":"tech_provision_stmt_5","values":["g-1","a-1"]}]}"#;
+        let response = plan_write(
+            State(write_state),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0020"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::OK, "{payload}");
+        assert_eq!(payload["data"]["statements"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["data"]["statements"][0]["kind"], "tech_provision_stmt_4");
+        assert_eq!(payload["data"]["statements"][0]["rows"][0]["id"], "person-1");
+        assert_eq!(payload["data"]["statements"][0]["values"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["data"]["statements"][0]["values"][1], "id-1");
+        assert_eq!(payload["data"]["statements"][1]["kind"], "tech_provision_stmt_5");
+        assert_eq!(payload["data"]["statements"][1]["rows"][0]["id"], "person-1");
+        assert_eq!(payload["data"]["statements"][1]["values"], json!(["a-1", "g-1"]));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        assert!(seen.lock().unwrap()[1].contains("UPDATE people_provision_grants"));
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_write_denial_and_without_executor() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let denying: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: true,
+        });
+        let denied_state = state_with_executor(
+            executor_target(Arc::new(Probe::default())),
+            Some(denying),
+        );
+        let body = r#"{"kind":"tech_provision_stmt_4","values":["id-1",[]],"now":1}"#;
+        let response = plan_write(
+            State(denied_state),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0021"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::FORBIDDEN, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        let plain_state = state(executor_target(Arc::new(Probe::default())));
+        let response = plan_write(
+            State(plain_state),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0022"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::OK, "{payload}");
+        assert!(payload["data"]["statements"][0].get("rows").is_none());
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn lock_plan_executes_backend_statement_with_full_payload() {
+        let backend = Arc::new(Probe::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let lock_state = state_with_executor(executor_target(backend.clone()), Some(executor));
+        let body = r#"{"kind":"pp_lock_engagement","values":["e"],"now":1}"#;
+        let response = lock_plan(
+            State(lock_state),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0023"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::OK, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["id"], "person-1");
+        assert_eq!(
+            payload["data"]["sql"],
+            "SELECT id FROM hr_engagements WHERE id=? FOR UPDATE"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(seen.lock().unwrap()[0].contains("pp_lock_engagement"));
+        assert!(seen.lock().unwrap()[0].contains("SELECT id FROM hr_engagements"));
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
+        let denying: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: true,
+        });
+        let denied_state = state_with_executor(
+            executor_target(Arc::new(Probe::default())),
+            Some(denying),
+        );
+        let response = lock_plan(
+            State(denied_state),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0024"), body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::FORBIDDEN, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+    }
+
+    #[tokio::test]
+    async fn guard_flow_source_executes_condition_with_full_payload() {
+        let backend = Arc::new(Probe::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let executor: Arc<dyn PeoplePayrollPlanExecutePort> = Arc::new(ProbeExecutor {
+            seen: seen.clone(),
+            deny: false,
+        });
+        let guard_state = state_with_executor(executor_target(backend.clone()), Some(executor));
+        let body = json!({
+            "kind": "pp_guard_workforce_flow_source_noevidence_noauth_nohr",
+            "operation": "workforce-flow-source",
+            "values": vec!["v"; 29],
+            "now": 1,
+        })
+        .to_string();
+        let response = guard_plan(
+            State(guard_state),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("pp-key-0025"), &body),
+        )
+        .await;
+        let (status, payload) = plan_body(response).await;
+        assert_eq!(status, Code::OK, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["id"], "person-1");
+        assert!(payload["data"]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.starts_with("INSERT INTO command_assertions")));
+        assert_eq!(payload["data"]["values"].as_array().unwrap().len(), 31);
+        assert_eq!(payload["data"]["values"][0], "pp-key-0025");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(seen.lock().unwrap()[0].contains("AS allowed"));
+        assert!(backend.seen.lock().unwrap().is_empty());
     }
 }

@@ -98,13 +98,9 @@ fn positive_int(value: &Value) -> Result<i64, BusinessError> {
     };
     let version = if number.is_i64() || number.is_u64() {
         number.as_i64()
-    } else if let Some(float) = number.as_f64().filter(|value| {
+    } else { number.as_f64().filter(|value| {
         value.fract() == 0.0 && *value >= i64::MIN as f64 && *value <= i64::MAX as f64
-    }) {
-        Some(float as i64)
-    } else {
-        None
-    };
+    }).map(|float| float as i64) };
     let Some(version) = version else {
         return Err(validation(if number.is_f64() {
             "Expected integer, received float"

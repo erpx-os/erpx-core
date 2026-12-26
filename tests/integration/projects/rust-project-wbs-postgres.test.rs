@@ -375,3 +375,63 @@ async fn graph_cost_sources_do_not_reveal_foreign_company_journals() {
         tx.rollback().await.unwrap();
     }).await;
 }
+
+#[tokio::test]
+async fn cross_company_same_owner_wbs_reads_are_denied_and_leave_rows_unchanged() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut reader = PgProjectWbsRead::new(connection);
+                    let own_company_owner =
+                        actor("owner", "company", &["records.read"], &["projects"]);
+                    let denied = business(
+                        project_wbs(&own_company_owner, &mut reader, "project-foreign", NOW)
+                            .await
+                            .unwrap_err(),
+                    );
+                    assert_eq!(denied.kind, FailureKind::NotFound);
+                    assert_eq!(denied.code, "PROJECT_NOT_FOUND");
+
+                    let foreign_owner =
+                        actor("owner", "foreign", &["records.read"], &["projects"]);
+                    let denied = business(
+                        project_wbs(&foreign_owner, &mut reader, "project-owned", NOW)
+                            .await
+                            .unwrap_err(),
+                    );
+                    assert_eq!(denied.kind, FailureKind::NotFound);
+                    assert_eq!(denied.code, "PROJECT_NOT_FOUND");
+
+                    let allowed =
+                        project_wbs(&own_company_owner, &mut reader, "project-owned", NOW).await?;
+                    assert_eq!(allowed.project.company_id, "company");
+                    assert_eq!(allowed.milestones.len(), 5);
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+
+        let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_projects")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(projects, 4);
+        let milestones: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_project_milestones")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(milestones, 8);
+        let foreign_milestones: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_project_milestones \
+             WHERE company_id='foreign' AND project_id='project-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_milestones, 1);
+    })
+    .await;
+}

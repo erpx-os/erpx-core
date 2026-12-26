@@ -337,9 +337,7 @@ pub fn plan_output_lots(
             allocation.lot_code.as_deref()
         };
         match identity {
-            Some(identity)
-                if !identity.is_empty() && !identities.iter().any(|prior| *prior == identity) =>
-            {
+            Some(identity) if !identity.is_empty() && !identities.contains(&identity) => {
                 identities.push(identity);
             }
             _ => return Err(output_identity_invalid()),

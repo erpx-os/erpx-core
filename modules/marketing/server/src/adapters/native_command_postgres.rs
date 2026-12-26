@@ -3,6 +3,7 @@
 //! caller-owned serializable connection and never opens a transaction.
 use crate::application::native_command::{NativeCommandFuture, NativeCommandRepository};
 use crate::domain::native_command;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value};
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
@@ -10,11 +11,29 @@ use sqlx::{AssertSqlSafe, Column, Connection, PgConnection, Row, TypeInfo};
 
 pub struct PgNativeCommandRepository<'a> {
     connection: &'a mut PgConnection,
+    company: Option<String>,
 }
 impl<'a> PgNativeCommandRepository<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            company: None,
+        }
     }
+    pub fn with_company(connection: &'a mut PgConnection, company: &str) -> Self {
+        Self {
+            connection,
+            company: Some(company.to_owned()),
+        }
+    }
+}
+
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+        "The requested scope is outside the current actor context.",
+    )
 }
 
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
@@ -49,11 +68,31 @@ fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
         Value::Object(_) => query.bind(value.to_string()),
     }
 }
-fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
-    for value in values {
-        query = bind(query, value);
+fn bind_int(query: BoundQuery<'_>, value: Value) -> Result<BoundQuery<'_>, BusinessError> {
+    let parsed = match &value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    };
+    match parsed {
+        Some(integer) => Ok(query.bind(integer)),
+        None => Err(native_command::invalid()),
     }
-    query
+}
+
+fn bind_batch<'q>(
+    mut query: BoundQuery<'q>,
+    values: Vec<Value>,
+    int_binds: &[usize],
+) -> Result<BoundQuery<'q>, BusinessError> {
+    for (index, value) in values.into_iter().enumerate() {
+        query = if int_binds.contains(&index) {
+            bind_int(query, value)?
+        } else {
+            bind(query, value)
+        };
+    }
+    Ok(query)
 }
 /// Decode one returned row into a JSON object keyed by column name. Dispatch
 /// on the column's Postgres type: sqlx `try_get` rejects a Rust type whose
@@ -152,7 +191,29 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
             if !self.connection.is_in_transaction() {
                 return Err(native_command::unavailable());
             }
-            let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values);
+            if let Some(index) =
+                crate::adapters::native_command_sql::candidate_bind_for_sql(sql)
+            {
+                let Some(company) = self.company.as_deref() else {
+                    return Err(forbidden());
+                };
+                let Some(candidate) = values.get(index).and_then(Value::as_str) else {
+                    return Err(forbidden());
+                };
+                let owned: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM marketing_lead_candidates WHERE id=$1 AND company_id=$2)",
+                )
+                .bind(candidate)
+                .bind(company)
+                .fetch_one(&mut *self.connection)
+                .await
+                .map_err(|_| native_command::unavailable())?;
+                if !owned {
+                    return Err(forbidden());
+                }
+            }
+            let int_binds = crate::adapters::native_command_sql::int_binds_for_sql(sql);
+            let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values, int_binds)?;
             // `fetch_all` executes the statement and buffers its RETURNING rows.
             // A statement without RETURNING executes normally and yields no rows.
             let returned = query
@@ -161,5 +222,26 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
                 .map_err(|_| native_command::unavailable())?;
             Ok(returned.iter().map(row_json).collect())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unparseable_declared_integer_is_invalid_input() {
+        let query = sqlx::query(AssertSqlSafe("SELECT $1"));
+        let error = bind_batch(query, vec![json!("not-a-number")], &[0]).err().unwrap();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "MARKETING_NATIVE_COMMAND_INVALID");
+        let query = sqlx::query(AssertSqlSafe("SELECT $1"));
+        assert!(bind_batch(query, vec![json!("42")], &[0]).is_ok());
+        let query = sqlx::query(AssertSqlSafe("SELECT $1"));
+        assert_eq!(
+            bind_batch(query, vec![json!(1.5)], &[0]).err().unwrap().kind,
+            FailureKind::InvalidInput
+        );
     }
 }

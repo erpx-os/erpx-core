@@ -5,7 +5,8 @@
 //! edits composition.
 
 pub use crate::adapters::native_initial_physical_commands::{
-    ACTION_PATH, CountActionInput, FLOW_ASSIGN_PATH, FlowAssignInput, InitialActionHttpFuture,
+    ACTION_PATH, AssignCtx, CountActionInput, FLOW_ASSIGN_PATH, FlowAssignInput,
+    InitialActionHttpFuture, TransitionCtx,
     InitialActionHttpRequest, InitialCommandFlowPort, InitialCommandTransitionPort,
     InitialFlowAssignHttpRequest, InitialPhysicalCommandTarget,
     InventoryInitialPhysicalCommandHttpBackend, UnavailableInitialCommandFlowPort,

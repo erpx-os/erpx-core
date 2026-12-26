@@ -23,3 +23,5 @@ pub(crate) mod financial_assets_http;
 pub(crate) mod asset_accounting_http;
 pub(crate) mod asset_accounting_unavailable;
 pub(crate) mod asset_metric_postgres;
+pub(crate) mod plan_execute;
+pub(crate) mod asset_read_postgres;

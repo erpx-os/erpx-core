@@ -89,14 +89,31 @@ describe('Identity access read-tail r40 wiring', () => {
       ['adapters/executive-metric-projections.ts', 'd54b1f446421c6ab501140f853c6d4403506275d0deda7d390f824b7ce6d46a8'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
-    // Lane 142 retired the r38/r39/r40 TS helpers; the live revoked-session
-    // probe in iam-probe-sql.ts keeps its byte identity.
+
     for (const [rel, name] of [
       ['adapters/read-tail-family-r38.ts', 'companyAuthorityProbeSql'],
       ['adapters/read-tail-family-r39.ts', 'verifiedLifecycleAccountSql'],
       ['adapters/read-tail-family-r40.ts', 'execMetricLabelHead'],
     ] as const) expect((readAbsent(rel).match(new RegExp(`export const ${name} =`, 'g')) ?? []).length, rel).toBe(0);
-    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain("'pc_guard_revoked_session_probe_head'");
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
+    const record = readAbsent('adapters/record-source-authority.ts');
+    expect(record).not.toContain('revokedSessionProbeSql');
+    expect(record).not.toContain("from './iam-probe-sql'");
+    expect(record).toContain("NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    const plan = readAbsent('adapters/control_read_plan.rs');
+    const qmarkProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?';
+    const pgProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3';
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(plan).toContain(`pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "${qmarkProbe}";`);
+    expect(plan).toContain(`pub const SQL_REVOKED_SESSION_QUERY: &str =\n    "${pgProbe}";`);
+    expect(sha256(qmarkProbe)).toBe('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(sha256(pgProbe)).toBe('1140c036e1318a239ebf7db703456eb28045256c4d640a6fb25dda931cbff1bc');
+    expect(pgProbe.replace('$1', '?').replace('$2', '?').replace('$3', '?')).toBe(qmarkProbe);
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE_HEAD: &str = "pc_guard_revoked_session_probe_head";');
+    expect(plan).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=";');
+    expect(qmarkProbe.startsWith('SELECT 1 FROM iam_revoked_sessions WHERE session_id=')).toBe(true);
+    expect(qmarkProbe).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/attachment-read-sources.ts')).toContain("'pc_attachment_read_locks'");

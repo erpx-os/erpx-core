@@ -37,7 +37,7 @@ fn safe_value(value: i64) -> bool {
     (0..=SAFE).contains(&value)
 }
 fn money_digits_overflow(usd_units: &str) -> bool {
-    usd_units.trim_start_matches('-').len() > 38
+    usd_units.trim_start_matches('-').chars().count() > 38
 }
 fn finance_setup_required() -> BusinessError {
     BusinessError::invalid(

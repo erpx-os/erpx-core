@@ -383,3 +383,120 @@ async fn stock_register_and_receipt_source_http_accept_a_real_session() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn stock_movements_list_and_detail_http_accept_a_real_session() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use erpx_inventory_server::public::native_inventory_detail_reads::{
+        InventoryDetailReadTarget, router as inventory_detail_http_router,
+    };
+    use erpx_platform_composition::field_service_reservation_read_http::FieldServiceReadScopeHeaders;
+    use erpx_platform_composition::inventory_availability_http::{
+        InventoryAvailabilityHttpTarget, inventory_availability_http_router,
+    };
+    use erpx_platform_composition::inventory_availability_read::{
+        InventoryAvailabilityReadService, InventoryDetailReadBackend,
+    };
+    use tower::ServiceExt;
+    review::account::with_system(|system| async move {
+        let (p, _service) = inventory_setup(system).await;
+        let pool = &p.system.holdings[0];
+        sqlx::query("INSERT INTO inventory_adjustment_moves(id,count_id,warehouse_id,product_id,quantity_milli,value_minor,movement_date,created_at)VALUES('http-movement','http-count','http-wh','http-product',-500,-250,'2026-11-04',1730700000) ON CONFLICT DO NOTHING")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let policy = Arc::new(review::account::fixture::account::policy());
+        let service = InventoryAvailabilityReadService {
+            authorizer: p.authorizer.clone(),
+            holding: HoldingId::new("h001").unwrap(),
+            company: CompanyId::new("company").unwrap(),
+            catalogue: Arc::new(current_package_catalogue().unwrap()),
+            clock: Arc::new(TestClock(p.system.scenario.clock.clone())),
+        };
+        let backend = InventoryDetailReadBackend {
+            policy: policy.clone(),
+            scopes: Arc::new(FieldServiceReadScopeHeaders),
+            authorizer: p.authorizer.clone(),
+            holding: HoldingId::new("h001").unwrap(),
+            company: CompanyId::new("company").unwrap(),
+            catalogue: Arc::new(current_package_catalogue().unwrap()),
+            clock: Arc::new(TestClock(p.system.scenario.clock.clone())),
+        };
+        let listed = inventory_availability_http_router(
+            policy,
+            Arc::new(FieldServiceReadScopeHeaders),
+            vec![InventoryAvailabilityHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                service: Arc::new(service),
+            }],
+        )
+        .unwrap();
+        let detail = inventory_detail_http_router(vec![InventoryDetailReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            backend: Arc::new(backend),
+        }])
+        .unwrap();
+        let router = listed.merge(detail);
+        let request = |uri: &str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "acme.example.test")
+                .header(
+                    "cookie",
+                    format!("__Host-erpx-product={}", p.maker_token.expose()),
+                )
+                .header("origin", "https://acme.example.test")
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "inventory-fixture-a")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "3")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let movements = router
+            .clone()
+            .oneshot(request("/api/v1/holdings/acme/inventory/movements"))
+            .await
+            .unwrap();
+        assert_eq!(movements.status(), 200);
+        let body = to_bytes(movements.into_body(), 256 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["context"]["companyId"], "company");
+        assert_eq!(value["data"][0]["id"], "http-movement");
+        assert_eq!(value["data"][0]["sku"], "HTTP-P");
+        assert_eq!(value["data"][0]["sourceType"], "stock_count");
+        assert_eq!(value["data"][0]["orderNumber"], "HTTP-CNT");
+        assert_eq!(value["data"][0]["quantityMilli"], -500);
+        assert_eq!(value["nextCursor"], serde_json::Value::Null);
+
+        let movement = router
+            .clone()
+            .oneshot(request("/api/v1/holdings/acme/inventory/movements/http-movement"))
+            .await
+            .unwrap();
+        assert_eq!(movement.status(), 200);
+        let body = to_bytes(movement.into_body(), 256 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["data"]["id"], "http-movement");
+        assert_eq!(value["data"]["sku"], "HTTP-P");
+        assert_eq!(value["data"]["orderNumber"], "HTTP-CNT");
+        assert_eq!(value["data"]["quantityMilli"], -500);
+
+        let missing = router
+            .clone()
+            .oneshot(request("/api/v1/holdings/acme/inventory/movements/missing-movement"))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 404);
+        let body = to_bytes(missing.into_body(), 256 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["error"]["code"], "INVENTORY_MOVEMENT_NOT_FOUND");
+    })
+    .await;
+}

@@ -137,7 +137,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// Accept only `?q=` with one value and no other query keys.
 fn query_term(query: Option<&str>) -> Result<String, BusinessError> {
     let raw = query.unwrap_or_default();
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(request_invalid());
     }
     let mut term = None;
@@ -205,7 +205,7 @@ async fn read_search(
             return Ok(serde_json::json!({"data": []}));
         }
         let query = SearchQuery::new(&term)?;
-        Ok::<_, BusinessError>(backend.search(&host, &headers, &query).await?.value())
+        Ok::<_, BusinessError>(backend.search(host, &headers, &query).await?.value())
     }
     .await;
     match result {

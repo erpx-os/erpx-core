@@ -101,7 +101,7 @@ pub fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 /// caller input out of SQL text and rejects control/path characters.
 pub fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .chars()
             .any(|c| c.is_control() || matches!(c, '/' | '?' | '#' | '\\'))

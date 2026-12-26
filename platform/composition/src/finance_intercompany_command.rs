@@ -28,9 +28,9 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::company_money::company_currency_scale;
 use erpx_finance_server::public::intercompany_command::{
-    IntercompanyCommandActor, IntercompanyCommandFacts, create_group_entity, create_intercompany,
-    decide_intercompany, decide_intercompany_pair, lock_intercompany_command_sources,
-    prepare_intercompany_pair,
+    IntercompanyCommandActor, IntercompanyCommandFacts, IntercompanyDecideParams,
+    IntercompanyPairDecideParams, create_group_entity, create_intercompany, decide_intercompany,
+    decide_intercompany_pair, lock_intercompany_command_sources, prepare_intercompany_pair,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -136,30 +136,38 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct InspectAllowed<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    capability: &str,
+    capability: &'a str,
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_allowed(
+    c: &mut PgConnection,
+    args: &InspectAllowed<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if args.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
+    let inspection = PgCompanyPurchaseReader::new(
+        args.holding.clone(),
+        args.company.clone(),
+        &mut *c,
+        args.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![args.capability.to_owned()],
+            purpose: args.purpose,
+            mode: args.mode,
+        },
+        args.now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -240,44 +248,51 @@ fn dedup_companies(companies: &[String]) -> Vec<String> {
 /// `groupCompanyPurchases` scopes), returning each side's purchase
 /// fact and the witnesses to revalidate after the owner command.
 /// Adapted from `finance_group_edition_command.rs`.
-#[allow(clippy::too_many_arguments)]
-async fn inspect_group_scopes(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    actor_company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct GroupScopes<'a> {
+    holding: &'a HoldingId,
+    actor_company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
     purpose: CapabilityPurpose,
-    source_companies: &[String],
+    source_companies: &'a [String],
     now: TimestampMillis,
+}
+
+async fn inspect_group_scopes(
+    c: &mut PgConnection,
+    args: &GroupScopes<'_>,
 ) -> Result<(bool, bool, Vec<(CompanyId, PurchaseWitness)>), Error> {
     let (advanced_purchased, advanced_witness) = inspect_allowed(
         c,
-        holding,
-        actor_company,
-        catalogue,
-        mode,
-        "finance.advanced",
-        purpose,
-        now,
+        &InspectAllowed {
+            holding: args.holding,
+            company: args.actor_company,
+            catalogue: args.catalogue,
+            mode: args.mode,
+            capability: "finance.advanced",
+            purpose: args.purpose,
+            now: args.now,
+        },
     )
     .await?;
     let mut witnesses = Vec::new();
     if let Some(witness) = advanced_witness {
-        witnesses.push((actor_company.clone(), witness));
+        witnesses.push((args.actor_company.clone(), witness));
     }
     let mut history_purchased = true;
-    for company in source_companies {
+    for company in args.source_companies {
         let company_id = CompanyId::new(company.clone())?;
         let (source_purchased, witness) = inspect_allowed(
             c,
-            holding,
-            &company_id,
-            catalogue,
-            mode,
-            "finance.accounting",
-            CapabilityPurpose::History,
-            now,
+            &InspectAllowed {
+                holding: args.holding,
+                company: &company_id,
+                catalogue: args.catalogue,
+                mode: args.mode,
+                capability: "finance.accounting",
+                purpose: CapabilityPurpose::History,
+                now: args.now,
+            },
         )
         .await?;
         history_purchased = history_purchased && source_purchased;
@@ -412,30 +427,32 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
-                            let source_companies = dedup_companies(&[input.company_id.clone()]);
+                            let source_companies = dedup_companies(std::slice::from_ref(&input.company_id));
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::NewWork,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::NewWork,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -516,7 +533,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = dedup_companies(&[
@@ -526,23 +543,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::NewWork,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::NewWork,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -631,7 +650,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies =
@@ -639,23 +658,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::SettleExisting,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -663,13 +684,15 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             };
                             let result = decide_intercompany(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &transaction_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                IntercompanyDecideParams {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    transaction_id: &transaction_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now())
@@ -738,7 +761,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = dedup_companies(&[
@@ -748,23 +771,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::SettleExisting,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -853,7 +878,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies =
@@ -861,23 +886,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::SettleExisting,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -888,13 +915,15 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             };
                             let result = decide_intercompany_pair(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &pair_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                IntercompanyPairDecideParams {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    pair_id: &pair_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now())

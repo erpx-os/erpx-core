@@ -8,6 +8,9 @@ type GuardContext = Readonly<{
   holdingId?: string;
   db?: SqlDatabase;
   companyId?: string;
+  userId?: string;
+  assignmentId?: string;
+  role?: string;
   key?: string;
   now?: number;
 }>;
@@ -36,7 +39,7 @@ export function nativeMarketingGuard(
   const bound = [...values];
   let context: GuardContext = {};
   const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
-    const plan = await nativeMarketingGuardPlan(kind);
+    const plan = await nativeMarketingGuardPlan(kind, { companyId: context.companyId, userId: context.userId, assignmentId: context.assignmentId, role: context.role });
     if (plan.binds !== bound.length) {
       throw new ApiError(503, 'MARKETING_NATIVE_GUARD_INVALID', 'The native Marketing guard plan is invalid.');
     }

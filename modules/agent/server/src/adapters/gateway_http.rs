@@ -18,7 +18,7 @@ use erpx_platform_runtime_server::public::http_support::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 64 * 1024;
@@ -117,7 +117,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_holding(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= HOLDING_LIMIT
+        && value.chars().count() <= HOLDING_LIMIT
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -133,7 +133,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -190,7 +190,7 @@ fn host(headers: &HeaderMap) -> Result<String, BusinessError> {
         return Err(malformed());
     }
     let value = value.to_str().map_err(|_| malformed())?;
-    if value.is_empty() || value.len() > 255 {
+    if value.is_empty() || value.chars().count() > 255 {
         return Err(malformed());
     }
     Ok(value.to_owned())
@@ -221,20 +221,148 @@ fn require_origin(
     }
     Ok(())
 }
+enum Frame {
+    Object {
+        key: bool,
+        seen: BTreeSet<Vec<u16>>,
+    },
+    Array,
+}
+
+fn key_units(
+    source: &str,
+    start: usize,
+    capture: bool,
+) -> Result<(Option<Vec<u16>>, usize), BusinessError> {
+    let bytes = source.as_bytes();
+    let mut units = if capture { Some(Vec::new()) } else { None };
+    let mut at = start + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => return Ok((units, at + 1)),
+            b'\\' => {
+                let escaped = *bytes.get(at + 1).ok_or_else(malformed)?;
+                match escaped {
+                    b'u' => {
+                        let hex = source.get(at + 2..at + 6).ok_or_else(malformed)?;
+                        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                            return Err(malformed());
+                        }
+                        if let Some(units) = units.as_mut() {
+                            units.push(u16::from_str_radix(hex, 16).map_err(|_| malformed())?);
+                        }
+                        at += 6;
+                    }
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                        if let Some(units) = units.as_mut() {
+                            units.push(match escaped {
+                                b'b' => 8,
+                                b'f' => 12,
+                                b'n' => 10,
+                                b'r' => 13,
+                                b't' => 9,
+                                other => u16::from(other),
+                            });
+                        }
+                        at += 2;
+                    }
+                    _ => return Err(malformed()),
+                }
+            }
+            0..=31 => return Err(malformed()),
+            _ => {
+                let character = source[at..].chars().next().ok_or_else(malformed)?;
+                if let Some(units) = units.as_mut() {
+                    let mut pair = [0; 2];
+                    units.extend_from_slice(character.encode_utf16(&mut pair));
+                }
+                at += character.len_utf8();
+            }
+        }
+    }
+    Err(malformed())
+}
+
+fn dup_keys(body: &[u8]) -> Result<(), BusinessError> {
+    let source = std::str::from_utf8(body).map_err(|_| malformed())?;
+    let bytes = source.as_bytes();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                let is_key = matches!(stack.last(), Some(Frame::Object { key: true, .. }));
+                let (units, next) = key_units(source, at, is_key)?;
+                at = next;
+                if is_key {
+                    let units = units.ok_or_else(malformed)?;
+                    match stack.last_mut() {
+                        Some(Frame::Object { key: flag, seen }) => {
+                            *flag = false;
+                            if !seen.insert(units) {
+                                return Err(malformed());
+                            }
+                        }
+                        _ => return Err(malformed()),
+                    }
+                }
+            }
+            b'{' => {
+                if stack.len() >= 128 {
+                    return Err(malformed());
+                }
+                stack.push(Frame::Object {
+                    key: true,
+                    seen: BTreeSet::new(),
+                });
+                at += 1;
+            }
+            b'}' => {
+                if !matches!(stack.pop(), Some(Frame::Object { .. })) {
+                    return Err(malformed());
+                }
+                at += 1;
+            }
+            b'[' => {
+                if stack.len() >= 128 {
+                    return Err(malformed());
+                }
+                stack.push(Frame::Array);
+                at += 1;
+            }
+            b']' => {
+                if !matches!(stack.pop(), Some(Frame::Array)) {
+                    return Err(malformed());
+                }
+                at += 1;
+            }
+            b',' => {
+                if let Some(Frame::Object { key: flag, .. }) = stack.last_mut() {
+                    *flag = true;
+                }
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    Ok(())
+}
+
 fn json_body<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, BusinessError> {
+    dup_keys(body)?;
     serde_json::from_slice(body).map_err(|_| malformed())
 }
 fn required_holding(value: &str) -> Result<HoldingId, BusinessError> {
     if !valid_holding(value) {
         return Err(holding_required());
     }
-    Ok(HoldingId::new(value)?)
+    HoldingId::new(value)
 }
 fn query_holding(request: &Request) -> Result<HoldingId, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Err(holding_required());
     };
-    if raw.len() > 512 {
+    if raw.chars().count() > 512 {
         return Err(malformed());
     }
     let mut holding = None;
@@ -303,10 +431,16 @@ struct ReconcileBody {
 }
 
 fn statement_id(value: String) -> Result<String, BusinessError> {
-    if value.is_empty() || value.len() > 200 || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().count() > 200 || value.chars().any(char::is_control) {
         return Err(malformed());
     }
     Ok(value)
+}
+fn thb_consistent(currency: &str, amount_minor: i64, thb_satang: i64) -> Result<(), BusinessError> {
+    if currency == "THB" && amount_minor != thb_satang {
+        return Err(malformed());
+    }
+    Ok(())
 }
 
 async fn read(State(state): State<Arc<AiGatewayHttpState>>, request: Request) -> Response {
@@ -405,6 +539,7 @@ async fn dispatch(state: Arc<AiGatewayHttpState>, request: Request, path: Vec<St
             }
             [cost] if cost == "cost-evidence" => {
                 let body: CostBody = json_body(&body)?;
+                thb_consistent(&body.currency, body.amount_minor, body.thb_satang)?;
                 (
                     required_holding(&body.holding_id)?,
                     AiGatewayHttpCommand::RecordCost(AiGatewayCostInput {
@@ -444,7 +579,7 @@ pub fn ai_gateway_http_router(targets: Vec<AiGatewayHttpTarget>) -> Result<Route
     let mut map = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 255
+            || target.host.chars().count() > 255
             || !valid_origin(&target.origin)
             || map.insert(target.host.clone(), target).is_some()
         {
@@ -461,4 +596,111 @@ pub fn ai_gateway_http_router(targets: Vec<AiGatewayHttpTarget>) -> Result<Route
             post(command_path),
         )
         .with_state(Arc::new(AiGatewayHttpState { targets: map })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thb_cost_must_match_amount_minor() {
+        assert!(thb_consistent("THB", 100, 100).is_ok());
+        assert_eq!(
+            thb_consistent("THB", 100, 99).err().unwrap().code,
+            "AI_GATEWAY_REQUEST_INVALID"
+        );
+        assert_eq!(
+            thb_consistent("THB", 100, 101).err().unwrap().code,
+            "AI_GATEWAY_REQUEST_INVALID"
+        );
+        assert!(thb_consistent("USD", 100, 3_500).is_ok());
+    }
+
+    #[test]
+    fn token_and_fee_spoof_fields_are_rejected() {
+        for field in [
+            "inputTokens",
+            "outputTokens",
+            "serviceFee",
+            "ratedChargeSatang",
+            "markupPercent",
+        ] {
+            let body = format!(
+                r#"{{"holdingId":"holding-1","requestId":"request-1","providerStatementId":"statement-1","currency":"THB","amountMinor":100,"thbSatang":100,"{field}":999}}"#
+            );
+            assert_eq!(
+                json_body::<CostBody>(body.as_bytes()).err().unwrap().code,
+                "AI_GATEWAY_REQUEST_INVALID"
+            );
+        }
+        let body = r#"{"holdingId":"holding-1","id":"statement-1","provider":"provider-1","month":"2026-07","currency":"THB","amountMinor":100,"statementDigest":"digest","serviceFee":999}"#;
+        assert_eq!(
+            json_body::<StatementBody>(body.as_bytes())
+                .err()
+                .unwrap()
+                .code,
+            "AI_GATEWAY_REQUEST_INVALID"
+        );
+    }
+
+    #[test]
+    fn disable_only_rejects_limit_and_statement_fields() {
+        for field in [
+            "monthlyRequestLimit",
+            "monthlySpendCapSatang",
+            "reservationSatang",
+            "id",
+            "provider",
+            "month",
+            "currency",
+            "amountMinor",
+            "statementDigest",
+        ] {
+            let body = format!(
+                r#"{{"holdingId":"holding-1","enabled":false,"expectedUpdatedAt":42,"reason":"incident","{field}":999}}"#
+            );
+            assert_eq!(
+                json_body::<SetEnabledBody>(body.as_bytes()).err().unwrap().code,
+                "AI_GATEWAY_REQUEST_INVALID",
+                "{field}"
+            );
+        }
+        let body = json_body::<SetEnabledBody>(
+            br#"{"holdingId":"holding-1","enabled":false,"expectedUpdatedAt":42,"reason":"incident"}"#,
+        )
+        .unwrap();
+        assert!(!body.enabled);
+        assert_eq!(body.expected_updated_at, 42);
+    }
+
+    #[test]
+    fn duplicate_json_keys_are_rejected() {
+        for body in [
+            r#"{"holdingId":"holding-1","enabled":true,"enabled":false,"expectedUpdatedAt":42,"reason":"x"}"#,
+            r#"{"holdingId":"holding-1","holdingId":"holding-2","enabled":false,"expectedUpdatedAt":42,"reason":"x"}"#,
+            r#"{"holdingId":"holding-1","enabled":false,"en\u0061bled":true,"expectedUpdatedAt":42,"reason":"x"}"#,
+        ] {
+            assert_eq!(
+                json_body::<SetEnabledBody>(body.as_bytes()).err().unwrap().code,
+                "AI_GATEWAY_REQUEST_INVALID",
+                "{body}"
+            );
+        }
+        assert!(json_body::<UpdateLimitsBody>(
+            br#"{"holdingId":"holding-1","enabled":false,"monthlyRequestLimit":1,"monthlyRequestLimit":999999,"monthlySpendCapSatang":5000,"reservationSatang":500,"reason":"x"}"#
+        )
+        .is_err());
+        assert!(json_body::<StatementBody>(
+            br#"{"holdingId":"holding-1","id":"s-1","provider":"p","month":"2026-07","currency":"THB","amountMinor":1,"amountMinor":999,"statementDigest":"d"}"#
+        )
+        .is_err());
+        assert!(dup_keys(br#"{"a":{"b":1,"b":2}}"#).is_err());
+        assert!(dup_keys(br#"{"a":[{"b":1},{"b":2}]}"#).is_ok());
+        assert!(dup_keys(br#"{"a":"{\"b\":1,\"b\":2}"}"#).is_ok());
+        let body = json_body::<SetEnabledBody>(
+            br#"{"holdingId":"holding-1","enabled":false,"expectedUpdatedAt":42,"reason":"a \"enabled\":true {\"enabled\":false}"}"#,
+        )
+        .unwrap();
+        assert_eq!(body.reason, "a \"enabled\":true {\"enabled\":false}");
+    }
 }

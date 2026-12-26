@@ -22,8 +22,8 @@ pub fn kind_spec(kind: &str) -> Option<(&'static str, usize, &'static str)> {
         "review.evidence" => ("review_evidence", 12, "company_package_review_evidence"),
         "grant.revision-anchor" => ("grant_revision_anchor", 1, "company_package_revisions"),
         "change-set.receipt" => ("change_set_receipt", 6, "company_package_change_sets"),
-        "usage.snapshot-ensure" => ("usage_snapshot_ensure", 10, "billing_usage_snapshots"),
-        "usage.snapshot-finish" => ("usage_snapshot_finish", 14, "billing_usage_snapshots"),
+        "usage.snapshot-ensure" => ("usage_snapshot_ensure", 9, "billing_usage_snapshots"),
+        "usage.snapshot-finish" => ("usage_snapshot_finish", 12, "billing_usage_snapshots"),
         "usage.meter" => ("usage_meter", 28, "billing_usage_meters"),
         "usage.meter-prune" => ("usage_meter_prune", 3, "billing_usage_meters"),
         "usage.seat" => ("usage_seat", 5, "billing_seat_usage"),
@@ -51,7 +51,9 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
         return Err(invalid());
     }
     let record_id = match raw.get("recordId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => value.clone(),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => {
+            value.clone()
+        }
         _ => return Err(invalid()),
     };
     let _ = key;
@@ -70,14 +72,6 @@ pub fn invalid() -> BusinessError {
     )
 }
 
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "COMMERCIAL_OWNER_WRITE_UNAVAILABLE",
-        "The native Commercial service is unavailable.",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +85,18 @@ mod tests {
         assert!(parse_owner_write(&good).is_ok());
         let bad = json!({"kind":"grant.revision-anchor","recordId":"c","values":[]});
         assert!(parse_owner_write(&bad).is_err());
+    }
+
+    #[test]
+    fn record_id_bound_counts_unicode_scalars() {
+        let at_limit =
+            json!({"kind":"grant.revision-anchor","recordId":"ก".repeat(200),"values":["c"]});
+        assert!(parse_owner_write(&at_limit).is_ok());
+        let emoji =
+            json!({"kind":"grant.revision-anchor","recordId":"😀".repeat(200),"values":["c"]});
+        assert!(parse_owner_write(&emoji).is_ok());
+        let over =
+            json!({"kind":"grant.revision-anchor","recordId":"ก".repeat(201),"values":["c"]});
+        assert!(parse_owner_write(&over).is_err());
     }
 }

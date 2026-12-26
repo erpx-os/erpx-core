@@ -262,20 +262,8 @@ pub(crate) fn js_trim(value: &str) -> &str {
     })
 }
 
-/// Zod v4 string limits count Unicode scalar values (code points), not
-/// UTF-16 code units or UTF-8 bytes. Command input (`jobTitle`,
-/// `description`, change `reason`) uses this; persisted source rows stay
-/// measured in UTF-16 units, which anchor to bytes via the
-/// native-talent-requisition trimmed read contract and must not weaken to
-/// code points.
 pub(crate) fn chars_len(value: &str) -> usize {
     value.chars().count()
-}
-
-/// UTF-16 code-unit length, retained only for persisted source rows
-/// (`validate_source`, `validate_events`). Command paths use [`chars_len`].
-pub(crate) fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
@@ -283,25 +271,23 @@ fn valid_text(value: &str, max: usize) -> bool {
 }
 
 pub(crate) fn valid_date(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() != 10 || chars[4] != '-' || chars[7] != '-' {
         return false;
     }
-    if !bytes[..4].iter().all(u8::is_ascii_digit)
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
-        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    let digit = |character: &char| character.is_ascii_digit();
+    if !chars[..4].iter().all(digit)
+        || !chars[5..7].iter().all(digit)
+        || !chars[8..].iter().all(digit)
     {
         return false;
     }
-    let Ok(year) = value[..4].parse::<u32>() else {
-        return false;
+    let parse = |slice: &[char]| {
+        slice
+            .iter()
+            .fold(0u32, |total, c| total * 10 + c.to_digit(10).unwrap())
     };
-    let Ok(month) = value[5..7].parse::<u32>() else {
-        return false;
-    };
-    let Ok(day) = value[8..].parse::<u32>() else {
-        return false;
-    };
+    let (year, month, day) = (parse(&chars[..4]), parse(&chars[5..7]), parse(&chars[8..]));
     let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -378,9 +364,9 @@ impl RequisitionRow {
             || self.branch_id.is_empty()
             || self.created_by.is_empty()
             || self.job_title.is_empty()
-            || utf16_len(&self.job_title) > MAX_TITLE
+            || chars_len(&self.job_title) > MAX_TITLE
             || self.description.is_empty()
-            || utf16_len(&self.description) > MAX_DESCRIPTION
+            || chars_len(&self.description) > MAX_DESCRIPTION
             || !(1..=MAX_OPENINGS).contains(&self.openings)
             || !valid_date(&self.target_start_date)
             || self.version < 1
@@ -617,4 +603,59 @@ pub fn change_plan(
         event_id: format!("talent-req-event-{key}"),
         now,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> RequisitionRow {
+        RequisitionRow {
+            id: "talent-req-1".into(),
+            company_id: "company-1".into(),
+            branch_id: "branch-1".into(),
+            department_id: None,
+            job_title: "Service specialist".into(),
+            openings: 2,
+            target_start_date: "2026-11-01".into(),
+            description: "Serve customer cases.".into(),
+            status: "draft".into(),
+            created_by: "user-1".into(),
+            reviewed_by: None,
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn valid_date_counts_scalars_and_requires_ascii_digits() {
+        assert!(valid_date("2024-02-29"));
+        assert!(valid_date("2026-11-01"));
+        assert!(!valid_date("2023-02-29"));
+        assert!(!valid_date("2024-02-30"));
+        assert!(!valid_date("2024-2-29"));
+        assert!(!valid_date("2024-02-29 "));
+        assert!(!valid_date("\u{FF12}\u{FF10}\u{FF12}\u{FF14}-02-29"));
+        assert!(!valid_date("\u{1F600}024-02-29"));
+        assert!(!valid_date("2024-02-29\u{1F600}"));
+    }
+
+    #[test]
+    fn source_title_and_description_bounds_count_unicode_scalars() {
+        let mut at_limit = row();
+        at_limit.job_title = "ก".repeat(MAX_TITLE);
+        at_limit.description = "ก".repeat(MAX_DESCRIPTION);
+        assert!(at_limit.validate_source().is_ok());
+        let mut emoji = row();
+        emoji.job_title = "😀".repeat(MAX_TITLE);
+        emoji.description = "😀".repeat(MAX_DESCRIPTION);
+        assert!(emoji.validate_source().is_ok());
+        let mut long_title = row();
+        long_title.job_title = "ก".repeat(MAX_TITLE + 1);
+        assert!(long_title.validate_source().is_err());
+        let mut long_description = row();
+        long_description.description = "😀".repeat(MAX_DESCRIPTION + 1);
+        assert!(long_description.validate_source().is_err());
+    }
 }

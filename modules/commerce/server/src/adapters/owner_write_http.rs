@@ -1,13 +1,14 @@
 //! Owner-local HTTP ingress for the native Commerce owner-write registry.
+use crate::application::owner_write::OwnerWriteActor;
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::post, serde_json,
+    body::to_bytes, header, routing::post, serde_json, HeaderMap, HeaderName, HeaderValue,
+    IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
-const BODY_LIMIT: usize = 32 * 1024;
+const BODY_LIMIT: usize = 256 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 
@@ -19,6 +20,36 @@ pub struct OwnerWriteRequest<'a> {
     pub headers: &'a HeaderMap,
     pub body: &'a serde_json::Value,
     pub key: Option<&'a CommandKey>,
+    pub actor: OwnerWriteActor,
+}
+pub type OwnerWriteActorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<OwnerWriteActor, BusinessError>> + Send + 'a>>;
+pub trait OwnerWriteSessionPort: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> OwnerWriteActorFuture<'a>;
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenyOwnerWriteSession;
+impl OwnerWriteSessionPort for DenyOwnerWriteSession {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> OwnerWriteActorFuture<'a> {
+        Box::pin(async { Err(session_required()) })
+    }
+}
+fn session_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "COMMERCE_OWNER_WRITE_SESSION_REQUIRED",
+        "Use a current Commerce work session.",
+    )
 }
 #[derive(Clone, Debug)]
 pub struct OwnerWriteResponse {
@@ -43,6 +74,7 @@ pub struct OwnerWriteTarget {
 }
 struct AppState {
     targets: BTreeMap<(String, String), OwnerWriteTarget>,
+    session: Arc<dyn OwnerWriteSessionPort>,
 }
 
 fn missing() -> BusinessError {
@@ -89,7 +121,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })
@@ -97,7 +129,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -136,6 +168,13 @@ fn bounded(body: serde_json::Value) -> Response {
 pub fn commerce_owner_write_router(
     targets: Vec<OwnerWriteTarget>,
 ) -> Result<Router, BusinessError> {
+    commerce_owner_write_router_with_session(targets, Arc::new(DenyOwnerWriteSession))
+}
+
+pub fn commerce_owner_write_router_with_session(
+    targets: Vec<OwnerWriteTarget>,
+    session: Arc<dyn OwnerWriteSessionPort>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -158,6 +197,7 @@ pub fn commerce_owner_write_router(
         )
         .with_state(Arc::new(AppState {
             targets: configured,
+            session,
         })))
 }
 
@@ -181,10 +221,7 @@ async fn write(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
-                    })
+                    .map(|rest| rest.rsplit_once(':').map_or(rest, |(host, _)| host))
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
             .ok_or_else(missing)?;
@@ -207,6 +244,11 @@ async fn write(
         if !body.is_object() {
             return Err(malformed());
         }
+        let actor = state
+            .session
+            .resolve(&target.host, &target.holding_slug, &headers)
+            .await?;
+        actor.validate()?;
         target
             .backend
             .write(OwnerWriteRequest {
@@ -215,6 +257,7 @@ async fn write(
                 headers: &headers,
                 body: &body,
                 key: Some(&key),
+                actor: actor.clone(),
             })
             .await
     }
@@ -252,5 +295,29 @@ mod tests {
         };
         assert!(commerce_owner_write_router(vec![target()]).is_ok());
         assert!(commerce_owner_write_router(vec![target(), target()]).is_err());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let values = || json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert!(parse_owner_write(&json!({
+            "kind": "settings.initialize",
+            "recordId": "é".repeat(200),
+            "values": values(),
+        }))
+        .is_ok());
+        assert!(parse_owner_write(&json!({
+            "kind": "settings.initialize",
+            "recordId": "é".repeat(201),
+            "values": values(),
+        }))
+        .is_err());
+        assert!(parse_owner_write(&json!({
+            "kind": "settings.initialize",
+            "recordId": "c",
+            "values": values(),
+            "result": "é".repeat(65_534),
+        }))
+        .is_err());
     }
 }

@@ -222,7 +222,7 @@ pub async fn read_alert_source(
     scope: &SupportReadScope,
     id: &str,
 ) -> Result<Option<SupportAlertSourceSnapshot>, Error> {
-    let sql = format!(
+    let sql =
         "SELECT s.id,s.version,s.ticket_id, \
            CASE WHEN s.acknowledged_at IS NULL THEN 'breached' ELSE 'acknowledged' END status, \
            s.breached_at, \
@@ -235,8 +235,7 @@ pub async fn read_alert_source(
                OR (m.scope_kind='department' AND m.scope_node_id=t.department_id))) THEN true ELSE false END can_ack \
          FROM support_sla_alerts s JOIN support_tickets t ON t.id=s.ticket_id \
          WHERE s.id=$1 AND t.company_id=$3 AND ($4::text IS NULL OR t.branch_id=$4) \
-           AND ($5::text IS NULL OR t.department_id=$5)"
-    );
+           AND ($5::text IS NULL OR t.department_id=$5)";
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .bind(&scope.user_id)
@@ -297,15 +296,14 @@ pub async fn read_session_source(
     scope: &SupportReadScope,
     id: &str,
 ) -> Result<Option<SupportSessionSourceSnapshot>, Error> {
-    let reviewer = format!(
+    let reviewer =
         "EXISTS(SELECT 1 FROM assignments m WHERE m.company_id=t.company_id \
            AND m.user_id=$2 \
            AND iam_assignment_active(m.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
            AND iam_role_allows(m.role,m.company_id,'support.manage') \
            AND iam_role_allows(m.role,m.company_id,'support.read') \
            AND (m.scope_kind='holding' OR (m.scope_kind='branch' AND m.scope_node_id=t.branch_id) \
-             OR (m.scope_kind='department' AND m.scope_node_id=t.department_id)))"
-    );
+             OR (m.scope_kind='department' AND m.scope_node_id=t.department_id)))";
     let sql = format!(
         "SELECT s.id,s.version,s.ticket_id,s.status,s.requested_for \
          FROM support_sessions s JOIN support_tickets t ON t.id=s.ticket_id \

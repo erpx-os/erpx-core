@@ -21,7 +21,7 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_instrument_command::{
-    FinanceInstrumentCommandActor, FinanceInstrumentCommandFacts, decide_instrument,
+    Decision, FinanceInstrumentCommandActor, FinanceInstrumentCommandFacts, decide_instrument,
     decide_instrument_run, lock_finance_instrument_command_sources, prepare_instrument,
     prepare_instrument_run, reverse_instrument_run,
 };
@@ -236,7 +236,7 @@ impl erpx_finance_server::public::finance_instrument_command_http::FinanceInstru
                                 (facts, Some(witness))
                             };
                             lock_finance_instrument_command_sources(c).await?;
-                            let actor = instrument_actor(&current);
+                            let actor = instrument_actor(current);
                             let result = prepare_instrument(
                                 c,
                                 &actor,
@@ -379,16 +379,18 @@ impl erpx_finance_server::public::finance_instrument_command_http::FinanceInstru
                                 (facts, Some(witness))
                             };
                             lock_finance_instrument_command_sources(c).await?;
-                            let actor = instrument_actor(&current);
+                            let actor = instrument_actor(current);
                             let result = decide_instrument(
                                 c,
                                 &actor,
                                 &facts,
-                                &command_key,
-                                &instrument_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                Decision {
+                                    command: &command_key,
+                                    id: &instrument_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -523,7 +525,7 @@ impl erpx_finance_server::public::finance_instrument_command_http::FinanceInstru
                                 (facts, Some(witness))
                             };
                             lock_finance_instrument_command_sources(c).await?;
-                            let actor = instrument_actor(&current);
+                            let actor = instrument_actor(current);
                             let result = prepare_instrument_run(
                                 c,
                                 &actor,
@@ -667,16 +669,18 @@ impl erpx_finance_server::public::finance_instrument_command_http::FinanceInstru
                                 (facts, Some(witness))
                             };
                             lock_finance_instrument_command_sources(c).await?;
-                            let actor = instrument_actor(&current);
+                            let actor = instrument_actor(current);
                             let result = decide_instrument_run(
                                 c,
                                 &actor,
                                 &facts,
-                                &command_key,
-                                &run_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                Decision {
+                                    command: &command_key,
+                                    id: &run_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -811,7 +815,7 @@ impl erpx_finance_server::public::finance_instrument_command_http::FinanceInstru
                                 (facts, Some(witness))
                             };
                             lock_finance_instrument_command_sources(c).await?;
-                            let actor = instrument_actor(&current);
+                            let actor = instrument_actor(current);
                             let result = reverse_instrument_run(
                                 c,
                                 &actor,

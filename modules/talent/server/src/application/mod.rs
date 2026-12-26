@@ -1,3 +1,4 @@
+pub mod attachment_lease;
 pub mod candidate;
 pub mod native_talent_detail;
 pub mod native_talent_evidence;

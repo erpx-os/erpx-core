@@ -9,7 +9,9 @@ use crate::application::member_profile::{
     MemberProfileCommandFuture, MemberProfileCommandRepository, MemberProfileLedgerEntry,
     MemberProfileWrite, StoredMemberProfileReceipt,
 };
-use crate::domain::member_profile::{idempotency_conflict, request_invalid};
+use crate::domain::member_profile::{
+    MEMBER_PROFILE_SAVE_OPERATION, idempotency_conflict, request_invalid,
+};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
@@ -19,6 +21,10 @@ type Error = PgTransactionError<BusinessError>;
 
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
+}
+
+fn receipt_scope_matches(operation: &str, actor_id: &str, record_id: &str, user_id: &str) -> bool {
+    operation == MEMBER_PROFILE_SAVE_OPERATION && actor_id == user_id && record_id == user_id
 }
 
 fn write_error(error: sqlx::Error) -> Error {
@@ -185,7 +191,8 @@ impl MemberProfileCommandRepository for PgMemberProfileCommand<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT operation,actor_id,request_hash,record_id,result_json \
+                 FROM command_receipts WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -193,6 +200,12 @@ impl MemberProfileCommandRepository for PgMemberProfileCommand<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
+            let operation = row.try_get::<String, _>("operation")?;
+            let actor_id = row.try_get::<String, _>("actor_id")?;
+            let record_id = row.try_get::<String, _>("record_id")?;
+            if !receipt_scope_matches(&operation, &actor_id, &record_id, &self.user_id) {
+                return Err(idempotency_conflict().into());
+            }
             let request_hash = row.try_get::<String, _>("request_hash")?;
             let result = match row.try_get::<Option<String>, _>("result_json")? {
                 None => None,
@@ -283,5 +296,38 @@ impl MemberProfileCommandRepository for PgMemberProfileCommand<'_> {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_scope_accepts_only_owner_replay() {
+        assert!(receipt_scope_matches(
+            MEMBER_PROFILE_SAVE_OPERATION,
+            "u1",
+            "u1",
+            "u1"
+        ));
+        assert!(!receipt_scope_matches(
+            MEMBER_PROFILE_SAVE_OPERATION,
+            "u2",
+            "u1",
+            "u1"
+        ));
+        assert!(!receipt_scope_matches(
+            MEMBER_PROFILE_SAVE_OPERATION,
+            "u1",
+            "u2",
+            "u1"
+        ));
+        assert!(!receipt_scope_matches(
+            "organization.position.update",
+            "u1",
+            "u1",
+            "u1"
+        ));
     }
 }

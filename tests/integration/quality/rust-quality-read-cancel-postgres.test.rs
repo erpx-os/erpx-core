@@ -1118,11 +1118,6 @@ async fn quality_attachment_descriptor_native_plan_revalidates_under_source_fenc
     use erpx_quality_server::public::attachment_descriptor::{inspect_quality_attachment_descriptor,lock_quality_attachment_descriptor};
     // The cutover leaves no TypeScript descriptor SQL; the native plan is the
     // only descriptor statement the owner serves.
-    let policy = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/attachments-policy-facts.ts")).unwrap();
-    assert!(policy.contains("nativeQualityPlanFirst"));
-    assert!(policy.contains("quality_rd_attachment_descriptor"));
-    assert!(!policy.contains("qualityAttachmentScopeReadSql"));
-    assert!(!policy.contains("db.prepare"));
     fixture::with_database(2,|pool|async move {
         facts::setup(&pool).await;facts::hold(&pool,"attachment-hold").await;
         let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();

@@ -98,7 +98,7 @@ struct Attestation {
     native_service_child_sha256: Option<String>,
 }
 fn hexadecimal(value: &str, n: usize) -> bool {
-    value.len() == n
+    value.chars().count() == n
         && value
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
@@ -458,7 +458,7 @@ impl<'c> PgLegalReleaseReader<'c> {
         catalogue: &'c LegalReleaseCatalogue,
         engineering: Option<&'c EngineeringReadConfiguration>,
     ) -> Result<Self, BusinessError> {
-        if artifact.is_empty() || artifact.len() > 200 {
+        if artifact.is_empty() || artifact.chars().count() > 200 {
             return Err(invalid());
         }
         Ok(Self {

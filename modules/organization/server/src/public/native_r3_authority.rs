@@ -8,8 +8,8 @@ pub use crate::adapters::native_r3_authority::{
 };
 pub use crate::adapters::authority_overview::AuthorityOverviewActorInput;
 pub use crate::application::native_r3_authority::{
-    AuthorityCatchAllPorts, CatchAllResponse, DepartmentOverridePorts, OverrideCallContext,
-    OverrideFuture, decide_department_override, handle_catch_all,
+    AuthorityCatchAllPorts, CatchAllRequest, CatchAllResponse, DepartmentOverridePorts,
+    OverrideCallContext, OverrideFuture, decide_department_override, handle_catch_all,
 };
 pub use crate::domain::native_r3_authority::{
     CatchAllOperation, DepartmentOverrideInput, classify_catch_all, parse_department_override,

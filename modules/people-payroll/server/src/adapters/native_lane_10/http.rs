@@ -19,8 +19,10 @@ use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 
+type Readers = BTreeMap<(String, String), Arc<dyn LeavePolicyRead>>;
+
 struct RouteState {
-    targets: BTreeMap<(String, String), Arc<dyn LeavePolicyRead>>,
+    targets: Readers,
 }
 
 fn missing() -> BusinessError {
@@ -73,7 +75,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn configure_readers(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn LeavePolicyRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn LeavePolicyRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -92,7 +94,7 @@ fn configure_readers(
 }
 
 fn finish(
-    configured: BTreeMap<(String, String), Arc<dyn LeavePolicyRead>>,
+    configured: Readers,
 ) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(

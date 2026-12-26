@@ -4,6 +4,7 @@
 //! and renders the bounded reply.
 use erpx_identity_access_server::public::{
     DeviceProof,
+    account_inbound_http::CapturedHoldingMutation,
     command_metadata::project_command_iam,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
@@ -16,6 +17,7 @@ use erpx_organization_server::public::organization_nodes::{
     OrganizationCommandActor, OrganizationWorkspace, PgOrganizationNodes, PreviewResult,
     cancel_change, preview_change, read_workspace, review_change, save_change,
 };
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
@@ -24,6 +26,7 @@ use erpx_workflow_server::public::commands::CommandJson;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -42,16 +45,61 @@ fn scope() -> BusinessError {
 #[derive(Clone)]
 pub struct OrganizationNodesConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    companies: Arc<BTreeSet<CompanyId>>,
 }
 
 impl OrganizationNodesConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            companies: Arc::new(BTreeSet::from([company])),
+        }
     }
 
-    pub fn company_id(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            holding,
+            companies: Arc::new(companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding && self.companies.contains(company)
+    }
+
+    pub(crate) fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
+        if let Ok(request) = captured.resolve_rendered_read() {
+            return if self.companies.contains(&request.company_id) {
+                Ok(request)
+            } else {
+                Err(scope())
+            };
+        }
+        let Some(company) = self.company() else {
+            return Err(scope());
+        };
+        CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company.clone())
     }
 }
 
@@ -152,8 +200,8 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
         }
     }
 
-    pub fn company_id(&self) -> &CompanyId {
-        &self.configuration.company
+    pub fn configuration(&self) -> &OrganizationNodesConfiguration {
+        &self.configuration
     }
 
     fn access(write: bool) -> WorkAuthorizationRequest {
@@ -179,12 +227,11 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
-        let expected = company.clone();
-        let holding = self.configuration.holding.clone();
+        let configuration = self.configuration.clone();
+        let input_configuration = configuration.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !input_configuration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -198,13 +245,13 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
                 Self::access(false),
                 OrganizationSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let expected = expected.clone();
+                    let configuration = configuration.clone();
                     let query = query.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != expected
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         let actor = organization_actor(current)?;
@@ -277,12 +324,11 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
         Prepare: Fn() -> Result<(CommandKey, Value), BusinessError> + Clone + Send + Sync + 'static,
     {
-        let company = self.configuration.company.clone();
-        let expected = company.clone();
-        let holding = self.configuration.holding.clone();
+        let configuration = self.configuration.clone();
+        let input_configuration = configuration.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !input_configuration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -296,13 +342,13 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
                 Self::access(true),
                 OrganizationSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let expected = expected.clone();
+                    let configuration = configuration.clone();
                     let prepare = prepare.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != expected
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         let (_key, value) = prepare()?;
@@ -406,13 +452,12 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
             + Sync
             + 'static,
     {
-        let company = self.configuration.company.clone();
-        let expected = company.clone();
-        let holding = self.configuration.holding.clone();
+        let configuration = self.configuration.clone();
+        let input_configuration = configuration.clone();
         let clock = self.clock.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !input_configuration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -426,15 +471,15 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
                 Self::access(true),
                 OrganizationSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let expected = expected.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let prepare = prepare.clone();
                     let action = action.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != expected
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         let (key, value) = prepare()?;
@@ -447,5 +492,113 @@ impl<C: Clock + Send + Sync + 'static> OrganizationNodeService<C> {
                 },
             )
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    fn many(count: usize) -> BTreeSet<CompanyId> {
+        (0..count)
+            .map(|i| company(&format!("local-co-{i}")))
+            .collect()
+    }
+
+    fn selected_headers(company: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "1"),
+        ] {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                value.parse::<HeaderValue>().unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn allows_selected_company_in_same_holding_only() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let configuration =
+            OrganizationNodesConfiguration::with_companies(holding.clone(), many(257));
+        assert!(configuration.allows(&holding, &company("local-co-0")));
+        assert!(configuration.allows(&holding, &company("local-co-256")));
+        assert!(!configuration.allows(&holding, &company("local-co-257")));
+        assert!(!configuration.allows(&other, &company("local-co-0")));
+        let empty =
+            OrganizationNodesConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert!(!empty.allows(&holding, &company("local-co-0")));
+        assert_eq!(configuration.company(), None);
+        let sole = OrganizationNodesConfiguration::new(holding.clone(), company("local-co-0"));
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+    }
+
+    #[test]
+    fn resolve_read_uses_selected_actor_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = OrganizationNodesConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_read(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = OrganizationNodesConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "ORGANIZATION_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn resolve_read_without_selection_fails_closed_on_multiple_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = OrganizationNodesConfiguration::with_companies(holding, many(2));
+        let error = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "ORGANIZATION_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn resolve_read_without_selection_uses_sole_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = OrganizationNodesConfiguration::new(holding, company("local-co-0"));
+        let request = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-0");
+        assert!(request.expected.is_none());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_partial_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = OrganizationNodesConfiguration::new(holding, company("local-co-0"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            "local-co-0".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }

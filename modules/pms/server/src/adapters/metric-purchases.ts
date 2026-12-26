@@ -3,7 +3,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativePmsReadFirst } from "./native-pms-read";
 const capabilities = { "hotel-rooms": "pms.rooms", "hotel-occupancy": "pms.rooms", "hotel-adr": "pms.rooms", "hotel-revpar": "pms.rooms", "hotel-guest-account-balance": "pms.guest-accounts", "hotel-night-audit-blockers": "pms.night-audit" } as const;
 export async function pmsMetricHistoryAccess(database: SqlDatabase, actor: WorkContext) {

@@ -24,8 +24,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 
-pub type ProductionOrderFuture<'a, T, E> =
-    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+pub type ProductionOrderFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
 /// The scoped order row the retained application reads before any command.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,6 +44,13 @@ pub struct ScopedOrder {
 pub struct SpecificationLine {
     pub product_id: String,
     pub quantity_milli: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReservationRow {
+    pub expires_at: i64,
+    pub consumed_milli: i64,
+    pub released_milli: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -75,6 +81,10 @@ pub trait ProductionOrderRepository: Send {
         &'a mut self,
         specification_id: Option<&'a str>,
     ) -> ProductionOrderFuture<'a, Vec<SpecificationLine>, Self::Error>;
+    fn order_reservations<'a>(
+        &'a mut self,
+        order_id: &'a str,
+    ) -> ProductionOrderFuture<'a, Vec<ReservationRow>, Self::Error>;
     fn current_report_actor<'a>(
         &'a mut self,
         order_id: &'a str,
@@ -151,6 +161,7 @@ pub struct OrderCommandPlan {
     pub purpose: &'static str,
     pub capabilities: Vec<&'static str>,
     pub reservations: Vec<MaterialRequirement>,
+    pub refresh_reservations: bool,
     pub output_report: Option<OutputReportPlan>,
     pub posting: Option<PostingPlan>,
     pub operation_event: Option<OperationEventPlan>,
@@ -176,7 +187,11 @@ fn required_milli(line_quantity_milli: i64, planned_milli: i64, batch_milli: i64
     }
     let numerator = line_quantity_milli as i128 * planned_milli as i128;
     let required = numerator.div_euclid(batch_milli as i128)
-        + if numerator.rem_euclid(batch_milli as i128) > 0 { 1 } else { 0 };
+        + if numerator.rem_euclid(batch_milli as i128) > 0 {
+            1
+        } else {
+            0
+        };
     required.clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
@@ -201,13 +216,34 @@ pub async fn change_manufacturing_order<R: ProductionOrderRepository>(
     }
     let next = command.expected_version + 1;
     let mut reservations = Vec::new();
+    let mut refresh_reservations = false;
     let mut output_report = None;
     let mut posting = None;
     let mut operation_event = None;
     let status = match command.action {
         OrderAction::Reserve => {
-            if row.status != "planned" || command.expires_at.unwrap_or(0) <= now.get() {
-                return Err(invalid_transition("Reserve a planned order with a future expiry.").into());
+            if command.expires_at.unwrap_or(0) <= now.get() {
+                return Err(
+                    invalid_transition("Reserve a planned order with a future expiry.").into(),
+                );
+            }
+            if row.status == "reserved" {
+                let existing = repository.order_reservations(order_id).await?;
+                if existing.is_empty()
+                    || existing.iter().any(|r| {
+                        r.expires_at > now.get() || r.consumed_milli != 0 || r.released_milli != 0
+                    })
+                {
+                    return Err(invalid_transition(
+                        "Reserve a planned order with a future expiry.",
+                    )
+                    .into());
+                }
+                refresh_reservations = true;
+            } else if row.status != "planned" {
+                return Err(
+                    invalid_transition("Reserve a planned order with a future expiry.").into(),
+                );
             }
             let lines = repository
                 .order_specification_lines(row.specification_id.as_deref())
@@ -307,8 +343,11 @@ pub async fn change_manufacturing_order<R: ProductionOrderRepository>(
             let sets = repository
                 .attachment_sets(&actor.company_id, &command.attachment_set_ids)
                 .await?;
-            let unique_ids: HashSet<&str> =
-                command.attachment_set_ids.iter().map(String::as_str).collect();
+            let unique_ids: HashSet<&str> = command
+                .attachment_set_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
             if sets.len() != unique_ids.len()
                 || sets.iter().any(|set| {
                     set.purpose_key != purpose
@@ -343,6 +382,7 @@ pub async fn change_manufacturing_order<R: ProductionOrderRepository>(
         purpose: command.purpose(),
         capabilities: command.capabilities(),
         reservations,
+        refresh_reservations,
         output_report,
         posting,
         operation_event,
@@ -388,6 +428,7 @@ mod tests {
     struct Repo {
         order: Option<ScopedOrder>,
         lines: Vec<SpecificationLine>,
+        reservations: Vec<ReservationRow>,
         reporter: Option<String>,
         operation_row: Option<RoutingOperation>,
         sets: Vec<AttachmentSetRow>,
@@ -397,24 +438,51 @@ mod tests {
     impl ProductionOrderRepository for Repo {
         type Error = BusinessError;
 
-        fn scoped_order<'a>(&'a mut self, _: &'a str, _: &'a CompanyId, _: Option<&'a str>) -> ProductionOrderFuture<'a, Option<ScopedOrder>, BusinessError> {
+        fn scoped_order<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a CompanyId,
+            _: Option<&'a str>,
+        ) -> ProductionOrderFuture<'a, Option<ScopedOrder>, BusinessError> {
             self.calls += 1;
             let order = self.order.clone();
             Box::pin(async move { Ok(order) })
         }
-        fn order_specification_lines<'a>(&'a mut self, _: Option<&'a str>) -> ProductionOrderFuture<'a, Vec<SpecificationLine>, BusinessError> {
+        fn order_specification_lines<'a>(
+            &'a mut self,
+            _: Option<&'a str>,
+        ) -> ProductionOrderFuture<'a, Vec<SpecificationLine>, BusinessError> {
             let lines = self.lines.clone();
             Box::pin(async move { Ok(lines) })
         }
-        fn current_report_actor<'a>(&'a mut self, _: &'a str, _: i64) -> ProductionOrderFuture<'a, Option<String>, BusinessError> {
+        fn order_reservations<'a>(
+            &'a mut self,
+            _: &'a str,
+        ) -> ProductionOrderFuture<'a, Vec<ReservationRow>, BusinessError> {
+            let reservations = self.reservations.clone();
+            Box::pin(async move { Ok(reservations) })
+        }
+        fn current_report_actor<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: i64,
+        ) -> ProductionOrderFuture<'a, Option<String>, BusinessError> {
             let reporter = self.reporter.clone();
             Box::pin(async move { Ok(reporter) })
         }
-        fn operation<'a>(&'a mut self, _: &'a str, _: Option<&'a str>) -> ProductionOrderFuture<'a, Option<RoutingOperation>, BusinessError> {
+        fn operation<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: Option<&'a str>,
+        ) -> ProductionOrderFuture<'a, Option<RoutingOperation>, BusinessError> {
             let operation = self.operation_row.clone();
             Box::pin(async move { Ok(operation) })
         }
-        fn attachment_sets<'a>(&'a mut self, _: &'a CompanyId, _: &'a [String]) -> ProductionOrderFuture<'a, Vec<AttachmentSetRow>, BusinessError> {
+        fn attachment_sets<'a>(
+            &'a mut self,
+            _: &'a CompanyId,
+            _: &'a [String],
+        ) -> ProductionOrderFuture<'a, Vec<AttachmentSetRow>, BusinessError> {
             let sets = self.sets.clone();
             Box::pin(async move { Ok(sets) })
         }
@@ -429,8 +497,14 @@ mod tests {
         let mut repo = Repo {
             order: Some(order("planned")),
             lines: vec![
-                SpecificationLine { product_id: "p-1".into(), quantity_milli: 1_001 },
-                SpecificationLine { product_id: "p-2".into(), quantity_milli: 400 },
+                SpecificationLine {
+                    product_id: "p-1".into(),
+                    quantity_milli: 1_001,
+                },
+                SpecificationLine {
+                    product_id: "p-2".into(),
+                    quantity_milli: 400,
+                },
             ],
             ..Repo::default()
         };
@@ -438,26 +512,140 @@ mod tests {
             "action": "reserve", "expectedVersion": 2, "expiresAt": 1_800_000_060_000_i64,
             "reason": "reserve materials for the run"
         }));
-        let plan = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap();
+        let plan =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap();
         assert_eq!(plan.status, "reserved");
         assert_eq!(plan.version, 3);
         // ceil(1001 * 10000 / 4000) = ceil(2502.5) = 2503; 400*10000/4000 = 1000.
         assert_eq!(plan.reservations[0].required_milli, 2_503);
         assert_eq!(plan.reservations[1].required_milli, 1_000);
-        assert_eq!(plan.result_value(), json!({"id": "order-1", "status": "reserved", "version": 3, "journalId": null}));
+        assert_eq!(
+            plan.result_value(),
+            json!({"id": "order-1", "status": "reserved", "version": 3, "journalId": null})
+        );
         assert_eq!(plan.purpose, "new-work");
+        assert!(!plan.refresh_reservations);
     }
 
     #[tokio::test]
     async fn reserve_requires_planned_status_and_future_expiry() {
-        let mut repo = Repo { order: Some(order("reserved")), ..Repo::default() };
+        let mut repo = Repo {
+            order: Some(order("reserved")),
+            ..Repo::default()
+        };
         let command = parsed(json!({
             "action": "reserve", "expectedVersion": 2, "expiresAt": 1_800_000_060_000_i64,
             "reason": "reserve materials for the run"
         }));
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
         assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[tokio::test]
+    async fn reserve_refreshes_reserved_order_with_lapsed_reservation() {
+        let mut repo = Repo {
+            order: Some(order("reserved")),
+            lines: vec![SpecificationLine {
+                product_id: "p-1".into(),
+                quantity_milli: 1_001,
+            }],
+            reservations: vec![ReservationRow {
+                expires_at: NOW.get() - 1,
+                consumed_milli: 0,
+                released_milli: 0,
+            }],
+            ..Repo::default()
+        };
+        let command = parsed(json!({
+            "action": "reserve", "expectedVersion": 2, "expiresAt": 1_800_000_060_000_i64,
+            "reason": "refresh the lapsed material reservation"
+        }));
+        let plan =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap();
+        assert_eq!(plan.status, "reserved");
+        assert_eq!(plan.version, 3);
+        assert!(plan.refresh_reservations);
+        assert_eq!(plan.reservations[0].required_milli, 2_503);
+    }
+
+    #[tokio::test]
+    async fn reserve_rejects_reserved_order_with_current_or_consumed_reservation() {
+        for reservation in [
+            ReservationRow {
+                expires_at: NOW.get() + 60_000,
+                consumed_milli: 0,
+                released_milli: 0,
+            },
+            ReservationRow {
+                expires_at: NOW.get() - 1,
+                consumed_milli: 1,
+                released_milli: 0,
+            },
+            ReservationRow {
+                expires_at: NOW.get() - 1,
+                consumed_milli: 0,
+                released_milli: 1,
+            },
+        ] {
+            let mut repo = Repo {
+                order: Some(order("reserved")),
+                lines: vec![SpecificationLine {
+                    product_id: "p-1".into(),
+                    quantity_milli: 1_001,
+                }],
+                reservations: vec![reservation],
+                ..Repo::default()
+            };
+            let command = parsed(json!({
+                "action": "reserve", "expectedVersion": 2, "expiresAt": 1_800_000_060_000_i64,
+                "reason": "refresh the lapsed material reservation"
+            }));
+            let error = change_manufacturing_order(
+                &actor_now(),
+                &mut repo,
+                "order-1",
+                &command,
+                "key-1",
+                NOW,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
+            assert_eq!(
+                error.message,
+                "Reserve a planned order with a future expiry."
+            );
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[tokio::test]
+    async fn reserve_planned_with_past_expiry_still_rejected() {
+        let mut repo = Repo {
+            order: Some(order("planned")),
+            ..Repo::default()
+        };
+        let command = parsed(json!({
+            "action": "reserve", "expectedVersion": 2, "expiresAt": 1_799_999_999_999_i64,
+            "reason": "reserve materials for the run"
+        }));
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "INVALID_MANUFACTURING_TRANSITION");
+        assert_eq!(
+            error.message,
+            "Reserve a planned order with a future expiry."
+        );
     }
 
     #[tokio::test]
@@ -466,12 +654,21 @@ mod tests {
             "action": "rework", "expectedVersion": 2, "reason": "send failed output back to work"
         }));
         let mut repo = Repo::default();
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "MANUFACTURING_ORDER_NOT_FOUND");
 
-        let mut repo = Repo { order: Some(order("qc_failed")), ..Repo::default() };
+        let mut repo = Repo {
+            order: Some(order("qc_failed")),
+            ..Repo::default()
+        };
         repo.order.as_mut().unwrap().version = 7;
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "CONFLICT");
         assert_eq!(error.message, "Order changed. Reload and retry.");
     }
@@ -483,10 +680,19 @@ mod tests {
             "scrapQuantity": "0.5", "laborCost": "10.25", "overheadCost": "1",
             "reason": "report the finished output", "entryDate": "2026-12-11"
         }));
-        let mut repo = Repo { order: Some(order("in_progress")), ..Repo::default() };
-        let plan = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap();
+        let mut repo = Repo {
+            order: Some(order("in_progress")),
+            ..Repo::default()
+        };
+        let plan =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap();
         assert_eq!(plan.status, "awaiting_qc");
-        assert_eq!(plan.output_report.unwrap().labor_cost_minor_total, 500 + 1_025);
+        assert_eq!(
+            plan.output_report.unwrap().labor_cost_minor_total,
+            500 + 1_025
+        );
         let posting = plan.posting.unwrap();
         assert_eq!(posting.phase, "report");
         assert_eq!(posting.entry_date, "2026-12-11");
@@ -494,13 +700,25 @@ mod tests {
 
         let mut serial = order("in_progress");
         serial.output_tracking_mode = "serial".into();
-        let mut repo = Repo { order: Some(serial), ..Repo::default() };
+        let mut repo = Repo {
+            order: Some(serial),
+            ..Repo::default()
+        };
         let fractional = parsed(json!({
             "action": "report", "expectedVersion": 2, "outputQuantity": "1.5",
             "scrapQuantity": "0", "laborCost": "0", "overheadCost": "0",
             "reason": "report the finished output"
         }));
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &fractional, "key-1", NOW).await.unwrap_err();
+        let error = change_manufacturing_order(
+            &actor_now(),
+            &mut repo,
+            "order-1",
+            &fractional,
+            "key-1",
+            NOW,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, "SERIAL_QUANTITY_INVALID");
     }
 
@@ -509,18 +727,34 @@ mod tests {
         let command = parsed(json!({
             "action": "fail-qc", "expectedVersion": 2, "reason": "reject the reported output"
         }));
-        let mut repo = Repo { order: Some(order("awaiting_qc")), reporter: Some("actor-1".into()), ..Repo::default() };
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+        let mut repo = Repo {
+            order: Some(order("awaiting_qc")),
+            reporter: Some("actor-1".into()),
+            ..Repo::default()
+        };
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "CONFLICT");
-        assert_eq!(error.message, "QC must be independent from output reporting.");
+        assert_eq!(
+            error.message,
+            "QC must be independent from output reporting."
+        );
 
         repo.reporter = Some("reporter-2".into());
         let mut writer_only = actor_now();
         writer_only.permissions = vec!["records.write".into()];
-        let error = change_manufacturing_order(&writer_only, &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+        let error =
+            change_manufacturing_order(&writer_only, &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "PERMISSION_REQUIRED");
 
-        let plan = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW).await.unwrap();
+        let plan =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap();
         assert_eq!(plan.status, "qc_failed");
         assert_eq!(plan.permission, "records.review");
     }
@@ -531,20 +765,38 @@ mod tests {
             "action": "complete-operation", "expectedVersion": 2, "operationId": "op-9",
             "laborMinutes": 15, "machineMinutes": 45, "reason": "finish the routing step"
         }));
-        let mut repo = Repo { order: Some(order("in_progress")), ..Repo::default() };
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &complete, "key-1", NOW).await.unwrap_err();
+        let mut repo = Repo {
+            order: Some(order("in_progress")),
+            ..Repo::default()
+        };
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &complete, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "MANUFACTURING_OPERATION_NOT_FOUND");
 
-        repo.operation_row = Some(RoutingOperation { id: "op-9".into(), ordinal: 3 });
-        let plan = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &complete, "key-1", NOW).await.unwrap();
+        repo.operation_row = Some(RoutingOperation {
+            id: "op-9".into(),
+            ordinal: 3,
+        });
+        let plan =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &complete, "key-1", NOW)
+                .await
+                .unwrap();
         assert_eq!(plan.status, "in_progress");
         assert_eq!(plan.operation_event.unwrap().ordinal, 3);
 
         let rework = parsed(json!({
             "action": "rework", "expectedVersion": 2, "reason": "send failed output back to work"
         }));
-        let mut repo = Repo { order: Some(order("qc_failed")), ..Repo::default() };
-        let plan = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &rework, "key-1", NOW).await.unwrap();
+        let mut repo = Repo {
+            order: Some(order("qc_failed")),
+            ..Repo::default()
+        };
+        let plan =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &rework, "key-1", NOW)
+                .await
+                .unwrap();
         assert_eq!(plan.status, "in_progress");
     }
 
@@ -553,8 +805,14 @@ mod tests {
         let issue = parsed(json!({
             "action": "issue", "expectedVersion": 2, "reason": "issue reserved materials now"
         }));
-        let mut repo = Repo { order: Some(order("reserved")), ..Repo::default() };
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &issue, "key-1", NOW).await.unwrap_err();
+        let mut repo = Repo {
+            order: Some(order("reserved")),
+            ..Repo::default()
+        };
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &issue, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "NATIVE_MANUFACTURING_REQUIRED");
         assert_eq!(error.kind, FailureKind::Unavailable);
     }
@@ -565,8 +823,14 @@ mod tests {
             "action": "reserve", "expectedVersion": 2, "expiresAt": 1_800_000_060_000_i64,
             "reason": "reserve materials for the run", "attachmentSetIds": ["set-1"]
         }));
-        let mut repo = Repo { order: Some(order("planned")), ..Repo::default() };
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &reserve, "key-1", NOW).await.unwrap_err();
+        let mut repo = Repo {
+            order: Some(order("planned")),
+            ..Repo::default()
+        };
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &reserve, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "MANUFACTURING_ATTACHMENT_ACTION");
 
         let rework = parsed(json!({
@@ -575,14 +839,28 @@ mod tests {
         }));
         let mut repo = Repo {
             order: Some(order("qc_failed")),
-            sets: vec![AttachmentSetRow { purpose_key: "qc_evidence".into(), component_kind: "action".into(), component_ref: Some("qc-review".into()) }],
+            sets: vec![AttachmentSetRow {
+                purpose_key: "qc_evidence".into(),
+                component_kind: "action".into(),
+                component_ref: Some("qc-review".into()),
+            }],
             ..Repo::default()
         };
-        let error = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &rework, "key-1", NOW).await.unwrap_err();
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &rework, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "MANUFACTURING_ATTACHMENT_PURPOSE");
 
-        repo.sets = vec![AttachmentSetRow { purpose_key: "rework_action_evidence".into(), component_kind: "action".into(), component_ref: Some("rework".into()) }];
-        let plan = change_manufacturing_order(&actor_now(), &mut repo, "order-1", &rework, "key-9", NOW).await.unwrap();
+        repo.sets = vec![AttachmentSetRow {
+            purpose_key: "rework_action_evidence".into(),
+            component_kind: "action".into(),
+            component_ref: Some("rework".into()),
+        }];
+        let plan =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &rework, "key-9", NOW)
+                .await
+                .unwrap();
         let binding = plan.attachment.unwrap();
         assert_eq!(binding.binding_id, "mfg-event-key-9");
         assert_eq!(binding.binding_type, "manufacturing_rework");
@@ -596,8 +874,14 @@ mod tests {
         let command = parsed(json!({
             "action": "rework", "expectedVersion": 2, "reason": "send failed output back to work"
         }));
-        let mut repo = Repo { order: Some(order("qc_failed")), ..Repo::default() };
-        let error = change_manufacturing_order(&actor, &mut repo, "order-1", &command, "key-1", NOW).await.unwrap_err();
+        let mut repo = Repo {
+            order: Some(order("qc_failed")),
+            ..Repo::default()
+        };
+        let error =
+            change_manufacturing_order(&actor, &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
         assert_eq!(error.code, "MODULE_FORBIDDEN");
         assert_eq!(repo.calls, 0);
     }

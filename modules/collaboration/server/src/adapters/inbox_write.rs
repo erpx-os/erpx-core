@@ -1,8 +1,6 @@
 //! Postgres execution for the native Inbox write commands.
 //!
 //! The only layer that owns inbox SQL text or touches the caller's
-//! connection for writes. Every statement is the byte-identical owner
-//! literal retired from `notification_statement.rs`
 //! (`inbox_event_insert`, `inbox_delivery_insert`, `inbox_delivery_state`,
 //! `inbox_staff_notification_read`, `inbox_notice_insert`,
 //! `inbox_notice_target_insert`, `inbox_event_by_key`,
@@ -18,7 +16,8 @@
 
 use crate::adapters::command_ledger::{self, LedgerRows};
 use crate::application::inbox_write::{
-    CandidateFacts, InboxWriteError, InboxWriteFuture, InboxWriteRepository,
+    CandidateFacts, CommitNotice, InboxWriteError, InboxWriteFuture, InboxWriteRepository,
+    InsertEvent, InsertNotice,
 };
 use crate::domain::inbox_write::{AudienceNode, InboxActor, NoticeReceipt};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -36,6 +35,14 @@ fn unavailable() -> Error {
     .into()
 }
 
+fn pinned_assignment(actor: &InboxActor) -> Option<&str> {
+    if actor.assignment_id.is_empty() {
+        None
+    } else {
+        Some(actor.assignment_id.as_str())
+    }
+}
+
 fn audience_unavailable() -> Error {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -49,8 +56,7 @@ fn audience_unavailable() -> Error {
 /// application compares against the hourly limit of 20.
 const RECENT_NOTICE_COUNT_SQL: &str = "SELECT count(*)::int n FROM inbox_notices WHERE company_id=$1 AND sender_user_id=$2 AND created_at>$3";
 
-/// Retained `inbox_notice_insert`.
-const INSERT_NOTICE_SQL: &str = "INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)";
+const INSERT_NOTICE_SQL: &str = "INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) SELECT $1,$2,$3,$4,$5,$6::jsonb,$7,$8 WHERE EXISTS(SELECT 1 FROM assignments a WHERE ($9::text IS NULL OR a.id=$9) AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active'))";
 
 /// Retained `inbox_event_insert`. The notice publish binds its retained
 /// constants (`source_type='notice'`, version 1, `category='notice'`) in
@@ -67,11 +73,9 @@ const INSERT_DELIVERY_SQL: &str = "INSERT INTO inbox_deliveries(id,event_id,comp
 const INSERT_TARGET_SQL: &str =
     "INSERT INTO inbox_notice_targets(notice_id,company_id,user_id) VALUES($1,$2,$3)";
 
-/// Retained `inbox_candidate`.
-const CANDIDATE_SQL: &str = "SELECT d.*,e.source_type,e.source_id,e.source_version,e.category,e.preview FROM inbox_deliveries d\n    JOIN inbox_events e ON e.id=d.event_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3";
+const CANDIDATE_SQL: &str = "SELECT d.*,e.source_type,e.source_id,e.source_version,e.category,e.preview FROM inbox_deliveries d\n    JOIN inbox_events e ON e.id=d.event_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$4 AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active'))";
 
-/// Retained `inbox_delivery_native_owned`, with its `native_owned` alias.
-const DELIVERY_NATIVE_OWNED_SQL: &str = "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3";
+const DELIVERY_NATIVE_OWNED_SQL: &str = "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$4 AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active'))";
 
 /// Retained `inbox_notice_exists`.
 const NOTICE_EXISTS_SQL: &str = "SELECT id FROM inbox_notices WHERE id=$1 AND company_id=$2";
@@ -84,12 +88,10 @@ const CALENDAR_APPOINTMENT_SQL: &str =
 /// row, or the appointment row itself when the actor created it.
 const CALENDAR_RECIPIENT_SQL: &str = "SELECT 1 FROM calendar_attendees WHERE appointment_id=$1 AND company_id=$2 AND user_id=$3\n        UNION ALL SELECT 1 FROM calendar_appointments WHERE id=$4 AND company_id=$5 AND created_by=$6 LIMIT 1";
 
-/// Retained `inbox_delivery_state`.
-const DELIVERY_STATE_SQL: &str = "UPDATE inbox_deliveries SET read_at=$1,archived_at=$2 WHERE id=$3 AND company_id=$4 AND user_id=$5";
+const DELIVERY_STATE_SQL: &str = "UPDATE inbox_deliveries SET read_at=$1,archived_at=$2 WHERE id=$3 AND company_id=$4 AND user_id=$5 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$6 AND a.user_id=$5 AND a.company_id=$4 AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active'))";
 
-/// Retained `inbox_staff_notification_read`.
 const STAFF_NOTIFICATION_READ_SQL: &str =
-    "UPDATE staff_notifications SET read_at=$1 WHERE id=$2 AND company_id=$3 AND user_id=$4";
+    "UPDATE staff_notifications SET read_at=$1 WHERE id=$2 AND company_id=$3 AND user_id=$4 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$5 AND a.user_id=$4 AND a.company_id=$3 AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active'))";
 
 /// Identity/organization audience delegate, supplied by composition over
 /// the retained native control-read plans (`pc_role_allows_query`,
@@ -216,6 +218,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 &actor.user_id,
                 record_id,
                 fingerprint,
+                &actor.company_id,
             )
             .await?;
             match value {
@@ -231,14 +234,17 @@ impl InboxWriteRepository for PgInboxWriteRepository {
 
     fn commit_notice<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        actor: &'a InboxActor,
-        key: &'a str,
-        operation: &'a str,
-        fingerprint: &'a str,
-        result: &'a NoticeReceipt,
-        now: i64,
+        commit: CommitNotice<'a>,
     ) -> InboxWriteFuture<'a, ()> {
+        let CommitNotice {
+            connection,
+            actor,
+            key,
+            operation,
+            fingerprint,
+            result,
+            now,
+        } = commit;
         Box::pin(async move {
             let connection = connection.ok_or_else(unavailable)?;
             let value = serde_json::to_value(result).map_err(|_| unavailable())?;
@@ -248,6 +254,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                     key,
                     operation,
                     actor: &actor.user_id,
+                    company: &actor.company_id,
                     assignment: &actor.assignment_id,
                     record_id: &result.id,
                     record_version: 1,
@@ -325,18 +332,21 @@ impl InboxWriteRepository for PgInboxWriteRepository {
 
     fn insert_notice<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        notice_id: &'a str,
-        actor: &'a InboxActor,
-        title: &'a str,
-        body: &'a str,
-        audience_json: &'a str,
-        recipient_count: i64,
-        now: i64,
+        insert: InsertNotice<'a>,
     ) -> InboxWriteFuture<'a, ()> {
+        let InsertNotice {
+            connection,
+            notice_id,
+            actor,
+            title,
+            body,
+            audience_json,
+            recipient_count,
+            now,
+        } = insert;
         Box::pin(async move {
             let connection = connection.ok_or_else(unavailable)?;
-            sqlx::query(INSERT_NOTICE_SQL)
+            let inserted = sqlx::query(INSERT_NOTICE_SQL)
                 .bind(notice_id)
                 .bind(&actor.company_id)
                 .bind(&actor.user_id)
@@ -345,23 +355,30 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 .bind(audience_json)
                 .bind(recipient_count)
                 .bind(now)
+                .bind(pinned_assignment(actor))
                 .execute(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
+            if inserted.rows_affected() != 1 {
+                return Err(unavailable());
+            }
             Ok(())
         })
     }
 
     fn insert_event<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        event_id: &'a str,
-        actor: &'a InboxActor,
-        key: &'a str,
-        source_id: &'a str,
-        preview: &'a str,
-        now: i64,
+        insert: InsertEvent<'a>,
     ) -> InboxWriteFuture<'a, ()> {
+        let InsertEvent {
+            connection,
+            event_id,
+            actor,
+            key,
+            source_id,
+            preview,
+            now,
+        } = insert;
         Box::pin(async move {
             let connection = connection.ok_or_else(unavailable)?;
             sqlx::query(INSERT_EVENT_SQL)
@@ -456,6 +473,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 .bind(id)
                 .bind(&actor.company_id)
                 .bind(&actor.user_id)
+                .bind(&actor.assignment_id)
                 .fetch_optional(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
@@ -485,6 +503,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 .bind(id)
                 .bind(&actor.company_id)
                 .bind(&actor.user_id)
+                .bind(&actor.assignment_id)
                 .fetch_optional(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
@@ -572,6 +591,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 .bind(id)
                 .bind(&actor.company_id)
                 .bind(&actor.user_id)
+                .bind(&actor.assignment_id)
                 .execute(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
@@ -593,6 +613,7 @@ impl InboxWriteRepository for PgInboxWriteRepository {
                 .bind(id)
                 .bind(&actor.company_id)
                 .bind(&actor.user_id)
+                .bind(&actor.assignment_id)
                 .execute(&mut *connection)
                 .await
                 .map_err(|_| unavailable())?;
@@ -643,6 +664,14 @@ mod tests {
     }
 
     #[test]
+    fn pinned_assignment_keeps_explicit_pins_and_unpins_empty_actors() {
+        let mut unpinned = actor();
+        assert_eq!(pinned_assignment(&unpinned), Some("a-1"));
+        unpinned.assignment_id = String::new();
+        assert_eq!(pinned_assignment(&unpinned), None);
+    }
+
+    #[test]
     fn audience_kind_labels_match_the_retained_vocabulary() {
         use crate::domain::inbox_write::AudienceKind;
         assert_eq!(AudienceKind::Company.as_str(), "company");
@@ -660,7 +689,7 @@ mod tests {
         );
         assert_eq!(
             INSERT_NOTICE_SQL,
-            "INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,$8)"
+            "INSERT INTO inbox_notices(id,company_id,sender_user_id,title,body,audience_json,recipient_count,created_at) SELECT $1,$2,$3,$4,$5,$6::jsonb,$7,$8 WHERE EXISTS(SELECT 1 FROM assignments a WHERE ($9::text IS NULL OR a.id=$9) AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active'))"
         );
         assert_eq!(
             INSERT_EVENT_SQL,
@@ -678,26 +707,22 @@ mod tests {
             INSERT_TARGET_SQL,
             "INSERT INTO inbox_notice_targets(notice_id,company_id,user_id) VALUES($1,$2,$3)"
         );
-        assert_eq!(
-            CANDIDATE_SQL,
-            "SELECT d.*,e.source_type,e.source_id,e.source_version,e.category,e.preview FROM inbox_deliveries d\n    JOIN inbox_events e ON e.id=d.event_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3"
-        );
-        assert_eq!(
-            DELIVERY_NATIVE_OWNED_SQL,
-            "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3"
-        );
+        assert!(CANDIDATE_SQL.starts_with(
+            "SELECT d.*,e.source_type,e.source_id,e.source_version,e.category,e.preview FROM inbox_deliveries d\n    JOIN inbox_events e ON e.id=d.event_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$4"
+        ));
+        assert!(DELIVERY_NATIVE_OWNED_SQL.starts_with(
+            "SELECT e.source_type,CASE WHEN e.source_type IN('field_service_order','operational_exception','collaboration_action','support_ticket','stock_count','invoice','journal') AND erpx_field_push_source(e.source_type,e.source_id,e.company_id) THEN 1 ELSE 0 END native_owned FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id AND e.company_id=d.company_id WHERE d.id=$1 AND d.company_id=$2 AND d.user_id=$3 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$4"
+        ));
         assert_eq!(
             NOTICE_EXISTS_SQL,
             "SELECT id FROM inbox_notices WHERE id=$1 AND company_id=$2"
         );
-        assert_eq!(
-            DELIVERY_STATE_SQL,
-            "UPDATE inbox_deliveries SET read_at=$1,archived_at=$2 WHERE id=$3 AND company_id=$4 AND user_id=$5"
-        );
-        assert_eq!(
-            STAFF_NOTIFICATION_READ_SQL,
-            "UPDATE staff_notifications SET read_at=$1 WHERE id=$2 AND company_id=$3 AND user_id=$4"
-        );
+        assert!(DELIVERY_STATE_SQL.starts_with(
+            "UPDATE inbox_deliveries SET read_at=$1,archived_at=$2 WHERE id=$3 AND company_id=$4 AND user_id=$5 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$6"
+        ));
+        assert!(STAFF_NOTIFICATION_READ_SQL.starts_with(
+            "UPDATE staff_notifications SET read_at=$1 WHERE id=$2 AND company_id=$3 AND user_id=$4 AND EXISTS(SELECT 1 FROM assignments a WHERE a.id=$5"
+        ));
         // Work-projection native read registry calendar literals.
         assert_eq!(
             CALENDAR_APPOINTMENT_SQL,
@@ -707,6 +732,28 @@ mod tests {
             CALENDAR_RECIPIENT_SQL,
             "SELECT 1 FROM calendar_attendees WHERE appointment_id=$1 AND company_id=$2 AND user_id=$3\n        UNION ALL SELECT 1 FROM calendar_appointments WHERE id=$4 AND company_id=$5 AND created_by=$6 LIMIT 1"
         );
+    }
+
+    #[test]
+    fn state_change_sql_requires_a_current_assignment_and_active_role() {
+        for sql in [
+            CANDIDATE_SQL,
+            DELIVERY_NATIVE_OWNED_SQL,
+            DELIVERY_STATE_SQL,
+            STAFF_NOTIFICATION_READ_SQL,
+            INSERT_NOTICE_SQL,
+        ] {
+            assert!(sql.contains("a.revoked_at IS NULL"), "{sql}");
+            assert!(sql.contains("iam_assignment_active(a.id,"), "{sql}");
+            assert!(sql.contains("r.id=a.role"), "{sql}");
+            assert!(sql.contains("r.status='active'"), "{sql}");
+            assert!(sql.contains("AND a.user_id="), "{sql}");
+            assert!(sql.contains("AND a.company_id="), "{sql}");
+        }
+        assert!(INSERT_NOTICE_SQL.contains("($9::text IS NULL OR a.id=$9)"));
+        assert!(CANDIDATE_SQL.contains("d.user_id=$3"));
+        assert!(DELIVERY_STATE_SQL.contains("user_id=$5"));
+        assert!(STAFF_NOTIFICATION_READ_SQL.contains("user_id=$4"));
     }
 
     #[test]
@@ -765,21 +812,30 @@ mod tests {
         );
         assert_unavailable(
             repository
-                .insert_notice(None, "notice-k", &actor, "t", "b", "{}", 1, 0)
+                .insert_notice(InsertNotice {
+                    connection: None,
+                    notice_id: "notice-k",
+                    actor: &actor,
+                    title: "t",
+                    body: "b",
+                    audience_json: "{}",
+                    recipient_count: 1,
+                    now: 0,
+                })
                 .await
                 .unwrap_err(),
         );
         assert_unavailable(
             repository
-                .insert_event(
-                    None,
-                    "e-1",
-                    &actor,
-                    "notice:notice-k",
-                    "notice-k",
-                    "preview",
-                    0,
-                )
+                .insert_event(InsertEvent {
+                    connection: None,
+                    event_id: "e-1",
+                    actor: &actor,
+                    key: "notice:notice-k",
+                    source_id: "notice-k",
+                    preview: "preview",
+                    now: 0,
+                })
                 .await
                 .unwrap_err(),
         );
@@ -857,15 +913,15 @@ mod tests {
         };
         assert_unavailable(
             repository
-                .commit_notice(
-                    None,
-                    &actor,
-                    "key-1",
-                    "inbox.notice.send",
-                    "fp",
-                    &receipt,
-                    0,
-                )
+                .commit_notice(CommitNotice {
+                    connection: None,
+                    actor: &actor,
+                    key: "key-1",
+                    operation: "inbox.notice.send",
+                    fingerprint: "fp",
+                    result: &receipt,
+                    now: 0,
+                })
                 .await
                 .unwrap_err(),
         );

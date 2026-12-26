@@ -1,15 +1,11 @@
 //! Owner-local HTTP ingress for the native Commercial owner-write registry.
 //! Transport facts only: exact registered Host/Holding target, browser Origin,
 //! one Idempotency-Key, bounded exact JSON and business-error mapping.
-use crate::adapters::owner_write_postgres::PgOwnerWritePlan;
-use crate::application::owner_write::execute_owner_write;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
-use erpx_platform_shared_server::public::{
-    BusinessError, CommandKey, FailureKind, TimestampMillis,
-};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -99,7 +95,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })
@@ -107,7 +103,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -191,9 +187,9 @@ fn resolve<'a>(
         .or_else(|| {
             origin
                 .strip_prefix("https://")
-                .and_then(|rest| match rest.rsplit_once(':') {
-                    Some((value, _)) => Some(value),
-                    None => Some(rest),
+                .map(|rest| match rest.rsplit_once(':') {
+                    Some((value, _)) => value,
+                    None => rest,
                 })
                 .and_then(|value| state.targets.get(&(value.to_owned(), slug.to_owned())))
         })
@@ -214,7 +210,7 @@ fn mutation_key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
 
 fn caller(headers: &HeaderMap) -> Result<String, BusinessError> {
     unique_header(headers, CONTEXT_USER)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .map(str::to_owned)
         .ok_or_else(|| {
             BusinessError::new(
@@ -223,13 +219,6 @@ fn caller(headers: &HeaderMap) -> Result<String, BusinessError> {
                 "Sign in to change Company packages.",
             )
         })
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 async fn write(
@@ -272,12 +261,13 @@ async fn plan(
     request: Request,
 ) -> Response {
     let result = async move {
-        let _target = resolve(&state, &request, &slug)?;
-        let actor = caller(request.headers())?;
+        let target = resolve(&state, &request, &slug)?;
+        let _actor = caller(request.headers())?;
         let key = mutation_key(request.headers())?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
+        let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
@@ -285,26 +275,22 @@ async fn plan(
         if !body.is_object() {
             return Err(malformed());
         }
-        let scope = body
-            .get("companyId")
+        body.get("companyId")
             .and_then(|value| value.as_str())
             .or_else(|| body.get("holdingId").and_then(|value| value.as_str()))
-            .filter(|value| !value.is_empty() && value.len() <= 200)
-            .ok_or_else(malformed)?
-            .to_owned();
-        let mut repository = PgOwnerWritePlan::new(scope);
-        let value = execute_owner_write(
-            &actor,
-            &body,
-            Some(&key),
-            &mut repository,
-            TimestampMillis::new(now_ms()),
-        )
-        .await?;
-        Ok(serde_json::json!({
-            "result": value,
-            "statements": repository.statements,
-        }))
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+            .ok_or_else(malformed)?;
+        let reply = target
+            .backend
+            .write(OwnerWriteRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                body: &body,
+                key: Some(&key),
+            })
+            .await?;
+        Ok(reply.value())
     }
     .await;
     match result {
@@ -345,5 +331,98 @@ mod tests {
         };
         assert!(commercial_owner_write_router(vec![target()]).is_ok());
         assert!(commercial_owner_write_router(vec![target(), target()]).is_err());
+    }
+
+    struct Probe {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl OwnerWriteBackend for Probe {
+        fn write<'a>(
+            &'a self,
+            request: OwnerWriteRequest<'a>,
+        ) -> OwnerWriteFuture<'a, OwnerWriteResponse> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(
+                    request
+                        .key
+                        .map(CommandKey::as_str)
+                        .unwrap_or("-")
+                        .to_owned(),
+                );
+                Ok(OwnerWriteResponse {
+                    data: serde_json::json!({"id": "company-1", "kind": "review_evidence"}),
+                })
+            })
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn plan_route_executes_through_registered_backend() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = commercial_owner_write_router(vec![OwnerWriteTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Probe { seen: seen.clone() }),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let body = r#"{"kind":"review.evidence","recordId":"company-1","companyId":"company-1","values":[]}"#;
+        let planned = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/owner-write-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: owner-key-1\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert_eq!(planned.0, 200);
+        assert_eq!(planned.1["data"]["id"], "company-1");
+        assert_eq!(planned.1["data"]["kind"], "review_evidence");
+        assert_eq!(seen.lock().unwrap().as_slice(), &["owner-key-1".to_owned()]);
+        let forbidden = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/acme/commercial/owner-write-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://other.example.test\r\nIdempotency-Key: owner-key-2\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert_eq!(forbidden.0, 403);
+        let missing = http(
+            addr,
+            format!(
+                "POST /api/v1/holdings/unknown/commercial/owner-write-plan HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: owner-key-3\r\nx-erpx-context-user: user-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert_eq!(missing.0, 404);
+        server.abort();
     }
 }

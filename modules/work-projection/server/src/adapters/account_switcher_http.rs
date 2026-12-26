@@ -12,20 +12,17 @@
 //! provider-switcher / product-workspace launchers), following the sibling
 //! read pattern of `work_report_read_http` / `work_home_unread_http`.
 //!
-//! `accountContinueRequest` (`account-switcher.ts:110-139`) is deliberately
-//! not shipped in this slice: its 303 SSO destination and `resume=1`
-//! postMessage HTML depend on the env-profile holding helpers
-//! (`holdingRoutingEnabled`, `holdingHostForHost`, `parseHoldingRoute`,
-//! `holdingUiUrl`, `holdingFrontUiUrl` in
-//! `platform/contracts/src/holding-hosts.ts`, re-exported by
-//! `platform/runtime/ui/src/lib/holding-hosts.ts:23-26`), on
-//! `configuredProductHandoff` / `requestProductOrigin`
-//! (`platform/runtime/ui/src/lib/product-hosts.ts:44,55`, gated by
-//! `ERPX_PRODUCT_ROUTING` / `ERPX_PRODUCT_SSO`), and on identity
-//! `productPageAccess` / `adminPageAccess` / the provider-switcher store,
-//! none of which have Rust ports at this base. That browser-navigation layer
-//! is a lead-owned successor slice; the 16 `continue` entry files stay until
-//! then. This module registers only the two API routes below.
+//! `accountContinueRequest` (`account-switcher.ts:110-139`) is shipped as
+//! `GET /account/continue` (page route, not an `/api/v1` route): sanitized
+//! `next`, optional holding-route rewrite, owner page access per matched
+//! workspace, denied/422 fallback to the configured `apps` handoff, the
+//! `resume=1` postMessage HTML with nonce CSP, else a 303 to the request
+//! origin. Holding helpers, configured handoff and request origin are
+//! backend ports with pure public-profile implementations in
+//! `account_switcher_launcher_ports`; identity product page access stays
+//! behind the existing fail-closed product-policy blocker in the Postgres
+//! ports. This module registers the two API routes below plus the continue
+//! page route.
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Request, Response, Router, State, StatusCode, body,
     get, header, post, serde_json,
@@ -132,6 +129,12 @@ pub struct ProviderContext {
     pub choices: Vec<ProviderChoice>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherPageAccess {
+    pub target: Option<String>,
+    pub choose_role: String,
+}
+
 /// Composition owns the Account session, launcher choices, identity role
 /// reads/selections and the configured product handoff. Errors returned
 /// here must carry the same codes the TS operations raise (for example
@@ -195,6 +198,127 @@ pub trait AccountSwitcherBackend: Send + Sync {
     /// `configuredProductHandoff(product_id, path)`; `None` renders `null`,
     /// exactly as the TS adapter serializes a null href.
     fn product_handoff(&self, product_id: &str, path: &str) -> Option<String>;
+    fn product_page_access<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess>;
+    fn admin_page_access<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess>;
+    fn configured_product_handoff(&self, product_id: &str, path: &str) -> Option<String> {
+        self.product_handoff(product_id, path)
+    }
+    fn request_product_origin(&self, _audience: &str, _headers: &HeaderMap) -> Option<String> {
+        None
+    }
+    fn holding_host_for_host(&self, _host: &str) -> Option<String> {
+        None
+    }
+    fn parse_holding_route(&self, _holding_slug: &str, _pathname: &str) -> Option<String> {
+        None
+    }
+    fn holding_ui_url(&self, _value: &str, _company: Option<&str>) -> Option<String> {
+        None
+    }
+    fn holding_front_ui_url(&self, _value: &str, _app: &str) -> Option<String> {
+        None
+    }
+}
+
+fn continue_workspace_matches(
+    choice: &SwitcherWorkspace,
+    audience: &str,
+    company_id: Option<&str>,
+    from: &str,
+) -> bool {
+    if choice.product_id != audience {
+        return false;
+    }
+    if company_id.is_some_and(|company| choice.company_id != company) {
+        return false;
+    }
+    match choice.kind {
+        SwitcherWorkspaceKind::Front => {
+            let base = choice.target.strip_suffix('/').unwrap_or(&choice.target);
+            from == choice.target || from.starts_with(&format!("{base}/"))
+        }
+        SwitcherWorkspaceKind::Work | SwitcherWorkspaceKind::Admin => {
+            let pathname = from.split(['?', '#']).next().unwrap_or_default();
+            let base = match choice.target.rfind('/') {
+                Some(index) => &choice.target[..index],
+                None => &choice.target[..choice.target.len().saturating_sub(1)],
+            };
+            pathname.starts_with(&format!("{base}/"))
+        }
+    }
+}
+
+fn encode_location(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte <= b' ' || byte >= 0x7f {
+            encoded.push_str(&format!("%{byte:02X}"));
+        } else {
+            encoded.push(byte as char);
+        }
+    }
+    encoded
+}
+
+fn resolve_location(destination: &str, origin: &str) -> String {
+    let encoded = encode_location(destination);
+    if encoded.contains("://") {
+        encoded
+    } else if encoded.starts_with('/') {
+        format!("{origin}{encoded}")
+    } else {
+        format!("{origin}/{encoded}")
+    }
+}
+
+fn resume_nonce() -> String {
+    use std::io::Read as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let mut bytes = [0u8; 18];
+    #[cfg(unix)]
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        let _ = file.read_exact(&mut bytes);
+    }
+    if bytes == [0u8; 18] {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|dur| dur.as_nanos() as u64)
+            .unwrap_or_default();
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let mut mixed = nanos
+            ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ serial.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^= mixed >> 30;
+        mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^= mixed >> 27;
+        mixed = mixed.wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        bytes[..8].copy_from_slice(&mixed.to_be_bytes());
+        bytes[8..16].copy_from_slice(&mixed.reverse_bits().to_be_bytes());
+        bytes[16] = (mixed >> 8) as u8;
+        bytes[17] = (mixed >> 40) as u8;
+    }
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::with_capacity(24);
+    for chunk in bytes.chunks(3) {
+        let value = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | chunk[2] as u32;
+        encoded.push(ALPHABET[(value >> 18) as usize & 63] as char);
+        encoded.push(ALPHABET[(value >> 12) as usize & 63] as char);
+        encoded.push(ALPHABET[(value >> 6) as usize & 63] as char);
+        encoded.push(ALPHABET[value as usize & 63] as char);
+    }
+    encoded
 }
 
 pub struct AccountSwitcherTarget {
@@ -255,7 +379,7 @@ fn valid_origin(origin: &str) -> bool {
     let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.len() > 255 {
+    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.chars().count() > 255 {
         return false;
     }
     let (host, port) = match authority.rsplit_once(':') {
@@ -263,12 +387,12 @@ fn valid_origin(origin: &str) -> bool {
         None => (authority, None),
     };
     if host.is_empty()
-        || host.len() > 253
+        || host.chars().count() > 253
         || host.starts_with('.')
         || host.ends_with('.')
         || !host.split('.').all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && label.chars().count() <= 63
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -282,7 +406,7 @@ fn valid_origin(origin: &str) -> bool {
         None => true,
         Some(port) => {
             !port.is_empty()
-                && port.len() <= 5
+                && port.chars().count() <= 5
                 && port.bytes().all(|byte| byte.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|value| value > 0)
         }
@@ -488,11 +612,10 @@ pub fn front_parts(workspace: &SwitcherWorkspace) -> Result<FrontRoleScope, Busi
 }
 
 fn json_int(value: &Value) -> Option<i64> {
-    if let Some(int) = value.as_i64() {
-        if value.is_i64() || value.is_u64() {
+    if let Some(int) = value.as_i64()
+        && (value.is_i64() || value.is_u64()) {
             return Some(int);
         }
-    }
     let float = value.as_f64()?;
     if float.fract() == 0.0 && float.abs() < 9_223_372_036_854_775_808.0 {
         Some(float as i64)
@@ -534,7 +657,7 @@ pub fn parse_role_selection(value: &Value) -> Result<RoleSelectionInput, Busines
         }
         SwitcherRoleVersion::Number(number)
     } else if let Some(text) = version_value.as_str() {
-        if text.len() != 64
+        if text.chars().count() != 64
             || !text
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -558,7 +681,7 @@ pub fn parse_role_selection(value: &Value) -> Result<RoleSelectionInput, Busines
 }
 
 fn valid_idempotency_key(key: &str) -> bool {
-    (8..=128).contains(&key.len())
+    (8..=128).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b':' | b'-'))
@@ -569,11 +692,11 @@ impl AccountSwitcherHttpState {
         let mut configured = BTreeMap::new();
         for target in targets {
             if target.host.is_empty()
-                || target.host.len() > 253
+                || target.host.chars().count() > 253
                 || target.host.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
                 || target.host.contains('/')
                 || target.audience.is_empty()
-                || target.audience.len() > 64
+                || target.audience.chars().count() > 64
                 || !target.audience.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -818,6 +941,132 @@ impl AccountSwitcherHttpState {
             json!({"data": {"href": href}}),
         ))
     }
+
+    pub async fn account_continue(&self, headers: &HeaderMap, query: Option<&str>) -> Response {
+        match self
+            .account_continue_inner(headers, query.unwrap_or_default())
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn account_continue_inner(
+        &self,
+        headers: &HeaderMap,
+        query: &str,
+    ) -> Result<Response, BusinessError> {
+        let target = self.target(headers)?;
+        let backend = target.backend.as_ref();
+        let host = header_first(headers, "host")?.ok_or_else(not_found)?;
+        let mut from = crate::domain::account_switcher::safe_product_return_path(
+            query_param(query, "next").as_deref(),
+        );
+        let holding_slug = backend.holding_host_for_host(host);
+        if let Some(slug) = &holding_slug {
+            let pathname = from.split(['?', '#']).next().unwrap_or_default();
+            if let Some(internal) = backend.parse_holding_route(slug, pathname) {
+                from = internal;
+            }
+        }
+        let user = backend.session_user(headers).await?;
+        let apps_handoff = backend.configured_product_handoff("apps", "/");
+        let mut destination: Option<String> = apps_handoff.clone();
+        let decision = async {
+            if target.audience == "apps" || from == "/" {
+                destination = Some("/".into());
+            } else if target.audience == "admin"
+                && (from == "/provider" || from.starts_with("/provider/"))
+            {
+                backend.provider_read(headers).await?;
+                destination = Some(from.clone());
+            } else {
+                let choices = backend.workspaces(headers).await?;
+                let company_id = query_param(query, "companyId");
+                let workspace = choices.iter().find(|choice| {
+                    continue_workspace_matches(
+                        choice,
+                        &target.audience,
+                        company_id.as_deref(),
+                        &from,
+                    )
+                });
+                match workspace {
+                    Some(found) if found.kind == SwitcherWorkspaceKind::Front => {
+                        destination = Some(from.clone());
+                    }
+                    Some(found) if found.kind == SwitcherWorkspaceKind::Admin => {
+                        let access = backend.admin_page_access(headers, found, &from).await?;
+                        destination = Some(access.target.unwrap_or(access.choose_role));
+                    }
+                    Some(found) => {
+                        let access =
+                            backend.product_page_access(headers, found, &from).await?;
+                        destination = Some(access.target.unwrap_or(access.choose_role));
+                    }
+                    None => {}
+                }
+            }
+            Ok::<(), BusinessError>(())
+        }
+        .await;
+        if let Err(error) = decision {
+            if !denied(&error) && error.kind != FailureKind::InvalidInput {
+                return Err(error);
+            }
+        }
+        let own_origin = backend
+            .request_product_origin(&target.audience, headers)
+            .unwrap_or_else(|| target.origin.clone());
+        if query_param(query, "resume").as_deref() == Some("1") {
+            let nonce = resume_nonce();
+            let ok = query_param(query, "account").as_deref() == Some(user.id.as_str())
+                && destination.as_ref() != apps_handoff.as_ref();
+            let payload = serde_json::to_string(
+                &json!({"type": "erpx:account-resumed", "ok": ok, "userId": user.id}),
+            )
+            .unwrap_or_default()
+            .replace('<', "\\u003c");
+            let origin_json = serde_json::to_string(&own_origin).unwrap_or_default();
+            let html = format!(
+                "<!doctype html><meta charset=\"utf-8\"><script nonce=\"{nonce}\">parent.postMessage({payload},{origin_json})</script>"
+            );
+            let mut response = (StatusCode::OK, html).into_response();
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            response.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_str(&format!(
+                    "default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors {own_origin}"
+                ))
+                .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'")),
+            );
+            return Ok(secured(response));
+        }
+        let mut resolved = destination.unwrap_or_else(|| "/".into());
+        if holding_slug.is_some() {
+            let company_id = query_param(query, "companyId");
+            let mapped = backend.holding_ui_url(&resolved, company_id.as_deref()).or_else(|| {
+                matches!(target.audience.as_str(), "pos" | "pms")
+                    .then(|| backend.holding_front_ui_url(&resolved, &target.audience))
+                    .flatten()
+            });
+            if let Some(mapped) = mapped {
+                resolved = mapped;
+            }
+        }
+        let location = resolve_location(&resolved, &own_origin);
+        let mut response = (StatusCode::SEE_OTHER, ()).into_response();
+        response.headers_mut().insert(
+            header::LOCATION,
+            HeaderValue::from_str(&location)
+                .unwrap_or_else(|_| HeaderValue::from_bytes(location.as_bytes()).unwrap()),
+        );
+        Ok(secured(response))
+    }
 }
 
 async fn context_handler(
@@ -840,6 +1089,14 @@ async fn select_role_handler(
     }
 }
 
+async fn continue_handler(
+    State(state): State<Arc<AccountSwitcherHttpState>>,
+    request: Request,
+) -> Response {
+    let (parts, _body) = request.into_parts();
+    state.account_continue(&parts.headers, parts.uri.query()).await
+}
+
 pub fn account_switcher_router(
     targets: Vec<AccountSwitcherTarget>,
 ) -> Result<Router, BusinessError> {
@@ -847,6 +1104,7 @@ pub fn account_switcher_router(
     Ok(Router::new()
         .route("/api/v1/account/switcher-context", get(context_handler))
         .route("/api/v1/account/role-selection", post(select_role_handler))
+        .route("/account/continue", get(continue_handler))
         .with_state(state))
 }
 
@@ -1139,6 +1397,38 @@ mod tests {
                     "https://{product_id}.example.test/sso/start?next={path}"
                 ))
             }
+        }
+        fn product_page_access<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+            workspace: &'a SwitcherWorkspace,
+            path: &'a str,
+        ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+            Box::pin(async move {
+                Ok(SwitcherPageAccess {
+                    target: Some(path.to_owned()),
+                    choose_role: format!(
+                        "/choose-work-role?companyId={}&next={path}",
+                        workspace.company_id
+                    ),
+                })
+            })
+        }
+        fn admin_page_access<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+            workspace: &'a SwitcherWorkspace,
+            path: &'a str,
+        ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+            Box::pin(async move {
+                Ok(SwitcherPageAccess {
+                    target: Some(path.to_owned()),
+                    choose_role: format!(
+                        "/admin/choose-work-role?companyId={}&next={path}",
+                        workspace.company_id
+                    ),
+                })
+            })
         }
     }
 
@@ -1491,6 +1781,59 @@ mod tests {
         assert_eq!(
             pin_block_on(pin_body_value(response)),
             json!({"data": {"href": null}})
+        );
+    }
+
+    #[test]
+    fn pins_continue_redirects_and_resume() {
+        let state = pin_state(Arc::new(PinFake {
+            provider_denied: true,
+            handoff_none: false,
+        }));
+        let response = pin_block_on(state.account_continue(
+            &pin_headers(PIN_HOST, None, None, None),
+            Some("next=%2Fholdings%2Facme%2Fsales%2Forders%2F9&companyId=company-1"),
+        ));
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()["location"].to_str().unwrap(),
+            format!("{PIN_ORIGIN}/holdings/acme/sales/orders/9")
+        );
+
+        let response = pin_block_on(state.account_continue(
+            &pin_headers(PIN_HOST, None, None, None),
+            Some("next=https%3A%2F%2Fevil.test%2Fx"),
+        ));
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()["location"].to_str().unwrap(),
+            format!("{PIN_ORIGIN}/")
+        );
+
+        let response = pin_block_on(state.account_continue(
+            &pin_headers(PIN_HOST, None, None, None),
+            Some("next=%2Fholdings%2Facme%2Fsales%2Forders&resume=1&account=user-1"),
+        ));
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = pin_block_on(pin_body_text(response));
+        assert!(text.contains("\"ok\":true"), "body: {text}");
+
+        let response = pin_block_on(state.account_continue(
+            &pin_headers(PIN_HOST, None, None, None),
+            Some("next=%2Fholdings%2Facme%2Fsales%2Forders&resume=1&account=someone-else"),
+        ));
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = pin_block_on(pin_body_text(response));
+        assert!(text.contains("\"ok\":false"), "body: {text}");
+
+        let response = pin_block_on(state.account_continue(
+            &pin_headers(PIN_ADMIN_HOST, None, None, None),
+            Some("next=%2Fprovider"),
+        ));
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers()["location"].to_str().unwrap(),
+            "https://apps.example.test/sso/start?next=/"
         );
     }
 

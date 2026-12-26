@@ -399,6 +399,29 @@ pub async fn export_customer_receipt(
     }))
 }
 
+fn replay_bound(
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    authority_json: &str,
+    actor: &SalesInvoiceCommandActor,
+    expected_operation: &str,
+    payment_id: &str,
+) -> bool {
+    if operation != expected_operation
+        || actor_id != actor.user_id
+        || record_id != payment_id
+    {
+        return false;
+    }
+    let Ok(authority) = serde_json::from_str::<Value>(authority_json) else {
+        return false;
+    };
+    let text = |key: &str| authority.get(key).and_then(Value::as_str);
+    text("companyId") == Some(actor.company_id.as_str())
+        && text("assignmentId") == Some(actor.assignment_id.as_str())
+}
+
 pub async fn issue_customer_receipt(
     c: &mut PgConnection,
     actor: &SalesInvoiceCommandActor,
@@ -408,7 +431,7 @@ pub async fn issue_customer_receipt(
 ) -> Result<SalesReceiptIssueResult, Error> {
     serializable(c).await?;
     if payment_id.is_empty()
-        || payment_id.len() > 200
+        || payment_id.chars().count() > 200
         || actor.company_id.is_empty()
         || actor.user_id.is_empty()
         || actor.assignment_id.is_empty()
@@ -442,14 +465,24 @@ pub async fn issue_customer_receipt(
     let request_hash = fingerprint(actor, operation, payment_id, &input_json);
     let authority = authority_json(actor);
     let existing = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(command.as_str())
     .fetch_optional(&mut *c)
     .await?;
     if let Some(row) = existing {
         let saved: String = row.try_get("request_hash")?;
-        if saved != request_hash {
+        let bound = replay_bound(
+            &row.try_get::<String, _>("operation")?,
+            &row.try_get::<String, _>("actor_id")?,
+            &row.try_get::<String, _>("record_id")?,
+            &row.try_get::<String, _>("authority_json")?,
+            actor,
+            operation,
+            payment_id,
+        );
+        if saved != request_hash || !bound {
             return Err(BusinessError::new(
                 FailureKind::Conflict,
                 "IDEMPOTENCY_CONFLICT",
@@ -630,4 +663,73 @@ pub async fn issue_customer_receipt(
     )
     .await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor() -> SalesInvoiceCommandActor {
+        SalesInvoiceCommandActor {
+            user_id: "user-1".into(),
+            assignment_id: "assign-1".into(),
+            role: "finance".into(),
+            session_id: "session-1".into(),
+            revision: 1,
+            assignment_version: 1,
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: "company-1".into(),
+            iam_json: "{}".into(),
+        }
+    }
+
+    fn authority(company: &str, assignment: &str) -> String {
+        json!({"companyId": company, "assignmentId": assignment}).to_string()
+    }
+
+    #[test]
+    fn replay_bound_accepts_same_tenant_actor_operation_and_record() {
+        assert!(replay_bound(
+            "finance.customer-receipt.issue",
+            "user-1",
+            "pay-1",
+            &authority("company-1", "assign-1"),
+            &actor(),
+            "finance.customer-receipt.issue",
+            "pay-1",
+        ));
+    }
+
+    #[test]
+    fn replay_bound_rejects_mismatched_binding_or_legacy_authority() {
+        let actor = actor();
+        let good = authority("company-1", "assign-1");
+        let op = "finance.customer-receipt.issue";
+        assert!(!replay_bound("finance.other", "user-1", "pay-1", &good, &actor, op, "pay-1"));
+        assert!(!replay_bound(op, "user-2", "pay-1", &good, &actor, op, "pay-1"));
+        assert!(!replay_bound(op, "user-1", "pay-2", &good, &actor, op, "pay-1"));
+        assert!(!replay_bound(
+            op,
+            "user-1",
+            "pay-1",
+            &authority("company-2", "assign-1"),
+            &actor,
+            op,
+            "pay-1"
+        ));
+        assert!(!replay_bound(
+            op,
+            "user-1",
+            "pay-1",
+            &authority("company-1", "assign-2"),
+            &actor,
+            op,
+            "pay-1"
+        ));
+        assert!(!replay_bound(op, "user-1", "pay-1", "{}", &actor, op, "pay-1"));
+        assert!(!replay_bound(op, "user-1", "pay-1", "not-json", &actor, op, "pay-1"));
+    }
 }

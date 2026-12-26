@@ -26,6 +26,21 @@ fn changed() -> Error {
     )
     .into()
 }
+fn resolve_outcome(error: Error) -> Error {
+    match error {
+        PgTransactionError::Persistence(error)
+            if error.code == "TRANSACTION_COMMIT_AMBIGUOUS" || error.retryable() =>
+        {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "COLLABORATION_OUTCOME_UNKNOWN",
+                "Retry with the same command key to confirm the outcome.",
+            )
+            .into()
+        }
+        other => other,
+    }
+}
 fn actor(current: &AuthorizedWorkContext) -> Result<AuthorizedActor, Error> {
     current.require_permission("records.read")?;
     current.require_permission("records.write")?;
@@ -603,6 +618,7 @@ where
             },
         )
         .await
+        .map_err(resolve_outcome)
 }
 
 /// Generic UI envelope is decoded only after normal selected authentication.
@@ -672,6 +688,64 @@ where
             ),
             callbacks,
         )
-        .await?
+        .await
+        .map_err(resolve_outcome)?
         .map_err(Into::into)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ambiguous_commit_resolves_to_outcome_unknown() {
+        let error = resolve_outcome(PgTransactionError::Persistence(
+            PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS"),
+        ));
+        match error {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "COLLABORATION_OUTCOME_UNKNOWN");
+                assert!(matches!(error.kind, FailureKind::Unavailable));
+            }
+            PgTransactionError::Persistence(_) => panic!("ambiguous commit must resolve"),
+        }
+    }
+    #[test]
+    fn exhausted_retryable_resolves_to_outcome_unknown() {
+        let error = resolve_outcome(PgTransactionError::Persistence(
+            PersistenceError::serialization_failure("TEST_SER"),
+        ));
+        match error {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "COLLABORATION_OUTCOME_UNKNOWN");
+                assert!(matches!(error.kind, FailureKind::Unavailable));
+            }
+            PgTransactionError::Persistence(_) => panic!("retryable failure must resolve"),
+        }
+    }
+    #[test]
+    fn proven_business_error_is_preserved() {
+        let error = resolve_outcome(BusinessError::invalid(
+            "COLLABORATION_INPUT_INVALID",
+            "Provide a valid collaboration value.",
+        )
+        .into());
+        match error {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "COLLABORATION_INPUT_INVALID");
+                assert!(matches!(error.kind, FailureKind::InvalidInput));
+            }
+            PgTransactionError::Persistence(_) => panic!("business error must be preserved"),
+        }
+    }
+    #[test]
+    fn hard_persistence_failure_is_preserved() {
+        let error = resolve_outcome(PgTransactionError::Persistence(
+            PersistenceError::new("POSTGRES_OPERATION_FAILED"),
+        ));
+        match error {
+            PgTransactionError::Persistence(error) => {
+                assert_eq!(error.code, "POSTGRES_OPERATION_FAILED");
+            }
+            PgTransactionError::Business(_) => panic!("hard persistence failure must be preserved"),
+        }
+    }
 }

@@ -106,10 +106,6 @@ const STATEMENTS: &[NativeStatement] = &[
     }, // commerce-stock-owner-effects.ts
 ];
 
-/// Ledger-only command: business writes already executed as their own native
-/// kinds; the commit backend writes the caller receipt under this kind.
-pub const COMMAND_RECEIPT_KIND: &str = "inventory_command_receipt";
-
 pub fn statement(kind: &str) -> Option<&'static NativeStatement> {
     STATEMENTS.iter().find(|s| s.kind == kind)
 }
@@ -1027,7 +1023,7 @@ pub const INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY: &str =
     "inventory_rd_initial_entry_initial_history";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY: &str = concat!(
     r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -1061,7 +1057,7 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY: NativeStatement = NativeS
 /// statement; the caller supplies the original binds on its open unit.
 pub const INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW: &str = "inventory_rd_initial_entry_initial_new";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW: &str = r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -1086,7 +1082,7 @@ pub const INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY: &str =
     "inventory_rd_initial_entry_manufacturing_history";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY: &str = concat!(
     r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -1123,7 +1119,7 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY: NativeStatement = N
 pub const INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW: &str =
     "inventory_rd_initial_entry_manufacturing_new";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW: &str = r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -1147,7 +1143,7 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW: NativeStatement = Nativ
 pub const INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY: &str = "inventory_rd_initial_entry_pos_history";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY: &str = concat!(
     r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -1181,7 +1177,7 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY: NativeStatement = NativeState
 /// statement; the caller supplies the original binds on its open unit.
 pub const INVENTORY_RD_INITIAL_ENTRY_POS_NEW: &str = "inventory_rd_initial_entry_pos_new";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_POS_NEW: &str = r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -1206,7 +1202,7 @@ pub const INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY: &str =
     "inventory_rd_initial_entry_service_history";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY: &str = concat!(
     r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -1236,7 +1232,7 @@ const READ_INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY: NativeStatement = NativeS
 /// statement; the caller supplies the original binds on its open unit.
 pub const INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW: &str = "inventory_rd_initial_entry_service_new";
 const SQL_INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW: &str = r#"WITH initial_entry_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT a.id FROM (SELECT "id","user_id","role","modules_json","company_id","branch_id","valid_from","valid_until","revoked_at","version","scope_kind","scope_node_id","parent_id","source","source_id" FROM assignments) a CROSS JOIN (SELECT ?::text company_id,?::text branch_id,NULL::text department_id) initial_entry_scope CROSS JOIN initial_entry_clock
- WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
+ WHERE a.id=? AND a.user_id=? AND a.role=? AND a.company_id=initial_entry_scope.company_id AND a.version=?::bigint AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=initial_entry_scope.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
     AND iam_role_allows(g.role,g.company_id,'inventory.read')
@@ -2749,7 +2745,7 @@ const READ_HOSPITALITY_ADDON_POS_HOTEL: NativeStatement = NativeStatement {
 pub const RD_HOSPITALITY_ADDON_PMS_MINIBAR: &str = "inventory_rd_hospitality_addon_pms_minibar";
 const SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR: &str = r#"SELECT 'movement' kind,m.id,m.version,COALESCE(m.value_minor,0) amount,
       m.actual_warehouse_id IS NULL OR m.warehouse_id IS DISTINCT FROM m.actual_warehouse_id OR m.product_id IS DISTINCT FROM m.actual_product_id OR m.quantity_milli IS DISTINCT FROM m.expected_quantity OR m.value_minor>0 OR s.warehouse_id IS NULL OR w.id IS NULL OR p.id IS NULL OR s.quantity_milli<0 OR s.value_minor<0 pending
-    FROM (WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.data_json::jsonb data FROM pms_records r JOIN pms_properties p ON p.id=r.property_id),
+    FROM (WITH RECURSIVE records AS MATERIALIZED (SELECT p.company_id,r.id,r.property_id,r.kind,r.version,r.updated_at,r.data_json::jsonb data FROM pms_records r JOIN pms_properties p ON p.id=r.property_id),
   origins AS MATERIALIZED (SELECT 'pms-minibar-linen'::text package_id,m.company_id,m.property_id,'minibar:'||m.id source_key,s.record_id entry_id,NULL::bigint expected_total FROM records m LEFT JOIN pms_sources s ON s.property_id=m.property_id AND s.source_key='minibar:'||m.id
       WHERE m.kind='movement' AND m.data->>'kind'='minibar.charge'),
   entries(package_id,company_id,property_id,id) AS (
@@ -2764,12 +2760,20 @@ const SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR: &str = r#"SELECT 'movement' kind,m
         WHERE child.package_id=e.package_id AND child.company_id=e.company_id AND changed.data->>'originalId'=e.id AND (changed.data->>'total')::bigint<0)),
   accounts AS MATERIALIZED (SELECT package_id,company_id,property_id,id,bool_or(track_due) track_due FROM account_entries GROUP BY package_id,company_id,property_id,id),
   financial_entries AS MATERIALIZED (SELECT * FROM entries UNION SELECT a.package_id,a.company_id,r.property_id,r.id FROM accounts a JOIN records r ON r.property_id=a.property_id AND r.kind='entry' AND r.data->>'guestAccountId'=a.id),
-  movements AS MATERIALIZED (SELECT 'pms-minibar-linen'::text package_id,r.company_id,r.property_id,r.id,r.version,r.data,
+  movements AS MATERIALIZED (SELECT 'pms-minibar-linen'::text package_id,r.company_id,r.property_id,r.id,r.version,r.updated_at,r.data,i.id item_id,
       i.data->>'warehouseId' warehouse_id,i.data->>'productId' product_id
     FROM records r LEFT JOIN records i ON i.id=r.data->>'itemId' AND i.property_id=r.property_id AND i.kind='item'
-    WHERE r.kind='movement' AND r.data->>'kind' IN ('minibar.charge','linen.receive','linen.issue','linen.return','linen.wash','linen.clean','linen.loss')) SELECT m.package_id,m.company_id,m.property_id,m.id,m.version,m.warehouse_id,m.product_id,-(m.data->>'quantity')::bigint*1000 expected_quantity,m.data->>'kind' kind,
-    s.warehouse_id actual_warehouse_id,s.product_id actual_product_id,s.quantity_milli,s.value_minor FROM movements m LEFT JOIN pms_stock_moves s ON s.id=m.id AND s.property_id=m.property_id
-    WHERE m.data->>'kind' IN ('minibar.charge','linen.receive')) m LEFT JOIN commerce_stock s ON s.warehouse_id=m.warehouse_id AND s.product_id=m.product_id LEFT JOIN (SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses) w ON w.id=m.warehouse_id AND w.company_id=m.company_id LEFT JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products) p ON p.id=m.product_id AND p.company_id=m.company_id WHERE m.company_id=? AND m.package_id=? ORDER BY kind,id"#;
+    WHERE r.kind='movement' AND r.data->>'kind' IN ('minibar.charge','linen.receive','linen.issue','linen.return','linen.wash','linen.clean','linen.loss')),
+  cutover AS MATERIALIZED (SELECT (SELECT (extract(epoch FROM applied_at)*1000)::bigint FROM erpx_migrations WHERE name='1146_pms_linen_pools.sql') cutover_ms),
+  pools AS MATERIALIZED (SELECT item_id,property_id,fresh_units,deducted_units,legacy_deducted_units FROM pms_linen_pools),
+  itemstate AS MATERIALIZED (SELECT i.id item_id,i.property_id,(i.data->>'clean')::bigint clean_now,(i.data->>'issued')::bigint issued_now,(i.data->>'laundry')::bigint laundry_now,p.fresh_units pool_fresh,p.deducted_units pool_deducted,p.legacy_deducted_units pool_legacy,c.cutover_ms FROM records i LEFT JOIN pools p ON p.item_id=i.id AND p.property_id=i.property_id CROSS JOIN cutover c WHERE i.kind='item' AND i.data->>'kind'='linen'),
+  opening AS MATERIALIZED (SELECT st.item_id,st.property_id,st.pool_fresh,st.pool_deducted,st.pool_legacy,st.cutover_ms,st.clean_now-COALESCE(sum(CASE WHEN m.data->>'kind'='linen.receive' THEN (m.data->>'quantity')::bigint WHEN m.data->>'kind'='linen.issue' THEN -(m.data->>'quantity')::bigint WHEN m.data->>'kind'='linen.clean' THEN (m.data->>'quantity')::bigint ELSE 0 END),0) clean_open,st.issued_now-COALESCE(sum(CASE WHEN m.data->>'kind'='linen.issue' THEN (m.data->>'quantity')::bigint WHEN m.data->>'kind' IN ('linen.return','linen.wash','linen.loss') THEN -(m.data->>'quantity')::bigint ELSE 0 END),0) issued_open,st.laundry_now-COALESCE(sum(CASE WHEN m.data->>'kind' IN ('linen.return','linen.wash') THEN (m.data->>'quantity')::bigint WHEN m.data->>'kind'='linen.clean' THEN -(m.data->>'quantity')::bigint ELSE 0 END),0) laundry_open FROM itemstate st LEFT JOIN movements m ON m.item_id=st.item_id AND m.property_id=st.property_id AND st.cutover_ms IS NOT NULL AND m.updated_at>=st.cutover_ms AND m.data->>'kind' LIKE 'linen.%' GROUP BY st.item_id,st.property_id,st.clean_now,st.issued_now,st.laundry_now,st.pool_fresh,st.pool_deducted,st.pool_legacy,st.cutover_ms),
+  ordered AS MATERIALIZED (SELECT m.id,m.item_id,m.property_id,m.data->>'kind' kind,(m.data->>'quantity')::bigint q,row_number() OVER (PARTITION BY m.item_id,m.property_id ORDER BY m.updated_at,m.id) rn,count(*) OVER (PARTITION BY m.item_id,m.property_id) cnt FROM movements m JOIN opening op ON op.item_id=m.item_id AND op.property_id=m.property_id WHERE op.cutover_ms IS NOT NULL AND m.updated_at>=op.cutover_ms AND m.data->>'kind' LIKE 'linen.%'),
+  walk(item_id,property_id,rn,cnt,id,kind,q,d,clean_after,fresh_after) AS (SELECT o.item_id,o.property_id,o.rn,o.cnt,o.id,o.kind,o.q,CASE WHEN o.kind='linen.issue' THEN GREATEST(0,o.q-op.clean_open) ELSE 0 END,op.clean_open+CASE o.kind WHEN 'linen.receive' THEN o.q WHEN 'linen.issue' THEN -o.q WHEN 'linen.clean' THEN o.q ELSE 0 END,(CASE WHEN o.kind='linen.receive' THEN o.q ELSE 0 END)-CASE WHEN o.kind='linen.issue' THEN GREATEST(0,o.q-op.clean_open) ELSE 0 END FROM ordered o JOIN opening op ON op.item_id=o.item_id AND op.property_id=o.property_id WHERE o.rn=1 UNION ALL SELECT o.item_id,o.property_id,o.rn,o.cnt,o.id,o.kind,o.q,CASE WHEN o.kind='linen.issue' THEN GREATEST(0,o.q-(w.clean_after-w.fresh_after)) ELSE 0 END,w.clean_after+CASE o.kind WHEN 'linen.receive' THEN o.q WHEN 'linen.issue' THEN -o.q WHEN 'linen.clean' THEN o.q ELSE 0 END,w.fresh_after+(CASE WHEN o.kind='linen.receive' THEN o.q ELSE 0 END)-CASE WHEN o.kind='linen.issue' THEN GREATEST(0,o.q-(w.clean_after-w.fresh_after)) ELSE 0 END FROM walk w JOIN ordered o ON o.item_id=w.item_id AND o.property_id=w.property_id AND o.rn=w.rn+1),
+  finalstate AS MATERIALIZED (SELECT w.item_id,w.property_id,w.fresh_after fresh_final,op.pool_legacy+(SELECT sum(w2.d) FROM walk w2 WHERE w2.item_id=w.item_id AND w2.property_id=w.property_id) deducted_final FROM walk w JOIN opening op ON op.item_id=w.item_id AND op.property_id=w.property_id WHERE w.rn=w.cnt)
+  SELECT m.package_id,m.company_id,m.property_id,m.id,m.version,m.warehouse_id,m.product_id,CASE WHEN m.data->>'kind'='minibar.charge' THEN -(m.data->>'quantity')::bigint*1000 WHEN m.data->>'kind'='linen.receive' THEN CASE WHEN c.cutover_ms IS NOT NULL AND m.updated_at>=c.cutover_ms THEN 0 ELSE -(m.data->>'quantity')::bigint*1000 END WHEN m.data->>'kind'='linen.issue' THEN CASE WHEN c.cutover_ms IS NOT NULL AND m.updated_at>=c.cutover_ms AND op.pool_fresh IS NOT NULL AND op.clean_open>=0 AND op.issued_open>=0 AND op.laundry_open>=0 AND op.clean_open+op.issued_open+op.laundry_open=op.pool_legacy AND fs.fresh_final=op.pool_fresh AND fs.deducted_final=op.pool_deducted THEN -w.d*1000 ELSE NULL END WHEN m.data->>'kind' IN ('linen.return','linen.wash','linen.clean','linen.loss') THEN 0 ELSE NULL END expected_quantity,m.data->>'kind' kind,
+    s.warehouse_id actual_warehouse_id,s.product_id actual_product_id,s.quantity_milli,s.value_minor FROM movements m LEFT JOIN pms_stock_moves s ON s.id=m.id AND s.property_id=m.property_id LEFT JOIN opening op ON op.item_id=m.item_id AND op.property_id=m.property_id LEFT JOIN walk w ON w.id=m.id AND w.property_id=m.property_id LEFT JOIN finalstate fs ON fs.item_id=m.item_id AND fs.property_id=m.property_id CROSS JOIN cutover c
+    WHERE m.data->>'kind'='minibar.charge' OR (m.data->>'kind'='linen.receive' AND s.id IS NOT NULL) OR (m.data->>'kind'='linen.issue' AND (s.id IS NOT NULL OR (c.cutover_ms IS NOT NULL AND m.updated_at>=c.cutover_ms AND ((w.d>0) OR (op.item_id IS NULL OR op.pool_fresh IS NULL OR op.clean_open IS NULL OR op.clean_open<0 OR op.issued_open<0 OR op.laundry_open<0 OR op.clean_open+op.issued_open+op.laundry_open IS DISTINCT FROM op.pool_legacy OR fs.item_id IS NULL OR fs.fresh_final IS DISTINCT FROM op.pool_fresh OR fs.deducted_final IS DISTINCT FROM op.pool_deducted))))) OR (m.data->>'kind' IN ('linen.return','linen.wash','linen.clean','linen.loss') AND s.id IS NOT NULL)) m LEFT JOIN commerce_stock s ON s.warehouse_id=m.warehouse_id AND s.product_id=m.product_id LEFT JOIN (SELECT "id","company_id","branch_id","code","name","status","version" FROM commerce_warehouses) w ON w.id=m.warehouse_id AND w.company_id=m.company_id LEFT JOIN (SELECT "id","company_id","sku","name","unit","price_minor","tax_bps","status","version","tracking_mode" FROM commerce_products) p ON p.id=m.product_id AND p.company_id=m.company_id WHERE m.company_id=? AND m.package_id=? ORDER BY kind,id"#;
 const READ_HOSPITALITY_ADDON_PMS_MINIBAR: NativeStatement = NativeStatement {
     kind: RD_HOSPITALITY_ADDON_PMS_MINIBAR,
     sql: SQL_READ_HOSPITALITY_ADDON_PMS_MINIBAR,
@@ -3814,7 +3818,7 @@ const READ_RD_CALENDAR_TRANSIT_ENFORCED: NativeStatement = NativeStatement {
 
 /// Native successor of the attachment current-assignment read: no authority, no hr appointment `inventory_rd_attachment_current_plain`.
 pub const RD_ATTACHMENT_CURRENT_PLAIN: &str = "inventory_rd_attachment_current_plain";
-const SQL_RD_ATTACHMENT_CURRENT_PLAIN: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_RD_ATTACHMENT_CURRENT_PLAIN: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
@@ -3827,7 +3831,7 @@ const READ_RD_ATTACHMENT_CURRENT_PLAIN: NativeStatement = NativeStatement {
 
 /// Native successor of the attachment current-assignment read: authority, no hr appointment `inventory_rd_attachment_current_authority`.
 pub const RD_ATTACHMENT_CURRENT_AUTHORITY: &str = "inventory_rd_attachment_current_authority";
-const SQL_RD_ATTACHMENT_CURRENT_AUTHORITY: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_RD_ATTACHMENT_CURRENT_AUTHORITY: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
@@ -3840,7 +3844,7 @@ const READ_RD_ATTACHMENT_CURRENT_AUTHORITY: NativeStatement = NativeStatement {
 
 /// Native successor of the attachment current-assignment read: no authority, hr appointment `inventory_rd_attachment_current_hr`.
 pub const RD_ATTACHMENT_CURRENT_HR: &str = "inventory_rd_attachment_current_hr";
-const SQL_RD_ATTACHMENT_CURRENT_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_RD_ATTACHMENT_CURRENT_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
@@ -3853,7 +3857,7 @@ const READ_RD_ATTACHMENT_CURRENT_HR: NativeStatement = NativeStatement {
 
 /// Native successor of the attachment current-assignment read: authority and hr appointment `inventory_rd_attachment_current_authority_hr`.
 pub const RD_ATTACHMENT_CURRENT_AUTHORITY_HR: &str = "inventory_rd_attachment_current_authority_hr";
-const SQL_RD_ATTACHMENT_CURRENT_AUTHORITY_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_RD_ATTACHMENT_CURRENT_AUTHORITY_HR: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
@@ -4154,16 +4158,22 @@ const WRITES: &[NativeStatement] = &[
     WRITE_ATTACHMENT_VERSION_LANDED_COSTS,
 ];
 
-/// Stock-effect write kinds (commerce-stock-owner-effects.ts) that callers
-/// may plan onto their own unit so stock writes commit or roll back with
-/// the caller's transaction instead of executing in a separate HTTP unit.
-const STOCK_WRITE_KINDS: &[&str] = &[
+const PLAN_WRITE_KINDS: &[&str] = &[
+    "inventory_stmt_1",
+    "inventory_stmt_2",
+    "inventory_stmt_3",
+    "inventory_stmt_4",
+    "inventory_stmt_5",
+    "inventory_stmt_6",
+    "inventory_stmt_7",
+    "inventory_stmt_8",
     "inventory_stmt_9",
     "inventory_stmt_10",
     "inventory_stmt_11",
     "inventory_stmt_12",
     "inventory_stmt_13",
     "inventory_stmt_14",
+    "inventory_stmt_15",
 ];
 
 /// Resolve an allow-listed owner write kind. Write kinds are never reads.
@@ -4172,16 +4182,11 @@ pub fn write_statement(kind: &str) -> Option<&'static NativeStatement> {
         .iter()
         .find(|statement| statement.kind == kind)
         .or_else(|| {
-            STOCK_WRITE_KINDS
+            PLAN_WRITE_KINDS
                 .contains(&kind)
                 .then(|| STATEMENTS.iter().find(|statement| statement.kind == kind))
                 .flatten()
         })
-}
-
-/// Whether a kind is an allow-listed owner write (never a read).
-pub fn is_write(kind: &str) -> bool {
-    write_statement(kind).is_some()
 }
 
 #[cfg(test)]
@@ -5147,42 +5152,42 @@ mod tests {
             (
                 INVENTORY_RD_INITIAL_ENTRY_INITIAL_HISTORY,
                 9,
-                "cbfcfeb0ccd099128a1c7b2188a42f5c1a7f4abf9bc238b44e7399d083c6a297",
+                "756547583061679e3659e6f61a5ce990da148430dbcf6f83666cae49a90eccb3",
             ),
             (
                 INVENTORY_RD_INITIAL_ENTRY_INITIAL_NEW,
                 12,
-                "d6e3d60799e4daf68c474227e914cf2e9f2b9c8378383aef646929255db46ba9",
+                "4fd5096312691cf3b04265fb8be31a23b440acdb3ae7001740b55ecbf5e5789a",
             ),
             (
                 INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_HISTORY,
                 9,
-                "af151c9514e178c97192c063860107056fda4231b74210e34a97c361ec2f2730",
+                "f45c53bf2710f61abb5f28c6ddc0ea3a01c3a30542109bb39f05a4b8b207752a",
             ),
             (
                 INVENTORY_RD_INITIAL_ENTRY_MANUFACTURING_NEW,
                 12,
-                "a56432584da5b500297e954e7101a5494f875e44a069c75d8222aea7dc52fa6d",
+                "8b70ba1e5fd0f01d66bb6e1069ec78108862c961fee4d42258d0b05cf439dd0c",
             ),
             (
                 INVENTORY_RD_INITIAL_ENTRY_POS_HISTORY,
                 9,
-                "91f0d65f065f30dc38959b088eba4e0b1b3858d9563f0c60a8bd2ba99e54f5b1",
+                "2dd69a4f3ec8dc5602c19bd33c7038c950912ea128f071e876d5dae5e331dac9",
             ),
             (
                 INVENTORY_RD_INITIAL_ENTRY_POS_NEW,
                 12,
-                "f50cc409a94f666d010382684772ce66f0fedf7307a759a8b08d1c70c808ef1b",
+                "fe7462225264280057feb0281c0af0d684eeecb5515c4da823f172ebc91b4fb2",
             ),
             (
                 INVENTORY_RD_INITIAL_ENTRY_SERVICE_HISTORY,
                 9,
-                "cbaec1cf960edb64f2e13fb48bf73a83be4c6fb288d40836788d6a4a353086fb",
+                "10155e509c7bff2e316e9faad1527b867b37bb4c82a0afac2d883e31346f2145",
             ),
             (
                 INVENTORY_RD_INITIAL_ENTRY_SERVICE_NEW,
                 12,
-                "2e37d34f4afa33d855b148f92a0b5744450fd7674758793a4952495d557b6231",
+                "8f781407abb4aa8ab9029f490f6111de929da6146ea9e09ae080df33504bdd66",
             ),
             (
                 INVENTORY_RD_COUNT_SCOPE_ALLOWED,
@@ -5853,22 +5858,22 @@ mod tests {
             (
                 RD_ATTACHMENT_CURRENT_PLAIN,
                 19,
-                "16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb",
+                "c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6",
             ),
             (
                 RD_ATTACHMENT_CURRENT_AUTHORITY,
                 25,
-                "044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291",
+                "9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25",
             ),
             (
                 RD_ATTACHMENT_CURRENT_HR,
                 23,
-                "0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8",
+                "9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b",
             ),
             (
                 RD_ATTACHMENT_CURRENT_AUTHORITY_HR,
                 29,
-                "5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149",
+                "e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147",
             ),
         ];
         for (kind, binds, hash) in cases {
@@ -5892,10 +5897,11 @@ mod tests {
             ("inventory_stmt_12", 4usize),
             ("inventory_stmt_13", 4usize),
             ("inventory_stmt_14", 3usize),
+            ("inventory_stmt_15", 4usize),
         ] {
             let write = write_statement(kind).expect("stock write kind");
             assert_eq!(write.bind_count, binds, "{kind}");
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
         }
         assert!(write_statement("inventory_stmt_16").is_none());
     }
@@ -5940,7 +5946,7 @@ mod tests {
                 hash,
                 "{kind}"
             );
-            assert!(is_write(kind), "{kind}");
+            assert!(write_statement(kind).is_some(), "{kind}");
             assert!(read_statement(kind).is_none(), "{kind}");
         }
         assert!(write_statement(RD_ATTACHMENT_OPERATIONAL_TRANSFER).is_none());

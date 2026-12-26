@@ -6,12 +6,14 @@
 //! re-reads inside the unit, each closing with the workflow
 //! ledger like the landed lifecycle slice.
 
-use super::application::{RemitFuture, RemitReads, RemitUnit, StatBankTxRow, key_invalid};
+use super::application::{
+    CommitIgnore, CommitImport, CommitOther, CommitStatutory, RemitFuture, RemitReads, RemitUnit,
+    StatBankTxRow, key_invalid,
+};
 use super::domain::{
-    BankIgnoreInput, BankIgnoreResult, BankImportInput, BankImportPlan, BankImportPublic, Bind,
-    EvidenceRow, FinanceState, JournalPlan, MoneyPlan, OP_BANK_IGNORE, OP_BANK_IMPORT,
-    OP_REMIT_OTHER, OP_REMIT_STATUTORY, PostedRunRow, References, RemitActor, RemitOtherInput,
-    RemitOtherResult, RemitStatutoryInput, RemitStatutoryResult, SourceImage, Stmt,
+    BankIgnoreResult, BankImportPublic, Bind, EvidenceRow, FinanceState, JournalPlan, MoneyPlan,
+    OP_BANK_IGNORE, OP_BANK_IMPORT, OP_REMIT_OTHER, OP_REMIT_STATUTORY, PostedRunRow, References,
+    RemitActor, RemitOtherInput, RemitOtherResult, RemitStatutoryResult, SourceImage, Stmt,
     bank_command_input_json, bank_ignore_input_json, changed_bank, changed_remit, js_stringify,
     num_field, references_unchanged, remit_other_input_json, remit_statutory_input_json,
     request_hash, retained_evidence, statutory_description, text_field, unavailable,
@@ -79,8 +81,9 @@ pub const SQL_BANK_ACCOUNT: &str = "SELECT id FROM finance_accounts WHERE id=$1 
 /// `finance_rd_open_period_ids`.
 pub const SQL_OPEN_PERIODS: &str = "SELECT id FROM finance_periods WHERE company_id=$1 AND state='open' AND start_date<=$2 AND end_date>=$3";
 /// Workflow replay read.
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5 AND authority_json::jsonb->>'assignmentId'=$6 AND authority_json::jsonb->>'userId'=$7";
+const SQL_REPLAY_POOL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND ($3::text IS NULL OR record_id=$3)";
+const SQL_REPLAY_EXISTS: &str = "SELECT 1 FROM command_receipts WHERE command_id=$1";
 /// Run advisory lock (retained native lock effect shape).
 pub const SQL_LOCK: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 /// Guard `finance_guard_payroll_other_bank_statement_version`.
@@ -561,11 +564,20 @@ fn key_gate(key: &str) -> Result<(), BusinessError> {
 
 async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
+    actor: &RemitActor,
+    operation: &str,
+    record_id: &str,
     key: &str,
     hash: &str,
 ) -> Result<Option<T>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
+        .bind(operation)
+        .bind(&actor.user_id)
+        .bind(record_id)
+        .bind(&actor.company_id)
+        .bind(&actor.assignment_id)
+        .bind(&actor.user_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| biz(unavailable()))?;
@@ -577,7 +589,17 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
             Ok(Some(prior_result(&stored, raw, hash).map_err(biz)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| biz(unavailable()))?;
+            if recalled.is_some() {
+                return Err(biz(conflict()));
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -585,9 +607,13 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
     pool: &DatabasePool,
     key: &str,
     hash: &str,
+    operation: &str,
+    record_id: Option<&str>,
 ) -> Result<Option<T>, BusinessError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
+    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY_POOL))
         .bind(key)
+        .bind(operation)
+        .bind(record_id)
         .fetch_optional(pool.raw())
         .await
         .map_err(|_| unavailable())?;
@@ -597,7 +623,17 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             Ok(Some(prior_result(&stored, raw, hash)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            if recalled.is_some() {
+                return Err(conflict());
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -657,7 +693,16 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<RemitOtherResult>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(
+                &self.pool,
+                &key,
+                &hash,
+                OP_REMIT_OTHER,
+                Some(&format!("payroll-remit-{key}")),
+            )
+            .await
+        })
     }
 
     fn replay_bank_import<'a>(
@@ -666,7 +711,9 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<Value>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &hash, OP_BANK_IMPORT, None).await
+        })
     }
 
     fn replay_bank_ignore<'a>(
@@ -675,7 +722,9 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<Value>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &hash, OP_BANK_IGNORE, None).await
+        })
     }
 
     fn replay_remit_statutory<'a>(
@@ -684,20 +733,32 @@ impl RemitUnit for PgOtherRemittances {
         hash: &str,
     ) -> RemitFuture<'a, Option<RemitStatutoryResult>> {
         let (key, hash) = (key.to_owned(), hash.to_owned());
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(
+                &self.pool,
+                &key,
+                &hash,
+                OP_REMIT_STATUTORY,
+                Some(&format!("payroll-remit-{key}")),
+            )
+            .await
+        })
     }
 
     fn commit_remit_other<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a RemitOtherInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        journal: &'a JournalPlan,
-        money: &'a MoneyPlan,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitOther<'a>,
     ) -> RemitFuture<'a, RemitOtherResult> {
+        let CommitOther {
+            actor,
+            input,
+            source,
+            before,
+            journal,
+            money,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let source = source.clone();
@@ -746,8 +807,15 @@ impl RemitUnit for PgOtherRemittances {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<RemitOtherResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<RemitOtherResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_REMIT_OTHER,
+                        &result.id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -812,17 +880,19 @@ impl RemitUnit for PgOtherRemittances {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_REMIT_OTHER,
-                        "hr_payroll_other_remittances",
-                        "people-payroll-remittance",
-                        &result.id,
-                        1,
-                        &result,
-                        &result.kind.clone(),
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_REMIT_OTHER,
+                            record_type: "hr_payroll_other_remittances",
+                            audit_stem: "people-payroll-remittance",
+                            record_id: &result.id,
+                            version: 1,
+                            result: &result,
+                            state: &result.kind.clone(),
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     retain_remit_in_tx(
@@ -846,15 +916,18 @@ impl RemitUnit for PgOtherRemittances {
 
     fn commit_bank_import<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a BankImportInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        plan: &'a BankImportPlan,
-        stored: &'a Value,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitImport<'a>,
     ) -> RemitFuture<'a, BankImportPublic> {
+        let CommitImport {
+            actor,
+            input,
+            source,
+            before,
+            plan,
+            stored_result: stored,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let source = source.clone();
@@ -893,8 +966,15 @@ impl RemitUnit for PgOtherRemittances {
                 let hash = hash.clone();
                 let public = public.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<Value>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<Value>(
+                        &mut *connection,
+                        &actor,
+                        OP_BANK_IMPORT,
+                        &plan.statement_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         let _ = prior;
                         return Err(biz(changed_bank()));
@@ -904,17 +984,19 @@ impl RemitUnit for PgOtherRemittances {
                     }
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_BANK_IMPORT,
-                        "finance_bank_statements",
-                        "people-payroll-bank-evidence",
-                        &plan.statement_id,
-                        1,
-                        &stored,
-                        "imported",
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_BANK_IMPORT,
+                            record_type: "finance_bank_statements",
+                            audit_stem: "people-payroll-bank-evidence",
+                            record_id: &plan.statement_id,
+                            version: 1,
+                            result: &stored,
+                            state: "imported",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     let after = read_state_conn(&mut *connection, &actor.company_id, &source)
@@ -951,15 +1033,18 @@ impl RemitUnit for PgOtherRemittances {
 
     fn commit_bank_ignore<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a BankIgnoreInput,
-        source: &'a SourceImage,
-        before: &'a FinanceState,
-        import_key: &'a str,
-        stored_json: &'a str,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitIgnore<'a>,
     ) -> RemitFuture<'a, BankIgnoreResult> {
+        let CommitIgnore {
+            actor,
+            input,
+            source,
+            before,
+            import_key,
+            stored_result_json: stored_json,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let source = source.clone();
@@ -995,8 +1080,15 @@ impl RemitUnit for PgOtherRemittances {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<Value>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<Value>(
+                        &mut *connection,
+                        &actor,
+                        OP_BANK_IGNORE,
+                        &input.bank_transaction_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         let _ = prior;
                         return Err(biz(changed_bank()));
@@ -1012,17 +1104,19 @@ impl RemitUnit for PgOtherRemittances {
                         serde_json::from_str(&stored_json).map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_BANK_IGNORE,
-                        "finance_bank_transactions",
-                        "people-payroll-bank-ignore",
-                        &input.bank_transaction_id,
-                        input.bank_version + 1,
-                        &stored_value,
-                        "ignored",
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_BANK_IGNORE,
+                            record_type: "finance_bank_transactions",
+                            audit_stem: "people-payroll-bank-ignore",
+                            record_id: &input.bank_transaction_id,
+                            version: input.bank_version + 1,
+                            result: &stored_value,
+                            state: "ignored",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     let _ = &import_key;
@@ -1065,16 +1159,19 @@ impl RemitUnit for PgOtherRemittances {
 
     fn commit_remit_statutory<'a>(
         &'a self,
-        actor: &'a RemitActor,
-        input: &'a RemitStatutoryInput,
-        run: &'a PostedRunRow,
-        due_account_id: &'a str,
-        remittance_id: &'a str,
-        journal: &'a JournalPlan,
-        remaining_minor: i64,
-        key: &'a str,
-        now_ms: i64,
+        req: &'a CommitStatutory<'a>,
     ) -> RemitFuture<'a, RemitStatutoryResult> {
+        let CommitStatutory {
+            actor,
+            input,
+            run,
+            due_account_id,
+            remittance_id,
+            journal,
+            remaining_minor,
+            key,
+            now_ms,
+        } = *req;
         let actor = actor.clone();
         let input = input.clone();
         let run = run.clone();
@@ -1109,8 +1206,15 @@ impl RemitUnit for PgOtherRemittances {
                 let journal = journal.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<RemitStatutoryResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<RemitStatutoryResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_REMIT_STATUTORY,
+                        &result.id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1207,17 +1311,19 @@ impl RemitUnit for PgOtherRemittances {
                         .map_err(|_| biz(unavailable()))?;
                     insert_ledger(
                         &mut *connection,
-                        &actor,
-                        &key,
-                        OP_REMIT_STATUTORY,
-                        "hr_payroll_statutory_remittances",
-                        "people-payroll-remittance",
-                        &result.id,
-                        run.version,
-                        &result,
-                        &input.kind.clone(),
-                        &hash,
-                        now_ms,
+                        LedgerInsert {
+                            actor: &actor,
+                            key: &key,
+                            operation: OP_REMIT_STATUTORY,
+                            record_type: "hr_payroll_statutory_remittances",
+                            audit_stem: "people-payroll-remittance",
+                            record_id: &result.id,
+                            version: run.version,
+                            result: &result,
+                            state: &input.kind.clone(),
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1341,20 +1447,37 @@ async fn retain_remit_in_tx(
     Ok(())
 }
 
+struct LedgerInsert<'a, T> {
+    actor: &'a RemitActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
-    actor: &RemitActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    insert: LedgerInsert<'_, T>,
 ) -> Result<(), TxError> {
+    let LedgerInsert {
+        actor,
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = insert;
     let authority = serde_json::json!({
         "role": actor.role,
         "assignmentId": actor.assignment_id,
@@ -1433,5 +1556,40 @@ mod tests {
         assert!(SQL_MATCH_OTHER.contains("payroll_remittance"));
         assert!(SQL_EVIDENCE.contains("__payrollOtherLiabilityBankEvidence"));
         assert_eq!(ALL_STATEMENTS.len(), 27);
+    }
+
+    #[test]
+    fn replay_lookup_binds_persisted_receipt_context() {
+        assert!(SQL_REPLAY.contains("operation=$2"));
+        assert!(SQL_REPLAY.contains("actor_id=$3"));
+        assert!(SQL_REPLAY.contains("record_id=$4"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'companyId'=$5"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'assignmentId'=$6"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'userId'=$7"));
+        assert!(SQL_REPLAY_POOL.contains("operation=$2"));
+        assert!(SQL_REPLAY_POOL.contains("($3::text IS NULL OR record_id=$3)"));
+        assert_eq!(
+            SQL_REPLAY_EXISTS,
+            "SELECT 1 FROM command_receipts WHERE command_id=$1"
+        );
+    }
+
+    #[test]
+    fn prior_result_conflicts_on_digest_mismatch_before_decode() {
+        let err = prior_result::<RemitStatutoryResult>("stored", Some("not-json".to_owned()), "expected")
+            .unwrap_err();
+        assert_eq!(err.kind, FailureKind::Conflict);
+        assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        let prior: RemitStatutoryResult = prior_result(
+            "digest",
+            Some(
+                "{\"id\":\"payroll-remit-key-1\",\"runId\":\"run-1\",\"kind\":\"withholding_tax\",\"amountMinor\":5,\"journalId\":\"journal-1\",\"remainingMinor\":0}"
+                    .to_owned(),
+            ),
+            "digest",
+        )
+        .unwrap();
+        assert_eq!(prior.id, "payroll-remit-key-1");
+        assert_eq!(prior.run_id, "run-1");
     }
 }

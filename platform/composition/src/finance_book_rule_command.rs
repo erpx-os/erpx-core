@@ -19,7 +19,7 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_book_rule_command::{
-    FinanceBookRuleCommandActor, FinanceBookRuleCommandFacts, decide_book_rule,
+    DecideBookRule, FinanceBookRuleCommandActor, FinanceBookRuleCommandFacts, decide_book_rule,
     lock_finance_book_rule_command_sources, prepare_book_rule,
 };
 use erpx_identity_access_server::public::{
@@ -229,7 +229,7 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
                                 (facts, Some(witness))
                             };
                             lock_finance_book_rule_command_sources(c).await?;
-                            let actor = book_rule_actor(&current);
+                            let actor = book_rule_actor(current);
                             let result = prepare_book_rule(
                                 c,
                                 &actor,
@@ -368,16 +368,18 @@ impl erpx_finance_server::public::finance_book_rule_command_http::FinanceBookRul
                                 (facts, Some(witness))
                             };
                             lock_finance_book_rule_command_sources(c).await?;
-                            let actor = book_rule_actor(&current);
+                            let actor = book_rule_actor(current);
                             let result = decide_book_rule(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &rule_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                DecideBookRule {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    rule_id: &rule_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {

@@ -56,7 +56,7 @@ impl AssignTarget {
             || self
                 .price_id
                 .as_ref()
-                .is_some_and(|id| id.as_str().len() > 100)
+                .is_some_and(|id| id.as_str().chars().count() > 100)
         {
             return Err(request_invalid());
         }

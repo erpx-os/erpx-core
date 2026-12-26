@@ -400,8 +400,9 @@ pub fn project_organization(data: &AccessData, definition: &Value) -> AccessData
                 &field_opt_str(person, "department_id").unwrap_or_default(),
             );
             let mut out = person.clone();
-            if changed_position && position.is_some() {
-                let position = position.unwrap();
+            if changed_position
+                && let Some(position) = position
+            {
                 set_field(
                     &mut out,
                     "position_id",
@@ -491,16 +492,6 @@ pub fn person_placement(person: &Value) -> Value {
         "departmentId": person.get("department_id").cloned().unwrap_or(Value::Null),
         "levelId": person.get("level_id").cloned().unwrap_or(Value::Null),
         "managerPersonId": person.get("manager_person_id").cloned().unwrap_or(Value::Null),
-    })
-}
-
-/// Retained `positionPlacement`.
-pub fn position_placement(position: &Value) -> Value {
-    serde_json::json!({
-        "branchId": position.get("branch_id").cloned().unwrap_or(Value::Null),
-        "departmentId": position.get("department_id").cloned().unwrap_or(Value::Null),
-        "levelId": position.get("level_id").cloned().unwrap_or(Value::Null),
-        "reportsToPositionId": position.get("reports_to_position_id").cloned().unwrap_or(Value::Null),
     })
 }
 

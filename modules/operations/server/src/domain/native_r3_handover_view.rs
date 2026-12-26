@@ -46,11 +46,10 @@ fn invalid() -> BusinessError {
 }
 
 /// Context identities use the same bounded character set as the
-/// handover-acknowledgement read: never empty, at most 200 bytes, no
 /// whitespace, SQL metacharacters or placeholders.
 fn validate_identity(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
-        || value.len() > 200
+        || value.chars().count() > 200
         || RecordId::new(value).is_err()
         || !value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')

@@ -60,6 +60,10 @@ impl<'c> PgPeopleGrants<'c> {
 
     async fn write_snapshot(&mut self, actor: &PeopleGrantActor) -> Result<GrantSnapshot, Error> {
         let company = actor.company_id.as_str();
+        let now_ms: i64 =
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint")
+                .fetch_one(&mut *self.connection)
+                .await?;
         let mut subjects: Vec<GrantSubjectRow> = sqlx::query(
             "SELECT id,name,email,kind,user_id,person_id,organization_id,sponsor_person_id,\
              expires_at::bigint AS expires_at,status,version::bigint AS version \
@@ -163,7 +167,7 @@ impl<'c> PgPeopleGrants<'c> {
              WHERE company_id=$1 AND revoked_at IS NULL ORDER BY user_id,id",
         )
         .bind(company)
-        .bind(actor.expires_at.min(i64::MAX))
+        .bind(now_ms)
         .fetch_all(&mut *self.connection)
         .await?
         .into_iter()
@@ -195,14 +199,18 @@ impl<'c> PgPeopleGrants<'c> {
         .collect();
         let authorizing = sqlx::query(
             "SELECT a.scope_kind,a.scope_node_id,a.valid_until::bigint AS valid_until,\
-             COALESCE(v.grantable_json,'[]'::jsonb) AS grantable FROM assignments a \
-             LEFT JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) \
-             LEFT JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+             v.grantable_json AS grantable FROM assignments a \
+             JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) \
+             AND r.status='active' \
+             JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
              AND v.revision=r.published_revision \
-             WHERE a.id=$1 AND a.company_id=$2",
+             WHERE a.id=$1 AND a.company_id=$2 AND a.user_id=$3 AND a.revoked_at IS NULL \
+             AND iam_assignment_active(a.id,$4)",
         )
         .bind(actor.assignment_id.as_str())
         .bind(company)
+        .bind(actor.user_id.as_str())
+        .bind(now_ms)
         .fetch_optional(&mut *self.connection)
         .await?;
         let (authorizing_until, authorizing_scope_kind, authorizing_scope_node_id, grantable) =
@@ -271,7 +279,7 @@ impl<'c> PgPeopleGrants<'c> {
         let Some(node) = scope_node_id else {
             return Ok(None);
         };
-        let branch: Option<String> = sqlx::query_scalar(
+        let branch: Option<String> = sqlx::query_scalar::<_, Option<String>>(
             "SELECT CASE WHEN $2='branch' THEN id WHEN $2='department' THEN branch_id ELSE NULL END \
              FROM organization_nodes WHERE company_id=$1 AND id=$3 AND status='active'",
         )
@@ -279,7 +287,8 @@ impl<'c> PgPeopleGrants<'c> {
         .bind(scope_kind)
         .bind(node)
         .fetch_optional(&mut *self.connection)
-        .await?;
+        .await?
+        .flatten();
         Ok(branch)
     }
 
@@ -523,7 +532,7 @@ impl<'c> PgPeopleGrants<'c> {
                 return Err(directory_identity_review_required().into());
             }
         }
-        let assignment_id = format!("iam-assignment-{}", &digest_binding(key, &plan.id));
+        let assignment_id = format!("iam-assignment-{}", digest_binding(key, &plan.id));
         sqlx::query(
             "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,\
              valid_until,scope_kind,scope_node_id,parent_id,source,version) \
@@ -709,14 +718,14 @@ impl PeopleGrantRepository for PgPeopleGrants<'_> {
             self.ready().await?;
             Ok(sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM assignments a \
-                 JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+                 LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
                  JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) \
                   AND r.status='active' \
                  JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
                   AND v.revision=r.published_revision \
                  WHERE a.id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.revoked_at IS NULL \
                  AND iam_assignment_active(a.id,$4) AND iam_role_allows(a.role,a.company_id,$5) \
-                 AND m.status='active' \
+                 AND COALESCE(m.status,'active')='active' \
                  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions x WHERE x.session_id=$6 \
                   AND x.company_id=$3 AND x.user_id=$2))",
             )
@@ -785,8 +794,7 @@ impl PeopleGrantRepository for PgPeopleGrants<'_> {
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")
                     .ok()
-                    .flatten()
-                    .unwrap_or_default(),
+                    .flatten(),
                 authority_json: row
                     .try_get::<Option<String>, _>("authority_json")
                     .ok()
@@ -933,12 +941,12 @@ pub struct DirectInvitationDelivery {
     pub existing_user_id: Option<String>,
 }
 
-/// Reproduce the TypeScript invitation digest exactly:
 /// `hex(hmac_sha256(BETTER_AUTH_SECRET, "invitation:{id}"))`.
 pub fn direct_invitation_token_hash(secret: &str, invitation_id: &str) -> String {
+    use sha2::{Digest, Sha256};
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
     let signature = ring::hmac::sign(&key, format!("invitation:{invitation_id}").as_bytes());
-    hex::encode(signature.as_ref())
+    hex::encode(Sha256::digest(hex::encode(signature.as_ref()).as_bytes()))
 }
 
 #[cfg(test)]
@@ -946,12 +954,29 @@ mod delivery_token_tests {
     use super::direct_invitation_token_hash;
 
     #[test]
-    fn invitation_digest_matches_the_typescript_hmac_vector() {
-        // node: createHmac("sha256", "test-secret").update("invitation:inv-1").digest("hex")
+    fn invitation_token_hash_matches_the_typescript_stored_vector() {
         assert_eq!(
             direct_invitation_token_hash("test-secret", "inv-1"),
-            "fe436c974cd3724eba0a6a4ebd4d513a96987e92558ec19a825fded45fb9ddd9"
+            "964bb2c5912bd012578b35e3e1491eda91e74598419f9ed075924ca7ff997512"
         );
+    }
+
+    #[test]
+    fn direct_invitation_round_trips_through_accept_digest() {
+        use crate::adapters::account_crypto::SystemAuthenticationSecrets;
+        use crate::application::account_ports::AuthenticationSecrets;
+        use crate::domain::account_auth::{OpaqueSecret, SecretPurpose};
+
+        let bearer = "fe436c974cd3724eba0a6a4ebd4d513a96987e92558ec19a825fded45fb9ddd9";
+        let accepted = SystemAuthenticationSecrets.digest(
+            SecretPurpose::Invitation,
+            &OpaqueSecret::new(bearer.to_owned()).unwrap(),
+        );
+        assert_eq!(
+            accepted.as_str(),
+            direct_invitation_token_hash("test-secret", "inv-1")
+        );
+        assert_ne!(accepted.as_str(), bearer);
     }
 }
 
@@ -1015,8 +1040,6 @@ fn optional_text(value: &Value, key: &str) -> Option<String> {
 }
 
 /// Stage the Control-database invitation and delivery job after the Holding
-/// transaction commits. `token_hash` is the caller's HMAC of the invitation
-/// secret; this adapter never holds the secret.
 pub async fn stage_direct_invitation_delivery(
     control: &mut PgConnection,
     holding: &mut PgConnection,
@@ -1108,8 +1131,10 @@ pub async fn stage_direct_invitation_delivery(
 mod postgres_tests {
     use super::{DirectInvitationDelivery, PgPeopleGrants, read_direct_invitation};
     use crate::adapters::permission_catalog::permission_catalog;
-    use crate::application::people_grants::{apply_grant_change, preview_grant_change};
-    use crate::domain::people_grants::PeopleGrantActor;
+    use crate::application::people_grants::{
+        PeopleGrantRepository, apply_grant_change, preview_grant_change,
+    };
+    use crate::domain::people_grants::{GrantSnapshot, PeopleGrantActor};
     use crate::people_fixture as fixture;
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
@@ -1159,7 +1184,7 @@ mod postgres_tests {
              INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,\
              grantable_json,scopes_json,created_by,created_at) VALUES \
              ('*','it_admin',99,'[\"iam.read\",\"iam.access.apply\",\"iam.roles.manage\",\
-             \"people.relationships.read\"]','[\"support.read\",\"support.manage\"]',\
+             \"people.relationships.read\"]','[\"support.read\",\"support.manage\",\"finance.read\"]',\
              '[\"holding\",\"branch\",\"department\"]','system',0) \
              ON CONFLICT(company_id,role_id,revision) DO NOTHING;\
              INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
@@ -1277,6 +1302,52 @@ mod postgres_tests {
         let preview = preview(pool, actor, change).await.unwrap();
         let token = preview["token"].as_str().unwrap().to_owned();
         apply(pool, actor, &token, key).await.unwrap()
+    }
+
+    async fn authority(
+        pool: &DatabasePool,
+        actor: &PeopleGrantActor,
+        permission: &str,
+    ) -> bool {
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let result = {
+            let mut repository = PgPeopleGrants::new(&mut tx);
+            repository
+                .current_authority(actor, permission, NOW)
+                .await
+        };
+        tx.rollback().await.unwrap();
+        result.unwrap()
+    }
+
+    async fn current_snapshot(
+        pool: &DatabasePool,
+        actor: &PeopleGrantActor,
+    ) -> GrantSnapshot {
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let result = {
+            let mut repository = PgPeopleGrants::new(&mut tx);
+            repository.snapshot(actor).await
+        };
+        tx.rollback().await.unwrap();
+        result.unwrap()
+    }
+
+    async fn role_allows(pool: &DatabasePool, role_id: &str, permission: &str) -> bool {
+        sqlx::query_scalar::<_, bool>("SELECT iam_role_allows($1,'company',$2)")
+            .bind(role_id)
+            .bind(permission)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
     }
 
     fn invite(valid_until: i64) -> Value {
@@ -1705,6 +1776,215 @@ mod postgres_tests {
                 business(preview(&pool, &actor, invite(900_000)).await.unwrap_err()).code,
                 "ACCESS_OBJECT_CHANGED"
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ERPX_TEST_ADMIN_URL for the isolated local PostgreSQL fixture"]
+    async fn snapshot_marks_expired_assignments_inactive_and_hides_revoked_authorizing_facts() {
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let actor = actor(&permissions());
+            sqlx::raw_sql(
+                "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,\
+                 valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,\
+                 source,source_id) VALUES \
+                 ('assignment-expired','actor','it_admin','[]','company',NULL,0,1,NULL,1,\
+                 'holding',NULL,NULL,'manual',NULL),\
+                 ('assignment-live','actor','it_admin','[]','company',NULL,0,\
+                 9000000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+                 ('assignment-expired-auth','actor','it_admin','[]','company',NULL,0,1,NULL,1,\
+                 'holding',NULL,NULL,'manual',NULL);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 9_000_000_000_000_000);
+            assert!(!snap
+                .assignment("assignment-expired")
+                .unwrap()
+                .active);
+            assert!(snap.assignment("assignment-live").unwrap().active);
+            let stranger = PeopleGrantActor {
+                user_id: "stranger".into(),
+                ..actor.clone()
+            };
+            let snap = current_snapshot(&pool, &stranger).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            let expired_actor = PeopleGrantActor {
+                assignment_id: "assignment-expired-auth".into(),
+                ..actor.clone()
+            };
+            let snap = current_snapshot(&pool, &expired_actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            sqlx::raw_sql(
+                "UPDATE iam_roles SET status='inactive' WHERE company_id='*' AND id='it_admin'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            sqlx::raw_sql(
+                "UPDATE iam_roles SET status='active',published_revision=98 \
+                 WHERE company_id='*' AND id='it_admin'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+            sqlx::raw_sql(
+                "UPDATE iam_roles SET published_revision=99 WHERE company_id='*' AND id='it_admin'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            sqlx::raw_sql("UPDATE assignments SET revoked_at=1 WHERE id='assignment-actor'")
+                .execute(pool.raw())
+                .await
+                .unwrap();
+            let snap = current_snapshot(&pool, &actor).await;
+            assert_eq!(snap.authorizing_until, 0);
+            assert_eq!(snap.authorizing_scope_kind, "");
+            assert!(snap.grantable_permissions.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn finance_read_is_admitted_only_through_people_grants_invitation() {
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let actor = actor(&permissions());
+            assert_eq!(
+                business(
+                    preview(
+                        &pool,
+                        &actor,
+                        json!({
+                            "operation": "role",
+                            "expectedVersion": 0,
+                            "name": "Forged finance",
+                            "permissions": ["finance.forged"],
+                            "scopes": ["holding"],
+                            "reason": "Forge a permission",
+                        })
+                    )
+                    .await
+                    .unwrap_err()
+                )
+                .code,
+                "PERMISSION_UNAVAILABLE"
+            );
+            let role = reviewed(
+                &pool,
+                &actor,
+                json!({
+                    "operation": "role",
+                    "expectedVersion": 0,
+                    "name": "Finance reader",
+                    "permissions": ["finance.read"],
+                    "scopes": ["holding"],
+                    "reason": "Publish a bounded finance role",
+                }),
+                "command-finance-role",
+            )
+            .await;
+            let role_id = role["id"].as_str().unwrap().to_owned();
+            assert!(role_id.starts_with("custom_"));
+            let invited = reviewed(
+                &pool,
+                &actor,
+                json!({
+                    "operation": "invite",
+                    "subjectId": "subject-external",
+                    "roleId": role_id,
+                    "scopeKind": "holding",
+                    "scopeNodeId": null,
+                    "validUntil": 900_000,
+                    "reason": "Invite the finance reader",
+                }),
+                "command-finance-invite",
+            )
+            .await;
+            assert_eq!(invited["id"], "subject-external");
+            let invitation = invited["invitationId"].as_str().unwrap().to_owned();
+            let assignment = invited["assignmentId"].as_str().unwrap().to_owned();
+            let reader = PeopleGrantActor {
+                user_id: format!("usr_invite_{invitation}"),
+                session_id: "session-finance-reader".into(),
+                company_id: "company".into(),
+                assignment_id: assignment,
+                scope_kind: "holding".into(),
+                permissions: vec!["finance.read".into()],
+                platform: false,
+                expires_at: 1_000_000,
+            };
+            assert!(!authority(&pool, &reader, "finance.read").await);
+            let activated = sqlx::query(
+                "UPDATE iam_access_subjects SET status='active',version=version+1 \
+                 WHERE id='subject-external' AND company_id='company' AND status!='active'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap()
+            .rows_affected();
+            assert_eq!(activated, 1);
+            let accepted = sqlx::query(
+                "UPDATE iam_access_invitations SET state='accepted' \
+                 WHERE id=$1 AND company_id='company' AND state='authorized'",
+            )
+            .bind(&invitation)
+            .execute(pool.raw())
+            .await
+            .unwrap()
+            .rows_affected();
+            assert_eq!(accepted, 1);
+            assert!(authority(&pool, &reader, "finance.read").await);
+            assert!(role_allows(&pool, &role_id, "finance.read").await);
+            assert!(!authority(&pool, &reader, "finance.write").await);
+            assert!(!authority(&pool, &actor, "finance.read").await);
+            assert!(!role_allows(&pool, "it_admin", "finance.read").await);
+            sqlx::raw_sql(
+                "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) \
+                 VALUES('company','custom_forged','Forged reader',false,1,'active');\
+                 INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,\
+                 grantable_json,scopes_json,created_by,created_at) VALUES \
+                 ('company','custom_forged',1,'[\"finance.forged\"]','[]','[\"holding\"]','system',0);\
+                 INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+                 VALUES('company','forged-user','local:forged','active','local',1);\
+                 INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,\
+                 valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) \
+                 VALUES('assignment-forged','forged-user','custom_forged','[]','company',NULL,0,9000000000000000,\
+                 NULL,1,'holding',NULL,NULL,'manual',NULL);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let forged = PeopleGrantActor {
+                user_id: "forged-user".into(),
+                session_id: "session-forged".into(),
+                company_id: "company".into(),
+                assignment_id: "assignment-forged".into(),
+                scope_kind: "holding".into(),
+                permissions: vec!["finance.forged".into()],
+                platform: false,
+                expires_at: 1_000_000,
+            };
+            assert!(!role_allows(&pool, "custom_forged", "finance.forged").await);
+            assert!(!authority(&pool, &forged, "finance.forged").await);
+            assert!(!authority(&pool, &forged, "finance.read").await);
         })
         .await;
     }

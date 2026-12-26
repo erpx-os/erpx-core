@@ -33,7 +33,7 @@ use erpx_talent_server::public::candidate::{
     PrivacyEventRow, PrivacyRequest, TalentActor, TalentCandidateReadRepository,
     candidate_not_found, candidate_privacy_workspace, candidate_privacy_workspace_with_purchase,
     change_candidate_privacy_with_legacy_session,
-    create_candidate,
+    create_candidate, erased_email, is_erased, redacted_name,
     require_privacy_permission, require_privacy_scope,
 };
 use erpx_talent_server::public::offer::{
@@ -282,7 +282,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .current_authority(actor, write, now)
                 .await
         })
@@ -295,7 +295,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .current_privacy_authority(actor, now)
                 .await
         })
@@ -308,7 +308,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Option<CandidateRow>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .candidate(actor, id)
                 .await
         })
@@ -321,7 +321,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Vec<PrivacyEventRow>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .privacy_events(actor, id)
                 .await
         })
@@ -333,7 +333,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Option<i64>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .assignment_version(actor)
                 .await
         })
@@ -355,7 +355,7 @@ impl TalentPurchaseRead for PrivacyPurchases<'_> {
     ) -> TalentPurchaseFuture<'a, ()> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            TalentPurchaseAdapter::new(&mut **connection, self.catalogue)
+            TalentPurchaseAdapter::new(&mut connection, self.catalogue)
                 .check_history(company_id, capability, mode, now_ms)
                 .await
         })
@@ -370,7 +370,7 @@ impl TalentPurchaseRead for PrivacyPurchases<'_> {
     ) -> TalentPurchaseFuture<'a, Vec<TalentPurchaseControl>> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            TalentPurchaseAdapter::new(&mut **connection, self.catalogue)
+            TalentPurchaseAdapter::new(&mut connection, self.catalogue)
                 .accesses(company_id, capabilities, mode, now_ms)
                 .await
         })
@@ -401,9 +401,9 @@ fn talent_workspace_value(
         })).collect::<Vec<_>>(),
         "candidates": workspace.candidates.iter().map(|row| serde_json::json!({
             "id": row.id,
-            "legal_name": row.legal_name,
-            "email": row.email,
-            "phone": row.phone,
+            "legal_name": redacted_name(&row.status, &row.legal_name),
+            "email": if is_erased(&row.status) { erased_email(&row.id) } else { row.email.clone() },
+            "phone": if is_erased(&row.status) { None } else { row.phone.clone() },
             "retention_until": row.retention_until,
             "status": row.status,
             "version": row.version,
@@ -422,7 +422,8 @@ fn talent_workspace_value(
             "created_at": row.created_at,
             "updated_at": row.updated_at,
             "job_title": row.job_title,
-            "candidate_name": row.candidate_name,
+            "candidate_name": redacted_name(&row.candidate_status, &row.candidate_name),
+            "candidate_status": row.candidate_status,
             "owner_eligible": row.owner_eligible,
         })).collect::<Vec<_>>(),
         "people": workspace.people.iter().map(|row| serde_json::json!({
@@ -1041,19 +1042,20 @@ impl<C: Clock + Send + Sync + 'static> TalentBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
+        mutation: bool,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        let selection = if mutation {
+            captured.resolve()?
+        } else {
+            captured.resolve_read(self.service.company().clone())?
+        };
+        Ok((inbound.into_proof(), selection))
     }
 }
 
@@ -1072,7 +1074,14 @@ impl<C: Clock + Send + Sync + 'static> TalentLifecycleHttpBackend for TalentBack
                 let selected = CapturedHoldingMutation::capture(request.headers, branch, department).resolve()?;
                 (inbound.into_proof(), selected)
             } else {
-                self.context(request.headers)?
+                let mutation = !matches!(
+                    &request.command,
+                    TalentLifecycleHttpCommand::Workspace
+                        | TalentLifecycleHttpCommand::CandidatePrivacy { .. }
+                        | TalentLifecycleHttpCommand::HireHandoff { .. }
+                        | TalentLifecycleHttpCommand::HireHandoffQueue
+                );
+                self.context(request.headers, mutation)?
             };
             self.service
                 .command(request.host, proof, selection, request.command)

@@ -29,15 +29,17 @@ use erpx_identity_access_server::public::{
     DeviceProof,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
-        WorkAuthorizationRequest, WorkPermissionRequirement,
+        SeededWorkActor, WorkAuthorizationRequest, WorkPermissionRequirement,
     },
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_inventory_server::public::counts::{
-    CountRecord, CountSaveInput, CountSavePlan, CountSeedKind, CountSeedPlan, CountSeedSource,
-    CountTransitionEffects, CountTransitionPlan, apply_count_save, apply_count_transition,
-    insert_count_seed_source, lock_count_sources, plan_count_save, plan_count_seed,
-    plan_count_transition, plan_count_transition_effects, read_count_save_source,
+    CountRecord, CountSaveInput, CountSavePlan, CountSeedIds, CountSeedKind, CountSeedPlan,
+    CountSeedSource, CountTransitionEffects, CountTransitionPlan, CurrentInventoryQualityCount,
+    apply_count_save, apply_count_transition, apply_quality_count_decision,
+    apply_quality_count_effects, insert_count_seed_source, inspect_count_transition_guard,
+    lock_count_sources, plan_count_save, plan_count_seed, plan_count_transition,
+    plan_count_transition_effects, prepare_inventory_quality_count, read_count_save_source,
     read_count_transition_source,
 };
 use erpx_inventory_server::public::native_service_count_dispatch::{
@@ -50,6 +52,10 @@ use erpx_inventory_server::public::service_initial_physical_count::{
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
+};
+use erpx_quality_server::public::quality_commands::{
+    QualityCountDispositionAction, QualityCountDispositionFacts, RetainedQualityCountDisposition,
+    StagedQualityCountDisposition, prepare_quality_count_disposition,
 };
 use erpx_records_server::public::business_evidence::{
     BusinessEvidenceRequest, prepare_business_evidence,
@@ -74,6 +80,24 @@ fn changed() -> BusinessError {
     )
 }
 
+fn quality_disposition_required() -> Error {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "COUNT_QUALITY_DISPOSITION_REQUIRED",
+        "Use the quality disposition command for a controlled stock count.",
+    )
+    .into()
+}
+
+fn independent_settler_required() -> Error {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "INDEPENDENT_DISPOSITION_REQUIRED",
+        "The Count requester, hold creator and inspector cannot settle this Count.",
+    )
+    .into()
+}
+
 #[derive(Clone)]
 pub struct InventoryCountCommand<C> {
     pub authorizer: Arc<HoldingWorkAuthorizer>,
@@ -85,6 +109,43 @@ pub struct InventoryCountCommand<C> {
         crate::service_initial_physical_stock_sources::ServiceInitialPhysicalStockEnvironment,
     >,
     pub files_features: Option<crate::service_initial_physical_stock::CountBindingFeatures>,
+    pub seeded_actor: bool,
+}
+
+fn commerce_enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    let raw = match std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => Some(String::new()),
+    };
+    let environment = std::env::var("ERPX_ENVIRONMENT").ok();
+    commerce_enforcement_mode_from(raw.as_deref(), environment.as_deref())
+}
+
+fn commerce_enforcement_mode_from(
+    raw: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match raw {
+        Some("shadow") => PackageEnforcementMode::Shadow,
+        Some("enforced") => PackageEnforcementMode::Enforced,
+        Some("disabled") | None => PackageEnforcementMode::Disabled,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
 }
 
 #[derive(Serialize)]
@@ -120,12 +181,54 @@ fn strip_seed_marker(result: CommandJson) -> Result<CommandJson, Error> {
     CommandJson::from_serializable(&value).map_err(Into::into)
 }
 
+async fn execute_count_action<F, Preparation, Input>(
+    authorizer: &HoldingWorkAuthorizer,
+    host: &str,
+    proof: Option<DeviceProof>,
+    seeded: Option<SeededWorkActor>,
+    workspace: Input,
+    access: WorkAuthorizationRequest,
+    preparation: Preparation,
+    action: F,
+) -> Result<CommandJson, Error>
+where
+    Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    Preparation: HoldingWorkSourcePreparation,
+    F: for<'c> Fn(
+            &'c mut PgConnection,
+            &'c AuthorizedWorkContext,
+        ) -> PgWorkFuture<'c, CommandJson, BusinessError>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    match (proof, seeded) {
+        (Some(proof), None) => {
+            authorizer
+                .execute_with_sources(host, proof, workspace()?, access, preparation, action)
+                .await
+        }
+        (None, Some(seeded)) => {
+            authorizer
+                .execute_with_seeded_actor(host, seeded, access, preparation, action)
+                .await
+        }
+        _ => Err(BusinessError::invalid(
+            "COUNT_ACTOR_REQUIRED",
+            "Use a current stock Count command.",
+        )
+        .into()),
+    }
+}
+
 impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
     #[allow(clippy::too_many_arguments)]
     pub async fn save<Input>(
         &self,
         host: &str,
-        proof: DeviceProof,
+        proof: Option<DeviceProof>,
+        seeded: Option<SeededWorkActor>,
         workspace: Input,
         id: Option<String>,
         body: serde_json::Value,
@@ -178,19 +281,24 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
             record_id: record_id.clone(),
             input: wire,
         };
-        self.authorizer
-            .execute_with_sources(
-                host,
-                proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::AnyOf(vec!["inventory.prepare".into()]),
-                    module: Some("inventory".into()),
-                    destination: operation,
-                    api: true,
-                },
-                CountSourcesWithService(environment.clone()),
-                move |c, current| {
+        let mode = commerce_enforcement_mode().map_err(PgTransactionError::Business)?;
+        let access = WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec!["inventory.prepare".into()]),
+            module: Some("inventory".into()),
+            destination: operation,
+            api: true,
+        };
+        let preparation = CountSourcesWithService(environment.clone());
+        execute_count_action(
+            &self.authorizer,
+            host,
+            proof,
+            seeded,
+            workspace,
+            access,
+            preparation,
+            move |c, current| {
+                    let mode = mode;
                     let expected_company = expected_company.clone();
                     let company = company.clone();
                     let clock = clock.clone();
@@ -263,6 +371,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             catalogue: current_package_catalogue()?,
                             purchase: None,
                             transition: false,
+                            initial: false,
+                            mode,
                             permission: "inventory.prepare",
                         };
                         let mut effects = Effects {
@@ -288,8 +398,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                         strip_seed_marker(outcome.result)
                     })
                 },
-            )
-            .await
+        )
+        .await
     }
 }
 
@@ -476,7 +586,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
     pub async fn transition<Input>(
         &self,
         host: &str,
-        proof: DeviceProof,
+        proof: Option<DeviceProof>,
+        seeded: Option<SeededWorkActor>,
         workspace: Input,
         id: String,
         action: CountAction,
@@ -508,19 +619,24 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
             record_id: id.clone(),
             input: wire,
         };
-        self.authorizer
-            .execute_with_sources(
-                host,
-                proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::AnyOf(vec![permission.clone()]),
-                    module: Some("inventory".into()),
-                    destination: operation,
-                    api: true,
-                },
-                CountTransitionSourcesWithService(environment.clone()),
-                move |c, current| {
+        let mode = commerce_enforcement_mode().map_err(PgTransactionError::Business)?;
+        let access = WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec![permission.clone()]),
+            module: Some("inventory".into()),
+            destination: operation,
+            api: true,
+        };
+        let preparation = CountTransitionSourcesWithService(environment.clone());
+        execute_count_action(
+            &self.authorizer,
+            host,
+            proof,
+            seeded,
+            workspace,
+            access,
+            preparation,
+            move |c, current| {
+                    let mode = mode;
                     let expected_company = expected_company.clone();
                     let company = company.clone();
                     let clock = clock.clone();
@@ -603,6 +719,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             catalogue: current_package_catalogue()?,
                             purchase: None,
                             transition: true,
+                            initial: false,
+                            mode,
                             permission: &permission,
                         };
                         let mut effects = TransitionEffects {
@@ -618,6 +736,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                             effects: None,
                             journal: None,
                             evidence: None,
+                            quality_staged: None,
+                            quality_retained: None,
+                            initial: false,
                         };
                         let outcome = PgCommandLedger::new(
                             company.clone(),
@@ -631,8 +752,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryCountCommand<C> {
                         Ok(outcome.result)
                     })
                 },
-            )
-            .await
+        )
+        .await
     }
 }
 
@@ -651,31 +772,6 @@ impl HoldingWorkSourcePreparation for CountSources {
             )
             .execute(&mut *c)
             .await?;
-            lock_business_evidence_sources(c).await?;
-            Ok(())
-        })
-    }
-}
-
-/// Acquire return-source and receipt write fences before the selected work
-/// context takes its first protected snapshot. These fences carry no grant.
-#[derive(Clone)]
-struct CountTransitionSources;
-impl HoldingWorkSourcePreparation for CountTransitionSources {
-    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
-        Box::pin(async move {
-            lock_commercial_authority_sources(c).await?;
-            erpx_commerce_server::public::quality_return_origin::lock_quality_return_commerce(c)
-                .await?;
-            erpx_inventory_server::public::quality_fulfillment_allocation::lock_quality_fulfillment_allocations(c).await?;
-            lock_count_sources(c).await?;
-            erpx_inventory_server::public::counts::lock_count_transition_guard_sources(c).await?;
-            erpx_quality_server::public::quality_commands::lock_quality_count_disposition_sources(
-                c,
-            )
-            .await?;
-            erpx_workflow_server::public::quality_return_receipts::lock_quality_scrap_request_receipts(c).await?;
-            sqlx::query("LOCK TABLE finance_journals,finance_journal_lines,finance_periods,finance_accounts,finance_charts IN SHARE ROW EXCLUSIVE MODE").execute(&mut *c).await?;
             lock_business_evidence_sources(c).await?;
             Ok(())
         })
@@ -754,6 +850,8 @@ struct Authority<'a, C> {
     purchase: Option<CountPurchase>,
     permission: &'a str,
     transition: bool,
+    initial: bool,
+    mode: PackageEnforcementMode,
 }
 
 impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
@@ -788,6 +886,24 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
         disposition: CommandDisposition,
     ) -> Result<(), Error> {
         self.current.require_permission(self.permission)?;
+        if !self.initial
+            && self.transition
+            && matches!(
+                self.request.operation.as_str(),
+                "inventory.count.post" | "inventory.count.reject"
+            )
+        {
+            let held: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT quality_hold_id FROM inventory_counts WHERE id=$1 AND company_id=$2",
+            )
+            .bind(self.request.record_id.as_str())
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *c)
+            .await?;
+            if matches!(held, Some(Some(_))) {
+                self.current.require_permission("quality.release")?;
+            }
+        }
         if &command_actor(self.current)? != actor {
             return Err(changed().into());
         }
@@ -813,7 +929,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                     &self.catalogue,
                 );
                 let supply = reader.revalidate(&saved.supply, now).await?;
-                if saved.substitute.is_some() {
+                if let Some((substitute, _)) = &saved.substitute {
                     if supply
                         .access
                         .first()
@@ -822,7 +938,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                         return Err(changed().into());
                     }
                     reader
-                        .revalidate(&saved.substitute.as_ref().expect("checked").0, now)
+                        .revalidate(substitute, now)
                         .await?
                         .require_allowed()?;
                 } else {
@@ -874,7 +990,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                     &PurchaseRequest {
                         capabilities: vec![COUNT_CAPABILITY.into()],
                         purpose,
-                        mode: PackageEnforcementMode::Enforced,
+                        mode: self.mode,
                     },
                     now,
                 )
@@ -893,7 +1009,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                                 "inventory.stock-core".into(),
                             ],
                             purpose,
-                            mode: PackageEnforcementMode::Enforced,
+                            mode: self.mode,
                         },
                         now,
                     )
@@ -917,7 +1033,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                         &PurchaseRequest {
                             capabilities: vec![capability.into()],
                             purpose,
-                            mode: PackageEnforcementMode::Enforced,
+                            mode: self.mode,
                         },
                         now,
                     )
@@ -996,12 +1112,14 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 Some(plan_count_seed(
                     kind,
                     &seed.proof,
-                    &plan.record_id,
-                    &plan.company_id,
-                    &plan.warehouse_id,
-                    &plan.branch_id,
-                    &line.product_id,
-                    &self.request.key,
+                    CountSeedIds {
+                        count_id: &plan.record_id,
+                        company_id: &plan.company_id,
+                        warehouse_id: &plan.warehouse_id,
+                        branch_id: &plan.branch_id,
+                        product_id: &line.product_id,
+                        count_command_id: &self.request.key,
+                    },
                 )?)
             }
             (Some(_), None) => {
@@ -1105,6 +1223,9 @@ struct TransitionEffects<'a, C> {
     effects: Option<CountTransitionEffects>,
     journal: Option<erpx_finance_server::public::JournalPreparation>,
     evidence: Option<erpx_files_server::public::business_evidence::PreparedBusinessEvidence>,
+    quality_staged: Option<StagedQualityCountDisposition<CurrentInventoryQualityCount>>,
+    quality_retained: Option<RetainedQualityCountDisposition<CurrentInventoryQualityCount>>,
+    initial: bool,
 }
 
 impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
@@ -1131,15 +1252,13 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
             self.id,
         )
         .await?;
-        if record.quality_hold_id.is_some() {
-            return Err(BusinessError::new(
-                FailureKind::Conflict,
-                "COUNT_QUALITY_DISPOSITION_REQUIRED",
-                "Use the quality disposition command for a controlled stock count.",
-            )
-            .into());
+        if record.quality_hold_id.is_some()
+            && (self.initial
+                || !matches!(self.action, CountAction::Post | CountAction::Reject))
+        {
+            return Err(quality_disposition_required());
         }
-        let status = count_status(&record.status).ok_or_else(changed)?;
+        let _status = count_status(&record.status).ok_or_else(changed)?;
         let authority = CountAuthority {
             same_as_creator: self.current.same_person_user_raw(&record.created_by),
             same_as_preparer: self.current.same_person_user_raw(&record.prepared_by),
@@ -1253,6 +1372,74 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
                 );
             }
         }
+        if let Some(hold_id) = &record.quality_hold_id {
+            self.current.require_permission("inventory.approve")?;
+            self.current.require_permission("quality.release")?;
+            let reason = plan
+                .reason
+                .clone()
+                .filter(|reason| !reason.is_empty())
+                .ok_or_else(quality_disposition_required)?;
+            let hold: Option<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT warehouse_id,product_id,lot_id FROM inventory_quality_holds \
+                 WHERE id=$1 AND company_id=$2 AND branch_id=$3",
+            )
+            .bind(hold_id)
+            .bind(self.company.as_str())
+            .bind(&record.branch_id)
+            .fetch_optional(&mut *c)
+            .await?;
+            let Some((warehouse_id, product_id, lot_id)) = hold else {
+                return Err(quality_disposition_required());
+            };
+            let guard = inspect_count_transition_guard(
+                c,
+                self.company.as_str(),
+                Some(&record.branch_id),
+                &record.id,
+                self.action,
+            )
+            .await?;
+            let source = prepare_inventory_quality_count(
+                c,
+                guard,
+                QualityCountDispositionFacts {
+                    company_id: self.company.as_str().to_owned(),
+                    branch_id: record.branch_id.clone(),
+                    warehouse_id,
+                    product_id,
+                    lot_id,
+                    hold_id: hold_id.clone(),
+                    count_id: record.id.clone(),
+                    command_key: self.request.key.clone(),
+                    actor_id: self.current.user_id().as_str().to_owned(),
+                    reason,
+                    action: if self.action == CountAction::Post {
+                        QualityCountDispositionAction::Post
+                    } else {
+                        QualityCountDispositionAction::Reject
+                    },
+                    now: self.clock.now().get(),
+                },
+                effects.clone(),
+                journal.as_ref().map(|plan| plan.journal_id().to_owned()),
+            )
+            .await?;
+            let prepared = prepare_quality_count_disposition(c, Arc::new(source)).await?;
+            if self.current.same_person_user_raw(prepared.creator_id())
+                || prepared
+                    .requester_id()
+                    .is_some_and(|r| self.current.same_person_user_raw(r))
+                || prepared
+                    .inspector_id()
+                    .is_some_and(|i| self.current.same_person_user_raw(i))
+                || self.current.same_person_user_raw(&record.created_by)
+                || self.current.same_person_user_raw(&record.prepared_by)
+            {
+                return Err(independent_settler_required());
+            }
+            self.quality_staged = Some(prepared.apply_before_count(c).await?);
+        }
         let mut evidence = None;
         if self.action == CountAction::Submit && !self.input.attachment_set_ids.is_empty() {
             let mut files = PgBusinessEvidenceFiles::new(
@@ -1313,12 +1500,48 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
     ) -> Result<(), Error> {
         let now = self.clock.now().get();
         let actor = self.current.user_id().as_str();
+        if let Some(staged) = self.quality_staged.take() {
+            let record = self.record.take().ok_or_else(changed)?;
+            let _effects = self.effects.take().ok_or_else(changed)?;
+            apply_quality_count_effects(c, self.input.expected_version, &staged).await?;
+            let staged = staged.stage_remaining(c).await?;
+            if let Some(journal) = self.journal.take() {
+                PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
+                    .persist(&journal)
+                    .await
+                    .map_err(journal_error)?;
+            }
+            apply_quality_count_decision(c, self.input.expected_version, &staged).await?;
+            let retained = staged.finish_after_count(c).await?;
+            sqlx::query(
+                "INSERT INTO inventory_count_decisions(id,count_id,command_id,action,actor_id,\
+                 reviewed_version,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+            )
+            .bind(format!("decision-{}", self.request.key))
+            .bind(&record.id)
+            .bind(&self.request.key)
+            .bind(action_name(self.action))
+            .bind(actor)
+            .bind(self.input.expected_version)
+            .bind(self.input.reason.as_deref())
+            .bind(now)
+            .execute(&mut *c)
+            .await?;
+            self.quality_retained = Some(retained);
+            return Ok(());
+        }
         let record = self.record.take().ok_or_else(changed)?;
         let effects = self.effects.take().ok_or_else(changed)?;
         let journal_id = self
             .journal
             .as_ref()
             .map(|plan| plan.journal_id().to_owned());
+        if let Some(journal) = self.journal.take() {
+            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
+                .persist(&journal)
+                .await
+                .map_err(journal_error)?;
+        }
         apply_count_transition(
             c,
             &record,
@@ -1344,12 +1567,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
             .bind(now)
             .execute(&mut *c)
             .await?;
-        }
-        if let Some(journal) = self.journal.take() {
-            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
-                .persist(&journal)
-                .await
-                .map_err(journal_error)?;
         }
         Ok(())
     }
@@ -1379,6 +1596,9 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
                 self.clock.now(),
             );
             files.require_current(evidence).await?;
+        }
+        if let Some(retained) = &self.quality_retained {
+            retained.require_current(c).await?;
         }
         Ok(())
     }
@@ -1431,16 +1651,30 @@ fn initial_wire_input(
     }
 }
 
+pub(crate) struct InitialTransitionArgs<'a, C> {
+    pub connection: &'a mut PgConnection,
+    pub current: &'a AuthorizedWorkContext,
+    pub company: CompanyId,
+    pub clock: &'a C,
+    pub key: &'a str,
+    pub id: &'a str,
+    pub action: CountAction,
+    pub input: &'a erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+}
+
 pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: CompanyId,
-    clock: &C,
-    key: &str,
-    id: &str,
-    action: CountAction,
-    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+    args: InitialTransitionArgs<'_, C>,
 ) -> Result<bool, Error> {
+    let InitialTransitionArgs {
+        connection,
+        current,
+        company,
+        clock,
+        key,
+        id,
+        action,
+        input,
+    } = args;
     let request = initial_transition_request(key, id, action, input)?;
     let wire_input = initial_wire_input(input);
     let mut authority = Authority {
@@ -1450,6 +1684,8 @@ pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
         catalogue: current_package_catalogue()?,
         purchase: None,
         transition: true,
+        initial: true,
+        mode: commerce_enforcement_mode().map_err(PgTransactionError::Business)?,
         permission: action_permission(action),
     };
     let mut effects = TransitionEffects {
@@ -1465,6 +1701,9 @@ pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
         effects: None,
         journal: None,
         evidence: None,
+        quality_staged: None,
+        quality_retained: None,
+        initial: true,
     };
     let mut ids = Ids;
     let outcome = PgCommandLedger::new(company.clone(), connection, &mut authority, clock, &mut ids)
@@ -1474,15 +1713,18 @@ pub(crate) async fn initial_count_transition_replayed<C: Clock + Sync>(
 }
 
 pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sync>(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: CompanyId,
-    clock: &C,
-    key: &str,
-    id: &str,
-    action: CountAction,
-    input: &erpx_inventory_server::public::native_initial_physical_commands::CountActionInput,
+    args: InitialTransitionArgs<'_, C>,
 ) -> Result<CommandJson, Error> {
+    let InitialTransitionArgs {
+        connection,
+        current,
+        company,
+        clock,
+        key,
+        id,
+        action,
+        input,
+    } = args;
     let request = initial_transition_request(key, id, action, input)?;
     let wire_input = initial_wire_input(input);
     let mut authority = Authority {
@@ -1492,6 +1734,8 @@ pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sy
         catalogue: current_package_catalogue()?,
         purchase: None,
         transition: true,
+        initial: true,
+        mode: commerce_enforcement_mode().map_err(PgTransactionError::Business)?,
         permission: action_permission(action),
     };
     let mut effects = TransitionEffects {
@@ -1507,10 +1751,47 @@ pub(crate) async fn execute_initial_count_transition_on_connection<C: Clock + Sy
         effects: None,
         journal: None,
         evidence: None,
+        quality_staged: None,
+        quality_retained: None,
+        initial: true,
     };
     let mut ids = Ids;
     let outcome = PgCommandLedger::new(company.clone(), connection, &mut authority, clock, &mut ids)
         .execute(&request, &mut effects)
         .await?;
     Ok(outcome.result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commerce_enforcement_mode_from;
+    use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+
+    #[test]
+    fn commerce_enforcement_mode_defaults_disabled_and_rejects_nonlocal_enforced() {
+        assert_eq!(
+            commerce_enforcement_mode_from(None, None).unwrap(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("disabled"), Some("production")).unwrap(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("enforced"), Some("production"))
+                .unwrap_err()
+                .code,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT"
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("enforced"), Some("local")).unwrap(),
+            PackageEnforcementMode::Enforced
+        );
+        assert_eq!(
+            commerce_enforcement_mode_from(Some("bogus"), Some("local"))
+                .unwrap_err()
+                .code,
+            "PACKAGE_ENFORCEMENT_CONFIGURATION"
+        );
+    }
 }

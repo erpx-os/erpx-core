@@ -1,10 +1,11 @@
 import 'server-only';
+import type { ManagementSnapshot } from "@erpx/identity-access-ui/lib/user-management";
 
 /** Native management snapshot for the current Holding request. */
 export async function readManagement(
   _db: unknown,
   actor: { holdingId?: string | null },
-): Promise<unknown> {
+): Promise<ManagementSnapshot> {
   if (!actor.holdingId) {
     throw Object.assign(
       new Error('The native user-management service requires a Holding context.'),

@@ -9,8 +9,8 @@ use crate::{
         OrganizationFuture, OrganizationNodeRepository, OrganizationWorkspace, ReviewChangeCommand,
         SaveChangeCommand, SaveTargetFacts, SharedChannel, WorkspaceChange, WorkspaceDefaults,
         WorkspaceEvent, WorkspaceLeaveDefault, WorkspaceLevel, WorkspaceMonthlyPayGroup,
-        WorkspaceNode, WorkspacePayDefault, WorkspacePosition, WorkspaceSpendingTemplate,
-        WorkspaceTemplate, project_workspace_people,
+        WorkspaceNode, WorkspacePayDefault, WorkspacePeopleRequest, WorkspacePosition,
+        WorkspaceSpendingTemplate, WorkspaceTemplate, project_workspace_people,
     },
     domain::access::{AccessPerson, AccessPosition},
     domain::organization_nodes::{
@@ -449,6 +449,55 @@ pub async fn ensure_organization_channels(
     })
 }
 
+fn receipt_owner_matches(
+    saved_operation: &str,
+    saved_actor: &str,
+    saved_record: &str,
+    saved_authority: Option<&str>,
+    actor: &OrganizationCommandActor,
+    operation: &str,
+    record_id: &str,
+) -> bool {
+    if saved_operation != operation
+        || saved_actor != actor.command.user_id.as_str()
+        || saved_record != record_id
+    {
+        return false;
+    }
+    let Some(saved_authority) = saved_authority else {
+        return false;
+    };
+    let Ok(authority) = serde_json::from_str::<Value>(saved_authority) else {
+        return false;
+    };
+    authority.get("companyId").and_then(Value::as_str)
+        == Some(actor.command.company_id.as_str())
+}
+
+#[derive(Clone, Copy)]
+struct ReceiptRequest<'a> {
+    actor: &'a OrganizationCommandActor,
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    hash: &'a str,
+    result: &'a Value,
+    version: i64,
+    now: i64,
+}
+
+#[derive(Clone, Copy)]
+struct ChangeEventRequest<'a> {
+    company: &'a str,
+    change_id: &'a str,
+    key: &'a str,
+    event: &'a str,
+    actor: &'a str,
+    version: i64,
+    snapshot: &'a Value,
+    now: i64,
+}
+
 impl<'c> PgOrganizationNodes<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
         Self { connection }
@@ -484,16 +533,38 @@ impl<'c> PgOrganizationNodes<'c> {
         Ok(())
     }
 
-    async fn receipt(&mut self, key: &str, hash: &str) -> Result<Option<Value>, Error> {
+    async fn receipt(
+        &mut self,
+        actor: &OrganizationCommandActor,
+        key: &str,
+        operation: &str,
+        record_id: &str,
+        hash: &str,
+    ) -> Result<Option<Value>, Error> {
         let row = sqlx::query(
-            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+            "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json \
+             FROM command_receipts WHERE command_id=$1 FOR UPDATE",
         )
         .bind(key)
         .fetch_optional(&mut *self.connection)
         .await?;
         let Some(row) = row else { return Ok(None) };
         let saved: String = row.try_get("request_hash")?;
-        if saved != hash {
+        let saved_operation: String = row.try_get("operation")?;
+        let saved_actor: String = row.try_get("actor_id")?;
+        let saved_record: String = row.try_get("record_id")?;
+        let saved_authority: Option<String> = row.try_get("authority_json")?;
+        if saved != hash
+            || !receipt_owner_matches(
+                &saved_operation,
+                &saved_actor,
+                &saved_record,
+                saved_authority.as_deref(),
+                actor,
+                operation,
+                record_id,
+            )
+        {
             return Err(conflict_code(
                 "IDEMPOTENCY_CONFLICT",
                 "This command key belongs to a different request.",
@@ -512,17 +583,17 @@ impl<'c> PgOrganizationNodes<'c> {
             })
     }
 
-    async fn save_receipt(
-        &mut self,
-        actor: &OrganizationCommandActor,
-        key: &str,
-        operation: &str,
-        record_id: &str,
-        hash: &str,
-        result: &Value,
-        version: i64,
-        now: i64,
-    ) -> Result<(), Error> {
+    async fn save_receipt(&mut self, request: &ReceiptRequest<'_>) -> Result<(), Error> {
+        let ReceiptRequest {
+            actor,
+            key,
+            operation,
+            record_id,
+            hash,
+            result,
+            version,
+            now,
+        } = *request;
         let command_actor = command_actor(actor)?;
         let authority = command_actor.receipt_authority()?;
         let inserted = sqlx::query(
@@ -1150,17 +1221,17 @@ impl<'c> PgOrganizationNodes<'c> {
         ensure_organization_channels(&mut *self.connection, company, now).await
     }
 
-    async fn insert_event(
-        &mut self,
-        company: &str,
-        change_id: &str,
-        key: &str,
-        event: &str,
-        actor: &str,
-        version: i64,
-        snapshot: &Value,
-        now: i64,
-    ) -> Result<(), Error> {
+    async fn insert_event(&mut self, request: &ChangeEventRequest<'_>) -> Result<(), Error> {
+        let ChangeEventRequest {
+            company,
+            change_id,
+            key,
+            event,
+            actor,
+            version,
+            snapshot,
+            now,
+        } = *request;
         sqlx::query(
             "INSERT INTO organization_node_change_events(id,change_id,company_id,action,actor_id,version,snapshot_json,created_at) \
              VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
@@ -1389,10 +1460,9 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                     Some(_) => "TRUE".to_owned(),
                     None => filters.sql_state().to_owned(),
                 };
-                let mut sql = format!(
-                    "SELECT *,NOT iam_same_person(requested_by,$1,company_id) independent_reviewer \
+                let mut sql = "SELECT *,NOT iam_same_person(requested_by,$1,company_id) independent_reviewer \
                      FROM organization_node_changes WHERE company_id=$2"
-                );
+                    .to_owned();
                 let mut index = 3;
                 if filters.change_id.is_some() {
                     sql.push_str(&format!(" AND id=${index}"));
@@ -1539,16 +1609,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
             } else {
                 Vec::new()
             };
-            let people = project_workspace_people(
-                roster_people,
-                &roster_positions,
-                &grants,
+            let people = project_workspace_people(WorkspacePeopleRequest {
+                people: roster_people,
+                positions: &roster_positions,
+                grants: &grants,
                 can_manage,
                 can_read_hr_details,
-                branch,
-                department,
-                &today,
-            );
+                branch_id: branch,
+                department_id: department,
+                today: &today,
+            });
             let monthly_pay_groups = if can_see_default_pay {
                 let group_rows = sqlx::query(MONTHLY_PAY_GROUPS_SQL)
                     .bind(actor.company_id.as_str())
@@ -1688,11 +1758,13 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
         operation: &'a str,
         record_id: &'a str,
         input: &'a Value,
+        now: i64,
     ) -> OrganizationFuture<'a, Option<Value>, Self::Error> {
         Box::pin(async move {
             self.transaction()?;
+            self.authorize(&actor.projection(), now).await?;
             let hash = fingerprint(actor, operation, record_id, input)?;
-            self.receipt(key, &hash).await
+            self.receipt(actor, key, operation, record_id, &hash).await
         })
     }
 
@@ -1943,20 +2015,20 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
             .execute(&mut *self.connection)
             .await
             .map_err(write_error)?;
-            self.insert_event(
-                projection.company_id.as_str(),
-                &command.record_id,
-                &command.key,
-                if command.submit {
+            self.insert_event(&ChangeEventRequest {
+                company: projection.company_id.as_str(),
+                change_id: &command.record_id,
+                key: &command.key,
+                event: if command.submit {
                     "submitted"
                 } else {
                     "drafted"
                 },
-                projection.user_id.as_str(),
+                actor: projection.user_id.as_str(),
                 version,
-                &snapshot,
+                snapshot: &snapshot,
                 now,
-            )
+            })
             .await?;
             if command.submit {
                 self.notice(
@@ -1978,20 +2050,20 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 &command.record_id,
                 &snapshot_input(&command.input),
             )?;
-            self.save_receipt(
-                &command.actor,
-                &command.key,
-                if command.submit {
+            self.save_receipt(&ReceiptRequest {
+                actor: &command.actor,
+                key: &command.key,
+                operation: if command.submit {
                     "organization.node-change.submit"
                 } else {
                     "organization.node-change.save"
                 },
-                &command.record_id,
-                &hash,
-                &result,
+                record_id: &command.record_id,
+                hash: &hash,
+                result: &result,
                 version,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -2092,16 +2164,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 "reason": command.input.reason,
                 "appliedNodeId": command.node_id,
             });
-            self.insert_event(
-                projection.company_id.as_str(),
-                &command.change.id,
-                &command.key,
+            self.insert_event(&ChangeEventRequest {
+                company: projection.company_id.as_str(),
+                change_id: &command.change.id,
+                key: &command.key,
                 event,
-                projection.user_id.as_str(),
+                actor: projection.user_id.as_str(),
                 version,
-                &snapshot,
+                snapshot: &snapshot,
                 now,
-            )
+            })
             .await?;
             self.notice(
                 &projection.company_id,
@@ -2130,16 +2202,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 &command.change.id,
                 &decision,
             )?;
-            self.save_receipt(
-                &command.actor,
-                &command.key,
-                "organization.node-change.review",
-                &command.change.id,
-                &hash,
-                &result,
+            self.save_receipt(&ReceiptRequest {
+                actor: &command.actor,
+                key: &command.key,
+                operation: "organization.node-change.review",
+                record_id: &command.change.id,
+                hash: &hash,
+                result: &result,
                 version,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -2172,16 +2244,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
             .await
             .map_err(write_error)?;
             let snapshot = json!({"expectedVersion": command.change.version});
-            self.insert_event(
-                projection.company_id.as_str(),
-                &command.change.id,
-                &command.key,
-                "cancelled",
-                projection.user_id.as_str(),
-                command.version,
-                &snapshot,
+            self.insert_event(&ChangeEventRequest {
+                company: projection.company_id.as_str(),
+                change_id: &command.change.id,
+                key: &command.key,
+                event: "cancelled",
+                actor: projection.user_id.as_str(),
+                version: command.version,
+                snapshot: &snapshot,
                 now,
-            )
+            })
             .await?;
             self.notice(
                 &projection.company_id,
@@ -2198,16 +2270,16 @@ impl OrganizationNodeRepository for PgOrganizationNodes<'_> {
                 &command.change.id,
                 &snapshot,
             )?;
-            self.save_receipt(
-                &command.actor,
-                &command.key,
-                "organization.node-change.cancel",
-                &command.change.id,
-                &hash,
-                &result,
-                command.version,
+            self.save_receipt(&ReceiptRequest {
+                actor: &command.actor,
+                key: &command.key,
+                operation: "organization.node-change.cancel",
+                record_id: &command.change.id,
+                hash: &hash,
+                result: &result,
+                version: command.version,
                 now,
-            )
+            })
             .await?;
             Ok(result)
         })
@@ -2292,4 +2364,99 @@ pub async fn social_department_name(
     .bind(department)
     .fetch_optional(connection)
     .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::organization_nodes::OrganizationCommand;
+    use erpx_platform_shared_server::public::{AssignmentId, HoldingId};
+
+    fn actor(user: &str, company: &str) -> OrganizationCommandActor {
+        OrganizationCommandActor {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            command: OrganizationCommand {
+                user_id: UserId::new(user).unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+                role: "holding_admin".into(),
+                company_id: CompanyId::new(company).unwrap(),
+                branch_id: None,
+                department_id: None,
+                authority: None,
+                iam_json: "{}".into(),
+                assignment_scope_kind: "holding".into(),
+                assignment_scope_node_id: None,
+            },
+            modules: Vec::new(),
+            permissions: Vec::new(),
+        }
+    }
+
+    fn authority(company: &str) -> String {
+        json!({"companyId": company}).to_string()
+    }
+
+    #[test]
+    fn receipt_owner_requires_same_user_company_operation_and_record() {
+        let actor = actor("user-1", "company-1");
+        let operation = "organization.node-change.save";
+        let record = "org-change-key-1";
+        assert!(receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-2",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some(&authority("company-2")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            "organization.node-change.review",
+            "user-1",
+            record,
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            "org-change-other",
+            Some(&authority("company-1")),
+            &actor,
+            operation,
+            record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation, "user-1", record, None, &actor, operation, record,
+        ));
+        assert!(!receipt_owner_matches(
+            operation,
+            "user-1",
+            record,
+            Some("not-json"),
+            &actor,
+            operation,
+            record,
+        ));
+    }
 }

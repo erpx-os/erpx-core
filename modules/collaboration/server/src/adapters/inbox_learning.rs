@@ -53,7 +53,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 
 /// Source types this delegate can prove against Learning and Benefits rows.
 pub fn is_learning_inbox_target(source_type: &str) -> bool {
@@ -248,28 +248,36 @@ fn enforcement_mode(source_type: &str) -> Result<PackageEnforcementMode, Busines
         "benefit_election" => "ERPX_PEOPLE_PACKAGE_ENFORCEMENT",
         _ => "ERPX_PEOPLE_PACKAGE_ENFORCEMENT",
     };
-    match std::env::var(key)
-        .unwrap_or_else(|_| "disabled".to_owned())
-        .as_str()
-    {
-        "disabled" => Ok(PackageEnforcementMode::Disabled),
-        "shadow" => Ok(PackageEnforcementMode::Shadow),
-        "enforced" => {
-            if std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local") {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "PACKAGE_ENFORCEMENT_ENVIRONMENT",
-                    "Package enforcement is unavailable in this environment.",
-                ));
-            }
-            Ok(PackageEnforcementMode::Enforced)
+    enforcement_mode_for(
+        std::env::var(key).ok().as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+    )
+}
+
+fn enforcement_mode_for(
+    value: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match value.unwrap_or("disabled") {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
         }
-        _ => Err(BusinessError::new(
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
             FailureKind::Unavailable,
-            "PACKAGE_ENFORCEMENT_CONFIGURATION",
-            "Package enforcement is unavailable.",
-        )),
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
     }
+    Ok(mode)
 }
 
 struct LearningGate {
@@ -283,7 +291,7 @@ struct LearningGate {
 }
 
 impl LearningGate {
-    fn enforced(&self) -> bool {
+    fn uses_scoped_layer(&self) -> bool {
         self.mode != PackageEnforcementMode::Disabled
     }
 }
@@ -315,6 +323,8 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+const ROLE_SQL: &str = "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)";
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -322,9 +332,7 @@ async fn role_allows(
     assignment_id: &str,
     permission: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1), $2, $3)",
-    )
+    sqlx::query_scalar(ROLE_SQL)
     .bind(assignment_id)
     .bind(company_id)
     .bind(permission)
@@ -333,18 +341,20 @@ async fn role_allows(
     .map_err(|_| storage())
 }
 
+const MODULE_SQL: &str = "SELECT modules_json::jsonb @> jsonb_build_array($2::text) FROM assignments WHERE id=$1 AND company_id=$3";
+
 /// Database-current half of the retained JWT-static module checks: the
 /// resolved assignment selects the module.
 async fn module_allows(
     c: &mut PgConnection,
+    company_id: &str,
     assignment_id: &str,
     module: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT modules_json::jsonb @> jsonb_build_array($2::text) FROM assignments WHERE id=$1",
-    )
+    sqlx::query_scalar(MODULE_SQL)
     .bind(assignment_id)
     .bind(module)
+    .bind(company_id)
     .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())
@@ -354,17 +364,31 @@ async fn module_allows(
 /// Retained `assignmentReadSql` proof: the exact assignment is current with
 /// the caller, allows the retained permission, and covers the given scope.
 /// Static permission names only; this never interpolates caller input.
+struct ScopeAuthority<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: &'a str,
+    role: &'a str,
+    permission: &'a str,
+    scope_branch_id: Option<&'a str>,
+    scope_department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn scope_authority(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    permission: &str,
-    scope_branch_id: Option<&str>,
-    scope_department_id: Option<&str>,
-    now: i64,
+    scope: ScopeAuthority<'_>,
 ) -> Result<bool, BusinessError> {
+    let ScopeAuthority {
+        company_id,
+        user_id,
+        assignment_id,
+        role,
+        permission,
+        scope_branch_id,
+        scope_department_id,
+        now,
+    } = scope;
     let permission_check = match permission {
         "records.read" => "AND iam_role_allows(g.role,g.company_id,'records.read')",
         _ => "AND FALSE",
@@ -412,7 +436,7 @@ async fn history_allowed(
         )
         .await
         .map_err(pivot)?;
-    Ok(check.decision().is_some_and(|decision| decision.allowed))
+    Ok(check.allowed_by_mode())
 }
 
 /// Retained learning proof: the readable check, the current Learning
@@ -431,31 +455,33 @@ async fn learning_target(
         gate.now,
     )
     .await?;
-    if gate.enforced() {
+    if gate.uses_scoped_layer() {
         let (assignment_id, role) = match &assignment {
             Some((id, role)) => (id.clone(), role.clone()),
             None => return Err(learning_access_changed()),
         };
         if !scope_authority(
             c,
-            gate.company.as_str(),
-            &gate.user_id,
-            &assignment_id,
-            &role,
-            "records.read",
-            gate.branch_id.as_deref(),
-            gate.department_id.as_deref(),
-            gate.now,
+            ScopeAuthority {
+                company_id: gate.company.as_str(),
+                user_id: &gate.user_id,
+                assignment_id: &assignment_id,
+                role: &role,
+                permission: "records.read",
+                scope_branch_id: gate.branch_id.as_deref(),
+                scope_department_id: gate.department_id.as_deref(),
+                now: gate.now,
+            },
         )
         .await?
         {
             return Err(learning_access_changed());
         }
+        if !module_allows(c, gate.company.as_str(), &assignment_id, "learning").await? {
+            return Err(learning_module_forbidden());
+        }
         if !history_allowed(c, &gate.company, "learn.assignments", gate.mode, gate.now).await? {
             return Err(learning_package_required());
-        }
-        if !module_allows(c, &assignment_id, "learning").await? {
-            return Err(learning_module_forbidden());
         }
     } else {
         let readable = match &assignment {
@@ -466,7 +492,7 @@ async fn learning_target(
             return Err(permission_required());
         }
         let module = match &assignment {
-            Some((id, _)) => module_allows(c, id, "learning").await?,
+            Some((id, _)) => module_allows(c, gate.company.as_str(), id, "learning").await?,
             None => false,
         };
         if !module {
@@ -556,9 +582,9 @@ async fn benefit_target(
         gate.now,
     )
     .await?;
-    if gate.enforced() {
+    if gate.uses_scoped_layer() {
         let module = match &assignment {
-            Some((id, _)) => module_allows(c, id, "benefits").await?,
+            Some((id, _)) => module_allows(c, gate.company.as_str(), id, "benefits").await?,
             None => false,
         };
         if !module {
@@ -577,14 +603,16 @@ async fn benefit_target(
         };
         if !scope_authority(
             c,
-            gate.company.as_str(),
-            &gate.user_id,
-            &assignment_id,
-            &role,
-            "records.read",
-            gate.branch_id.as_deref(),
-            gate.department_id.as_deref(),
-            gate.now,
+            ScopeAuthority {
+                company_id: gate.company.as_str(),
+                user_id: &gate.user_id,
+                assignment_id: &assignment_id,
+                role: &role,
+                permission: "records.read",
+                scope_branch_id: gate.branch_id.as_deref(),
+                scope_department_id: gate.department_id.as_deref(),
+                now: gate.now,
+            },
         )
         .await?
         {
@@ -605,7 +633,7 @@ async fn benefit_target(
             return Err(permission_required());
         }
         let module = match &assignment {
-            Some((id, _)) => module_allows(c, id, "benefits").await?,
+            Some((id, _)) => module_allows(c, gate.company.as_str(), id, "benefits").await?,
             None => false,
         };
         if !module {
@@ -651,9 +679,13 @@ impl InboxTargetPort for LearningInboxTargets {
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
-            let mode = match self.enforcement {
-                Some(mode) => mode,
-                None => enforcement_mode(source_type)?,
+            let mode = if is_learning_inbox_target(source_type) {
+                match self.enforcement {
+                    Some(mode) => mode,
+                    None => enforcement_mode(source_type)?,
+                }
+            } else {
+                PackageEnforcementMode::Disabled
             };
             let now: i64 = sqlx::query_scalar(
                 "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
@@ -763,5 +795,99 @@ mod tests {
         assert_eq!(missing.kind, FailureKind::NotFound);
         assert_eq!(missing.code, "BENEFIT_ELECTION_NOT_FOUND");
         assert_eq!(missing.message, "Election not found.");
+    }
+
+    #[test]
+    fn shadow_and_enforced_keep_the_scoped_layer_but_shadow_never_blocks_on_purchase() {
+        use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
+        for (mode, expected) in [
+            (PackageEnforcementMode::Enforced, true),
+            (PackageEnforcementMode::Shadow, true),
+            (PackageEnforcementMode::Disabled, false),
+        ] {
+            let gate = LearningGate {
+                company: CompanyId::new("company").unwrap(),
+                user_id: "user".to_owned(),
+                assignment_id: None,
+                branch_id: None,
+                department_id: None,
+                mode,
+                now: 0,
+            };
+            assert_eq!(gate.uses_scoped_layer(), expected, "{mode:?}");
+        }
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        assert!(PackageEnforcementMode::Enforced.permits(granted));
+    }
+
+    #[test]
+    fn enforcement_mode_defaults_disabled_and_ignores_environment() {
+        for environment in [None, Some("local"), Some("production"), Some("staging")] {
+            assert_eq!(
+                enforcement_mode_for(None, environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+            assert_eq!(
+                enforcement_mode_for(Some("disabled"), environment).ok(),
+                Some(PackageEnforcementMode::Disabled)
+            );
+        }
+    }
+
+    #[test]
+    fn enforcement_mode_requires_local_for_shadow_and_enforced() {
+        for value in ["shadow", "enforced"] {
+            assert_eq!(
+                enforcement_mode_for(Some(value), Some("local")).ok(),
+                Some(if value == "shadow" {
+                    PackageEnforcementMode::Shadow
+                } else {
+                    PackageEnforcementMode::Enforced
+                }),
+                "{value}"
+            );
+            for environment in [None, Some("production"), Some("staging"), Some("")] {
+                let error = enforcement_mode_for(Some(value), environment).unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unavailable, "{value}");
+                assert_eq!(error.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT", "{value}");
+                assert_eq!(
+                    error.message,
+                    "Package enforcement is unavailable in this environment.",
+                    "{value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn enforcement_mode_unknown_values_fail_closed_with_configuration_code() {
+        for value in ["", "enforce", "ENFORCED", "on", "true"] {
+            let error = enforcement_mode_for(Some(value), Some("local")).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable, "{value:?}");
+            assert_eq!(error.code, "PACKAGE_ENFORCEMENT_CONFIGURATION", "{value:?}");
+            assert_eq!(error.message, "Package enforcement is unavailable.", "{value:?}");
+        }
+    }
+
+    #[test]
+    fn cross_company_proofs_stay_scoped() {
+        assert_eq!(
+            ROLE_SQL,
+            "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)"
+        );
+        assert_eq!(
+            MODULE_SQL,
+            "SELECT modules_json::jsonb @> jsonb_build_array($2::text) FROM assignments WHERE id=$1 AND company_id=$3"
+        );
     }
 }

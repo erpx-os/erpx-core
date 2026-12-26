@@ -15,7 +15,7 @@ import {getOrder} from '@erpx/commerce-server/public/commerce-order-read';
 import { createEcommerceApplication, type EcommerceRepository } from "@erpx/ecommerce-server/application/commerce";
 import { ecommerceCurrencyConfiguration, ecommerceProductCandidates, ecommerceWarehouseCandidates, ecommerceWarehouse, ecommerceFulfillmentCurrent } from "@erpx/commerce-server/public/ecommerce-sources";
 import { ecommerceCustomerCandidates } from "@erpx/finance-server/public/ecommerce-customers";
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {channelSchema} from '@erpx/ecommerce-server/domain/channel';
 import {listingSchema,cartSchema,lineSchema,checkoutSchema,actionSchema} from '@erpx/ecommerce-server/domain/commerce';
 import {requireEcommercePurchasedRead,ecommercePurchaseControls,withEcommercePurchasedCommand,type EcommercePurchaseCommand} from '@erpx/ecommerce-server/adapters/purchase-boundary';

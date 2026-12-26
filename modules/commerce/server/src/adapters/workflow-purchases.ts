@@ -5,7 +5,7 @@ import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {isTransactionalSqlDatabase,type SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {commerceKindCapability,commercePurchaseSource,requireCommerceCurrentAuthority,type CommercePurchaseActor} from "@erpx/commerce-server/adapters/purchase-boundary";

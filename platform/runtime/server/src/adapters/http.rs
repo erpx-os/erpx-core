@@ -18,17 +18,19 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, query_as, query_scalar};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::adapters::postgres::{
+    PersistenceError,
     config::{DatabaseBinding, DatabaseManifest},
     control_plane::sql::JOBS_HEARTBEAT,
+    migrations::{MigrationFile, MigrationTrack, inspect_migrations, load_migrations},
     pool::{DatabasePool, PoolLimits, connect_pool},
 };
 
@@ -92,6 +94,196 @@ pub struct JobsHeartbeat {
     pub details_json: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClientSchema {
+    pub schema_version: i64,
+    pub schema_min: i64,
+    pub schema_max: i64,
+    pub ready: bool,
+}
+
+impl ClientSchema {
+    pub fn unready() -> Self {
+        Self {
+            schema_version: 0,
+            schema_min: 0,
+            schema_max: 0,
+            ready: false,
+        }
+    }
+}
+
+pub async fn pool_billing_evidence(
+    pool: &DatabasePool,
+) -> Result<BillingEvidence, PersistenceError> {
+    let (pending, sealed_malware) = query_as::<Postgres, (i64, i64)>(BILLING_EVIDENCE_COUNTS_SQL)
+        .fetch_one(pool.raw())
+        .await?;
+    let latest = query_as::<Postgres, (bool, i64)>(BILLING_EVIDENCE_LATEST_SQL)
+        .fetch_optional(pool.raw())
+        .await?;
+    let scan_ready = pending == 0;
+    let reconciliation_ready = latest.is_some_and(|(ready, _)| ready);
+    Ok(BillingEvidence {
+        ready: scan_ready && reconciliation_ready,
+        scan_ready,
+        reconciliation_ready,
+        pending,
+        sealed_malware,
+        reconciled_at: latest.map(|(_, created_at)| created_at),
+    })
+}
+
+pub async fn pool_pending_holdings(pools: &[DatabasePool]) -> Result<i64, PersistenceError> {
+    let mut pending: i64 = 0;
+    for pool in pools {
+        let ready = query_scalar::<Postgres, bool>(ATTACHMENT_RECONCILIATION_READY_SQL)
+            .fetch_optional(pool.raw())
+            .await?;
+        if ready != Some(true) {
+            pending += 1;
+        }
+    }
+    Ok(pending)
+}
+
+pub async fn pool_jobs_heartbeat(
+    pool: &DatabasePool,
+) -> Result<Option<JobsHeartbeat>, PersistenceError> {
+    let row = query_as::<Postgres, (i64, String)>(JOBS_HEARTBEAT)
+        .fetch_optional(pool.raw())
+        .await?;
+    Ok(row.map(|(heartbeat_at, details_json)| JobsHeartbeat {
+        heartbeat_at,
+        details_json,
+    }))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackProbe {
+    files: usize,
+    applied: Option<usize>,
+    ready: bool,
+    databases: Vec<String>,
+}
+
+fn min_pool_applied(values: &[Option<usize>]) -> usize {
+    values
+        .iter()
+        .map(|value| value.unwrap_or(0))
+        .min()
+        .unwrap_or(0)
+}
+
+fn aggregate_schema(probes: &[TrackProbe]) -> ClientSchema {
+    let mut total = 0i64;
+    let mut version = 0i64;
+    let mut ready = !probes.is_empty();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for (index, probe) in probes.iter().enumerate() {
+        total = total.saturating_add(probe.files as i64);
+        version = version.saturating_add(probe.applied.unwrap_or(0).min(probe.files) as i64);
+        if !probe.ready {
+            ready = false;
+        }
+        for database in &probe.databases {
+            if let Some(previous) = seen.insert(database.as_str(), index)
+                && previous != index
+            {
+                ready = false;
+            }
+        }
+    }
+    ClientSchema {
+        schema_version: version,
+        schema_min: total,
+        schema_max: total,
+        ready,
+    }
+}
+
+enum PoolSlot<'a> {
+    Ready(&'a DatabasePool, Option<&'a str>),
+    Failed(Option<&'a str>),
+}
+
+async fn probe_schema_track(
+    track: MigrationTrack,
+    files: &[MigrationFile],
+    slots: &[PoolSlot<'_>],
+) -> TrackProbe {
+    let databases: Vec<String> = slots
+        .iter()
+        .filter_map(|slot| match slot {
+            PoolSlot::Ready(_, name) | PoolSlot::Failed(name) => *name,
+        })
+        .map(str::to_owned)
+        .collect();
+    let mut ready = !files.is_empty() && !slots.is_empty();
+    let mut applied_values = Vec::with_capacity(slots.len());
+    for slot in slots {
+        match slot {
+            PoolSlot::Failed(_) => {
+                ready = false;
+                applied_values.push(None);
+            }
+            PoolSlot::Ready(pool, _) => match inspect_migrations(pool, track, files).await {
+                Ok(status) => {
+                    if !status.pending.is_empty() {
+                        ready = false;
+                    }
+                    applied_values.push(Some(status.applied));
+                }
+                Err(_) => {
+                    ready = false;
+                    applied_values.push(None);
+                }
+            },
+        }
+    }
+    TrackProbe {
+        files: files.len(),
+        applied: Some(min_pool_applied(&applied_values)),
+        ready,
+        databases,
+    }
+}
+
+pub struct PoolSchemaTrack<'a> {
+    pub track: MigrationTrack,
+    pub files: &'a [MigrationFile],
+    pub pools: Vec<(DatabasePool, Option<String>)>,
+}
+
+type PoolGroup<'a> = (
+    MigrationTrack,
+    &'a [MigrationFile],
+    Vec<&'a (DatabasePool, Option<String>)>,
+);
+
+pub async fn pool_client_schema(tracks: &[PoolSchemaTrack<'_>]) -> ClientSchema {
+    let mut grouped: Vec<PoolGroup<'_>> = Vec::new();
+    for track in tracks {
+        if let Some((_, _, pools)) = grouped
+            .iter_mut()
+            .find(|(existing, _, _)| existing == &track.track)
+        {
+            pools.extend(track.pools.iter());
+        } else {
+            grouped.push((track.track, track.files, track.pools.iter().collect()));
+        }
+    }
+    let mut probes = Vec::with_capacity(grouped.len());
+    for (track, files, pools) in &grouped {
+        let slots: Vec<PoolSlot<'_>> = pools
+            .iter()
+            .map(|(pool, name)| PoolSlot::Ready(pool, name.as_deref()))
+            .collect();
+        probes.push(probe_schema_track(*track, files, &slots).await);
+    }
+    aggregate_schema(&probes)
+}
+
 /// Owner probes behind the public `/api/health` handler, in the exact step
 /// order of the retained TypeScript route. [`EnvHealthSource`] serves the
 /// default foundation router over the process environment and the
@@ -112,16 +304,27 @@ pub trait HealthSource: Send + Sync + 'static {
     /// `billingEvidenceReadiness(env)`.
     fn billing_evidence(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, ()>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>>;
     /// Count of registered holdings whose `finalReconciliation()` row is not
     /// ready; only called while attachments V2 is enabled (route.ts:21).
-    fn pending_holdings(&self) -> Pin<Box<dyn Future<Output = Result<i64, ()>> + Send + '_>>;
+    fn pending_holdings(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<i64, PersistenceError>> + Send + '_>>;
     /// `runtimeAppSources(env.CONTROL_DB).jobsHeartbeat()`.
     fn jobs_heartbeat(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>>;
     fn now_ms(&self) -> i64 {
         now_ms()
+    }
+    fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
+        Box::pin(async { ClientSchema::unready() })
+    }
+    fn api_range(&self) -> (i64, i64) {
+        (1, 1)
+    }
+    fn restore_barrier_pending(&self) -> bool {
+        false
     }
 }
 
@@ -147,12 +350,12 @@ impl EnvHealthSource {
     /// `runtimeEnv()` manifest gate retained from
     /// `adapters/runtime/env.ts`: `ERPX_DATABASE_MANIFEST` must name an
     /// absolute manifest file.
-    async fn manifest(&self) -> Result<DatabaseManifest, ()> {
+    async fn manifest(&self) -> Result<DatabaseManifest, PersistenceError> {
         let path = std::env::var_os("ERPX_DATABASE_MANIFEST")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .ok_or(())?;
-        DatabaseManifest::load(path).await.map_err(|_| ())
+            .ok_or_else(|| PersistenceError::new("DATABASE_MANIFEST_UNAVAILABLE"))?;
+        DatabaseManifest::load(path).await
     }
 
     async fn pool(
@@ -160,8 +363,8 @@ impl EnvHealthSource {
         manifest: &DatabaseManifest,
         binding: DatabaseBinding,
         label: &str,
-    ) -> Result<DatabasePool, ()> {
-        let config = manifest.database(binding).map_err(|_| ())?;
+    ) -> Result<DatabasePool, PersistenceError> {
+        let config = manifest.database(binding)?;
         let key = format!("{label}:{}", config.database_name().unwrap_or_default());
         let cached = self
             .pools
@@ -171,19 +374,122 @@ impl EnvHealthSource {
         if let Some(pool) = cached {
             return Ok(pool);
         }
-        let pool = connect_pool(&config, HEALTH_POOL_LIMITS)
-            .await
-            .map_err(|_| ())?;
+        let pool = connect_pool(&config, HEALTH_POOL_LIMITS).await?;
         if let Ok(mut pools) = self.pools.lock() {
             pools.insert(key, pool.clone());
         }
         Ok(pool)
     }
 
-    async fn control_pool(&self, manifest: &DatabaseManifest) -> Result<DatabasePool, ()> {
+    async fn control_pool(
+        &self,
+        manifest: &DatabaseManifest,
+    ) -> Result<DatabasePool, PersistenceError> {
         self.pool(manifest, DatabaseBinding::ControlWrite, "CONTROL_DB")
             .await
     }
+
+    fn database_name(
+        &self,
+        manifest: &DatabaseManifest,
+        binding: DatabaseBinding,
+    ) -> Option<String> {
+        manifest
+            .database(binding)
+            .ok()
+            .and_then(|config| config.database_name().map(str::to_owned))
+    }
+
+    async fn schema(&self) -> ClientSchema {
+        let Ok(manifest) = self.manifest().await else {
+            return ClientSchema::unready();
+        };
+        let files = track_files().await;
+        let holdings: Vec<String> = manifest.holdings().map(str::to_owned).collect();
+        let tracks = [
+            MigrationTrack::Control,
+            MigrationTrack::ControlRead,
+            MigrationTrack::HoldingWrite,
+            MigrationTrack::HoldingRead,
+        ];
+        let mut probes = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            let bindings: Vec<DatabaseBinding> = match track {
+                MigrationTrack::Control => vec![DatabaseBinding::ControlWrite],
+                MigrationTrack::ControlRead => vec![DatabaseBinding::ControlRead],
+                MigrationTrack::HoldingWrite => holdings
+                    .iter()
+                    .map(|holding| DatabaseBinding::HoldingWrite(holding.clone()))
+                    .collect(),
+                MigrationTrack::HoldingRead => holdings
+                    .iter()
+                    .map(|holding| DatabaseBinding::HoldingRead(holding.clone()))
+                    .collect(),
+            };
+            let names: Vec<Option<String>> = bindings
+                .iter()
+                .map(|binding| self.database_name(&manifest, binding.clone()))
+                .collect();
+            let Some(Some(track_files)) = files.get(track.as_str()) else {
+                probes.push(TrackProbe {
+                    files: 0,
+                    applied: Some(0),
+                    ready: false,
+                    databases: names.into_iter().flatten().collect(),
+                });
+                continue;
+            };
+            let mut pools: Vec<Result<DatabasePool, PersistenceError>> =
+                Vec::with_capacity(bindings.len());
+            for binding in &bindings {
+                let label = match binding {
+                    DatabaseBinding::ControlWrite => "CONTROL_DB".to_owned(),
+                    DatabaseBinding::ControlRead => "CONTROL_READ_DB".to_owned(),
+                    DatabaseBinding::HoldingWrite(holding) => {
+                        format!("HOLDING_WRITE:{holding}")
+                    }
+                    DatabaseBinding::HoldingRead(holding) => {
+                        format!("HOLDING_READ:{holding}")
+                    }
+                };
+                pools.push(self.pool(&manifest, binding.clone(), &label).await);
+            }
+            let slots: Vec<PoolSlot<'_>> = pools
+                .iter()
+                .zip(&names)
+                .map(|(pool, name)| match pool {
+                    Ok(pool) => PoolSlot::Ready(pool, name.as_deref()),
+                    Err(_) => PoolSlot::Failed(name.as_deref()),
+                })
+                .collect();
+            probes.push(probe_schema_track(track, track_files, &slots).await);
+        }
+        aggregate_schema(&probes)
+    }
+}
+
+static TRACK_FILES: LazyLock<tokio::sync::OnceCell<BTreeMap<String, Option<Vec<MigrationFile>>>>> =
+    LazyLock::new(tokio::sync::OnceCell::new);
+
+async fn track_files() -> &'static BTreeMap<String, Option<Vec<MigrationFile>>> {
+    TRACK_FILES
+        .get_or_init(|| async {
+            let root = Path::new("/nonexistent/erpx-migration-root-absent");
+            let mut files = BTreeMap::new();
+            for track in [
+                MigrationTrack::Control,
+                MigrationTrack::ControlRead,
+                MigrationTrack::HoldingWrite,
+                MigrationTrack::HoldingRead,
+            ] {
+                files.insert(
+                    track.as_str().to_owned(),
+                    load_migrations(&root, track).await.ok(),
+                );
+            }
+            files
+        })
+        .await
 }
 
 fn env_flag(name: &str) -> bool {
@@ -209,71 +515,45 @@ impl HealthSource for EnvHealthSource {
 
     fn billing_evidence(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, ()>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>> {
         Box::pin(async move {
             let manifest = self.manifest().await?;
             let pool = self.control_pool(&manifest).await?;
-            let (pending, sealed_malware) =
-                query_as::<Postgres, (i64, i64)>(BILLING_EVIDENCE_COUNTS_SQL)
-                    .fetch_one(pool.raw())
-                    .await
-                    .map_err(|_| ())?;
-            let latest = query_as::<Postgres, (bool, i64)>(BILLING_EVIDENCE_LATEST_SQL)
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| ())?;
-            let scan_ready = pending == 0;
-            let reconciliation_ready = latest.is_some_and(|(ready, _)| ready);
-            Ok(BillingEvidence {
-                ready: scan_ready && reconciliation_ready,
-                scan_ready,
-                reconciliation_ready,
-                pending,
-                sealed_malware,
-                reconciled_at: latest.map(|(_, created_at)| created_at),
-            })
+            pool_billing_evidence(&pool).await
         })
     }
-
-    fn pending_holdings(&self) -> Pin<Box<dyn Future<Output = Result<i64, ()>> + Send + '_>> {
+    fn pending_holdings(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<i64, PersistenceError>> + Send + '_>> {
         Box::pin(async move {
             let manifest = self.manifest().await?;
-            let mut pending: i64 = 0;
+            let mut pools = Vec::new();
             for holding in manifest.holdings() {
                 let label = format!("HOLDING_WRITE:{holding}");
-                let pool = self
-                    .pool(
+                pools.push(
+                    self.pool(
                         &manifest,
                         DatabaseBinding::HoldingWrite(holding.to_owned()),
                         &label,
                     )
-                    .await?;
-                let ready = query_scalar::<Postgres, bool>(ATTACHMENT_RECONCILIATION_READY_SQL)
-                    .fetch_optional(pool.raw())
-                    .await
-                    .map_err(|_| ())?;
-                if ready != Some(true) {
-                    pending += 1;
-                }
+                    .await?,
+                );
             }
-            Ok(pending)
+            pool_pending_holdings(&pools).await
         })
+    }
+    fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
+        Box::pin(self.schema())
     }
 
     fn jobs_heartbeat(
         &self,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>>
+    {
         Box::pin(async move {
             let manifest = self.manifest().await?;
             let pool = self.control_pool(&manifest).await?;
-            let row = query_as::<Postgres, (i64, String)>(JOBS_HEARTBEAT)
-                .fetch_optional(pool.raw())
-                .await
-                .map_err(|_| ())?;
-            Ok(row.map(|(heartbeat_at, details_json)| JobsHeartbeat {
-                heartbeat_at,
-                details_json,
-            }))
+            pool_jobs_heartbeat(&pool).await
         })
     }
 }
@@ -416,12 +696,11 @@ async fn clamd_command(socket: &str, command: &str, timeout: Duration) -> Result
 fn newest_definition(directory: &Path) -> Result<i64, String> {
     let mut newest = 0i64;
     for name in ["daily.cvd", "daily.cld", "main.cvd", "main.cld"] {
-        if let Ok(metadata) = std::fs::metadata(directory.join(name)) {
-            if let Ok(modified) = metadata.modified() {
-                if let Ok(elapsed) = modified.duration_since(UNIX_EPOCH) {
-                    newest = newest.max(elapsed.as_millis() as i64);
-                }
-            }
+        if let Ok(metadata) = std::fs::metadata(directory.join(name))
+            && let Ok(modified) = metadata.modified()
+            && let Ok(elapsed) = modified.duration_since(UNIX_EPOCH)
+        {
+            newest = newest.max(elapsed.as_millis() as i64);
         }
     }
     if newest == 0 {
@@ -694,8 +973,25 @@ struct AttachmentsBody {
 /// `canonicalDestinationLinks` is the identity on this body: no key matches
 /// the href pattern it rewrites (destination-links.ts:12-17).
 #[derive(Serialize)]
+struct ClientBody {
+    #[serde(rename = "apiMin")]
+    api_min: i64,
+    #[serde(rename = "apiMax")]
+    api_max: i64,
+    #[serde(rename = "schemaVersion")]
+    schema_version: i64,
+    #[serde(rename = "schemaMin")]
+    schema_min: i64,
+    #[serde(rename = "schemaMax")]
+    schema_max: i64,
+    #[serde(rename = "writesAllowed")]
+    writes_allowed: bool,
+}
+
+#[derive(Serialize)]
 struct HealthBody {
     status: &'static str,
+    client: ClientBody,
     attachments: AttachmentsBody,
 }
 
@@ -793,7 +1089,7 @@ async fn health(State(state): State<FoundationState>) -> Response {
                             pending_holdings: pending,
                         };
                     }
-                    Err(()) => failed = true,
+                    Err(_) => failed = true,
                 }
             }
             if !failed {
@@ -805,11 +1101,11 @@ async fn health(State(state): State<FoundationState>) -> Response {
                         }
                     }
                     Ok(None) => {}
-                    Err(()) => failed = true,
+                    Err(_) => failed = true,
                 }
             }
         }
-        Err(()) => failed = true,
+        Err(_) => failed = true,
     }
     if failed {
         migration = MigrationBody {
@@ -819,17 +1115,30 @@ async fn health(State(state): State<FoundationState>) -> Response {
     }
 
     let billing_ready = billing.scan_ready && (!enabled || billing.reconciliation_ready);
-    let ready = app_ready && jobs.ready && migration.ready && billing_ready;
+    let ready =
+        app_ready && jobs.ready && migration.ready && billing_ready && !source.restore_barrier_pending();
     let code = if ready {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
+    let schema = source.client_schema().await;
+    let (api_min, api_max) = source.api_range();
+    let writes_allowed =
+        schema.ready && migration.ready && !failed && !source.restore_barrier_pending();
     (
         code,
         [(header::CACHE_CONTROL, "no-store")],
         Json(HealthBody {
             status: if ready { "ok" } else { "degraded" },
+            client: ClientBody {
+                api_min,
+                api_max,
+                schema_version: schema.schema_version,
+                schema_min: schema.schema_min,
+                schema_max: schema.schema_max,
+                writes_allowed,
+            },
             attachments: AttachmentsBody {
                 enabled,
                 upload_frozen: app_upload_frozen,
@@ -858,6 +1167,7 @@ async fn ready(State(state): State<FoundationState>) -> impl IntoResponse {
         ),
         Err(_) => (false, Vec::new(), None),
     };
+    let is_ready = is_ready && !state.health.restore_barrier_pending();
     let status = if is_ready {
         StatusCode::OK
     } else {
@@ -904,10 +1214,12 @@ mod tests {
         frozen: bool,
         scanner: ScannerRaw,
         preview: PreviewRaw,
-        billing: Result<BillingEvidence, ()>,
-        pending: Result<i64, ()>,
-        heartbeat: Result<Option<JobsHeartbeat>, ()>,
+        billing: Result<BillingEvidence, PersistenceError>,
+        pending: Result<i64, PersistenceError>,
+        heartbeat: Result<Option<JobsHeartbeat>, PersistenceError>,
         now: i64,
+        schema: ClientSchema,
+        api: (i64, i64),
     }
 
     fn healthy() -> Fixed {
@@ -940,6 +1252,13 @@ mod tests {
                 details_json: r#"{"attachments":{"ready":true,"uploadFrozen":false}}"#.to_owned(),
             })),
             now,
+            schema: ClientSchema {
+                schema_version: 3,
+                schema_min: 3,
+                schema_max: 3,
+                ready: true,
+            },
+            api: (1, 1),
         }
     }
 
@@ -959,22 +1278,34 @@ mod tests {
         }
         fn billing_evidence(
             &self,
-        ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, ()>> + Send + '_>> {
-            let billing = self.billing;
+        ) -> Pin<Box<dyn Future<Output = Result<BillingEvidence, PersistenceError>> + Send + '_>>
+        {
+            let billing = self.billing.clone();
             Box::pin(async move { billing })
         }
-        fn pending_holdings(&self) -> Pin<Box<dyn Future<Output = Result<i64, ()>> + Send + '_>> {
-            let pending = self.pending;
+        fn pending_holdings(
+            &self,
+        ) -> Pin<Box<dyn Future<Output = Result<i64, PersistenceError>> + Send + '_>> {
+            let pending = self.pending.clone();
             Box::pin(async move { pending })
         }
         fn jobs_heartbeat(
             &self,
-        ) -> Pin<Box<dyn Future<Output = Result<Option<JobsHeartbeat>, ()>> + Send + '_>> {
+        ) -> Pin<
+            Box<dyn Future<Output = Result<Option<JobsHeartbeat>, PersistenceError>> + Send + '_>,
+        > {
             let heartbeat = self.heartbeat.clone();
             Box::pin(async move { heartbeat })
         }
         fn now_ms(&self) -> i64 {
             self.now
+        }
+        fn client_schema(&self) -> Pin<Box<dyn Future<Output = ClientSchema> + Send + '_>> {
+            let schema = self.schema;
+            Box::pin(async move { schema })
+        }
+        fn api_range(&self) -> (i64, i64) {
+            self.api
         }
     }
 
@@ -994,6 +1325,130 @@ mod tests {
         let text = String::from_utf8(bytes.to_vec()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         (status, text, value)
+    }
+
+    fn client_key_set() -> std::collections::BTreeSet<String> {
+        ["apiMax", "apiMin", "schemaMax", "schemaMin", "schemaVersion", "writesAllowed"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn client_keys(body: &Value) -> std::collections::BTreeSet<String> {
+        body["client"].as_object().unwrap().keys().cloned().collect()
+    }
+
+    fn object_keys(value: &Value) -> std::collections::BTreeSet<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[tokio::test]
+    async fn client_object_is_additive_and_identical_when_degraded() {
+        let (status, _, body) = get(healthy()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            object_keys(&body),
+            ["attachments", "client", "status"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert_eq!(
+            object_keys(&body["attachments"]),
+            [
+                "billing",
+                "enabled",
+                "jobs",
+                "migration",
+                "preview",
+                "scanner",
+                "uploadFrozen"
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert_eq!(client_keys(&body), client_key_set());
+        assert_eq!(
+            body["client"],
+            json!({"apiMin": 1, "apiMax": 1, "schemaVersion": 3, "schemaMin": 3, "schemaMax": 3, "writesAllowed": true})
+        );
+        let mut degraded = healthy();
+        degraded.scanner.ready = false;
+        degraded.scanner.engine = None;
+        degraded.scanner.definition_updated_at = None;
+        degraded.scanner.error = Some("CLAMD_UNAVAILABLE".to_owned());
+        let (status, _, degraded_body) = get(degraded).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(degraded_body["status"], "degraded");
+        assert_eq!(degraded_body["client"], body["client"]);
+    }
+
+    #[tokio::test]
+    async fn writes_allowed_follows_schema_migration_and_probe_readiness() {
+        let mut unready = healthy();
+        unready.schema.ready = false;
+        let (status, _, body) = get(unready).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["client"]["writesAllowed"], false);
+        let mut pending = healthy();
+        pending.enabled = true;
+        pending.pending = Ok(1);
+        let (status, _, body) = get(pending).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["client"]["writesAllowed"], false);
+        let mut failed = healthy();
+        failed.billing = Err(PersistenceError::new("TEST_BILLING_FAILED"));
+        let (status, _, body) = get(failed).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["client"]["writesAllowed"], false);
+    }
+
+    #[tokio::test]
+    async fn without_ready_router_carries_the_client_object() {
+        let response = foundation_router_without_ready_with_health(healthy())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65_536).await.unwrap()).unwrap();
+        assert_eq!(client_keys(&body), client_key_set());
+        assert_eq!(
+            body["client"],
+            json!({"apiMin": 1, "apiMax": 1, "schemaVersion": 3, "schemaMin": 3, "schemaMax": 3, "writesAllowed": true})
+        );
+    }
+
+    #[tokio::test]
+    async fn second_version_source_emits_api_two_client_object() {
+        let mut source = healthy();
+        source.api = (2, 2);
+        source.schema = ClientSchema {
+            schema_version: 2,
+            schema_min: 2,
+            schema_max: 2,
+            ready: true,
+        };
+        let (status, _, body) = get(source.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["client"],
+            json!({"apiMin": 2, "apiMax": 2, "schemaVersion": 2, "schemaMin": 2, "schemaMax": 2, "writesAllowed": true})
+        );
+        let mut degraded = source;
+        degraded.scanner.ready = false;
+        degraded.scanner.engine = None;
+        degraded.scanner.definition_updated_at = None;
+        degraded.scanner.error = Some("CLAMD_UNAVAILABLE".to_owned());
+        let (status, _, degraded_body) = get(degraded).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(degraded_body["client"], body["client"]);
     }
 
     #[tokio::test]
@@ -1102,7 +1557,7 @@ mod tests {
     #[tokio::test]
     async fn probe_failure_resets_only_migration_facts() {
         let mut source = healthy();
-        source.billing = Err(());
+        source.billing = Err(PersistenceError::new("TEST_BILLING_FAILED"));
         let (status, _, body) = get(source).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
@@ -1147,6 +1602,17 @@ mod tests {
         assert_eq!(
             body["attachments"]["migration"],
             json!({"ready": false, "pendingHoldings": -1})
+        );
+        assert_eq!(client_keys(&body), client_key_set());
+        assert_eq!(body["client"]["apiMin"], 1);
+        assert_eq!(body["client"]["apiMax"], 1);
+        assert_eq!(body["client"]["writesAllowed"], false);
+        assert!(body["client"]["schemaVersion"].as_i64().is_some_and(|v| v >= 0));
+        assert!(body["client"]["schemaMin"].as_i64().is_some_and(|v| v >= 0));
+        assert!(body["client"]["schemaMax"].as_i64().is_some_and(|v| v >= 0));
+        assert!(
+            body["client"]["schemaMin"].as_i64().unwrap()
+                <= body["client"]["schemaMax"].as_i64().unwrap()
         );
     }
 
@@ -1229,7 +1695,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             text,
-            r#"{"status":"ok","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
+            r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":3,"schemaMin":3,"schemaMax":3,"writesAllowed":true},"attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
         );
     }
 
@@ -1244,7 +1710,7 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             text,
-            r#"{"status":"degraded","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":false,"engine":null,"definitionUpdatedAt":null,"error":"CLAMD_UNAVAILABLE"},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
+            r#"{"status":"degraded","client":{"apiMin":1,"apiMax":1,"schemaVersion":3,"schemaMin":3,"schemaMax":3,"writesAllowed":true},"attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":false,"engine":null,"definitionUpdatedAt":null,"error":"CLAMD_UNAVAILABLE"},"preview":{"ready":true,"error":null},"jobs":{"ready":true,"heartbeatAt":1000000,"attachmentReady":true,"uploadFrozen":false},"migration":{"ready":true,"pendingHoldings":0},"billing":{"ready":false,"scanReady":true,"reconciliationReady":false,"pending":0,"sealedMalware":0,"reconciledAt":null,"compatibilityReady":true}}}"#
         );
     }
 
@@ -1253,12 +1719,12 @@ mod tests {
         // billingEvidenceReadiness throws: the route catch resets migration
         // only; billing and jobs keep their default facts (route.ts:16-28).
         let mut source = healthy();
-        source.billing = Err(());
+        source.billing = Err(PersistenceError::new("TEST_BILLING_FAILED"));
         let (status, text, _) = get(source).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             text,
-            r#"{"status":"degraded","attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":false,"heartbeatAt":null,"attachmentReady":false,"uploadFrozen":null},"migration":{"ready":false,"pendingHoldings":-1},"billing":{"ready":false,"scanReady":false,"reconciliationReady":false,"pending":-1,"sealedMalware":-1,"reconciledAt":null,"compatibilityReady":false}}}"#
+            r#"{"status":"degraded","client":{"apiMin":1,"apiMax":1,"schemaVersion":3,"schemaMin":3,"schemaMax":3,"writesAllowed":false},"attachments":{"enabled":false,"uploadFrozen":false,"scanner":{"enabled":true,"ready":true,"engine":"ClamAV 1.5.4/test","definitionUpdatedAt":1,"error":null},"preview":{"ready":true,"error":null},"jobs":{"ready":false,"heartbeatAt":null,"attachmentReady":false,"uploadFrozen":null},"migration":{"ready":false,"pendingHoldings":-1},"billing":{"ready":false,"scanReady":false,"reconciliationReady":false,"pending":-1,"sealedMalware":-1,"reconciledAt":null,"compatibilityReady":false}}}"#
         );
     }
 
@@ -1367,5 +1833,136 @@ mod tests {
             .as_deref(),
             Some("ATTACHMENT_PREVIEW_UNAVAILABLE")
         );
+    }
+
+    fn track_probe(
+        files: usize,
+        applied: Option<usize>,
+        ready: bool,
+        databases: &[&str],
+    ) -> TrackProbe {
+        TrackProbe {
+            files,
+            applied,
+            ready,
+            databases: databases.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    fn inventory_count(track: &str) -> usize {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../migrations/postgres")
+            .join(track);
+        let count = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "sql"))
+            .count();
+        assert!(count > 0, "empty migration inventory for {track}");
+        count
+    }
+
+    fn inventory_counts() -> (usize, usize, usize, usize, i64) {
+        let control = inventory_count("control");
+        let control_read = inventory_count("control-read");
+        let holding_write = inventory_count("holding-write");
+        let holding_read = inventory_count("holding-read");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../migrations/postgres/holding-write");
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("1114_")),
+            "missing 1114 holding-write migration"
+        );
+        let total = (control + control_read + holding_write + holding_read) as i64;
+        (control, control_read, holding_write, holding_read, total)
+    }
+
+    #[test]
+    fn schema_aggregation_distinct_fully_applied_is_ready_at_total() {
+        let (control, control_read, holding_write, holding_read, total) = inventory_counts();
+        let probes = [
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(control_read), true, &["control_read"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(holding_read), true, &["holding_read"]),
+        ];
+        assert_eq!(
+            aggregate_schema(&probes),
+            ClientSchema {
+                schema_version: total,
+                schema_min: total,
+                schema_max: total,
+                ready: true,
+            }
+        );
+    }
+
+    #[test]
+    fn schema_aggregation_aliased_databases_are_capped_and_not_ready() {
+        let (control, control_read, holding_write, holding_read, total) = inventory_counts();
+        let writes_only = (control + holding_write) as i64;
+        let inflated = [
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(control), true, &["control"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(holding_write), true, &["holding"]),
+        ];
+        let schema = aggregate_schema(&inflated);
+        assert_eq!(schema.schema_version, total);
+        assert_eq!((schema.schema_min, schema.schema_max), (total, total));
+        assert!(!schema.ready);
+        let unmigrated = [
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(0), false, &["control"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(0), false, &["holding"]),
+        ];
+        let schema = aggregate_schema(&unmigrated);
+        assert_eq!(schema.schema_version, writes_only);
+        assert!(!schema.ready);
+        assert!(schema.schema_version <= schema.schema_max);
+    }
+
+    #[test]
+    fn schema_aggregation_distinct_unmigrated_reads_and_strays() {
+        let (control, control_read, holding_write, holding_read, total) = inventory_counts();
+        let writes_only = (control + holding_write) as i64;
+        let probes = [
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(control_read, Some(0), false, &["control_read"]),
+            track_probe(holding_write, Some(holding_write), true, &["holding"]),
+            track_probe(holding_read, Some(0), false, &["holding_read"]),
+        ];
+        let schema = aggregate_schema(&probes);
+        assert_eq!(schema.schema_version, writes_only);
+        assert_eq!((schema.schema_min, schema.schema_max), (total, total));
+        assert!(!schema.ready);
+        let stray = [track_probe(2, Some(999), true, &["only"])];
+        assert_eq!(aggregate_schema(&stray).schema_version, 2);
+        let missing = [
+            track_probe(control, Some(control), true, &["control"]),
+            track_probe(0, None, false, &["missing"]),
+        ];
+        let schema = aggregate_schema(&missing);
+        assert_eq!(
+            (schema.schema_version, schema.schema_min, schema.schema_max),
+            (control as i64, control as i64, control as i64)
+        );
+        assert!(!schema.ready);
+        assert_eq!(aggregate_schema(&[]), ClientSchema::unready());
+    }
+
+    #[test]
+    fn min_pool_applied_uses_the_least_applied_pool() {
+        assert_eq!(min_pool_applied(&[Some(426), Some(400)]), 400);
+        assert_eq!(min_pool_applied(&[Some(426), None]), 0);
+        assert_eq!(min_pool_applied(&[Some(7)]), 7);
+        assert_eq!(min_pool_applied(&[]), 0);
     }
 }

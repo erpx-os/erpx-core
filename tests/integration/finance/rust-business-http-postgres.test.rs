@@ -327,3 +327,126 @@ async fn actual_legal_queue_http_ignores_all_bodies_requires_exact_origin_and_pr
     })
     .await;
 }
+#[tokio::test]
+async fn actual_finance_http_cross_company_same_journal_id_denied_without_financial_effect()
+{
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("http-cross", false).await.unwrap();
+        let app = router(&p, false);
+        let mut r = request(
+            &p,
+            "finance/journals/journal-http-cross/post",
+            r#"{"expectedVersion":1}"#,
+            "http-cross-foreign-post",
+        );
+        r.headers_mut().insert(
+            "x-erpx-context-company",
+            HeaderValue::from_static("foreign-company"),
+        );
+        let (status, result) = invoke(&app, r).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
+        assert_eq!(result["error"]["code"], "FINANCE_CURRENT_AUTHORITY_REQUIRED");
+        assert_eq!(totals(&p, "http-cross-foreign-post").await, (0, 0, 0));
+        let row: String = sqlx::query_scalar("SELECT status||':'||version::text FROM finance_journals WHERE id='journal-http-cross' AND company_id='company'").fetch_one(p.system.holdings[0].raw()).await.unwrap();
+        assert_eq!(row, "draft:1");
+        let (status, result) = invoke(
+            &app,
+            request(
+                &p,
+                "finance/journals/journal-http-cross/post",
+                r#"{"expectedVersion":1}"#,
+                "http-cross-post",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(totals(&p, "http-cross-post").await, (1, 1, 1));
+    })
+    .await;
+}
+#[tokio::test]
+async fn actual_finance_http_post_into_closed_period_conflicts_without_posting_or_consuming_key()
+{
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("http-closed", false).await.unwrap();
+        let app = router(&p, false);
+        let pool = p.system.holdings[0].raw();
+        sqlx::query(
+            "INSERT INTO finance_periods(id,company_id,name,start_date,end_date,state,created_at)VALUES('period-closed-cover','company','Closed cover','2025-12-01','2026-01-31','closed',0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let (status, result) = invoke(
+            &app,
+            request(
+                &p,
+                "finance/journals/journal-http-closed/post",
+                r#"{"expectedVersion":1}"#,
+                "http-closed-post",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{result}");
+        assert_eq!(result["error"]["code"], "JOURNAL_REVIEW_SOURCE_CHANGED", "{result}");
+        assert_eq!(totals(&p, "http-closed-post").await, (0, 0, 0));
+        let row: String = sqlx::query_scalar("SELECT status||':'||version::text FROM finance_journals WHERE id='journal-http-closed' AND company_id='company'").fetch_one(pool).await.unwrap();
+        assert_eq!(row, "draft:1");
+        let counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM finance_journals WHERE company_id='company'),(SELECT count(*) FROM finance_journal_lines WHERE journal_id='journal-http-closed')").fetch_one(pool).await.unwrap();
+        assert_eq!(counts, (1, 2));
+        let (status, result) = invoke(
+            &app,
+            request(
+                &p,
+                "finance/journals/journal-http-closed/post",
+                r#"{"expectedVersion":1}"#,
+                "http-closed-post",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{result}");
+        assert_eq!(result["error"]["code"], "JOURNAL_REVIEW_SOURCE_CHANGED", "{result}");
+        assert_eq!(totals(&p, "http-closed-post").await, (0, 0, 0));
+        let row: String = sqlx::query_scalar("SELECT status||':'||version::text FROM finance_journals WHERE id='journal-http-closed' AND company_id='company'").fetch_one(pool).await.unwrap();
+        assert_eq!(row, "draft:1");
+        sqlx::query(
+            "UPDATE finance_periods SET state='open' WHERE id='period-closed-cover' AND company_id='company'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let (status, result) = invoke(
+            &app,
+            request(
+                &p,
+                "finance/journals/journal-http-closed/post",
+                r#"{"expectedVersion":1}"#,
+                "http-closed-post",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["data"]["status"], "posted");
+        assert_eq!(result["data"]["version"], 2);
+        assert_eq!(totals(&p, "http-closed-post").await, (1, 1, 1));
+        let (status, result) = invoke(
+            &app,
+            request(
+                &p,
+                "finance/journals/journal-http-closed/post",
+                r#"{"expectedVersion":1}"#,
+                "http-closed-post",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["data"]["status"], "posted");
+        assert_eq!(result["data"]["version"], 2);
+        assert_eq!(totals(&p, "http-closed-post").await, (1, 1, 1));
+        let row: String = sqlx::query_scalar("SELECT status||':'||version::text FROM finance_journals WHERE id='journal-http-closed' AND company_id='company'").fetch_one(pool).await.unwrap();
+        assert_eq!(row, "posted:2");
+    })
+    .await;
+}

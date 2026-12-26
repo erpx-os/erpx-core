@@ -91,7 +91,7 @@ async fn role(c: &mut PgConnection, company: &str, id: &str) -> Tx<Option<Role>>
         let raw: Option<String> = row.try_get(field)?;
         let values: Vec<String> =
             serde_json::from_str(&raw.ok_or_else(unavailable)?).map_err(|_| unavailable())?;
-        if values.len() > 4096 || values.iter().any(|v| v.len() > 500) {
+        if values.len() > 4096 || values.iter().any(|v| v.chars().count() > 500) {
             return Err(unavailable().into());
         }
         Ok(values)
@@ -118,7 +118,7 @@ impl DirectoryReconciliation {
         let id = value
             .get("id")
             .and_then(serde_json::Value::as_str)
-            .filter(|id| id.len() <= 200)
+            .filter(|id| id.chars().count() <= 200)
             .ok_or_else(unavailable)?
             .to_owned();
         let bytes = serde_json::to_vec(&value).map_err(|_| unavailable())?.len();
@@ -294,7 +294,7 @@ pub(super) async fn reconcile(
         let parent_role: String = parent
             .try_get::<Option<String>, _>("role")?
             .ok_or_else(unavailable)?;
-        if parent_user.len() > 200 || parent_role.len() > 200 {
+        if parent_user.chars().count() > 200 || parent_role.chars().count() > 200 {
             return Err(unavailable().into());
         }
         let published = role(c, &d.company_id, &m.role_id).await?;

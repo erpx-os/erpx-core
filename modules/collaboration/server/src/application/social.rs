@@ -10,7 +10,7 @@ use crate::domain::social::{
     MentionKind, OwnerPlan, PostSnapshot, PostSource, Receipt, SocialActor, comment_not_found,
     draft_not_found, normalize_tags, parse_post_content, plan_receipt, post_not_found,
     post_tags, require_audience, require_comment_edit, require_comment_removal,
-    require_content_matches, require_published_post, text, utf16_len,
+    require_content_matches, require_published_post, scalar_len, text,
     validate_expected_version, content_changed, validate_mentions, validate_post_sources,
     STORED_VERSION,
 };
@@ -711,10 +711,10 @@ pub async fn execute<P: SocialUnit>(
                     || sources.len() > 5
                     || recipient_ids
                         .iter()
-                        .any(|id| id.is_empty() || utf16_len(id) > 160)
+                        .any(|id| id.is_empty() || scalar_len(id) > 160)
                     || sources.iter().any(|source| {
                         source.id.is_empty()
-                            || utf16_len(&source.id) > 160
+                            || scalar_len(&source.id) > 160
                             || !matches!(source.kind.as_str(), "staff_task" | "pms_record")
                     })
                 {
@@ -997,14 +997,13 @@ pub async fn execute<P: SocialUnit>(
                     return Err(invalid().into());
                 }
                 validate_post_sources(&sources_json)?;
-                if let Some(kind) = audience_kind.as_deref() {
-                    if !matches!(
+                if let Some(kind) = audience_kind.as_deref()
+                    && !matches!(
                         kind,
                         "company" | "branch" | "department" | "participants" | "team" | "project"
                     ) {
                         return Err(invalid().into());
                     }
-                }
                 let content_facts = match &content_json {
                     Some(json) => Some(parse_post_content(json)?),
                     None => None,

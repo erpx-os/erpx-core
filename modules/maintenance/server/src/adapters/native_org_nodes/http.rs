@@ -3,6 +3,7 @@
 use super::application;
 use super::domain::{self, NodeScope};
 use super::postgres::PgOrgNodeRead;
+use crate::adapters::actor::{ActorResolver, DenyActorResolver};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -22,6 +23,7 @@ pub struct OrgNodeTarget {
 
 struct OrgNodeState {
     readers: BTreeMap<(String, String), Arc<dyn application::OrgNodeRead>>,
+    actors: Arc<dyn ActorResolver>,
 }
 
 fn missing() -> BusinessError {
@@ -35,6 +37,14 @@ fn invalid() -> BusinessError {
     )
 }
 
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MAINTENANCE_ORG_NODES_CONTEXT_MISMATCH",
+        "The request context does not match the current actor.",
+    )
+}
+
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "MAINTENANCE_ORG_NODES_CONFIG_INVALID",
@@ -44,7 +54,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
@@ -122,18 +132,30 @@ impl OrgNodeState {
             .readers
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
+        let actor = self.actors.actor(headers).await?;
         let company = unique_header(headers, CONTEXT_COMPANY)?
             .filter(|value| domain::valid_id(value))
             .ok_or_else(invalid)?;
         let branch = optional_scope_id(unique_header(headers, WORKSPACE_BRANCH)?)?;
         let department = optional_scope_id(unique_header(headers, WORKSPACE_DEPARTMENT)?)?;
-        let scope = NodeScope::new(company, branch, department)?;
+        if company != actor.company_id
+            || branch != actor.branch_id.as_deref()
+            || department != actor.department_id.as_deref()
+        {
+            return Err(forbidden());
+        }
+        let scope = NodeScope::new(
+            &actor.company_id,
+            actor.branch_id.as_deref(),
+            actor.department_id.as_deref(),
+        )?;
         application::handle(reader.as_ref(), scope).await
     }
 }
 
 fn state_with_readers(
     targets: Vec<(OrgNodeTarget, Arc<dyn application::OrgNodeRead>)>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<OrgNodeState, BusinessError> {
     let mut readers = BTreeMap::new();
     for (target, reader) in targets {
@@ -149,7 +171,7 @@ fn state_with_readers(
     if readers.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(OrgNodeState { readers })
+    Ok(OrgNodeState { readers, actors })
 }
 
 fn new_router(state: OrgNodeState) -> Router {
@@ -161,30 +183,41 @@ fn new_router(state: OrgNodeState) -> Router {
         .with_state(Arc::new(state))
 }
 
-/// Build the router with one injected reader shared by every target. Retained
-/// for tests and single-pool deployments.
 pub fn router_with_reader(
     reader: Arc<dyn application::OrgNodeRead>,
     targets: Vec<OrgNodeTarget>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(reader, targets, Arc::new(DenyActorResolver))
+}
+
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn application::OrgNodeRead>,
+    targets: Vec<OrgNodeTarget>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<Router, BusinessError> {
     let state = state_with_readers(
         targets
             .into_iter()
             .map(|target| (target, reader.clone()))
             .collect(),
+        actors,
     )?;
     Ok(new_router(state))
 }
 
-/// Build the router with a single pool shared by all targets.
 pub fn router(pool: DatabasePool, targets: Vec<OrgNodeTarget>) -> Result<Router, BusinessError> {
     router_with_reader(Arc::new(PgOrgNodeRead::new(pool)), targets)
 }
 
-/// Build the router with one distinct pool per registered Holding. The map is
-/// keyed by `(host, holding_slug)`, so no cross-Holding pool reuse is possible.
 pub fn router_for_holdings(
     targets: Vec<(OrgNodeTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, Arc::new(DenyActorResolver))
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(OrgNodeTarget, DatabasePool)>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<Router, BusinessError> {
     let state = state_with_readers(
         targets
@@ -196,6 +229,7 @@ pub fn router_for_holdings(
                 )
             })
             .collect(),
+        actors,
     )?;
     Ok(new_router(state))
 }
@@ -241,11 +275,49 @@ mod tests {
         }
     }
 
+    struct AllowActor(crate::adapters::actor::ValidatedActor);
+
+    impl ActorResolver for AllowActor {
+        fn actor<'a>(
+            &'a self,
+            _headers: &'a HeaderMap,
+        ) -> crate::adapters::actor::ActorFuture<'a> {
+            let actor = self.0.clone();
+            Box::pin(async move { Ok(actor) })
+        }
+    }
+
+    fn actor(branch_id: Option<&str>, department_id: Option<&str>) -> AllowActor {
+        AllowActor(crate::adapters::actor::ValidatedActor {
+            holding_id: "holding-acme".to_owned(),
+            company_id: "company-acme".to_owned(),
+            branch_id: branch_id.map(str::to_owned),
+            department_id: department_id.map(str::to_owned),
+            user_id: "user-1".to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            role: "maintainer".to_owned(),
+        })
+    }
+
     fn state() -> OrgNodeState {
-        state_with_readers(vec![(
-            target(),
-            Arc::new(Fake) as Arc<dyn application::OrgNodeRead>,
-        )])
+        state_with_readers(
+            vec![(
+                target(),
+                Arc::new(Fake) as Arc<dyn application::OrgNodeRead>,
+            )],
+            Arc::new(actor(None, None)),
+        )
+        .unwrap()
+    }
+
+    fn scoped_state() -> OrgNodeState {
+        state_with_readers(
+            vec![(
+                target(),
+                Arc::new(Fake) as Arc<dyn application::OrgNodeRead>,
+            )],
+            Arc::new(actor(Some("branch-2"), Some("dept-3"))),
+        )
         .unwrap()
     }
 
@@ -287,7 +359,7 @@ mod tests {
         let mut headers = headers();
         headers.insert(WORKSPACE_BRANCH, HeaderValue::from_static("branch-2"));
         headers.insert(WORKSPACE_DEPARTMENT, HeaderValue::from_static("dept-3"));
-        let response = state().read(&headers, "acme").await;
+        let response = scoped_state().read(&headers, "acme").await;
         let bytes = erpx_platform_runtime_server::public::http_support::body::to_bytes(
             response.into_body(),
             usize::MAX,
@@ -327,13 +399,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn rejects_workspace_header_mismatch_against_actor() {
+        let mut headers = headers();
+        headers.insert(WORKSPACE_BRANCH, HeaderValue::from_static("branch-2"));
+        assert_eq!(state().read(&headers, "acme").await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(scoped_state().read(&headers, "acme").await.status(), StatusCode::FORBIDDEN);
+        let mut foreign = headers.clone();
+        foreign.insert(WORKSPACE_BRANCH, HeaderValue::from_static("branch-2"));
+        foreign.insert(WORKSPACE_DEPARTMENT, HeaderValue::from_static("dept-foreign"));
+        assert_eq!(
+            scoped_state().read(&foreign, "acme").await.status(),
+            StatusCode::FORBIDDEN
+        );
+        let denied = state_with_readers(
+            vec![(
+                target(),
+                Arc::new(Fake) as Arc<dyn application::OrgNodeRead>,
+            )],
+            Arc::new(DenyActorResolver),
+        )
+        .unwrap();
+        assert_eq!(denied.read(&headers, "acme").await.status(), StatusCode::UNAUTHORIZED);
+    }
+
     #[test]
     fn configuration_rejects_empty_and_duplicate_targets() {
-        assert!(state_with_readers(Vec::new()).is_err());
-        assert!(state_with_readers(vec![
-            (target(), Arc::new(Fake) as Arc<dyn application::OrgNodeRead>),
-            (target(), Arc::new(Fake) as Arc<dyn application::OrgNodeRead>),
-        ])
+        assert!(state_with_readers(Vec::new(), Arc::new(actor(None, None))).is_err());
+        assert!(state_with_readers(
+            vec![
+                (target(), Arc::new(Fake) as Arc<dyn application::OrgNodeRead>),
+                (target(), Arc::new(Fake) as Arc<dyn application::OrgNodeRead>),
+            ],
+            Arc::new(actor(None, None)),
+        )
         .is_err());
         assert!(router_with_reader(Arc::new(Fake), Vec::new()).is_err());
     }

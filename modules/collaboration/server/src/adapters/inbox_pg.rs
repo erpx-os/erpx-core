@@ -174,7 +174,7 @@ impl InboxCursor {
             .ok_or_else(cursor_invalid)?;
         let id = parsed["id"]
             .as_str()
-            .filter(|value| !value.is_empty() && value.encode_utf16().count() <= 512)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 512)
             .ok_or_else(cursor_invalid)?;
         Ok(Self { at, id: id.into() })
     }
@@ -223,6 +223,42 @@ pub struct InboxNotificationQuery {
     pub search: String,
     pub cursor: Option<String>,
     pub limit: usize,
+}
+
+pub struct NoticesPage {
+    pub items: Vec<Value>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+fn notice_limit(limit: usize) -> usize {
+    limit.clamp(1, 100)
+}
+
+fn shape_notices(rows: Vec<Value>, limit: usize) -> NoticesPage {
+    let limit = notice_limit(limit);
+    let has_more = rows.len() > limit;
+    let mut items = rows;
+    items.truncate(limit);
+    let next_cursor = if has_more {
+        items.last().and_then(|item| {
+            Some(
+                InboxCursor {
+                    at: item["created_at"].as_i64()?,
+                    id: item["id"].as_str()?.to_owned(),
+                }
+                .encode(),
+            )
+        })
+    } else {
+        None
+    };
+    let has_more = has_more && next_cursor.is_some();
+    NoticesPage {
+        items,
+        next_cursor,
+        has_more,
+    }
 }
 
 pub struct PgInboxUnit<'c> {
@@ -297,13 +333,7 @@ impl<'c> PgInboxUnit<'c> {
             .into());
         };
         let version: i64 = row.try_get(0)?;
-        if self.scope.assignment_version > 0 && version != self.scope.assignment_version {
-            return Err(source_changed(
-                "INBOX_SOURCE_CHANGED",
-                "Your selected assignment changed. Refresh and retry.",
-            ));
-        }
-        Ok(())
+        require_assignment_version(self.scope.assignment_version, version)
     }
 
     pub async fn summary(&mut self) -> Result<InboxSummaryData, Error> {
@@ -316,6 +346,7 @@ impl<'c> PgInboxUnit<'c> {
         let mut batch_at: Option<i64> = None;
         let mut batch_id: Option<String> = None;
         loop {
+            self.verify().await?;
             let rows = sqlx::query(
                 "SELECT d.id,d.event_id,d.delivered_at,e.source_type,e.source_id,\
                         e.source_version,e.category,d.read_at,d.archived_at,e.preview, \
@@ -396,6 +427,7 @@ impl<'c> PgInboxUnit<'c> {
         let mut batch_id = cursor.as_ref().map(|cursor| cursor.id.clone());
         let mut has_more = false;
         'batches: loop {
+            self.verify().await?;
             let rows = sqlx::query(
                 "SELECT d.id,d.event_id,d.delivered_at,d.read_at,d.archived_at,\
                         e.source_type,e.source_id,e.source_version,e.category,e.preview, \
@@ -405,7 +437,7 @@ impl<'c> PgInboxUnit<'c> {
                  WHERE d.company_id=$1 AND d.user_id=$2 AND d.archived_at IS NULL \
                  AND ($3 OR d.read_at IS NULL) \
                  AND ($4::text IS NULL OR e.category=$4) \
-                 AND ($5='' OR e.preview ILIKE '%'||$5||'%') \
+                 AND ($5='' OR e.preview ILIKE '%'||$5||'%' ESCAPE '\\') \
                  AND ($6::bigint IS NULL OR (d.delivered_at,d.id)<($6,$7)) \
                  ORDER BY d.delivered_at DESC,d.id DESC LIMIT 100",
             )
@@ -413,7 +445,7 @@ impl<'c> PgInboxUnit<'c> {
             .bind(self.scope.user_id.as_str())
             .bind(all)
             .bind(category.as_deref())
-            .bind(&query.search)
+            .bind(escape_like(&query.search))
             .bind(batch_at)
             .bind(batch_id.as_deref())
             .fetch_all(&mut *self.connection)
@@ -490,6 +522,7 @@ impl<'c> PgInboxUnit<'c> {
         row: &sqlx::postgres::PgRow,
         facts: &mut CandidateFacts,
     ) -> Result<Option<ResolveProofs>, Error> {
+        self.verify().await?;
         if row.try_get::<bool, _>("field_owned")? {
             let Some(field) = self.field.as_deref_mut() else {
                 return Err(BusinessError::new(
@@ -648,12 +681,12 @@ impl<'c> PgInboxUnit<'c> {
              AND EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=p.company_id AND a.user_id=p.user_id \
                AND a.revoked_at IS NULL AND a.valid_from<=$2 AND a.valid_until>$2 \
                AND iam_assignment_active(a.id,$2) AND iam_principal_active(a.user_id,a.company_id,$2)) \
-             AND ($3='' OR COALESCE(NULLIF(p.preferred_name,''),p.legal_name) ILIKE '%'||$3||'%' OR p.email ILIKE '%'||$3||'%') \
+             AND ($3='' OR COALESCE(NULLIF(p.preferred_name,''),p.legal_name) ILIKE '%'||$3||'%' ESCAPE '\\' OR p.email ILIKE '%'||$3||'%' ESCAPE '\\') \
              ORDER BY COALESCE(NULLIF(p.preferred_name,''),p.legal_name),p.user_id LIMIT 100",
         )
         .bind(self.scope.company_id.as_str())
         .bind(self.scope.now)
-        .bind(query)
+        .bind(escape_like(query))
         .fetch_all(&mut *self.connection)
         .await?;
         rows.into_iter()
@@ -668,21 +701,31 @@ impl<'c> PgInboxUnit<'c> {
             .map_err(Into::into)
     }
 
-    /// Notices sent by the current user, matching the retained TypeScript read.
-    pub async fn notices(&mut self) -> Result<Vec<Value>, Error> {
+    pub async fn notices_page(
+        &mut self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<NoticesPage, Error> {
         self.verify().await?;
+        let limit = notice_limit(limit);
+        let cursor = cursor.map(InboxCursor::decode).transpose()?;
         let rows = sqlx::query(
             "SELECT n.id,n.title,n.recipient_count::bigint,n.created_at,\
                (SELECT count(*)::bigint FROM inbox_deliveries d JOIN inbox_events e ON e.id=d.event_id \
                 WHERE e.company_id=n.company_id AND e.event_key='notice:'||n.id) delivered_count \
              FROM inbox_notices n WHERE n.company_id=$1 AND n.sender_user_id=$2 \
-             ORDER BY n.created_at DESC,n.id DESC LIMIT 50",
+             AND ($3::bigint IS NULL OR (n.created_at,n.id)<($3,$4)) \
+             ORDER BY n.created_at DESC,n.id DESC LIMIT $5",
         )
         .bind(self.scope.company_id.as_str())
         .bind(self.scope.user_id.as_str())
+        .bind(cursor.as_ref().map(|cursor| cursor.at))
+        .bind(cursor.as_ref().map(|cursor| cursor.id.as_str()))
+        .bind((limit + 1) as i64)
         .fetch_all(&mut *self.connection)
         .await?;
-        rows.into_iter()
+        let rows = rows
+            .into_iter()
             .map(|row| {
                 Ok(serde_json::json!({
                     "id": row.try_get::<String, _>(0)?,
@@ -692,8 +735,23 @@ impl<'c> PgInboxUnit<'c> {
                     "delivered_count": row.try_get::<i64, _>(4)?,
                 }))
             })
-            .collect::<Result<Vec<_>, sqlx::Error>>()
-            .map_err(Into::into)
+            .collect::<Result<Vec<_>, sqlx::Error>>()?;
+        Ok(shape_notices(rows, limit))
+    }
+
+    pub async fn notices(&mut self) -> Result<Vec<Value>, Error> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let page = self.notices_page(cursor.as_deref(), 100).await?;
+            let done = !page.has_more;
+            out.extend(page.items);
+            cursor = page.next_cursor;
+            if done {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     pub async fn notice(&mut self, id: &str) -> Result<Option<Value>, Error> {
@@ -745,7 +803,7 @@ fn candidate_facts(row: &sqlx::postgres::PgRow) -> Result<CandidateFacts, Error>
 
 fn verdict_item(verdict: CandidateVerdict) -> Result<InboxItemData, Error> {
     match verdict {
-        CandidateVerdict::Item(item) => Ok(item),
+        CandidateVerdict::Item(item) => Ok(*item),
         CandidateVerdict::Native(value) => serde_json::from_value(value).map_err(|_| {
             BusinessError::new(
                 FailureKind::Unavailable,
@@ -761,6 +819,27 @@ fn verdict_item(verdict: CandidateVerdict) -> Result<InboxItemData, Error> {
         )
         .into()),
     }
+}
+
+fn require_assignment_version(expected: i64, actual: i64) -> Result<(), Error> {
+    if expected > 0 && actual != expected {
+        return Err(source_changed(
+            "INBOX_SOURCE_CHANGED",
+            "Your selected assignment changed. Refresh and retry.",
+        ));
+    }
+    Ok(())
+}
+
+fn escape_like(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn count_category(counts: &mut InboxCategoryCounts, category: &str, count: i64) {
@@ -798,14 +877,14 @@ mod tests {
     }
 
     #[test]
-    fn cursor_bounds_ids_in_utf16_units() {
-        for id in ["a".repeat(512), "ก".repeat(512), "😀".repeat(256)] {
+    fn cursor_bounds_ids_in_unicode_scalars() {
+        for id in ["a".repeat(512), "ก".repeat(512), "😀".repeat(512)] {
             let cursor = InboxCursor { at: 0, id };
             assert_eq!(InboxCursor::decode(&cursor.encode()).unwrap(), cursor);
         }
         let invalid = InboxCursor {
             at: 0,
-            id: "😀".repeat(257),
+            id: "😀".repeat(513),
         };
         assert_eq!(
             InboxCursor::decode(&invalid.encode()).unwrap_err().code,
@@ -825,8 +904,81 @@ mod tests {
     }
 
     #[test]
+    fn assignment_version_mismatch_fails_closed() {
+        use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+        assert!(require_assignment_version(3, 3).is_ok());
+        assert!(require_assignment_version(0, 0).is_ok());
+        assert!(require_assignment_version(0, 1).is_ok());
+        for (expected, actual) in [(3, 4), (1, 0)] {
+            let PgTransactionError::Business(error) =
+                require_assignment_version(expected, actual).unwrap_err()
+            else {
+                panic!("expected business error");
+            };
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "INBOX_SOURCE_CHANGED");
+        }
+    }
+
+    #[test]
+    fn escape_like_escapes_wildcards_and_escape_character() {
+        assert_eq!(escape_like(""), "");
+        assert_eq!(escape_like("alice"), "alice");
+        assert_eq!(escape_like("a%b_c\\d"), "a\\%b\\_c\\\\d");
+        assert_eq!(escape_like("%"), "\\%");
+        assert_eq!(escape_like("_"), "\\_");
+        assert_eq!(escape_like("\\"), "\\\\");
+    }
+
+    #[test]
     fn scope_requires_current_identifiers() {
         assert!(InboxScope::new("company", "user", "assignment", 1).is_ok());
         assert!(InboxScope::new("company", "", "assignment", 1).is_err());
+    }
+
+    #[test]
+    fn notice_pages_beyond_fifty_without_truncation() {
+        assert_eq!(notice_limit(0), 1);
+        assert_eq!(notice_limit(1), 1);
+        assert_eq!(notice_limit(50), 50);
+        assert_eq!(notice_limit(100), 100);
+        assert_eq!(notice_limit(101), 100);
+        assert_eq!(notice_limit(usize::MAX), 100);
+        let rows: Vec<Value> = (0..51)
+            .map(|index| {
+                serde_json::json!({
+                    "id": format!("notice-{index:02}"),
+                    "created_at": 5_100_i64 - index,
+                    "title": "t",
+                    "accepted_count": 1,
+                    "delivered_count": 1,
+                })
+            })
+            .collect();
+        let first = shape_notices(rows[..51].to_vec(), 50);
+        assert_eq!(first.items.len(), 50);
+        assert!(first.has_more);
+        assert_eq!(
+            InboxCursor::decode(first.next_cursor.as_deref().unwrap()).unwrap(),
+            InboxCursor {
+                at: 5_100 - 49,
+                id: "notice-49".into(),
+            }
+        );
+        assert_eq!(first.items[0]["id"], "notice-00");
+        assert_eq!(first.items[49]["id"], "notice-49");
+        let second = shape_notices(rows[50..].to_vec(), 50);
+        assert_eq!(second.items.len(), 1);
+        assert!(!second.has_more);
+        assert_eq!(second.next_cursor, None);
+        assert_eq!(second.items[0]["id"], "notice-50");
+        let exact = shape_notices(rows[..50].to_vec(), 50);
+        assert_eq!(exact.items.len(), 50);
+        assert!(!exact.has_more);
+        assert_eq!(exact.next_cursor, None);
+        let empty = shape_notices(Vec::new(), 50);
+        assert!(empty.items.is_empty());
+        assert!(!empty.has_more);
+        assert_eq!(empty.next_cursor, None);
     }
 }

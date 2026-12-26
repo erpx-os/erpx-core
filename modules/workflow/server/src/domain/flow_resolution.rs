@@ -545,7 +545,7 @@ pub fn parse_request_approval(text: &str) -> Result<RequestApprovalFact, Busines
                 .collect()
         });
     // Strict/policy verdicts from the raw snapshots (truthiness rules).
-    let (strict, policy) = match (object.get("route").and_then(serde_json::Value::as_object)) {
+    let (strict, policy) = match object.get("route").and_then(serde_json::Value::as_object) {
         Some(route) => {
             let steps = route.get("steps").and_then(serde_json::Value::as_array);
             let mut strict = false;
@@ -1651,7 +1651,7 @@ pub fn definitions(
                 role_ids(&["finance_approver"], true)
             })
             .into_iter()
-            .filter(|id| id != &prepared_by)
+            .filter(|id| !excluded.contains(id.as_str()) && id != &prepared_by)
             .collect();
             let approved_by = field(row, "approved_by");
             steps.push(step(
@@ -1672,7 +1672,10 @@ pub fn definitions(
             })
             .into_iter()
             .filter(|id| {
-                id != &prepared_by && id != approved_by && !decisions.contains(id.as_str())
+                !excluded.contains(id.as_str())
+                    && id != &prepared_by
+                    && id != approved_by
+                    && !decisions.contains(id.as_str())
             })
             .collect();
             if let Some(posted_by) = &inputs.expense_journal_posted_by {
@@ -1824,13 +1827,15 @@ pub fn definitions(
                 ),
                 None,
             ));
-            if purchase && inputs.order_pending && !inputs.order_ready {
-                if let Some(invoicing) = steps.iter_mut().find(|step| step.key == "invoicing") {
-                    invoicing.blocker = Some(
-                        "Supplier invoice matching requires independent review or supplier correction before AP preparation."
-                            .to_owned(),
-                    );
-                }
+            if purchase
+                && inputs.order_pending
+                && !inputs.order_ready
+                && let Some(invoicing) = steps.iter_mut().find(|step| step.key == "invoicing")
+            {
+                invoicing.blocker = Some(
+                    "Supplier invoice matching requires independent review or supplier correction before AP preparation."
+                        .to_owned(),
+                );
             }
             if current == "fulfilled" && inputs.order_stock_gl {
                 current = "stock_gl".to_owned();
@@ -2353,9 +2358,11 @@ mod tests {
                 ("requester_user_id", "owner"),
                 ("assignee_user_id", "worker"),
             ]);
-            let mut inputs = DefinitionInputs::default();
-            inputs.handler_ids = vec!["worker".into()];
-            inputs.lead_ids = vec!["lead".into()];
+            let inputs = DefinitionInputs {
+                handler_ids: vec!["worker".into()],
+                lead_ids: vec!["lead".into()],
+                ..DefinitionInputs::default()
+            };
             let resolved = definitions(FlowKind::Request, &request, &inputs).unwrap();
             assert_eq!(resolved.current, expected_current, "{state}");
             assert_eq!(resolved.terminal, expected_terminal, "{state}");
@@ -3034,6 +3041,62 @@ mod tests {
     }
 
     #[test]
+    fn expense_strict_spending_pools_exclude_owner_set() {
+        let row = row_of(vec![
+            ("status", "approved"),
+            ("workflow_version", "1"),
+            ("created_by", "creator"),
+            ("requester_user_id", "req-owner"),
+            ("prepared_by", "row-preparer"),
+            ("approved_by", "fin"),
+            ("accounting_json", "{\"preparedBy\":\"fin2\"}"),
+        ]);
+        let inputs = DefinitionInputs {
+            has_instance: true,
+            approval_steps: vec![ApprovalStepFact {
+                stage: Some("department_approval".into()),
+                ordinal: 0,
+                approver_user_id: "decider".into(),
+                state: "approved".into(),
+                authority: Some("named".into()),
+                has_approver_pool: false,
+                snapshot_spending_policy: true,
+                has_department_policy: false,
+                personal_approver: false,
+            }],
+            expense_spending_finance: vec![
+                "req-owner".into(),
+                "creator".into(),
+                "row-preparer".into(),
+                "fin2".into(),
+                "strict-fin".into(),
+            ],
+            expense_spending_treasury: vec![
+                "req-owner".into(),
+                "creator".into(),
+                "row-preparer".into(),
+                "fin2".into(),
+                "decider".into(),
+                "strict-treasurer".into(),
+            ],
+            ..DefinitionInputs::default()
+        };
+        let resolved = definitions(FlowKind::Expense, &row, &inputs).unwrap();
+        let gl = resolved
+            .steps
+            .iter()
+            .find(|step| step.key == "gl_posting")
+            .unwrap();
+        assert_eq!(gl.ids, ["strict-fin"]);
+        let payment = resolved
+            .steps
+            .iter()
+            .find(|step| step.key == "payment")
+            .unwrap();
+        assert_eq!(payment.ids, ["strict-treasurer"]);
+    }
+
+    #[test]
     fn payroll_decoration_rules() {
         let denied = PurchasedAccess {
             new_work: true,
@@ -3393,10 +3456,12 @@ mod tests {
             ("requester_user_id", "owner-user"),
             ("company_id", "company"),
         ]);
-        let mut inputs = DefinitionInputs::default();
-        inputs.request_team_name = Some("Facilities".to_owned());
-        inputs.handler_ids = vec!["member-user".into()];
-        inputs.lead_ids = vec!["lead-user".into()];
+        let inputs = DefinitionInputs {
+            request_team_name: Some("Facilities".to_owned()),
+            handler_ids: vec!["member-user".into()],
+            lead_ids: vec!["lead-user".into()],
+            ..DefinitionInputs::default()
+        };
         let resolved = definitions(FlowKind::Request, &row, &inputs).unwrap();
         assert_eq!(
             step_named(&resolved.steps, "queued").team_name.as_deref(),
@@ -3446,20 +3511,22 @@ mod tests {
             ("completion_approvers_json", "[]"),
             ("company_id", "company"),
         ]);
-        let mut inputs = DefinitionInputs::default();
-        inputs.instance_phase = Some("start".to_owned());
-        inputs.instance_current_step = Some(0);
-        inputs.approval_steps = vec![ApprovalStepFact {
-            stage: Some("department_approval".to_owned()),
-            ordinal: 0,
-            approver_user_id: "mgr-user".into(),
-            state: "pending".into(),
-            authority: None,
-            has_approver_pool: false,
-            snapshot_spending_policy: false,
-            has_department_policy: true,
-            personal_approver: true,
-        }];
+        let inputs = DefinitionInputs {
+            instance_phase: Some("start".to_owned()),
+            instance_current_step: Some(0),
+            approval_steps: vec![ApprovalStepFact {
+                stage: Some("department_approval".to_owned()),
+                ordinal: 0,
+                approver_user_id: "mgr-user".into(),
+                state: "pending".into(),
+                authority: None,
+                has_approver_pool: false,
+                snapshot_spending_policy: false,
+                has_department_policy: true,
+                personal_approver: true,
+            }],
+            ..DefinitionInputs::default()
+        };
         let resolved = definitions(FlowKind::StaffTask, &task_row, &inputs).unwrap();
         assert_eq!(
             step_named(&resolved.steps, "start_0").action,

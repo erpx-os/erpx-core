@@ -115,13 +115,70 @@ fn bounded(value: Value) -> Response {
     }
     response
 }
-fn unique<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
         return Err(invalid());
     }
     first.map(|value| value.to_str().map_err(|_| invalid())).transpose()
+}
+
+fn actor_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+        "The requested scope is outside the current actor context.",
+    )
+}
+
+fn authority_node<'a>(authority: &'a Value, field: &str) -> Option<Option<&'a str>> {
+    match authority.get(field) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text.as_str())),
+        Some(_) => None,
+    }
+}
+
+pub fn check_actor_authority(
+    command: &NativeCommitCommand,
+    actor: &crate::adapters::actor_context::ActorContext,
+) -> Result<(), BusinessError> {
+    actor.require_user()?;
+    actor.require_assignment()?;
+    match authority_node(&command.authority, "companyId") {
+        Some(Some(company)) if company == actor.company_id => {}
+        _ => return Err(actor_forbidden()),
+    }
+    if authority_node(&command.authority, "branchId") != Some(actor.branch_id.as_deref()) {
+        return Err(actor_forbidden());
+    }
+    if authority_node(&command.authority, "departmentId")
+        != Some(actor.department_id.as_deref())
+    {
+        return Err(actor_forbidden());
+    }
+    match authority_node(&command.authority, "assignmentId") {
+        Some(Some(assignment)) if Some(assignment) == actor.assignment_id.as_deref() => {}
+        _ => return Err(actor_forbidden()),
+    }
+    match authority_node(&command.authority, "userId") {
+        Some(Some(user)) if Some(user) == actor.user_id.as_deref() => {}
+        _ => return Err(actor_forbidden()),
+    }
+    if let Some(index) = crate::adapters::native_command_sql::company_bind(&command.kind)
+        && command.values.get(index).and_then(Value::as_str) != Some(&actor.company_id)
+    {
+        return Err(actor_forbidden());
+    }
+    for followup in &command.statements {
+        if let Some(index) = crate::adapters::native_command_sql::company_bind(&followup.kind)
+            && followup.values.get(index).and_then(Value::as_str) != Some(&actor.company_id)
+        {
+            return Err(actor_forbidden());
+        }
+    }
+    Ok(())
 }
 
 /// Admit a command only when every statement is owner-authored, arity matches
@@ -138,16 +195,16 @@ pub fn admit(command: &NativeCommitCommand) -> Result<(), BusinessError> {
         return Err(invalid());
     }
     if command.operation.is_empty()
-        || command.operation.len() > 180
+        || command.operation.chars().count() > 180
         || !command.operation.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         || command.record_id.is_empty()
-        || command.record_id.len() > 200
+        || command.record_id.chars().count() > 200
         || command.record_id.bytes().any(|b| b.is_ascii_control())
-        || command.request_hash.len() != 64
+        || command.request_hash.chars().count() != 64
         || !command.request_hash.bytes().all(|b| b.is_ascii_hexdigit())
         || !command.authority.is_object()
-        || command.result.to_string().len() > 64 * 1024
-        || command.authority.to_string().len() > 16 * 1024
+        || command.result.to_string().chars().count() > 64 * 1024
+        || command.authority.to_string().chars().count() > 16 * 1024
     {
         return Err(invalid());
     }
@@ -181,6 +238,7 @@ async fn commit(
         if unique(&headers, ORIGIN_HEADER)?.is_some_and(|value| value != target.origin) {
             return Err(BusinessError::new(FailureKind::Forbidden, "ORIGIN_FORBIDDEN", "Use the application origin."));
         }
+        let actor = crate::adapters::actor_context::ActorContext::required(&headers, true)?;
         let key = unique(&headers, KEY_HEADER)?
             .filter(|value| !value.is_empty())
             .ok_or_else(|| BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key."))
@@ -191,6 +249,7 @@ async fn commit(
         let body = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|_| invalid())?;
         let command: NativeCommitCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
         admit(&command)?;
+        check_actor_authority(&command, &actor)?;
         target.backend.execute(NativeCommitRequest {
             host,
             holding_slug: &slug,
@@ -227,7 +286,7 @@ pub fn native_commit_router(targets: Vec<NativeCommitTarget>) -> Result<Router, 
         .with_state(Arc::new(AppState { targets: configured })))
 }
 
-pub(crate) fn context_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+pub(crate) fn context_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok()).filter(|value| !value.is_empty())
 }
 
@@ -255,6 +314,70 @@ mod tests {
     }
 
     #[test]
+    fn actor_authority_must_match_headers_and_company_bind() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "c"),
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        let actor =
+            crate::adapters::actor_context::ActorContext::required(&headers, true).unwrap();
+        let mut matching = command();
+        matching.authority = json!({"companyId":"c","userId":"user-1","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        assert!(check_actor_authority(&matching, &actor).is_ok());
+        let mut without_user = command();
+        without_user.authority = json!({"companyId":"c","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        assert_eq!(
+            check_actor_authority(&without_user, &actor).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        matching.authority =
+            json!({"companyId":"other","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        assert_eq!(
+            check_actor_authority(&matching, &actor).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        let mut foreign_values = command();
+        foreign_values.authority =
+            json!({"companyId":"c","userId":"user-1","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        foreign_values.values[1] = json!("other");
+        assert!(check_actor_authority(&foreign_values, &actor).is_err());
+        let mut followup = command();
+        followup.authority =
+            json!({"companyId":"c","userId":"user-1","assignmentId":"assignment-1","branchId":null,"departmentId":null});
+        followup.statements = vec![NativeFollowup {
+            kind: "marketing_stmt_2".to_owned(),
+            values: vec![
+                json!("candidate-1"),
+                json!("other"),
+                json!(null),
+                json!(null),
+                json!("form-1"),
+                json!(1),
+                json!("name"),
+                json!("detail"),
+                json!("consent"),
+                json!(null),
+                json!(null),
+                json!(1),
+                json!(1),
+            ],
+        }];
+        assert_eq!(
+            check_actor_authority(&followup, &actor).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        followup.statements[0].values[1] = json!("c");
+        assert!(check_actor_authority(&followup, &actor).is_ok());
+    }
+
+    #[test]
     fn admits_a_bounded_workflow_commit() {
         assert!(admit(&command()).is_ok());
     }
@@ -270,5 +393,22 @@ mod tests {
         let mut read = command();
         read.kind = "marketing_campaigns_read".to_owned();
         assert!(admit(&read).is_err());
+    }
+
+    #[test]
+    fn envelope_text_bounds_count_unicode_scalars() {
+        let mut wide = command();
+        wide.authority = json!({"companyId": "é".repeat(16_368)});
+        assert_eq!(wide.authority.to_string().chars().count(), 16_384);
+        assert!(wide.authority.to_string().len() > 16 * 1024);
+        assert!(admit(&wide).is_ok());
+        let mut over = command();
+        over.authority = json!({"companyId": "é".repeat(16_369)});
+        assert_eq!(over.authority.to_string().chars().count(), 16_385);
+        assert!(admit(&over).is_err());
+        let mut wide_result = command();
+        wide_result.result = json!({"note": "é".repeat(65_525)});
+        assert_eq!(wide_result.result.to_string().chars().count(), 64 * 1024);
+        assert!(admit(&wide_result).is_ok());
     }
 }

@@ -26,7 +26,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -115,16 +115,6 @@ pub fn origin_forbidden() -> BusinessError {
 
 pub fn command_key_required() -> BusinessError {
     BusinessError::invalid("COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
-}
-
-/// TS: `404 NOT_FOUND "Staff resource not found."` (GET fall-through; the
-/// projects GET chain is total, so this is kept for parity only).
-pub fn resource_not_found() -> BusinessError {
-    BusinessError::new(
-        FailureKind::NotFound,
-        "NOT_FOUND",
-        "Staff resource not found.",
-    )
 }
 
 /// TS: `404 NOT_FOUND "Staff action not found."` (POST fall-through).
@@ -295,7 +285,7 @@ fn valid_iso_datetime_offset(value: &str) -> bool {
         Ok(v) => v,
         Err(_) => return false,
     };
-    if parts.iter().any(|part| part.len() != 2) || hour > 23 || minute > 59 || second > 60 {
+    if parts.iter().any(|part| part.chars().count() != 2) || hour > 23 || minute > 59 || second > 60 {
         return false;
     }
     if offset == "Z" {
@@ -656,7 +646,7 @@ fn present(path: &[String], index: usize) -> bool {
     path.get(index).is_some_and(|s| !s.is_empty())
 }
 
-fn segment<'a>(path: &'a [String], index: usize) -> Option<&'a str> {
+fn segment(path: &[String], index: usize) -> Option<&str> {
     path.get(index).map(String::as_str)
 }
 
@@ -799,7 +789,7 @@ struct AppState {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -807,7 +797,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin[8..].contains('/')
         && !origin.contains('@')
@@ -869,7 +859,7 @@ fn target_for<'a>(
     slug: &str,
 ) -> Result<&'a StaffProjectsTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     state
         .targets
@@ -899,11 +889,10 @@ async fn handle(
         return execute_get(target.ports.as_ref(), &actor, &path).await;
     }
     // TS order after authority: Origin, then key, then JSON body.
-    if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-        if origin != target.origin {
+    if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+        && origin != target.origin {
             return Err(origin_forbidden());
         }
-    }
     let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
@@ -944,7 +933,7 @@ pub fn staff_projects_router(targets: Vec<StaffProjectsTarget>) -> Result<Router
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured

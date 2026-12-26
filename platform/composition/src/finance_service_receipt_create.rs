@@ -98,7 +98,7 @@ pub fn normalize_service_receipt_create(
         return Err(BusinessError::new(
             FailureKind::Unavailable,
             "SERVICE_PAYMENT_CORRECTION_UNAVAILABLE",
-            "Field receipt correction is not available in this native command.",
+            "Payment correction is not available in this native command.",
         ));
     }
     let text = |key: &str| {
@@ -135,12 +135,12 @@ impl HoldingWorkSourcePreparation for ReceiptSources {
     }
 }
 enum PreparedCreate {
-    Field(PreparedServiceReceiptCreate),
-    Generic(PreparedGenericPayment),
+    Field(Box<PreparedServiceReceiptCreate>),
+    Generic(Box<PreparedGenericPayment>),
 }
 enum RetainedCreate {
-    Field(RetainedServiceReceiptCreate),
-    Generic(RetainedGenericPayment),
+    Field(Box<RetainedServiceReceiptCreate>),
+    Generic(Box<RetainedGenericPayment>),
 }
 impl RetainedCreate {
     async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
@@ -161,6 +161,17 @@ fn generic_input(input: &ServiceReceiptCreateInput) -> GenericPaymentInput {
         bank_account: input.bank_account.clone(),
         settlement_invoice_id: input.settlement_invoice_id.clone(),
     }
+}
+fn with_invoice(mut result: serde_json::Value, invoice: &str) -> serde_json::Value {
+    if !invoice.is_empty() {
+        if let Some(map) = result.as_object_mut() {
+            map.insert(
+                "settlementInvoiceId".into(),
+                serde_json::Value::String(invoice.to_owned()),
+            );
+        }
+    }
+    result
 }
 pub(crate) async fn field_invoice(
     c: &mut PgConnection,
@@ -215,7 +226,7 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 BusinessError::invalid("MONEY_OVERFLOW", "Money exceeds supported precision.")
             })?;
             (
-                PreparedCreate::Field(prepared),
+                PreparedCreate::Field(Box::new(prepared)),
                 serde_json::json!({"id":r.record_id,"amount":amount,"outstanding":amount,"status":"draft","version":1,"settlementInvoiceId":self.input.settlement_invoice_id}),
             )
         } else {
@@ -227,8 +238,11 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 self.clock,
             )
             .await?;
-            let result = prepared.result()?;
-            (PreparedCreate::Generic(prepared), result)
+            let result = with_invoice(
+                prepared.result()?,
+                &self.input.settlement_invoice_id,
+            );
+            (PreparedCreate::Generic(Box::new(prepared)), result)
         };
         let result = CommandJson::from_serializable(&result)?;
         self.prepared = Some(prepared);
@@ -245,8 +259,10 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
         let retained = match self.prepared.take().ok_or_else(unavailable)? {
-            PreparedCreate::Field(plan) => RetainedCreate::Field(plan.persist(c).await?),
-            PreparedCreate::Generic(plan) => RetainedCreate::Generic(plan.persist(c).await?),
+            PreparedCreate::Field(plan) => RetainedCreate::Field(Box::new(plan.persist(c).await?)),
+            PreparedCreate::Generic(plan) => {
+                RetainedCreate::Generic(Box::new(plan.persist(c).await?))
+            }
         };
         self.retained = Some(retained);
         Ok(())
@@ -404,4 +420,46 @@ where
             },
         )
         .await
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire(body: &str) -> ServiceReceiptCreateWire {
+        normalize_service_receipt_create(body.as_bytes()).expect("valid receipt create body")
+    }
+
+    #[test]
+    fn receipt_create_retry_respelling_keeps_normalized_identity() {
+        let first = wire(r#"{"partyId":"customer","kind":"receipt","paymentNumber":"R-1","paymentDate":"2026-11-01","currency":"THB","amount":"100.00","bankAccount":"bank-1","settlementInvoiceId":"inv-1"}"#);
+        let retry = wire(
+            r#"{ "settlementInvoiceId" : "inv-1", "amount" : "100.00", "currency" : "THB", "bankAccount" : "bank-1", "paymentDate" : "2026-11-01", "paymentNumber" : "R-1", "kind" : "receipt", "partyId" : "customer" }"#
+                .replace("THB", r"TH\u0042")
+                .replace("customer", r"cust\u006fmer")
+                .as_str(),
+        );
+        assert_eq!(first.normalized().as_str(), retry.normalized().as_str());
+        assert_eq!(first.input().party_id, retry.input().party_id);
+        assert_eq!(first.input().amount, retry.input().amount);
+        assert_eq!(
+            first.input().settlement_invoice_id,
+            retry.input().settlement_invoice_id
+        );
+    }
+
+    #[test]
+    fn receipt_create_changed_payload_changes_normalized_identity() {
+        let first = wire(r#"{"partyId":"customer","kind":"receipt","paymentNumber":"R-1","paymentDate":"2026-11-01","currency":"THB","amount":"100.00","bankAccount":"bank-1","settlementInvoiceId":"inv-1"}"#);
+        let changed = wire(r#"{"partyId":"customer","kind":"receipt","paymentNumber":"R-1","paymentDate":"2026-11-01","currency":"THB","amount":"101.00","bankAccount":"bank-1","settlementInvoiceId":"inv-1"}"#);
+        assert_ne!(first.normalized().as_str(), changed.normalized().as_str());
+    }
+
+    #[test]
+    fn receipt_create_generic_result_omits_empty_settlement_invoice_id() {
+        let unlinked = with_invoice(serde_json::json!({"id": "pay-1"}), "");
+        assert_eq!(unlinked["id"], "pay-1");
+        assert!(unlinked.get("settlementInvoiceId").is_none());
+        let linked = with_invoice(serde_json::json!({"id": "pay-1"}), "inv-1");
+        assert_eq!(linked["settlementInvoiceId"], "inv-1");
+    }
 }

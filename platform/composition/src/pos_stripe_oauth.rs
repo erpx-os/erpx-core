@@ -489,15 +489,14 @@ impl<C: Clock + Send + Sync + 'static> PosStripeOAuthBackend<C> {
                         .fetch_optional(&mut *c)
                         .await
                         .map_err(|_| PgTransactionError::Business(unavailable()))?;
-                        if let Some((h, co)) = &existing {
-                            if h != &holding_id || co != &company_id {
+                        if let Some((h, co)) = &existing
+                            && (h != &holding_id || co != &company_id) {
                                 return Err(PgTransactionError::Business(BusinessError::new(
                                     FailureKind::Conflict,
                                     "POS_STRIPE_ACCOUNT_BOUND",
                                     "This Stripe account is already connected to another company",
                                 )));
                             }
-                        }
                         if existing.is_none() {
                             sqlx::query(
                                 "INSERT INTO pos_stripe_routes VALUES($1,$2,$3,$4,$5) ON CONFLICT(account_id,livemode) DO NOTHING",

@@ -7,8 +7,9 @@
 //! composition ports; a missing port fails closed with its own
 //! `*_PORT_UNAVAILABLE` code instead of inventing facts.
 use crate::adapters::beta_catchall::application::{
-    BetaBillingLinkPort, BetaBillingPort, BetaCatchallBackend, BetaCatchallFuture, BetaFilesPort,
-    BetaInvitationIamPort, BetaInvitationMailPort, BetaReportsPort,
+    BetaBillingLinkPort, BetaBillingPort, BetaBillingPortFuture, BetaCatchallBackend,
+    BetaCatchallFuture, BetaFilesPort, BetaFilesPortFuture, BetaInvitationIamPort,
+    BetaInvitationMailPort, BetaInvitationRequest, BetaReportsPort, BetaReportsPortFuture,
 };
 use crate::adapters::beta_catchall::domain::{
     assemble_settings, billing_link_port_unavailable, billing_port_unavailable, branch_capacity,
@@ -18,6 +19,7 @@ use crate::adapters::beta_catchall::domain::{
 };
 use crate::adapters::beta_settings::postgres::PgBetaSettingsQuery;
 use crate::adapters::native_lane_34::application::{load as load_feedback, load_invitations};
+use crate::adapters::native_lane_34::domain::valid_company_id;
 use crate::adapters::native_lane_34::postgres::{PgBetaFeedbackQuery, PgBetaInvitationQuery};
 use crate::adapters::native_owner_guard_sql::{ME_GD_BETA_BRANCH_CAPACITY, guard_statement};
 use crate::adapters::native_owner_read_sql::{ME_RD_BETA_TEAM_CAPACITY, read_statement};
@@ -52,6 +54,9 @@ const REVOKE_ASSIGNMENTS_SQL: &str = "UPDATE assignments SET revoked_at=$1,versi
 /// Manage ERPX owner-write kind `me_beta_membership_delete`.
 const MEMBERSHIP_DELETE_SQL: &str = "DELETE FROM beta_members WHERE user_id=$1";
 const BRANCH_EXISTS_SQL: &str = "SELECT 1 FROM organization_nodes WHERE id=$1 AND company_id=$2";
+const FILES_STORAGE_SQL: &str = "SELECT COALESCE(SUM(a.bytes),0)+COALESCE((SELECT SUM(bytes) FROM attachment_derivatives WHERE company_id=$1),0) bytes FROM attachments a WHERE a.revoked_at IS NULL AND (\n               (a.owner_type='social_draft' AND EXISTS(SELECT 1 FROM social_post_drafts p WHERE p.id=a.owner_id AND p.company_id=$2)) OR\n               (a.owner_type='staff_task' AND EXISTS(SELECT 1 FROM staff_tasks t WHERE t.id=a.owner_id AND t.company_id=$3)) OR\n               (a.owner_type='expense_claim' AND EXISTS(SELECT 1 FROM finance_expenses e WHERE e.id=a.owner_id AND e.company_id=$4)) OR\n               (a.owner_type='expense_payment' AND EXISTS(SELECT 1 FROM expense_payment_drafts e WHERE e.id=a.owner_id AND e.company_id=$5)) OR\n               (a.owner_type='leave_request' AND EXISTS(SELECT 1 FROM leave_requests l WHERE l.id=a.owner_id AND l.company_id=$6)))";
+const REPORTS_SQL: &str = "SELECT r.id,r.reason,r.post_id,p.state FROM social_reports r JOIN social_posts p ON p.id=r.post_id WHERE p.company_id=$1 ORDER BY r.created_at DESC LIMIT 100";
+const BILLING_STATUS_SQL: &str = "SELECT status FROM beta_billing WHERE holding_id=$1";
 
 /// Translate the registry `?` placeholder form to positional `$N`.
 /// Registry literals carry no `?` inside string literals.
@@ -77,6 +82,168 @@ fn tx_result<T>(result: Result<T, PgTransactionError<BusinessError>>) -> Result<
     })
 }
 
+fn files_value(bytes: i64) -> Result<Value, BusinessError> {
+    if bytes < 0 {
+        return Err(unavailable());
+    }
+    Ok(json!({"bytes": bytes}))
+}
+
+fn reports_value(rows: Vec<(String, String, String, String)>) -> Result<Value, BusinessError> {
+    if rows.len() > 100 {
+        return Err(unavailable());
+    }
+    Ok(Value::Array(
+        rows.into_iter()
+            .map(|(id, reason, post_id, state)| {
+                json!({"id": id, "reason": reason, "post_id": post_id, "state": state})
+            })
+            .collect(),
+    ))
+}
+
+fn billing_value(status: Option<String>) -> Result<Value, BusinessError> {
+    match status {
+        None => Ok(Value::Null),
+        Some(status) if !status.is_empty() && status.chars().count() <= 200 => {
+            Ok(json!({"status": status}))
+        }
+        Some(_) => Err(unavailable()),
+    }
+}
+
+pub struct PgBetaStorage {
+    pool: DatabasePool,
+}
+
+impl PgBetaStorage {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl BetaFilesPort for PgBetaStorage {
+    fn storage<'a>(&'a self, company: &'a str) -> BetaFilesPortFuture<'a> {
+        if !valid_company_id(company) {
+            return Box::pin(async move { Err(unavailable()) });
+        }
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = company.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                Box::pin(async move {
+                    let bytes = sqlx::query_scalar::<_, i64>(FILES_STORAGE_SQL)
+                        .bind(company.as_str())
+                        .bind(company.as_str())
+                        .bind(company.as_str())
+                        .bind(company.as_str())
+                        .bind(company.as_str())
+                        .bind(company.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    files_value(bytes).map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
+pub struct PgBetaReports {
+    pool: DatabasePool,
+}
+
+impl PgBetaReports {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl BetaReportsPort for PgBetaReports {
+    fn reports<'a>(&'a self, company: &'a str) -> BetaReportsPortFuture<'a> {
+        if !valid_company_id(company) {
+            return Box::pin(async move { Err(unavailable()) });
+        }
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = company.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                Box::pin(async move {
+                    let rows = sqlx::query(REPORTS_SQL)
+                        .bind(company.as_str())
+                        .fetch_all(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    let mut items = Vec::with_capacity(rows.len());
+                    for row in &rows {
+                        items.push((
+                            row.try_get::<String, _>("id")
+                                .map_err(|_| unavailable())?,
+                            row.try_get::<String, _>("reason")
+                                .map_err(|_| unavailable())?,
+                            row.try_get::<String, _>("post_id")
+                                .map_err(|_| unavailable())?,
+                            row.try_get::<String, _>("state")
+                                .map_err(|_| unavailable())?,
+                        ));
+                    }
+                    reports_value(items).map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
+pub struct PgBetaBillingStatus {
+    pool: DatabasePool,
+}
+
+impl PgBetaBillingStatus {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
+    }
+}
+
+impl BetaBillingPort for PgBetaBillingStatus {
+    fn billing_status<'a>(&'a self, holding_id: &'a str) -> BetaBillingPortFuture<'a> {
+        if !valid_company_id(holding_id) {
+            return Box::pin(async move { Err(unavailable()) });
+        }
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let holding = holding_id.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let holding = holding.clone();
+                Box::pin(async move {
+                    let status = sqlx::query_scalar::<_, String>(BILLING_STATUS_SQL)
+                        .bind(holding.as_str())
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    billing_value(status).map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct PgBetaCatchallBackend {
     pool: DatabasePool,
@@ -93,9 +260,9 @@ impl PgBetaCatchallBackend {
     /// cross-owner port, feedback insert works standalone.
     pub fn new(pool: DatabasePool) -> Self {
         Self {
+            files: Some(Arc::new(PgBetaStorage::new(pool.clone()))),
+            reports: Some(Arc::new(PgBetaReports::new(pool.clone()))),
             pool,
-            files: None,
-            reports: None,
             billing: None,
             billing_link: None,
             invitation_iam: None,
@@ -142,6 +309,11 @@ impl PgBetaCatchallBackend {
     /// in TS).
     pub fn with_billing_link_port(mut self, link: Arc<dyn BetaBillingLinkPort>) -> Self {
         self.billing_link = Some(link);
+        self
+    }
+
+    pub fn with_control_pool(mut self, control: DatabasePool) -> Self {
+        self.billing = Some(Arc::new(PgBetaBillingStatus::new(control)));
         self
     }
 }
@@ -308,16 +480,19 @@ impl BetaCatchallBackend for PgBetaCatchallBackend {
 
     fn create_invitation<'a>(
         &'a self,
-        company: &'a str,
-        user: &'a str,
-        holding_id: &'a str,
-        holding_slug: &'a str,
-        key: &'a str,
-        email: &'a str,
-        branch_id: &'a str,
-        role: &'a str,
-        now_ms: i64,
+        invitation: BetaInvitationRequest<'a>,
     ) -> BetaCatchallFuture<'a, Value> {
+        let BetaInvitationRequest {
+            company,
+            user,
+            holding_id,
+            holding_slug,
+            key,
+            email,
+            branch_id,
+            role,
+            now_ms,
+        } = invitation;
         let iam = self.invitation_iam.clone();
         let mail = self.invitation_mail.clone();
         let iam_missing = self.invitation_iam.is_none();
@@ -341,7 +516,7 @@ impl BetaCatchallBackend for PgBetaCatchallBackend {
             };
             let material = mail.join_material(&holding_id, &holding_slug, &key).await?;
             if material.token_hash.is_empty()
-                || material.token_hash.len() > 128
+                || material.token_hash.chars().count() > 128
                 || !material.url.starts_with("https://")
             {
                 return Err(unavailable());
@@ -516,8 +691,14 @@ impl BetaCatchallBackend for PgBetaCatchallBackend {
 #[cfg(test)]
 mod tests {
     use super::dollar_form;
+    use super::{
+        BILLING_STATUS_SQL, FILES_STORAGE_SQL, REPORTS_SQL, billing_value, files_value,
+        reports_value,
+    };
+    use crate::adapters::beta_catchall::domain::unavailable;
     use crate::adapters::native_owner_guard_sql::{ME_GD_BETA_BRANCH_CAPACITY, guard_statement};
     use crate::adapters::native_owner_read_sql::{ME_RD_BETA_TEAM_CAPACITY, read_statement};
+    use serde_json::json;
 
     #[test]
     fn dollar_form_translates_registry_placeholders() {
@@ -529,5 +710,74 @@ mod tests {
         assert_eq!(translated.matches('$').count(), 2);
         let capacity = read_statement(ME_RD_BETA_TEAM_CAPACITY).expect("capacity read");
         assert_eq!(dollar_form(capacity.sql), capacity.sql);
+    }
+
+    #[test]
+    fn settings_facts_sql_is_byte_identical_with_exact_company_binds() {
+        assert_eq!(
+            FILES_STORAGE_SQL,
+            "SELECT COALESCE(SUM(a.bytes),0)+COALESCE((SELECT SUM(bytes) FROM attachment_derivatives WHERE company_id=$1),0) bytes FROM attachments a WHERE a.revoked_at IS NULL AND (\n               (a.owner_type='social_draft' AND EXISTS(SELECT 1 FROM social_post_drafts p WHERE p.id=a.owner_id AND p.company_id=$2)) OR\n               (a.owner_type='staff_task' AND EXISTS(SELECT 1 FROM staff_tasks t WHERE t.id=a.owner_id AND t.company_id=$3)) OR\n               (a.owner_type='expense_claim' AND EXISTS(SELECT 1 FROM finance_expenses e WHERE e.id=a.owner_id AND e.company_id=$4)) OR\n               (a.owner_type='expense_payment' AND EXISTS(SELECT 1 FROM expense_payment_drafts e WHERE e.id=a.owner_id AND e.company_id=$5)) OR\n               (a.owner_type='leave_request' AND EXISTS(SELECT 1 FROM leave_requests l WHERE l.id=a.owner_id AND l.company_id=$6)))"
+        );
+        for index in 1..=6 {
+            assert_eq!(
+                FILES_STORAGE_SQL.matches(&format!("${index}")).count(),
+                1,
+                "${index}"
+            );
+        }
+        assert!(!FILES_STORAGE_SQL.contains('?'));
+        assert!(FILES_STORAGE_SQL.starts_with("SELECT "));
+        for write in ["INSERT ", "UPDATE ", "DELETE ", "LOCK "] {
+            assert!(!FILES_STORAGE_SQL.contains(write), "{write}");
+        }
+        assert_eq!(
+            REPORTS_SQL,
+            "SELECT r.id,r.reason,r.post_id,p.state FROM social_reports r JOIN social_posts p ON p.id=r.post_id WHERE p.company_id=$1 ORDER BY r.created_at DESC LIMIT 100"
+        );
+        assert_eq!(REPORTS_SQL.matches('$').count(), 1);
+        assert!(REPORTS_SQL.contains("p.company_id=$1"));
+        assert_eq!(
+            BILLING_STATUS_SQL,
+            "SELECT status FROM beta_billing WHERE holding_id=$1"
+        );
+        assert_eq!(BILLING_STATUS_SQL.matches('$').count(), 1);
+    }
+
+    #[test]
+    fn settings_facts_projections_fail_closed_on_impossible_rows() {
+        assert_eq!(files_value(0).expect("zero bytes"), json!({"bytes": 0}));
+        assert_eq!(files_value(42).expect("bytes"), json!({"bytes": 42}));
+        assert_eq!(files_value(-1).unwrap_err(), unavailable());
+        assert_eq!(
+            reports_value(vec![(
+                "r1".into(),
+                "spam".into(),
+                "p1".into(),
+                "published".into()
+            )])
+            .expect("one report"),
+            json!([{"id": "r1", "reason": "spam", "post_id": "p1", "state": "published"}])
+        );
+        assert_eq!(
+            reports_value(Vec::new()).expect("no reports"),
+            json!([])
+        );
+        let oversized = (0..=100)
+            .map(|index| {
+                (
+                    format!("r{index}"),
+                    "spam".into(),
+                    "p1".into(),
+                    "published".into(),
+                )
+            })
+            .collect();
+        assert_eq!(reports_value(oversized).unwrap_err(), unavailable());
+        assert_eq!(billing_value(None).expect("no row"), serde_json::Value::Null);
+        assert_eq!(
+            billing_value(Some("free_beta".into())).expect("status"),
+            json!({"status": "free_beta"})
+        );
+        assert_eq!(billing_value(Some(String::new())).unwrap_err(), unavailable());
     }
 }

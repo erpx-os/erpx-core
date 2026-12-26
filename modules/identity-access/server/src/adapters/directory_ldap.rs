@@ -57,7 +57,7 @@ fn request(
 }
 fn user_filter(ad: bool, custom: Option<&str>) -> Result<LdapFilter, BusinessError> {
     if let Some(custom) = custom {
-        if custom.len() > 16_384 {
+        if custom.chars().count() > 16_384 {
             return Err(incomplete());
         }
         let mut depth = 0usize;
@@ -290,7 +290,9 @@ async fn complete_ranges<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(incomplete());
         }
         for value in &range.vals {
-            if value.len() > 16_384 || members.len() >= MAX_DIRECTORY_EDGES {
+            if String::from_utf8_lossy(value).chars().count() > 16_384
+                || members.len() >= MAX_DIRECTORY_EDGES
+            {
                 return Err(incomplete());
             }
             members.push(value.clone());

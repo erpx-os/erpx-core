@@ -409,10 +409,8 @@ struct PreparedDecision {
     approve: bool,
     note: String,
     expected_version: i64,
-    instance_id: String,
     instance_version: i64,
     final_decision: bool,
-    next_stage: Option<String>,
     can_override: bool,
     current_approver_user_id: String,
     pooled: bool,
@@ -456,10 +454,8 @@ impl PreparedDecision {
             approve,
             note: note.to_owned(),
             expected_version,
-            instance_id: preview.instance_id.clone(),
             instance_version: preview.instance_version,
             final_decision: preview.final_decision,
-            next_stage: preview.next_stage.clone(),
             can_override: preview.can_override,
             current_approver_user_id: preview.current_approver_user_id.clone(),
             pooled: preview.pooled,
@@ -1273,7 +1269,7 @@ impl ExpenseEvidencePromotePort for PgExpenseEvidencePromotePort {
                     ));
                 }
                 for item in &items {
-                    let link_id = item["linkId"].as_str().ok_or_else(|| bind_changed())?;
+                    let link_id = item["linkId"].as_str().ok_or_else(bind_changed)?;
                     let updated = sqlx::query(
                         "UPDATE attachment_links SET state='bound',bound_at=$1,\
                          binding_type=$2,binding_id=$3 \

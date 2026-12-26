@@ -117,7 +117,7 @@ fn check_origin(target: &InboxWriteTarget, headers: &HeaderMap) -> Result<(), Bu
         None => Ok(()),
         // The retained guard tests truthiness (`if (origin && ...)`), so an
         // empty Origin value passes exactly like an absent one.
-        Some(value) if value.is_empty() => Ok(()),
+        Some("") => Ok(()),
         Some(value) if value == target.origin => Ok(()),
         Some(_) => Err(BusinessError::new(
             FailureKind::Forbidden,
@@ -340,8 +340,19 @@ mod tests {
         let mut target = make_target(backend.clone());
         target.origin = "http://acme.example.test".into();
         assert!(inbox_write_router(vec![target]).is_err());
-        assert!(inbox_write_router(vec![make_target(backend.clone()), make_target(backend)]).is_err());
+        assert!(inbox_write_router(vec![make_target(backend.clone()), make_target(backend.clone())]).is_err());
         assert!(inbox_write_router(vec![make_target(Arc::new(FakeBackend::default()))]).is_ok());
+        let mut empty_host = make_target(backend.clone());
+        empty_host.host = String::new();
+        empty_host.origin = "https://".into();
+        assert!(inbox_write_router(vec![empty_host]).is_err());
+        let mut empty_slug = make_target(backend.clone());
+        empty_slug.holding_slug = String::new();
+        assert!(inbox_write_router(vec![empty_slug]).is_err());
+        let mut malformed_host = make_target(backend.clone());
+        malformed_host.host = "acme.example.test/evil".into();
+        malformed_host.origin = "https://acme.example.test/evil".into();
+        assert!(inbox_write_router(vec![malformed_host]).is_err());
     }
 
     #[tokio::test]
@@ -704,5 +715,47 @@ mod tests {
             value,
             json!({"data":{"id":"d-1","readAt":5,"archivedAt":null}})
         );
+    }
+
+    #[tokio::test]
+    async fn duplicate_host_and_malformed_slug_fail_before_write() {
+        let backend = Arc::new(FakeBackend::default());
+        let state = state(make_target(backend.clone()));
+        let payload = r#"{"title":"t","body":"b","recipients":["u"]}"#;
+        let mut request = post_request(payload, Some("key-0012"));
+        request
+            .headers_mut()
+            .append(header::HOST, HeaderValue::from_static("other.example.test"));
+        let (status, value) = body(
+            send_notice(State(state.clone()), Path("acme".into()), request).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(value["error"]["code"], "COLLABORATION_REQUEST_INVALID");
+        for slug in ["", "acme/inbox", " acme"] {
+            let (status, value) = body(
+                send_notice(
+                    State(state.clone()),
+                    Path(slug.into()),
+                    post_request(payload, Some("key-0012")),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{slug:?}");
+            assert_eq!(value["error"]["code"], "NOT_FOUND");
+        }
+        let (status, value) = body(
+            change_state(
+                State(state),
+                Path(("acme/inbox".into(), "d-1".into())),
+                post_request(r#"{"read":true}"#, Some("key-0012")),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(value["error"]["code"], "NOT_FOUND");
+        assert!(backend.writes.lock().unwrap().is_empty());
     }
 }

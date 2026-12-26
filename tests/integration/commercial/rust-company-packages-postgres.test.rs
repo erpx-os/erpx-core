@@ -1,4 +1,5 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::purchases::*;
 use erpx_commercial_server::public::subscriptions::PgCompanySubscriptionReader;
@@ -459,12 +460,22 @@ async fn http(addr: std::net::SocketAddr, path: &str) -> (u16, serde_json::Value
 async fn actual_http_router_reads_overview_and_admission_over_postgres() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
-        let router = company_package_router(vec![CompanyPackageReadHttpTarget {
-            host: "acme.example.test".into(),
-            holding_slug: "acme".into(),
-            origin: "https://acme.example.test".into(),
-            backend: Arc::new(PgBackend { pool: pool.clone() }),
-        }])
+        let router = company_package_router(vec![
+            CompanyPackageReadHttpTarget {
+                company_id: company(),
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(PgBackend { pool: pool.clone() }),
+            },
+            CompanyPackageReadHttpTarget {
+                company_id: CompanyId::new("foreign").unwrap(),
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(PgBackend { pool: pool.clone() }),
+            },
+        ])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

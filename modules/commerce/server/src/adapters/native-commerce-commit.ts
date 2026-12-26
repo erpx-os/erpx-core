@@ -14,17 +14,17 @@ import { nativeCommerceCommand } from './native-owner-write';
 
 const { workflowAssignmentGuard } = createWorkflowCommandGuards(assertion);
 
-async function runEffects(db: SqlDatabase, effects: readonly unknown[], companyId: string): Promise<SqlResult[]> {
+async function runEffects(db: SqlDatabase, actor: Pick<WorkContext, 'companyId' | 'userId' | 'assignmentId'>, key: string, effects: readonly unknown[]): Promise<SqlResult[]> {
   const results: SqlResult[] = [];
   const pending: SqlStatement[] = [];
   const flush = async () => { if (pending.length) results.push(...await db.batch(pending.splice(0))); };
   for (const item of effects) {
     const effect = (item && typeof (item as { then?: unknown }).then === 'function' ? await item : item) as SqlStatement;
     if (!effect) continue;
-    const candidate = effect as SqlStatement & { sql?: unknown; __nativeWrite?: boolean; withContext?: (context: { companyId: string; db: SqlDatabase; now: number }) => SqlStatement };
-    if (candidate.__nativeWrite === true && typeof candidate.withContext === 'function') {
+    const candidate = effect as SqlStatement & { sql?: unknown; __nativeWrite?: boolean; __nativeGuard?: boolean; withContext?: (context: { companyId: string; userId?: string; assignmentId?: string; db: SqlDatabase; key: string; now: number }) => SqlStatement };
+    if ((candidate.__nativeWrite === true || candidate.__nativeGuard === true) && typeof candidate.withContext === 'function') {
       await flush();
-      await candidate.withContext({ companyId, db, now: Date.now() }).run();
+      await candidate.withContext({ companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId, db, key, now: Date.now() }).run();
       continue;
     }
     if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string') {
@@ -87,12 +87,12 @@ export async function nativeCommerceCommandCommit<Result>(
     departmentId: scoped.departmentId,
   };
   try {
-    await runEffects(db, [
+    await runEffects(db, actor, key, [
       ...workContextGuards(db, scoped, key),
       ...iamMutationGuards(db, scoped, key),
       workflowAssignmentGuard(db, scoped, key),
       ...effects,
-    ], actor.companyId);
+    ]);
     await nativeCommerceCommand(
       'command.receipt',
       [operation, recordId, requestHash, JSON.stringify(result), JSON.stringify(authority), String(version), scoped.userId, key],

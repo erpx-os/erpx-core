@@ -8,7 +8,7 @@ mod fixture;
 use erpx_operations_server::public::field_exceptions::*;
 use erpx_operations_server::public::field_policy::*;
 use erpx_operations_server::public::staff_tasks::{
-    notify_staff_record, notify_staff_task_approval,
+    NotifyStaffTaskApproval, notify_staff_record, notify_staff_task_approval,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
@@ -463,13 +463,15 @@ async fn staff_record_notification_is_idempotent_and_owned() {
         .unwrap();
         notify_staff_task_approval(
             &mut tx,
-            "task-key-01",
-            "company",
-            "user-a",
-            "task-1",
-            3,
-            "start",
-            12,
+            NotifyStaffTaskApproval {
+                key: "task-key-01",
+                company_id: "company",
+                user_id: "user-a",
+                task_id: "task-1",
+                version: 3,
+                phase: "start",
+                now: 12,
+            },
         )
         .await
         .unwrap();

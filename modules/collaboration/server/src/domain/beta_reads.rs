@@ -281,7 +281,7 @@ pub fn read_scope(modes: ScopeModes) -> Result<ReadScope, BusinessError> {
     }
     Ok(ReadScope {
         prefix: String::new(),
-        predicate: "TRUE",
+        predicate: "ws:open",
     })
 }
 
@@ -1032,7 +1032,7 @@ mod tests {
     fn read_scope_is_open_unless_a_mode_is_enforced() {
         let open = ReadScope {
             prefix: String::new(),
-            predicate: "TRUE",
+            predicate: "ws:open",
         };
         for modes in [
             ScopeModes {

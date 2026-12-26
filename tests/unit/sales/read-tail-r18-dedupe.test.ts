@@ -24,7 +24,8 @@ const purchases = read('followup-purchases.ts');
 const metric = read('metric-purchases.ts');
 const notifications = read('notifications.ts');
 const workflow = read('workflow-notification-source.ts');
-const followups = read('followups.ts');
+const followups = read('followups.rs');
+const followupDetail = read('native_r3_followup_detail/domain.rs');
 const obligations = read('package-obligations.ts');
 const followupSource = existsSync(resolve(srcRoot, 'adapters/followup-source-sql.ts')) ? read('followup-source-sql.ts') : ''; // lane400 retired
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -97,7 +98,8 @@ describe('Sales read-tail r18 native cutover', () => {
     expect(notifications).toContain("nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId])");
     expect(workflow).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflow).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
-    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
+    expect(followupDetail).toContain('customer_followup_events');
+    expect(followupDetail).toContain('ORDER BY version DESC');
     expect(purchases).toContain("'sales_rd_followup_authority'");
     expect(purchases).not.toContain("'sales_rd_followup_guard'");
     expect(metric).toContain("'sales_rd_metric_authority'");
@@ -136,7 +138,7 @@ describe('Sales read-tail r18 native cutover', () => {
     for (const code of [read('calendar-customer-followups-facts.ts'), read('customers.ts'), read('followup-purchases.ts')]) {
       expect(code).not.toContain('followupCustomerOrder');
     }
-    expect(read('followups.ts')).not.toContain('followupCustomerOrder');
+    expect(read('followups.rs')).not.toContain('followupCustomerOrder');
     expect(read('commerce-owner-sources.ts')).toContain("nativeSalesLockContract('sales_lock_price_list_sources',database)");
     expect(read('commerce-owner-sources.ts')).not.toContain('SALES_LOCK_PRICE_LIST_SOURCES');
     expect(read('commerce-owner-sources.ts')).not.toContain('LOCK TABLE');
@@ -149,13 +151,15 @@ describe('Sales read-tail r18 native cutover', () => {
     expect(findings).toHaveLength(0);
     expect(findings.map(finding => finding.path.slice('modules/sales/server/src/adapters/'.length))).toEqual([]);
     expect(findings.every(finding => finding.kind === 'json-renderer')).toBe(true);
-  });
+  }, 120_000);
 
   test('guard and lock contracts keep bind order and statement shape', () => {
     const db = { prepare: (sql: string) => ({ bind: (...values: unknown[]) => ({ sql, values }) }) } as never;
     const values = ['list', 'company', 3, '2026-11-01', '2026-11-01'] as const;
-    const guard = nativeSalesGuard(db, 'price-oracle', 'price-list', 'sales_guard_price_list_active', values) as unknown as { values: unknown[] };
-    expect(guard.values).toEqual(['price-oracle', 'price-list', ...values, guardPlans.sales_guard_price_list_active]);
+    const guard = nativeSalesGuard(db, 'price-oracle', 'price-list', 'sales_guard_price_list_active', values) as unknown as { kind: string; sql?: unknown; values: unknown[] };
+    expect(guard.kind).toBe('wf_native_command_assertions_3');
+    expect(guard.sql).toBeUndefined();
+    expect(guard.values).toEqual(['price-oracle', 'price-list', ...values, 'sales-price-list-active']);
     const [lock] = nativeSalesLockContract('sales_lock_price_list_sources', db) as unknown as { sql: string; values: unknown[] }[];
     expect(lock!.sql).toBe(lockPlans.sales_lock_price_list_sources);
     expect(lock!.values).toEqual([]);

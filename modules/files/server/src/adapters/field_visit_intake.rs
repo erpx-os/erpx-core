@@ -914,9 +914,9 @@ pub async fn recorded_field_set<A: FieldIntakeAuthority>(
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || details.audit_id.is_empty()
-            || details.audit_id.len() > 512
+            || details.audit_id.chars().count() > 512
             || details.outbox_id.is_empty()
-            || details.outbox_id.len() > 512
+            || details.outbox_id.chars().count() > 512
         {
             return Err(changed());
         }

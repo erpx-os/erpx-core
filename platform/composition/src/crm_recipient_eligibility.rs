@@ -38,6 +38,38 @@ const DECISION: &str = r#" SELECT EXISTS(
  AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))
 ) eligible"#;
 
+pub struct Sources<'a> {
+    crm: &'a CurrentCrmActivityRecipientSource,
+    identity: &'a CurrentSalesAssignmentJoin,
+    iam: &'a CurrentSalesIamBoundary,
+    people: &'a CurrentSalesWorkforceJoin,
+    people_authority: &'a CurrentPeopleSalesAuthorityBoundary,
+    organization: &'a CurrentOrganizationSalesAuthorityBoundary,
+    management: &'a CurrentBetaPolicyAuthorityBoundary,
+}
+
+impl<'a> Sources<'a> {
+    pub fn new(
+        crm: &'a CurrentCrmActivityRecipientSource,
+        identity: &'a CurrentSalesAssignmentJoin,
+        iam: &'a CurrentSalesIamBoundary,
+        people: &'a CurrentSalesWorkforceJoin,
+        people_authority: &'a CurrentPeopleSalesAuthorityBoundary,
+        organization: &'a CurrentOrganizationSalesAuthorityBoundary,
+        management: &'a CurrentBetaPolicyAuthorityBoundary,
+    ) -> Self {
+        Self {
+            crm,
+            identity,
+            iam,
+            people,
+            people_authority,
+            organization,
+            management,
+        }
+    }
+}
+
 pub struct CurrentCrmSalesRecipientEligibility<'a> {
     crm: &'a CurrentCrmActivityRecipientSource,
     identity: &'a CurrentSalesAssignmentJoin,
@@ -55,13 +87,15 @@ impl CurrentCrmSalesRecipientEligibility<'_> {
     pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
         if evaluate(
             c,
-            self.crm,
-            self.identity,
-            self.iam,
-            self.people,
-            self.people_authority,
-            self.organization,
-            self.management,
+            &Sources {
+                crm: self.crm,
+                identity: self.identity,
+                iam: self.iam,
+                people: self.people,
+                people_authority: self.people_authority,
+                organization: self.organization,
+                management: self.management,
+            },
         )
         .await?
             != self.eligible
@@ -79,47 +113,29 @@ impl CurrentCrmSalesRecipientEligibility<'_> {
 
 pub async fn inspect_crm_sales_recipient_eligibility<'a>(
     c: &mut PgConnection,
-    crm: &'a CurrentCrmActivityRecipientSource,
-    identity: &'a CurrentSalesAssignmentJoin,
-    iam: &'a CurrentSalesIamBoundary,
-    people: &'a CurrentSalesWorkforceJoin,
-    people_authority: &'a CurrentPeopleSalesAuthorityBoundary,
-    organization: &'a CurrentOrganizationSalesAuthorityBoundary,
-    management: &'a CurrentBetaPolicyAuthorityBoundary,
+    sources: &Sources<'a>,
 ) -> Result<CurrentCrmSalesRecipientEligibility<'a>, Error> {
-    let eligible = evaluate(
-        c,
-        crm,
-        identity,
-        iam,
-        people,
-        people_authority,
-        organization,
-        management,
-    )
-    .await?;
+    let eligible = evaluate(c, sources).await?;
     Ok(CurrentCrmSalesRecipientEligibility {
-        crm,
-        identity,
-        iam,
-        people,
-        people_authority,
-        organization,
-        management,
+        crm: sources.crm,
+        identity: sources.identity,
+        iam: sources.iam,
+        people: sources.people,
+        people_authority: sources.people_authority,
+        organization: sources.organization,
+        management: sources.management,
         eligible,
     })
 }
 
-async fn evaluate(
-    c: &mut PgConnection,
-    crm: &CurrentCrmActivityRecipientSource,
-    identity: &CurrentSalesAssignmentJoin,
-    iam: &CurrentSalesIamBoundary,
-    people: &CurrentSalesWorkforceJoin,
-    people_authority: &CurrentPeopleSalesAuthorityBoundary,
-    organization: &CurrentOrganizationSalesAuthorityBoundary,
-    management: &CurrentBetaPolicyAuthorityBoundary,
-) -> Result<bool, Error> {
+async fn evaluate(c: &mut PgConnection, sources: &Sources<'_>) -> Result<bool, Error> {
+    let crm = sources.crm;
+    let identity = sources.identity;
+    let iam = sources.iam;
+    let people = sources.people;
+    let people_authority = sources.people_authority;
+    let organization = sources.organization;
+    let management = sources.management;
     crm.require_current(&mut *c).await?;
     identity.require_current(&mut *c).await?;
     iam.require_current(&mut *c).await?;

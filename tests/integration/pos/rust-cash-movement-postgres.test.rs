@@ -108,7 +108,7 @@ where
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)

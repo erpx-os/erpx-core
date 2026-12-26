@@ -7,20 +7,23 @@
 
 use crate::application::purchases::CompanyPurchaseFacts;
 use crate::domain::capability_decision::{
-    CapabilityGate, EffectiveCapabilityDecision, EffectiveCapabilityInput, capability_revision,
-    decision_revision, effective_capability_decision,
+    CapabilityGate, DelegatedInput, DelegationGate, EffectiveCapabilityDecision,
+    EffectiveCapabilityInput, capability_revision, decision_revision, delegated_decision_revision,
+    effective_capability_decision, effective_capability_decision_delegated,
 };
 use crate::domain::packages::{
     CapabilityPurpose, CommercialCatalogue, PackageDecision, PackageDecisionCode,
     PackageEnforcementMode,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 pub const MAX_CAPABILITIES: usize = 256;
-pub const MAX_CAPABILITY_BYTES: usize = 128;
+pub const MAX_CAPABILITY_CHARS: usize = 128;
 pub const MAX_GRANTS: usize = 1024;
 pub const MAX_HISTORY_RIGHTS: usize = 4096;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -97,6 +100,20 @@ pub trait CapabilityDecisionPort {
         record: &CapabilityGate,
     ) -> impl Future<Output = Result<CapabilityDecisionObservation, Self::Error>> + Send;
 
+    #[allow(clippy::too_many_arguments)]
+    fn decide_delegated(
+        &mut self,
+        actor_company_id: &CompanyId,
+        capability: &str,
+        purpose: CapabilityPurpose,
+        mode: PackageEnforcementMode,
+        now: TimestampMillis,
+        release: &CapabilityGate,
+        authority: &CapabilityGate,
+        record: &CapabilityGate,
+        delegation: &DelegationGate,
+    ) -> impl Future<Output = Result<CapabilityDecisionObservation, Self::Error>> + Send;
+
     fn check(
         &mut self,
         capability: &str,
@@ -139,7 +156,7 @@ impl CapabilityCheck {
 }
 
 pub fn validate_capability(capability: &str) -> Result<(), BusinessError> {
-    if capability.is_empty() || capability.len() > MAX_CAPABILITY_BYTES {
+    if capability.is_empty() || capability.chars().count() > MAX_CAPABILITY_CHARS {
         return Err(BusinessError::invalid(
             "COMMERCIAL_CAPABILITY_REQUIRED",
             "Choose one bounded owner capability.",
@@ -162,7 +179,7 @@ pub fn validate_purchase_facts(
     for grant in &facts.grants {
         if grant.company_id != company_id
             || grant.package_id.is_empty()
-            || grant.package_id.len() > 200
+            || grant.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&grant.package_version)
             || !(1..=MAX_SAFE).contains(&grant.version)
             || !matches!(grant.state.as_str(), "active" | "draining" | "inactive")
@@ -179,11 +196,11 @@ pub fn validate_purchase_facts(
     for right in &facts.history {
         if right.company_id != company_id
             || right.package_id.is_empty()
-            || right.package_id.len() > 200
+            || right.package_id.chars().count() > 200
             || !(1..=MAX_SAFE).contains(&right.package_version)
             || !(1..=MAX_SAFE).contains(&right.source_grant_version)
             || right.source_event_id.is_empty()
-            || right.source_event_id.len() > 200
+            || right.source_event_id.chars().count() > 200
             || !(0..=MAX_SAFE).contains(&right.retained_at)
             || !retained.insert((right.package_id.as_str(), right.package_version))
         {
@@ -281,6 +298,76 @@ pub fn decide_effective_capability(
     );
     let source_revision = capability_revision(company_id, &facts.grants, &facts.history, now)?;
     let revision = decision_revision(&source_revision, capability, purpose, &decision)?;
+    Ok(CapabilityDecisionObservation {
+        company_id: company_id.to_owned(),
+        capability: capability.to_owned(),
+        purpose,
+        decision,
+        source_revision,
+        revision,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn decide_delegated_capability(
+    catalogue: &CommercialCatalogue,
+    facts: &CompanyPurchaseFacts,
+    actor_company_id: &CompanyId,
+    actor_facts: &CompanyPurchaseFacts,
+    company_id: &str,
+    capability: &str,
+    purpose: CapabilityPurpose,
+    _mode: PackageEnforcementMode,
+    now: TimestampMillis,
+    release: &CapabilityGate,
+    authority: &CapabilityGate,
+    record: &CapabilityGate,
+    delegation: &DelegationGate,
+) -> Result<CapabilityDecisionObservation, BusinessError> {
+    validate_capability(capability)?;
+    if company_id.is_empty() || actor_company_id.as_str().is_empty() {
+        return Err(BusinessError::invalid(
+            "COMMERCIAL_COMPANY_REQUIRED",
+            "Choose the company for this decision.",
+        ));
+    }
+    validate_purchase_facts(company_id, facts)?;
+    if actor_company_id.as_str() != company_id {
+        validate_purchase_facts(actor_company_id.as_str(), actor_facts)?;
+    }
+    let decision = effective_capability_decision_delegated(
+        catalogue,
+        DelegatedInput {
+            base: EffectiveCapabilityInput {
+                company_id,
+                capability,
+                purpose,
+                grants: &facts.grants,
+                history: &facts.history,
+                now,
+                release,
+                authority,
+                record,
+            },
+            actor_company_id,
+            actor_grants: &actor_facts.grants,
+            actor_history: &actor_facts.history,
+            delegation,
+        },
+    );
+    let source_revision = capability_revision(company_id, &facts.grants, &facts.history, now)?;
+    let revision = if actor_company_id.as_str() == company_id {
+        decision_revision(&source_revision, capability, purpose, &decision)?
+    } else {
+        delegated_decision_revision(
+            &source_revision,
+            capability,
+            purpose,
+            &decision,
+            actor_company_id,
+            delegation,
+        )?
+    };
     Ok(CapabilityDecisionObservation {
         company_id: company_id.to_owned(),
         capability: capability.to_owned(),
@@ -415,8 +502,460 @@ fn disabled_access() -> PurchasedAccess {
 }
 
 fn invalid_facts() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "COMMERCIAL_PURCHASE_FACTS_INVALID",
         "The current Commercial purchase facts are invalid.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_bound_counts_unicode_scalars() {
+        assert!(validate_capability(&"ก".repeat(128)).is_ok());
+        assert!(validate_capability(&"😀".repeat(128)).is_ok());
+        assert!(validate_capability(&"ก".repeat(129)).is_err());
+    }
+
+    #[test]
+    fn invalid_purchase_facts_are_unavailable() {
+        let facts = CompanyPurchaseFacts {
+            grants: vec![crate::domain::packages::CompanyPackageGrant {
+                company_id: "company-2".into(),
+                package_id: "legal".into(),
+                package_version: 1,
+                state: "active".into(),
+                starts_at: 0,
+                ends_at: None,
+                version: 1,
+                reason: "r".into(),
+                evidence: "e".into(),
+            }],
+            history: Vec::new(),
+        };
+        let error = validate_purchase_facts("company-1", &facts).unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_PURCHASE_FACTS_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn purchase_fact_id_bounds_count_unicode_scalars() {
+        let grant = crate::domain::packages::CompanyPackageGrant {
+            company_id: "company-1".into(),
+            package_id: "ก".repeat(200),
+            package_version: 1,
+            state: "active".into(),
+            starts_at: 0,
+            ends_at: None,
+            version: 1,
+            reason: "r".into(),
+            evidence: "e".into(),
+        };
+        let facts = CompanyPurchaseFacts {
+            grants: vec![grant.clone()],
+            history: Vec::new(),
+        };
+        assert!(validate_purchase_facts("company-1", &facts).is_ok());
+        let mut over = grant;
+        over.package_id = "ก".repeat(201);
+        let facts = CompanyPurchaseFacts {
+            grants: vec![over],
+            history: Vec::new(),
+        };
+        assert!(validate_purchase_facts("company-1", &facts).is_err());
+    }
+
+    fn grant_for(company_id: &str) -> crate::domain::packages::CompanyPackageGrant {
+        crate::domain::packages::CompanyPackageGrant {
+            company_id: company_id.into(),
+            package_id: "legal".into(),
+            package_version: 1,
+            state: "active".into(),
+            starts_at: 0,
+            ends_at: None,
+            version: 1,
+            reason: "r".into(),
+            evidence: "e".into(),
+        }
+    }
+
+    fn ready_gate(revision: &str) -> CapabilityGate {
+        CapabilityGate {
+            allowed: true,
+            revision: revision.into(),
+        }
+    }
+
+    fn company(id: &str) -> CompanyId {
+        CompanyId::new(id).unwrap()
+    }
+
+    fn verified(actor: &str, target: &str) -> DelegationGate {
+        DelegationGate::verified(company(actor), target, "delegation-1".into()).unwrap()
+    }
+
+    #[test]
+    fn delegated_cross_company_requires_gate_and_actor_entitlement() {
+        let catalogue = crate::adapters::package_catalogue::current_package_catalogue().unwrap();
+        let target = CompanyPurchaseFacts {
+            grants: vec![grant_for("company-b")],
+            history: Vec::new(),
+        };
+        let actor_entitled = CompanyPurchaseFacts {
+            grants: vec![grant_for("company-a")],
+            history: Vec::new(),
+        };
+        let actor_empty = CompanyPurchaseFacts {
+            grants: Vec::new(),
+            history: Vec::new(),
+        };
+        let release = ready_gate("release-1");
+        let authority = ready_gate("authority-1");
+        let record = ready_gate("record-1");
+        let delegation = verified("company-a", "company-b");
+        let withheld = DelegationGate::withheld(company("company-a"), "company-b");
+        assert!(
+            DelegationGate::verified(company("company-a"), "company-b", String::new()).is_none()
+        );
+        assert!(
+            DelegationGate::verified(company("company-b"), "company-b", "delegation-1".into())
+                .is_none()
+        );
+        assert!(DelegationGate::verified(company("company-a"), "company-b", " ".into()).is_none());
+        assert!(
+            DelegationGate::verified(company("company-a"), "", "delegation-1".into()).is_none()
+        );
+        assert!(
+            DelegationGate::verified(company("company-a"), " ", "delegation-1".into()).is_none()
+        );
+        assert_eq!(delegation.actor_company_id().as_str(), "company-a");
+        assert_eq!(delegation.target_company_id(), "company-b");
+        assert_eq!(delegation.revision(), "delegation-1");
+        assert!(withheld.revision().is_empty());
+        assert_eq!(withheld.target_company_id(), "company-b");
+        let decide = |actor_company_id: &CompanyId,
+                      actor_facts: &CompanyPurchaseFacts,
+                      delegation: &DelegationGate,
+                      authority: &CapabilityGate,
+                      facts: &CompanyPurchaseFacts| {
+            decide_delegated_capability(
+                &catalogue,
+                facts,
+                actor_company_id,
+                actor_facts,
+                "company-b",
+                "legal.contracts",
+                CapabilityPurpose::NewWork,
+                PackageEnforcementMode::Enforced,
+                TimestampMillis::new(1000),
+                &release,
+                authority,
+                &record,
+                delegation,
+            )
+            .unwrap()
+        };
+
+        let same_company =
+            decide(&company("company-b"), &actor_empty, &withheld, &authority, &target);
+        let plain = decide_effective_capability(
+            &catalogue,
+            &target,
+            "company-b",
+            "legal.contracts",
+            CapabilityPurpose::NewWork,
+            TimestampMillis::new(1000),
+            &release,
+            &authority,
+            &record,
+        )
+        .unwrap();
+        assert!(same_company.decision.allowed);
+        assert_eq!(same_company.decision.code.as_code(), "GRANTED");
+        assert_eq!(same_company.revision, plain.revision);
+        assert_eq!(same_company.source_revision, plain.source_revision);
+
+        let denied =
+            decide(&company("company-a"), &actor_entitled, &withheld, &authority, &target);
+        assert!(!denied.decision.allowed);
+        assert_eq!(denied.decision.code.as_code(), "DELEGATION_REQUIRED");
+
+        let mismatched = verified("company-a", "company-c");
+        let denied = decide(
+            &company("company-a"),
+            &actor_entitled,
+            &mismatched,
+            &authority,
+            &target,
+        );
+        assert!(!denied.decision.allowed);
+        assert_eq!(denied.decision.code.as_code(), "DELEGATION_REQUIRED");
+
+        let denied =
+            decide(&company("company-a"), &actor_empty, &delegation, &authority, &target);
+        assert!(!denied.decision.allowed);
+        assert_eq!(denied.decision.code.as_code(), "PACKAGE_REQUIRED");
+
+        let granted = decide(
+            &company("company-a"),
+            &actor_entitled,
+            &delegation,
+            &authority,
+            &target,
+        );
+        assert!(granted.decision.allowed);
+        assert_eq!(granted.decision.code.as_code(), "GRANTED");
+        assert_ne!(granted.revision, plain.revision);
+
+        let no_authority = CapabilityGate {
+            allowed: false,
+            revision: "authority-1".into(),
+        };
+        let denied = decide(
+            &company("company-a"),
+            &actor_entitled,
+            &delegation,
+            &no_authority,
+            &target,
+        );
+        assert!(!denied.decision.allowed);
+        assert_eq!(denied.decision.code.as_code(), "AUTHORITY_REQUIRED");
+
+        let empty_target = CompanyPurchaseFacts {
+            grants: Vec::new(),
+            history: Vec::new(),
+        };
+        let denied = decide(
+            &company("company-a"),
+            &actor_empty,
+            &withheld,
+            &authority,
+            &empty_target,
+        );
+        assert!(!denied.decision.allowed);
+        assert_eq!(denied.decision.code.as_code(), "DELEGATION_REQUIRED");
+
+        let denied = decide(
+            &company("company-a"),
+            &actor_entitled,
+            &delegation,
+            &authority,
+            &empty_target,
+        );
+        assert!(!denied.decision.allowed);
+        assert_eq!(denied.decision.code.as_code(), "PACKAGE_REQUIRED");
+
+        let foreign_actor = CompanyPurchaseFacts {
+            grants: vec![grant_for("company-z")],
+            history: Vec::new(),
+        };
+        let error = decide_delegated_capability(
+            &catalogue,
+            &target,
+            &company("company-a"),
+            &foreign_actor,
+            "company-b",
+            "legal.contracts",
+            CapabilityPurpose::NewWork,
+            PackageEnforcementMode::Enforced,
+            TimestampMillis::new(1000),
+            &release,
+            &authority,
+            &record,
+            &delegation,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_PURCHASE_FACTS_INVALID");
+
+        let error = decide_delegated_capability(
+            &catalogue,
+            &target,
+            &company("company-a"),
+            &actor_entitled,
+            "",
+            "legal.contracts",
+            CapabilityPurpose::NewWork,
+            PackageEnforcementMode::Enforced,
+            TimestampMillis::new(1000),
+            &release,
+            &authority,
+            &record,
+            &delegation,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_COMPANY_REQUIRED");
+
+        let error = decide_delegated_capability(
+            &catalogue,
+            &foreign_actor,
+            &company("company-a"),
+            &foreign_actor,
+            "company-b",
+            "legal.contracts",
+            CapabilityPurpose::NewWork,
+            PackageEnforcementMode::Disabled,
+            TimestampMillis::new(1000),
+            &release,
+            &authority,
+            &record,
+            &delegation,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_PURCHASE_FACTS_INVALID");
+    }
+
+    #[test]
+    fn rollout_modes_never_widen_delegated_decision() {
+        let catalogue = crate::adapters::package_catalogue::current_package_catalogue().unwrap();
+        let target = CompanyPurchaseFacts {
+            grants: vec![grant_for("company-b")],
+            history: Vec::new(),
+        };
+        let entitled = CompanyPurchaseFacts {
+            grants: vec![grant_for("company-a")],
+            history: Vec::new(),
+        };
+        let empty = CompanyPurchaseFacts {
+            grants: Vec::new(),
+            history: Vec::new(),
+        };
+        let release = ready_gate("release-1");
+        let authority = ready_gate("authority-1");
+        let record = ready_gate("record-1");
+        let delegation = verified("company-a", "company-b");
+        let withheld = DelegationGate::withheld(company("company-a"), "company-b");
+        let decide = |mode: PackageEnforcementMode,
+                      actor: &CompanyId,
+                      actor_facts: &CompanyPurchaseFacts,
+                      gate: &DelegationGate,
+                      release: &CapabilityGate,
+                      authority: &CapabilityGate|
+         -> CapabilityDecisionObservation {
+            decide_delegated_capability(
+                &catalogue,
+                &target,
+                actor,
+                actor_facts,
+                "company-b",
+                "legal.contracts",
+                CapabilityPurpose::NewWork,
+                mode,
+                TimestampMillis::new(1000),
+                release,
+                authority,
+                &record,
+                gate,
+            )
+            .unwrap()
+        };
+        let modes = [
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow,
+            PackageEnforcementMode::Enforced,
+        ];
+        for mode in modes {
+            let refused = decide(
+                mode,
+                &company("company-a"),
+                &entitled,
+                &withheld,
+                &release,
+                &authority,
+            );
+            assert!(!refused.decision.allowed);
+            assert_eq!(refused.decision.code.as_code(), "DELEGATION_REQUIRED");
+            let refused = decide(
+                mode,
+                &company("company-a"),
+                &empty,
+                &delegation,
+                &release,
+                &authority,
+            );
+            assert!(!refused.decision.allowed);
+            assert_eq!(refused.decision.code.as_code(), "PACKAGE_REQUIRED");
+            let no_authority = CapabilityGate {
+                allowed: false,
+                revision: "authority-1".into(),
+            };
+            let refused = decide(
+                mode,
+                &company("company-a"),
+                &entitled,
+                &delegation,
+                &release,
+                &no_authority,
+            );
+            assert!(!refused.decision.allowed);
+            assert_eq!(refused.decision.code.as_code(), "AUTHORITY_REQUIRED");
+            let no_release = CapabilityGate {
+                allowed: true,
+                revision: String::new(),
+            };
+            let refused = decide(
+                mode,
+                &company("company-a"),
+                &entitled,
+                &delegation,
+                &no_release,
+                &authority,
+            );
+            assert!(!refused.decision.allowed);
+            assert_eq!(refused.decision.code.as_code(), "RELEASE_NOT_READY");
+            let granted = decide(
+                mode,
+                &company("company-a"),
+                &entitled,
+                &delegation,
+                &release,
+                &authority,
+            );
+            assert!(granted.decision.allowed);
+            assert_eq!(granted.decision.code.as_code(), "GRANTED");
+            assert_ne!(granted.revision, "disabled");
+            assert_ne!(granted.source_revision, "disabled");
+        }
+        let granted = modes.map(|mode| {
+            decide(
+                mode,
+                &company("company-a"),
+                &entitled,
+                &delegation,
+                &release,
+                &authority,
+            )
+        });
+        assert_eq!(granted[0], granted[1]);
+        assert_eq!(granted[1], granted[2]);
+        let same = decide(
+            PackageEnforcementMode::Disabled,
+            &company("company-b"),
+            &empty,
+            &withheld,
+            &release,
+            &authority,
+        );
+        assert!(same.decision.allowed);
+        assert_eq!(same.decision.code.as_code(), "GRANTED");
+        let error = decide_delegated_capability(
+            &catalogue,
+            &target,
+            &company("company-a"),
+            &entitled,
+            "",
+            "legal.contracts",
+            CapabilityPurpose::NewWork,
+            PackageEnforcementMode::Disabled,
+            TimestampMillis::new(1000),
+            &release,
+            &authority,
+            &record,
+            &delegation,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "COMMERCIAL_COMPANY_REQUIRED");
+    }
 }

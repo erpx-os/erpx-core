@@ -55,7 +55,7 @@ export type OperationalAttachmentUnit<Effect> = {
         companyId: string;
     }): Promise<TargetRow | null>;
     versionGuard(commandId: string, targetType: string, targetId: string, companyId: string, version: number, index: number): Effect | null;
-    versionStep(targetType: string, targetId: string, expectedVersion: number, now: number): Effect | null;
+    versionStep(targetType: string, targetId: string, expectedVersion: number, now: number, companyId?: string): Effect | null;
 };
 export type TargetRow = {
     company_id: string;
@@ -204,6 +204,6 @@ export function createOperationalAttachmentPolicy<Effect>(ports: {
         return targetScope(row, operation);
     }
     function remainingOperationalAttachmentTargetVersionGuard(db: OperationalAttachmentUnit<Effect>, commandId: string, targetType: string, targetId: string, companyId: string, version: number, index: number): Effect | null { return db.versionGuard(commandId, targetType, targetId, companyId, version, index); }
-    function remainingOperationalAttachmentRecordVersionStep(db: OperationalAttachmentUnit<Effect>, targetType: string, targetId: string, expectedVersion: number, now: number): Effect | null { return db.versionStep(targetType, targetId, expectedVersion, now); }
+    function remainingOperationalAttachmentRecordVersionStep(db: OperationalAttachmentUnit<Effect>, targetType: string, targetId: string, expectedVersion: number, now: number, companyId?: string): Effect | null { return db.versionStep(targetType, targetId, expectedVersion, now, companyId); }
     return { remainingOperationalAttachmentPolicies, authorizeRemainingOperationalAttachmentTarget, remainingOperationalAttachmentTargetVersionGuard, remainingOperationalAttachmentRecordVersionStep };
 }

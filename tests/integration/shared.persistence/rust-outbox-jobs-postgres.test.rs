@@ -5,13 +5,15 @@
 mod fixture;
 
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, MigrationTrack, OutboxJob, OutboxJobHandler, PgTransactionError, WorkerFuture,
-    WorkerOutcome, WorkerSupervisor, WorkerTarget, claim, complete, fail, load_migrations,
-    migrate_database, renew, requeue_dead_letter, requeue_dead_letter_with_audit, worker_failure,
+    DatabasePool, DeadLetterRequeue, MigrationTrack, OutboxJob, OutboxJobHandler,
+    PgTransactionError, WorkerFuture, WorkerOutcome, WorkerSupervisor, WorkerTarget, claim,
+    complete, fail, load_migrations, migrate_database, renew, requeue_dead_letter,
+    requeue_dead_letter_with_audit, worker_failure,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::PgPool;
 use std::{
+    borrow::Cow,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -75,6 +77,55 @@ async fn claims_renews_completes_exactly_one_owned_lease() {
         .unwrap();
         assert_eq!(row, (Some(3_000), Some(3_000), None, None));
         assert!(claim(&mut c, only, "token-3", 90_000).await.unwrap().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn expired_lease_cannot_acknowledge_or_renew() {
+    fixture::with_database(1, |pool| async move {
+        setup(&pool).await;
+        let mut c = pool.raw().acquire().await.unwrap();
+        let only = "e.event_type LIKE 'field.order.%' AND e.aggregate_id='order-1'";
+        let claimed = claim(&mut c, only, "token-1", 1_000).await.unwrap().unwrap();
+        assert_eq!(claimed.id, "native-1");
+        assert_eq!(claimed.attempts, 1);
+        let deadline: i64 =
+            sqlx::query_scalar("SELECT claim_until FROM outbox_events WHERE id='native-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(deadline, 91_000);
+        assert!(renew(&mut c, &claimed.id, &claimed.lease_token, deadline).await.unwrap());
+        let renewed_deadline: i64 =
+            sqlx::query_scalar("SELECT claim_until FROM outbox_events WHERE id='native-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(renewed_deadline, 181_000);
+        assert!(claim(&mut c, only, "token-2", renewed_deadline).await.unwrap().is_none());
+        let before: (Option<String>, Option<i64>, i64, Option<i64>, Option<i64>, Option<i64>, Option<String>, i64) = sqlx::query_as(
+            "SELECT lease_token,claim_until,attempts,processed_at,published_at,dead_letter_at,last_error,next_attempt_at FROM outbox_events WHERE id='native-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(before, (Some("token-1".into()), Some(181_000), 1, None, None, None, None, 0));
+        let stale = renewed_deadline + 1;
+        assert!(!renew(&mut c, &claimed.id, &claimed.lease_token, stale).await.unwrap());
+        assert!(!complete(&mut c, &claimed.id, &claimed.lease_token, stale).await.unwrap());
+        assert!(!fail(&mut c, &claimed.id, &claimed.lease_token, claimed.attempts, stale, "STALE").await.unwrap());
+        let after: (Option<String>, Option<i64>, i64, Option<i64>, Option<i64>, Option<i64>, Option<String>, i64) = sqlx::query_as(
+            "SELECT lease_token,claim_until,attempts,processed_at,published_at,dead_letter_at,last_error,next_attempt_at FROM outbox_events WHERE id='native-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(after, before);
+        let reclaimed = claim(&mut c, only, "token-2", stale).await.unwrap().unwrap();
+        assert_eq!(reclaimed.id, "native-1");
+        assert_eq!(reclaimed.lease_token, "token-2");
+        assert_eq!(reclaimed.attempts, 2);
     })
     .await;
 }
@@ -171,6 +222,125 @@ async fn static_owner_predicate_is_required_and_the_native_fence_stays_closed() 
             complete(&mut c, &native.id, &native.lease_token, 1_100)
                 .await
                 .unwrap()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_cannot_spoof_reserved_field_order_event() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::query(
+            "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,\
+             aggregate_version,payload_json,created_at,next_attempt_at,attempts) VALUES \
+             ('graph-spoof-1','graph-spoof-command','field.order.created','graph_run','run-1',1,'{}',60,0,0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut c = pool.raw().acquire().await.unwrap();
+        let denied = sqlx::query("UPDATE outbox_events SET event_type='field.order.shipped',lease_token='graph-spoof' WHERE id='graph-spoof-1'")
+            .execute(&mut *c)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.as_database_error().and_then(|error| error.code()),
+            Some(Cow::Borrowed("23514"))
+        );
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
+        );
+        let row: (String, String, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT event_type,aggregate_type,lease_token,processed_at FROM outbox_events WHERE id='graph-spoof-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "field.order.created".to_string(),
+                "graph_run".to_string(),
+                None,
+                None
+            )
+        );
+        let claimed = claim(
+            &mut c,
+            "e.event_type LIKE 'field.order.%' AND e.aggregate_id='run-1'",
+            "native-token",
+            1_000,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(claimed.id, "graph-spoof-1");
+        assert_eq!(claimed.aggregate_type, "graph_run");
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        let denied =
+            sqlx::query("UPDATE outbox_events SET processed_at=2000 WHERE id='graph-spoof-1'")
+                .execute(&mut *c)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
+        );
+        let mut other = pool.raw().acquire().await.unwrap();
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *other)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        let denied =
+            sqlx::query("UPDATE outbox_events SET lease_token='graph-spoof' WHERE id='graph-spoof-1'")
+                .execute(&mut *other)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
+        );
+        drop(other);
+        drop(c);
+        let mut reused = pool.raw().acquire().await.unwrap();
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *reused)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        assert!(complete(&mut reused, &claimed.id, &claimed.lease_token, 2_000).await.unwrap());
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *reused)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        let denied =
+            sqlx::query("UPDATE outbox_events SET lease_token='graph-spoof' WHERE id='graph-spoof-1'")
+                .execute(&mut *reused)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
         );
     })
     .await;
@@ -421,30 +591,17 @@ async fn requeues_with_operator_audit_in_one_unit() {
         .await
         .unwrap();
         let mut tx = pool.raw().begin().await.unwrap();
-        assert!(!requeue_dead_letter_with_audit(
-            &mut tx,
-            "e.event_type='billing.invoice.issue'",
-            "dead-1",
-            500,
-            NOW,
-            "Operator recovery",
-            "audit-1",
-            "h001",
-        )
-        .await
-        .unwrap());
-        assert!(requeue_dead_letter_with_audit(
-            &mut tx,
-            "e.event_type LIKE 'field.order.%'",
-            "dead-1",
-            500,
-            NOW,
-            "Operator recovery",
-            "audit-1",
-            "h001",
-        )
-        .await
-        .unwrap());
+        let request = |owned| DeadLetterRequeue {
+            owned,
+            id: "dead-1",
+            dead_letter_at: 500,
+            now: NOW,
+            reason: "Operator recovery",
+            audit_id: "audit-1",
+            holding_id: "h001",
+        };
+        assert!(!requeue_dead_letter_with_audit(&mut tx, request("e.event_type='billing.invoice.issue'")).await.unwrap());
+        assert!(requeue_dead_letter_with_audit(&mut tx, request(OWNED)).await.unwrap());
         let state: (Option<i64>, i64, Option<String>) = sqlx::query_as(
             "SELECT dead_letter_at,attempts,last_error FROM outbox_events WHERE id='dead-1'",
         )

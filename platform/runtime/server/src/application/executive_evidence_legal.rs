@@ -11,9 +11,9 @@
 use crate::domain::executive_evidence::unavailable;
 use crate::domain::executive_evidence_legal::{
     HOLDS_METRIC, LEGAL_PROVIDER_ID, LegalEvidenceCursor, LegalEvidenceFilters, LegalEvidenceRow,
-    LegalEvidenceSearchInput, LegalHoldRow, LegalObligationRow, OBLIGATIONS_METRIC, decode_cursor,
-    encode_cursor, forbidden, is_legal_metric, legal_fields, legal_href, not_found, query_hash,
-    read_hash_input, search_hash_input,
+    LegalEvidenceSearchInput, OBLIGATIONS_METRIC, decode_cursor, encode_cursor, forbidden,
+    is_legal_metric, legal_fields, legal_href, not_found, query_hash, read_hash_input,
+    search_hash_input,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
@@ -534,7 +534,8 @@ pub async fn read_legal_evidence(
 mod tests {
     use super::*;
     use crate::domain::executive_evidence_legal::{
-        HOLDS_METRIC as DOMAIN_HOLDS, OBLIGATIONS_METRIC as DOMAIN_OBLIGATIONS,
+        HOLDS_METRIC as DOMAIN_HOLDS, LegalHoldRow, LegalObligationRow,
+        OBLIGATIONS_METRIC as DOMAIN_OBLIGATIONS,
     };
     use erpx_platform_shared_server::public::FailureKind;
     use serde_json::json;

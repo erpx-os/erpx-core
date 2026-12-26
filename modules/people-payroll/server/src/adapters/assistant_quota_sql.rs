@@ -115,9 +115,15 @@ mod tests {
             EXPENSE_MONTHLY_USAGE_COUNT_SQL,
             "SELECT count(*) FROM expense_ai_usage WHERE company_id=$1 AND month=$2"
         );
-        assert!(
-            include_str!("pp-read-tail-r32-sources.ts")
-                .contains("SELECT ${cols} FROM ${table} WHERE ${c1}=? AND ${c2}=?")
+        let projection = crate::adapters::pp_read_tail_r32_sources::render_pp_rd32_two_col_projection(
+            "count(*)",
+            "expense_ai_usage",
+            "company_id",
+            "month",
+        );
+        assert_eq!(
+            projection.replacen('?', "$1", 1).replacen('?', "$2", 1),
+            EXPENSE_MONTHLY_USAGE_COUNT_SQL
         );
     }
 

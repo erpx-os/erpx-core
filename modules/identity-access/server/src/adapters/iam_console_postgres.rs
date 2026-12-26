@@ -31,28 +31,36 @@ use super::control_read_plan::{
 use super::iam_grants::{IamGrantActor, parse_iam_grant_input, validate_iam_grant};
 use super::identity_write_generated::generated_sql;
 use crate::application::iam_console::{
-    IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts, IamEvidencePorts,
-    IamMyAccessPorts,
+    EvidencePrepare, IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts,
+    IamEvidencePorts, IamInspectorPorts, IamMyAccessPorts, iam_overview,
 };
 use crate::domain::iam_console::{
-    AuditCursor, EvidenceTarget, IamConsoleActor, assert_company_scope, authorize, require_fresh,
-    text_of,
+    AuditCursor, EvidenceTarget, IamConsoleActor, assert_company_scope, authorize,
+    company_scope_required, require_fresh, text_of,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde_json::Value;
 use sqlx::{Column, PgConnection, Row};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 type Biz = BusinessError;
 
 fn biz(error: PgTransactionError<Biz>) -> Biz {
     match error {
         PgTransactionError::Business(error) => error,
-        PgTransactionError::Persistence(_) => BusinessError::new(
-            FailureKind::Unavailable,
-            "IAM_CONSOLE_PERSISTENCE_UNAVAILABLE",
-            "Identity storage is unavailable.",
-        ),
+        PgTransactionError::Persistence(error) => {
+            tracing::warn!(
+                code = error.code,
+                sql_state = error.sql_state(),
+                "iam console persistence failed"
+            );
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "IAM_CONSOLE_PERSISTENCE_UNAVAILABLE",
+                "Identity storage is unavailable.",
+            )
+        }
     }
 }
 
@@ -91,6 +99,10 @@ fn rows_value(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
 const ASSIGNMENTS_TAIL: &str = "m.status identity_status,m.login_policy,m.person_id,m.connection_id,m.version identity_version,mp.group_id,mapping_group.name group_name,mp.connection_id mapping_connection_id,i.enabled directory_enabled,i.observed_at,c.status connection_status FROM assignments a LEFT JOIN iam_members m ON m.user_id=a.user_id AND m.company_id=$1 LEFT JOIN iam_identities i ON i.id=m.identity_id LEFT JOIN iam_connections c ON c.id=m.connection_id LEFT JOIN iam_mappings mp ON a.source='directory' AND mp.id=a.source_id AND mp.company_id=a.company_id LEFT JOIN iam_groups mapping_group ON mapping_group.connection_id=mp.connection_id AND mapping_group.external_id=mp.group_id";
 
 const ASSIGNMENTS_TAIL_PLATFORM: &str = "m.status identity_status,m.login_policy,m.person_id,m.connection_id,m.version identity_version,mp.group_id,mapping_group.name group_name,mp.connection_id mapping_connection_id,i.enabled directory_enabled,i.observed_at,c.status connection_status FROM platform_assignments a LEFT JOIN iam_members m ON m.user_id=a.user_id AND m.company_id=$1 LEFT JOIN iam_identities i ON i.id=m.identity_id LEFT JOIN iam_connections c ON c.id=m.connection_id LEFT JOIN iam_mappings mp ON a.source='directory' AND mp.id=a.source_id AND mp.company_id='platform' LEFT JOIN iam_groups mapping_group ON mapping_group.connection_id=mp.connection_id AND mapping_group.external_id=mp.group_id";
+
+const ROLE_IDS_SQL: &str = "SELECT DISTINCT r.id FROM iam_roles r WHERE r.company_id IN ('*',$1) AND r.status='active' ORDER BY r.id";
+
+const ROLE_SQL: &str = "SELECT r.id,r.name,r.published_revision revision,v.permissions_json permissions,v.grantable_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1";
 
 /// Holding-database console adapter. `control` is the Control DB
 /// connection for account/MFA/platform-identity reads when the
@@ -139,8 +151,7 @@ impl IamConsoleReadPorts for PgIamConsole<'_> {
     }
     fn role_ids<'a>(&'a mut self, company_id: &'a str) -> IamConsoleFuture<'a, Vec<String>> {
         Box::pin(async move {
-            let sql = "SELECT r.id FROM iam_roles r WHERE r.company_id IN ('*',$1) AND r.status='active' ORDER BY r.id";
-            let rows = sqlx::query(sql)
+            let rows = sqlx::query(ROLE_IDS_SQL)
                 .bind(company_id)
                 .fetch_all(&mut *self.connection)
                 .await
@@ -158,8 +169,7 @@ impl IamConsoleReadPorts for PgIamConsole<'_> {
         id: &'a str,
     ) -> IamConsoleFuture<'a, Option<Value>> {
         Box::pin(async move {
-            let sql = "SELECT r.id,r.name,v.published_revision revision,v.permissions_json permissions,v.grantable_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' LIMIT 1";
-            let row = sqlx::query(sql)
+            let row = sqlx::query(ROLE_SQL)
                 .bind(id)
                 .bind(company_id)
                 .fetch_optional(&mut *self.connection)
@@ -844,7 +854,9 @@ impl IamMyAccessPorts for PgIamMyAccess<'_> {
         now: i64,
     ) -> IamConsoleFuture<'a, Vec<Value>> {
         Box::pin(async move {
-            let _ = holding_id;
+            if holding_id != self.holding_id {
+                return Err(company_scope_required());
+            }
             let sql = "SELECT a.*,n.display_name company_name,s.display_name scope_name,m.status identity_status,m.login_policy,iam_assignment_active(a.id,$1) active FROM assignments a LEFT JOIN organization_nodes n ON n.id=a.company_id LEFT JOIN organization_nodes s ON s.id=a.scope_node_id LEFT JOIN iam_members m ON m.user_id=a.user_id AND m.company_id=a.company_id WHERE a.user_id=$2 ORDER BY n.display_name,a.role";
             let rows = sqlx::query(sql)
                 .bind(now)
@@ -874,13 +886,17 @@ impl IamMyAccessPorts for PgIamMyAccess<'_> {
         id: &'a str,
     ) -> IamConsoleFuture<'a, Option<Value>> {
         Box::pin(async move {
-            let _ = holding_id;
+            if company_id != "platform"
+                && holding_id.is_some_and(|holding| holding != self.holding_id)
+            {
+                return Err(company_scope_required());
+            }
             let connection: &mut PgConnection = if company_id == "platform" {
                 self.control_conn()
             } else {
                 &mut *self.connection
             };
-            let sql = "SELECT r.id,r.name,v.published_revision revision,v.permissions_json permissions FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' LIMIT 1";
+            let sql = "SELECT r.id,r.name,r.published_revision revision,v.permissions_json permissions FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1";
             let row = sqlx::query(sql)
                 .bind(id)
                 .bind(company_id)
@@ -939,16 +955,10 @@ impl IamEvidencePorts for PgIamConsole<'_> {
     }
     fn prepare<'a>(
         &'a mut self,
-        actor: &'a IamConsoleActor,
-        target: EvidenceTarget,
-        id: &'a str,
-        input: &'a crate::domain::iam_console::EvidenceInput,
-        version: i64,
-        purpose: &'a str,
-        binding_id: &'a str,
+        request: &'a EvidencePrepare<'a>,
     ) -> IamConsoleFuture<'a, Value> {
         Box::pin(async move {
-            let _ = (actor, target, id, input, version, purpose, binding_id);
+            let _ = request;
             Err(unavailable(
                 "ATTACHMENT_BINDING_COMPOSITION_REQUIRED",
                 "Sanitized attachment binding is owned by the files composition layer.",
@@ -978,5 +988,185 @@ impl IamEvidencePorts for PgIamConsole<'_> {
                 .map_err(biz)?;
             Ok(())
         })
+    }
+}
+
+const PERSON_SQL: &str = "SELECT person_id FROM iam_members WHERE company_id=$1 AND user_id=$2";
+const ALIASES_SQL: &str = "SELECT user_id FROM iam_members WHERE company_id=$1 AND person_id=$2";
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+pub(crate) async fn overview_value<P: IamConsoleReadPorts + ?Sized>(
+    ports: &mut P,
+    actor: &IamConsoleActor,
+) -> Result<Value, Biz> {
+    let definitions = super::permission_catalog::permission_catalog()?
+        .definitions()
+        .to_vec();
+    iam_overview(&definitions, ports, actor, false, now_ms()).await
+}
+
+fn access_required() -> Biz {
+    unavailable(
+        "IAM_INSPECTOR_ACCESS_COMPOSITION_REQUIRED",
+        "Cross-owner record access is owned by the composition layer.",
+    )
+}
+
+fn record_required() -> Biz {
+    unavailable(
+        "IAM_INSPECTOR_RECORD_COMPOSITION_REQUIRED",
+        "Cross-owner record facts are owned by the composition layer.",
+    )
+}
+
+fn flow_required() -> Biz {
+    unavailable(
+        "IAM_INSPECTOR_FLOW_COMPOSITION_REQUIRED",
+        "Cross-owner workflow facts are owned by the composition layer.",
+    )
+}
+
+impl IamInspectorPorts for PgIamConsole<'_> {
+    fn overview<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Value> {
+        Box::pin(async move { overview_value(self, actor).await })
+    }
+    fn person<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let row = sqlx::query(PERSON_SQL)
+                .bind(company_id)
+                .bind(user_id)
+                .fetch_optional(&mut *self.connection)
+                .await
+                .map_err(PgTransactionError::from)
+                .map_err(biz)?;
+            Ok(row
+                .and_then(|found| found.try_get::<Option<String>, _>("person_id").ok())
+                .flatten()
+                .filter(|value| !value.is_empty()))
+        })
+    }
+    fn aliases<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        person_id: &'a str,
+    ) -> IamConsoleFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let rows = sqlx::query(ALIASES_SQL)
+                .bind(company_id)
+                .bind(person_id)
+                .fetch_all(&mut *self.connection)
+                .await
+                .map_err(PgTransactionError::from)
+                .map_err(biz)?;
+            Ok(rows
+                .iter()
+                .filter_map(|row| row.try_get::<String, _>("user_id").ok())
+                .filter(|value| !value.is_empty())
+                .collect())
+        })
+    }
+    fn access<'a>(
+        &'a mut self,
+        _target: &'a Value,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        Box::pin(async move { Err(access_required()) })
+    }
+    fn record<'a>(
+        &'a mut self,
+        _company_id: &'a str,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        Box::pin(async move { Err(record_required()) })
+    }
+    fn flow<'a>(
+        &'a mut self,
+        _target: &'a Value,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> IamConsoleFuture<'a, (bool, Option<String>)> {
+        Box::pin(async move { Err(flow_required()) })
+    }
+    fn is_api_error(error: &BusinessError) -> bool {
+        error.kind != FailureKind::Unavailable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::control_read_plan::{
+        SQL_INSPECTOR_MEMBER_ALIASES, SQL_INSPECTOR_MEMBER_PERSON,
+    };
+    use super::*;
+
+    fn is_api(error: BusinessError) -> bool {
+        <PgIamConsole<'static> as IamInspectorPorts>::is_api_error(&error)
+    }
+
+    #[test]
+    fn api_error_only_for_deliberate_kinds() {
+        for kind in [
+            FailureKind::InvalidInput,
+            FailureKind::Unauthenticated,
+            FailureKind::Forbidden,
+            FailureKind::NotFound,
+            FailureKind::Conflict,
+        ] {
+            assert!(is_api(BusinessError::new(kind, "X", "x")));
+        }
+        assert!(!is_api(BusinessError::new(
+            FailureKind::Unavailable,
+            "X",
+            "x"
+        )));
+    }
+
+    #[test]
+    fn cross_owner_facts_fail_closed() {
+        for (error, code) in [
+            (
+                access_required(),
+                "IAM_INSPECTOR_ACCESS_COMPOSITION_REQUIRED",
+            ),
+            (
+                record_required(),
+                "IAM_INSPECTOR_RECORD_COMPOSITION_REQUIRED",
+            ),
+            (flow_required(), "IAM_INSPECTOR_FLOW_COMPOSITION_REQUIRED"),
+        ] {
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, code);
+            assert!(!is_api(error));
+        }
+    }
+
+    #[test]
+    fn role_sql_scopes_to_company_before_global() {
+        assert!(ROLE_IDS_SQL.starts_with("SELECT DISTINCT r.id FROM iam_roles r WHERE r.company_id IN ('*',$1)"));
+        assert!(ROLE_SQL.contains("WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1"));
+    }
+
+    #[test]
+    fn inspector_sql_matches_registered_plans() {
+        assert_eq!(
+            PERSON_SQL.replace("$1", "?").replace("$2", "?"),
+            SQL_INSPECTOR_MEMBER_PERSON
+        );
+        assert_eq!(
+            ALIASES_SQL.replace("$1", "?").replace("$2", "?"),
+            SQL_INSPECTOR_MEMBER_ALIASES
+        );
     }
 }

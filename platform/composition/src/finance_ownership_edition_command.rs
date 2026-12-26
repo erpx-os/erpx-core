@@ -28,8 +28,8 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::finance_ownership_edition_command::{
     FinanceOwnershipEditionCommandActor, FinanceOwnershipEditionCommandFacts,
-    decide_ownership_edition, lock_finance_ownership_edition_command_sources,
-    prepare_ownership_edition,
+    OwnershipEditionDecisionRequest, decide_ownership_edition,
+    lock_finance_ownership_edition_command_sources, prepare_ownership_edition,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -40,7 +40,9 @@ use erpx_identity_access_server::public::{
     },
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
@@ -63,6 +65,15 @@ fn scope() -> BusinessError {
 fn ownership_edition(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(error)
+            if error.code == "TRANSACTION_COMMIT_AMBIGUOUS" =>
+        {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "FINANCE_OWNERSHIP_EDITION_OUTCOME_UNKNOWN",
+                "The ownership edition outcome is unknown. Retry with the same command key to resolve it.",
+            )
+        }
         PgTransactionError::Persistence(_) => BusinessError::new(
             FailureKind::Unavailable,
             "FINANCE_OWNERSHIP_EDITION_COMMAND_UNAVAILABLE",
@@ -121,30 +132,36 @@ fn ownership_edition_actor(current: &AuthorizedWorkContext) -> FinanceOwnershipE
     }
 }
 
-fn ownership_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "FINANCE_OWNERSHIP_EDITION_COMMAND_UNAVAILABLE",
-        "The ownership edition command is unavailable.",
-    )
-}
-
 /// TS purchase scopes for one ownership operation: the actor
 /// Company's `finance.advanced` at the command purpose merged
 /// with every distinct source Company's `finance.accounting`
 /// at history purpose. Returns the combined purchased fact
 /// (owner rechecks it) and one witness per inspected Company,
 /// each minted by that Company's reader.
-async fn inspect_ownership_scopes(
-    c: &mut PgConnection,
+struct OwnershipScopesArgs<'a> {
+    c: &'a mut PgConnection,
     holding: HoldingId,
     catalogue: Arc<CommercialCatalogue>,
     mode: PackageEnforcementMode,
-    clock: &Arc<dyn Clock + Send + Sync>,
+    clock: &'a Arc<dyn Clock + Send + Sync>,
     actor_company: CompanyId,
     source_companies: Vec<CompanyId>,
     actor_purpose: CapabilityPurpose,
-) -> Result<(bool, Vec<(CompanyId, PurchaseWitness)>), BusinessError> {
+}
+
+async fn inspect_ownership_scopes(
+    args: OwnershipScopesArgs<'_>,
+) -> Result<(bool, Vec<(CompanyId, PurchaseWitness)>), PgTransactionError<BusinessError>> {
+    let OwnershipScopesArgs {
+        c,
+        holding,
+        catalogue,
+        mode,
+        clock,
+        actor_company,
+        source_companies,
+        actor_purpose,
+    } = args;
     let mut purchased = true;
     let mut witnesses = Vec::new();
     let actor_inspection =
@@ -157,8 +174,7 @@ async fn inspect_ownership_scopes(
                 },
                 clock.now(),
             )
-            .await
-            .map_err(ownership_edition)?;
+            .await?;
     actor_inspection.require_allowed()?;
     purchased &= actor_inspection
         .access
@@ -184,9 +200,8 @@ async fn inspect_ownership_scopes(
             },
             clock.now(),
         )
-        .await
-        .map_err(ownership_edition)?;
-        let witness = inspection.require_allowed()?.clone();
+        .await?;
+        let _witness = inspection.require_allowed()?.clone();
         purchased &= inspection
             .access
             .iter()
@@ -207,7 +222,7 @@ async fn ownership_record_purchase_companies(
     holding: &HoldingId,
     company: &CompanyId,
     ownership_id: &str,
-) -> Result<Vec<CompanyId>, BusinessError> {
+) -> Result<Vec<CompanyId>, PgTransactionError<BusinessError>> {
     let row = sqlx::query(
         "SELECT investor_entity_id,investee_entity_id FROM finance_ownership_interests WHERE id=$1 AND holding_id=$2 AND company_id=$3",
     )
@@ -215,17 +230,12 @@ async fn ownership_record_purchase_companies(
     .bind(holding.as_str())
     .bind(company.as_str())
     .fetch_optional(&mut *c)
-    .await
-    .map_err(|_| ownership_unavailable())?;
+    .await?;
     let Some(row) = row else {
         return Ok(Vec::new());
     };
-    let investor: String = row
-        .try_get("investor_entity_id")
-        .map_err(|_| ownership_unavailable())?;
-    let investee: String = row
-        .try_get("investee_entity_id")
-        .map_err(|_| ownership_unavailable())?;
+    let investor: String = row.try_get("investor_entity_id")?;
+    let investee: String = row.try_get("investee_entity_id")?;
     let joined = format!("{investor},{investee}");
     let rows = sqlx::query(
         "SELECT company_id FROM finance_group_entities WHERE holding_id=$1 AND id = ANY(string_to_array($2::text,','))",
@@ -233,14 +243,11 @@ async fn ownership_record_purchase_companies(
     .bind(holding.as_str())
     .bind(joined)
     .fetch_all(&mut *c)
-    .await
-    .map_err(|_| ownership_unavailable())?;
+    .await?;
     let mut companies = Vec::new();
     for row in rows {
-        let company_id: String = row
-            .try_get("company_id")
-            .map_err(|_| ownership_unavailable())?;
-        companies.push(CompanyId::new(company_id).map_err(|_| ownership_unavailable())?);
+        let company_id: String = row.try_get("company_id")?;
+        companies.push(CompanyId::new(company_id)?);
     }
     Ok(companies)
 }
@@ -341,17 +348,19 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 )
                             } else {
                                 let (purchased, witnesses) = inspect_ownership_scopes(
-                                    c,
-                                    holding.clone(),
-                                    catalogue.clone(),
-                                    mode,
-                                    &clock,
-                                    company.clone(),
-                                    vec![
-                                        CompanyId::new(input.investor_company_id.clone())?,
-                                        CompanyId::new(input.investee_company_id.clone())?,
-                                    ],
-                                    CapabilityPurpose::NewWork,
+                                    OwnershipScopesArgs {
+                                        c: &mut *c,
+                                        holding: holding.clone(),
+                                        catalogue: catalogue.clone(),
+                                        mode,
+                                        clock: &clock,
+                                        actor_company: company.clone(),
+                                        source_companies: vec![
+                                            CompanyId::new(input.investor_company_id.clone())?,
+                                            CompanyId::new(input.investee_company_id.clone())?,
+                                        ],
+                                        actor_purpose: CapabilityPurpose::NewWork,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -372,7 +381,7 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 )
                             };
                             lock_finance_ownership_edition_command_sources(c).await?;
-                            let actor = ownership_edition_actor(&current);
+                            let actor = ownership_edition_actor(current);
                             let result = prepare_ownership_edition(c, &actor, &facts, &command_key, &input, clock.now().get()).await?;
                             for (witness_company, witness) in &witnesses {
                                 PgCompanyPurchaseReader::new(
@@ -481,14 +490,16 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 let companies =
                                     ownership_record_purchase_companies(c, &holding, &company, &ownership_id).await?;
                                 let (purchased, witnesses) = inspect_ownership_scopes(
-                                    c,
-                                    holding.clone(),
-                                    catalogue.clone(),
-                                    mode,
-                                    &clock,
-                                    company.clone(),
-                                    companies,
-                                    CapabilityPurpose::SettleExisting,
+                                    OwnershipScopesArgs {
+                                        c: &mut *c,
+                                        holding: holding.clone(),
+                                        catalogue: catalogue.clone(),
+                                        mode,
+                                        clock: &clock,
+                                        actor_company: company.clone(),
+                                        source_companies: companies,
+                                        actor_purpose: CapabilityPurpose::SettleExisting,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -509,8 +520,16 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
                                 )
                             };
                             lock_finance_ownership_edition_command_sources(c).await?;
-                            let actor = ownership_edition_actor(&current);
-                            let result = decide_ownership_edition(c, &actor, &facts, &command_key, &ownership_id, action, &input, clock.now().get()).await?;
+                            let actor = ownership_edition_actor(current);
+                            let result = decide_ownership_edition(c, OwnershipEditionDecisionRequest {
+                                actor: &actor,
+                                facts: &facts,
+                                command: &command_key,
+                                ownership_id: &ownership_id,
+                                action,
+                                input: &input,
+                                now: clock.now().get(),
+                            }).await?;
                             for (witness_company, witness) in &witnesses {
                                 PgCompanyPurchaseReader::new(
                                     holding.clone(),
@@ -531,4 +550,38 @@ impl erpx_finance_server::public::finance_ownership_edition_command_http::Financ
         })
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_commit_maps_to_outcome_unknown() {
+        let error = ownership_edition(PgTransactionError::Persistence(
+            PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS"),
+        ));
+        assert_eq!(error.code, "FINANCE_OWNERSHIP_EDITION_OUTCOME_UNKNOWN");
+        assert!(matches!(error.kind, FailureKind::Unavailable));
+    }
+
+    #[test]
+    fn conclusive_persistence_maps_to_unavailable() {
+        let error = ownership_edition(PgTransactionError::Persistence(
+            PersistenceError::serialization_failure("TEST_SER"),
+        ));
+        assert_eq!(error.code, "FINANCE_OWNERSHIP_EDITION_COMMAND_UNAVAILABLE");
+        assert!(matches!(error.kind, FailureKind::Unavailable));
+    }
+
+    #[test]
+    fn business_errors_pass_through() {
+        let error = ownership_edition(PgTransactionError::Business(BusinessError::new(
+            FailureKind::Conflict,
+            "OWNERSHIP_CHANGED",
+            "Review the current owned ownership draft.",
+        )));
+        assert_eq!(error.code, "OWNERSHIP_CHANGED");
+        assert!(matches!(error.kind, FailureKind::Conflict));
+    }
 }

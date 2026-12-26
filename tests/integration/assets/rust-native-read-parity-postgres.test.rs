@@ -73,7 +73,7 @@ macro_rules! asset_sources {
 
 // Frozen native literals, byte-identical to the retired TypeScript statements.
 const FROZEN_FS_ROWS: &str =
-    "SELECT id,company_id,branch_id,department_id,lifecycle_status,warranty_end,version FROM operational_assets";
+    "SELECT id,company_id,branch_id,department_id,lifecycle_status,warranty_end,version FROM operational_assets WHERE company_id=?";
 const FROZEN_FS_IMAGE: &str =
     "SELECT to_jsonb(source)::text image FROM operational_assets source WHERE source.id=? AND source.company_id=?";
 /// Retired TypeScript clock scalar, now owner-planned on the native read route.
@@ -223,7 +223,7 @@ fn retired_statements_are_absent_from_typescript_authority() {
     assert!(!TS_PKG.contains("${assetSourceExistsSql(refs"));
     assert!(!TS_PKG.contains("NOT ${assetExistsSql("));
     assert!(!TS_PKG.contains("nativeAssetsReadConfigured"));
-    assert!(TS_PKG.contains("nativeAssetsReadAll<{kind:string;id:string;version:number;state:string;pending:boolean}>(kind,{companyId:input.companyId,isBase:full},database)"));
+    assert!(TS_PKG.contains("nativeAssetsReadAll<{kind:string;id:string;version:number;state:string;pending:boolean}>(kind,{isBase:full},database)"));
     // The package-obligation lease moved to a native lock plan: the TS adapter
     // names the kind and holds no inline lock literal, and the registry keeps
     // the retired statement byte-exact.
@@ -248,8 +248,8 @@ fn native_plans_match_frozen_literals() {
         (plans::RD_PACKAGE_CLOCK, FROZEN_PACKAGE_CLOCK),
         (plans::RD_FS_ASSET_SOURCE_ROWS, FROZEN_FS_ROWS),
         (plans::RD_FS_ASSET_ATTACHMENT_IMAGE, FROZEN_FS_IMAGE),
-        (plans::RD_PKG_ASSET_SOURCES, asset_sources!()),
-        (plans::RD_PKG_LINKS, links!()),
+        (plans::RD_PKG_ASSET_SOURCES, concat!(asset_sources!(), " WHERE asset.company_id=?")),
+        (plans::RD_PKG_LINKS, "SELECT link.* FROM operational_asset_finance_links link JOIN operational_assets asset ON asset.id=link.asset_id WHERE asset.company_id=?"),
         (plans::RD_OBLIGATIONS_BASE, FROZEN_OBLIGATIONS_BASE),
         (plans::RD_OBLIGATIONS_PREVENTIVE, FROZEN_OBLIGATIONS_PREVENTIVE),
         (plans::RD_OBLIGATIONS_PARTS, FROZEN_OBLIGATIONS_PARTS),
@@ -343,9 +343,12 @@ async fn field_service_and_package_reads_match_native_rows_on_one_transaction() 
         parity(
             &mut tx,
             FROZEN_FS_ROWS,
-            &[],
+            &["company"],
             plans::RD_FS_ASSET_SOURCE_ROWS,
-            &ReadScope::default(),
+            &ReadScope {
+                company_id: Some("company"),
+                ..ReadScope::default()
+            },
         )
         .await;
         parity(
@@ -362,18 +365,24 @@ async fn field_service_and_package_reads_match_native_rows_on_one_transaction() 
         .await;
         parity(
             &mut tx,
-            asset_sources!(),
-            &[],
+            concat!(asset_sources!(), " WHERE asset.company_id=?"),
+            &["company"],
             plans::RD_PKG_ASSET_SOURCES,
-            &ReadScope::default(),
+            &ReadScope {
+                company_id: Some("company"),
+                ..ReadScope::default()
+            },
         )
         .await;
         parity(
             &mut tx,
-            links!(),
-            &[],
+            "SELECT link.* FROM operational_asset_finance_links link JOIN operational_assets asset ON asset.id=link.asset_id WHERE asset.company_id=?",
+            &["company"],
             plans::RD_PKG_LINKS,
-            &ReadScope::default(),
+            &ReadScope {
+                company_id: Some("company"),
+                ..ReadScope::default()
+            },
         )
         .await;
         let obligation_scope = |base| ReadScope {

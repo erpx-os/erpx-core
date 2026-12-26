@@ -12,6 +12,7 @@
 //! the retained cross-owner engine behind composition ports; the four
 //! People-owned statements live in `postgres`.
 
+use crate::adapters::native_r3_learning_worker_startup::SealedWorkAuthority;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value};
 
@@ -27,12 +28,19 @@ pub struct WorkerStartupTarget {
     pub origin: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorkerStartupActor {
     pub company_id: String,
     pub user_id: String,
     pub assignment_id: String,
     pub permissions: Vec<String>,
+    pub role: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub authority: Option<SealedWorkAuthority>,
+    pub iam: Value,
+    pub assignment_scope_kind: String,
+    pub assignment_scope_node_id: Option<String>,
 }
 
 /// `projectWorkerSelectionSchema`: `{}`, `{accountId, personId?}` or
@@ -75,7 +83,7 @@ fn str_field<'a>(body: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn trimmed_len(value: &str) -> usize {
-    value.trim().len()
+    value.trim().encode_utf16().count()
 }
 
 /// TS domain `id`: 1..=180 chars from the bounded identity charset.
@@ -122,10 +130,17 @@ fn valid_email(value: &str) -> bool {
         (Some(local), Some(domain)) => {
             !local.is_empty()
                 && local.len() <= 64
+                && !local.starts_with('.')
+                && !local.ends_with('.')
+                && !local.contains("..")
                 && !domain.is_empty()
                 && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
+                && domain.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                })
                 && value.len() <= 254
                 && !value
                     .bytes()
@@ -144,9 +159,17 @@ fn valid_iso_date(value: &str) -> bool {
     if !digits(0..4) || !digits(5..7) || !digits(8..10) {
         return false;
     }
+    let year: i64 = value[0..4].parse().unwrap_or(0);
     let month: u32 = value[5..7].parse().unwrap_or(0);
     let day: u32 = value[8..10].parse().unwrap_or(0);
-    (1..=12).contains(&month) && (1..=31).contains(&day)
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if leap { 29 } else { 28 },
+        _ => return false,
+    };
+    (1..=max_day).contains(&day)
 }
 
 fn short_text(body: &Value, key: &str, min: usize, max: usize, required: bool) -> bool {
@@ -168,28 +191,6 @@ fn nullable_id(body: &Value, key: &str) -> bool {
 /// `linkedMemberUserId`, `workerType` pinned to `employee`, recommended
 /// pay/leave pinned false; strict keys.
 pub fn valid_profile(input: &Value) -> bool {
-    const FIELDS: [&str; 19] = [
-        "legalName",
-        "preferredName",
-        "email",
-        "phone",
-        "workEmail",
-        "workPhone",
-        "countryCode",
-        "branchId",
-        "departmentId",
-        "jobTitle",
-        "workerType",
-        "employmentType",
-        "startDate",
-        "currency",
-        "managerPersonId",
-        "levelId",
-        "positionId",
-        "acceptRecommendedPay",
-        "acceptRecommendedLeave",
-    ];
-    // `reason` keeps its directorySchema default, so it may ride along.
     const ALLOWED: [&str; 20] = [
         "legalName",
         "preferredName",
@@ -212,7 +213,6 @@ pub fn valid_profile(input: &Value) -> bool {
         "acceptRecommendedLeave",
         "reason",
     ];
-    let _ = FIELDS;
     if !subset_keys(input, &ALLOWED) || input.get("linkedMemberUserId").is_some() {
         return false;
     }
@@ -536,5 +536,59 @@ mod tests {
         assert!(valid_context_key(&context()));
         assert!(!valid_context_key(&"A".repeat(64)));
         assert!(!valid_context_key(&"a".repeat(63)));
+    }
+
+    #[test]
+    fn iso_dates_reject_impossible_calendar_days() {
+        assert!(valid_iso_date("2024-02-29"));
+        assert!(valid_iso_date("2000-02-29"));
+        assert!(valid_iso_date("2026-01-31"));
+        assert!(!valid_iso_date("2023-02-29"));
+        assert!(!valid_iso_date("1900-02-29"));
+        assert!(!valid_iso_date("2026-02-31"));
+        assert!(!valid_iso_date("2026-04-31"));
+        assert!(!valid_iso_date("2026-13-01"));
+        assert!(!valid_iso_date("2026-00-10"));
+        assert!(!valid_iso_date("2026-01-00"));
+
+        let mut bad = profile();
+        bad["startDate"] = json!("2026-02-31");
+        assert!(!valid_profile(&bad));
+    }
+
+    #[test]
+    fn trimmed_lengths_count_utf16_units_not_bytes() {
+        let mut thai = profile();
+        thai["legalName"] = json!("\u{0e01}".repeat(150));
+        assert!(valid_profile(&thai));
+
+        let mut emoji = profile();
+        emoji["legalName"] = json!("\u{1f600}".repeat(100));
+        assert!(valid_profile(&emoji));
+        emoji["legalName"] = json!("\u{1f600}".repeat(101));
+        assert!(!valid_profile(&emoji));
+
+        let link = |reason: String| {
+            json!({
+                "mode": "link", "accountId": "acct-1", "personId": "p-1",
+                "expectedVersion": 2, "expectedEngagementVersion": 1,
+                "contextKey": context(), "reason": reason
+            })
+        };
+        assert!(!valid_prepare(&link("\u{0e01}\u{0e01}".to_string())));
+        assert!(valid_prepare(&link("\u{0e01}".repeat(3))));
+    }
+
+    #[test]
+    fn emails_reject_empty_labels_and_edge_dots() {
+        assert!(valid_email("ada@example.com"));
+        assert!(!valid_email("ada@example..com"));
+        assert!(!valid_email(".ada@example.com"));
+        assert!(!valid_email("ada.@example.com"));
+        assert!(!valid_email("a..da@example.com"));
+        assert!(!valid_email("ada@-example.com"));
+        assert!(!valid_email("ada@example-.com"));
+        assert!(!valid_email(&format!("ada@{}.com", "a".repeat(64))));
+        assert!(valid_email(&format!("ada@{}.com", "a".repeat(63))));
     }
 }

@@ -98,11 +98,11 @@ impl CurrentQualityDispositionEvidenceSets {
         self.require_current(c).await?;
         if !(0..=MAX_SAFE).contains(&now)
             || actor.is_empty()
-            || actor.len() > 1024
+            || actor.chars().count() > 1024
             || command_key.is_empty()
-            || command_key.len() > 200
+            || command_key.chars().count() > 200
             || count_id.is_empty()
-            || count_id.len() > 200
+            || count_id.chars().count() > 200
         {
             return Err(invalid());
         }
@@ -335,7 +335,7 @@ async fn snapshot(
         || set_ids.len() > MAX_SETS
         || expected_version < 1
         || owner.is_empty()
-        || owner.len() > 1024
+        || owner.chars().count() > 1024
         || set_ids
             .iter()
             .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES)

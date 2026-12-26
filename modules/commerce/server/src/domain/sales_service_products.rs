@@ -34,7 +34,7 @@ pub fn changed() -> BusinessError {
 
 /// TS zod string length counts UTF-16 code units, not UTF-8 bytes.
 fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 fn text(raw: &Value, field: &str, min: usize, max: usize) -> Result<String, BusinessError> {
@@ -55,7 +55,7 @@ pub fn decimal_to_minor(raw: &str) -> Result<i64, BusinessError> {
     };
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
-        || frac.len() > 2
+        || frac.chars().count() > 2
         || (dotted && frac.is_empty())
         || !frac.bytes().all(|b| b.is_ascii_digit())
     {

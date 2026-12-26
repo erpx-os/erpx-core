@@ -231,7 +231,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for BankAuthority<'_, C> {
     }
 }
 enum Plan {
-    Import(PreparedBankImport),
+    Import(Box<PreparedBankImport>),
     Reconcile,
 }
 struct Effects<'a, C> {
@@ -274,7 +274,7 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     "imported": input.rows.len(),
                     "settlementPaymentId": null
                 }),
-                Plan::Import(plan),
+                Plan::Import(Box::new(plan)),
             )
         } else {
             let input: BankReconcileInput = serde_json::from_value(value.clone())

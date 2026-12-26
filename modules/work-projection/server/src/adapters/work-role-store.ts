@@ -8,7 +8,9 @@ type Identity={sessionId:string;userId:string;companyId:string;expiresAt?:number
 async function read(input:Identity,mode:'current'|'restore'|'initialize'|'select',body?:string,requestHeaders?:Headers){
  const raw=process.env.ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG;
  if(!raw)throw new ApiError(503,'NATIVE_WORK_ROLE_TARGET_UNAVAILABLE','The native work role selection is not configured.');
- const state=await createNativeWorkRoleTransport(raw)(requestHeaders??await headers(),input,mode,body),s=state.selection;
+ let incoming=requestHeaders;
+ if(!incoming){try{incoming=await headers();}catch{throw new ApiError(503,'NATIVE_WORK_ROLE_HEADERS_UNAVAILABLE','Request headers are unavailable outside a request scope; pass explicit request headers.');}}
+ const state=await createNativeWorkRoleTransport(raw)(incoming,input,mode,body),s=state.selection;
  return s?{session_id:state.sessionId,user_id:state.userId,company_id:state.companyId,assignment_id:s.assignmentId,assignment_version:s.assignmentVersion,revision:s.revision,expires_at:s.expiresAt} satisfies ActiveWorkSelection:null;
 }
 // Existing non-Field callers retain the borrowed resource argument until their

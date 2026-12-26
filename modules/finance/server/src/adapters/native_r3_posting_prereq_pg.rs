@@ -218,10 +218,10 @@ const CONTEXT_ASSIGNMENT_VERSION: HeaderName =
 const WORKSPACE_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 const WORKSPACE_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -234,7 +234,7 @@ fn unique_header<'a>(
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.chars().any(char::is_control)
         && value
             .bytes()
@@ -243,7 +243,7 @@ fn valid_id(value: &str) -> bool {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -253,7 +253,7 @@ fn context_revision(value: Option<&str>) -> Result<Option<i64>, BusinessError> {
     let Some(value) = value else {
         return Ok(None);
     };
-    if value.is_empty() || value.len() > 19 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+    if value.is_empty() || value.chars().count() > 19 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(session_required());
     }
     value
@@ -262,16 +262,16 @@ fn context_revision(value: Option<&str>) -> Result<Option<i64>, BusinessError> {
         .map_err(|_| session_required())
 }
 
-fn required_id<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+fn required_id(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
     unique_header(headers, name)?
         .filter(|value| valid_id(value))
         .ok_or_else(session_required)
 }
 
-fn optional_slug<'a>(
-    headers: &'a HeaderMap,
+fn optional_slug(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let value = unique_header(headers, name)?;
     match value {
         None => Ok(None),
@@ -288,14 +288,14 @@ fn session_context<'a>(
     headers: &'a HeaderMap,
 ) -> Result<PostingPrereqSessionContext<'a>, BusinessError> {
     if host.is_empty()
-        || host.len() > 253
+        || host.chars().count() > 253
         || host.chars().any(char::is_control)
         || !valid_slug(holding_slug)
     {
         return Err(session_required());
     }
     let cookie = unique_header(headers, header::COOKIE)?;
-    if cookie.is_some_and(|value| value.len() > 8192) {
+    if cookie.is_some_and(|value| value.chars().count() > 8192) {
         return Err(session_required());
     }
     Ok(PostingPrereqSessionContext {
@@ -814,6 +814,11 @@ fn supply_context_key(
     history: bool,
 ) -> String {
     let actor = &session.actor;
+    let flags = format!(
+        "{{\"configured\":{},\"history\":{}}}",
+        if configured { "true" } else { "false" },
+        if history { "true" } else { "false" }
+    );
     let preimage = format!(
         "[{},{},{},{},{},{},{},{},{},{},{},{}]",
         json_str(&session.holding_id),
@@ -827,11 +832,7 @@ fn supply_context_key(
         json_opt_i64(session.role_revision),
         json_opt_i64(session.hr_appointment_version),
         json_str(&refs.supply_image()),
-        format!(
-            "{{\"configured\":{},\"history\":{}}}",
-            if configured { "true" } else { "false" },
-            if history { "true" } else { "false" }
-        ),
+        flags,
     );
     sha256_hex(&[preimage])
 }
@@ -925,18 +926,6 @@ fn company_scope_required() -> BusinessError {
         "COMPANY_SCOPE_REQUIRED",
         "Use a Company Finance assignment for sales configuration.",
     )
-}
-
-/// Create authority gate in TS order: `finance.read`, then the command
-/// permission (`finance.write` for creates, `finance.approve` for rate and
-/// decision), then Company scope. The family codes differ
-/// (`COMPANY_FINANCE_REQUIRED` supply, `COMPANY_SCOPE_REQUIRED` sales)
-/// exactly as the TS owners throw them.
-fn require_create_authority(
-    session: &PostingPrereqSession,
-    sales: bool,
-) -> Result<(), BusinessError> {
-    require_command_authority(session, sales, "finance.write")
 }
 
 fn require_command_authority(
@@ -1342,17 +1331,9 @@ async fn sales_view_unit(
     )?)
 }
 
-/// One create inside the Holding unit, in TS guard order: receipt
-/// probe (replay switches the purchase purpose to `history`), the
-/// purchase verdict, then — non-replay only — the family guard
-/// (supply chart/account history guard, then the `contextKey` image;
-/// sales has no history guard), then the `finance_setup` writer. A
-/// final authority re-resolve mismatch rolls the writer back, as TS
-/// does before commit.
-async fn create_unit<T, F>(
-    connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
-    sessions: &Arc<dyn PostingPrereqSessionPort>,
+struct CreateUnitParams<'a, F> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
+    sessions: &'a Arc<dyn PostingPrereqSessionPort>,
     host: String,
     holding_slug: String,
     headers: HeaderMap,
@@ -1363,7 +1344,12 @@ async fn create_unit<T, F>(
     context_key: String,
     now: i64,
     non_replay_purpose: FinanceCapabilityPurpose,
-    run: &F,
+    run: &'a F,
+}
+
+async fn create_unit<T, F>(
+    connection: &mut PgConnection,
+    params: CreateUnitParams<'_, F>,
 ) -> PgResult<T>
 where
     F: for<'c> Fn(
@@ -1374,6 +1360,21 @@ where
         Vec<String>,
     ) -> PgWorkFuture<'c, T, BusinessError>,
 {
+    let CreateUnitParams {
+        purchases,
+        sessions,
+        host,
+        holding_slug,
+        headers,
+        session,
+        kind,
+        sales,
+        key,
+        context_key,
+        now,
+        non_replay_purpose,
+        run,
+    } = params;
     lock_finance_setup_sources(connection).await?;
     let writer_lock = match kind {
         PostingKind::Rate => Some(RATE_WRITER_LOCK_SQL),
@@ -1556,7 +1557,7 @@ async fn validate_sales_accounts(
     };
     let receivable = find(receivable_account_id).ok_or_else(invalid)?;
     let revenue = find(revenue_account_id).ok_or_else(invalid)?;
-    let tax = tax_account_id.and_then(|id| find(id));
+    let tax = tax_account_id.and_then(find);
     let active = rows.iter().all(|row| {
         text(row, "status").ok().as_deref() == Some("active")
             && text(row, "chart_status").ok().as_deref() == Some("active")
@@ -2182,19 +2183,21 @@ impl PgPostingPrereqBackend {
                     Box::pin(async move {
                         create_unit(
                             connection,
-                            &purchases,
-                            &sessions,
-                            host,
-                            holding_slug,
-                            headers,
-                            session,
-                            kind,
-                            sales,
-                            key,
-                            context_key,
-                            now,
-                            non_replay_purpose,
-                            &*run,
+                            CreateUnitParams {
+                                purchases: &purchases,
+                                sessions: &sessions,
+                                host,
+                                holding_slug,
+                                headers,
+                                session,
+                                kind,
+                                sales,
+                                key,
+                                context_key,
+                                now,
+                                non_replay_purpose,
+                                run: &*run,
+                            },
                         )
                         .await
                     })
@@ -2463,42 +2466,52 @@ mod tests {
         let mut narrowed = session(&["finance.read"]);
         narrowed.actor.branch_id = Some("branch-1".into());
         assert_eq!(
-            require_create_authority(&narrowed, false).unwrap_err().code,
+            require_command_authority(&narrowed, false, "finance.write")
+                .unwrap_err()
+                .code,
             "PERMISSION_REQUIRED"
         );
         assert_eq!(
-            require_create_authority(&narrowed, true).unwrap_err().code,
+            require_command_authority(&narrowed, true, "finance.write")
+                .unwrap_err()
+                .code,
             "PERMISSION_REQUIRED"
         );
         // Missing finance.read also fails as permission.
         let no_read = session(&["finance.write"]);
         assert_eq!(
-            require_create_authority(&no_read, false).unwrap_err().code,
+            require_command_authority(&no_read, false, "finance.write")
+                .unwrap_err()
+                .code,
             "PERMISSION_REQUIRED"
         );
         // Scope failures carry the family code.
         let mut scoped = session(&["finance.read", "finance.write"]);
         scoped.actor.branch_id = Some("branch-1".into());
         assert_eq!(
-            require_create_authority(&scoped, false).unwrap_err().code,
+            require_command_authority(&scoped, false, "finance.write")
+                .unwrap_err()
+                .code,
             "COMPANY_FINANCE_REQUIRED"
         );
         assert_eq!(
-            require_create_authority(&scoped, true).unwrap_err().code,
+            require_command_authority(&scoped, true, "finance.write")
+                .unwrap_err()
+                .code,
             "COMPANY_SCOPE_REQUIRED"
         );
         let mut department = session(&["finance.read", "finance.write"]);
         department.actor.scope_kind = "company".into();
         assert_eq!(
-            require_create_authority(&department, true)
+            require_command_authority(&department, true, "finance.write")
                 .unwrap_err()
                 .code,
             "COMPANY_SCOPE_REQUIRED"
         );
         // Clean Company session passes both.
         let clean = session(&["finance.read", "finance.write"]);
-        assert!(require_create_authority(&clean, false).is_ok());
-        assert!(require_create_authority(&clean, true).is_ok());
+        assert!(require_command_authority(&clean, false, "finance.write").is_ok());
+        assert!(require_command_authority(&clean, true, "finance.write").is_ok());
         assert!(clean.authority_ready());
         assert!(!session(&["finance.read"]).authority_ready());
         assert!(!session(&["finance.write"]).authority_ready());

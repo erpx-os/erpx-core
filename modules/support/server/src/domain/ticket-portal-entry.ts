@@ -5,6 +5,6 @@ export function supportTicketPortalEntry(path: string): {bindingId?: string} | n
   if (!path.startsWith(supportTicketPortalLanding + "/")) return null;
   let bindingId: string;
   try { bindingId = decodeURIComponent(path.slice(supportTicketPortalLanding.length + 1)); } catch { return null; }
-  if (!bindingId || bindingId.length > 200 || [".", "..", "new"].includes(bindingId) || /[\\/?#%\u0000-\u001f\u007f]/.test(bindingId)) return null;
+  if (!bindingId || [...bindingId].length > 200 || [".", "..", "new"].includes(bindingId) || /[\\/?#%\u0000-\u001f\u007f]/.test(bindingId)) return null;
   return {bindingId};
 }

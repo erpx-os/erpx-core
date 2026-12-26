@@ -31,6 +31,9 @@ const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 pub type NativeReadPlanFuture<'a> =
     Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
 
+pub type NativePlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<serde_json::Value>, BusinessError>> + Send + 'a>>;
+
 /// Scope facts the live caller already resolved from its WorkContext.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -76,7 +79,7 @@ pub struct NativeReadPlanScope {
 }
 
 impl NativeReadPlanScope {
-    fn as_scope(&self) -> ReadScope<'_> {
+    pub(crate) fn as_scope(&self) -> ReadScope<'_> {
         ReadScope {
             id: self.id.as_deref(),
             company_id: self.company_id.as_deref(),
@@ -132,6 +135,23 @@ pub struct NativeReadPlanRequest<'a> {
 /// statement and never opens a connection, commits or locks.
 pub trait NativeReadPlanBackend: Send + Sync {
     fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a>;
+
+    fn execute_plan<'a>(
+        &'a self,
+        _request: NativeReadPlanRequest<'a>,
+    ) -> NativePlanExecuteFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn execute_write_plan<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _kind: &'a str,
+        _values: &'a [serde_json::Value],
+    ) -> NativePlanExecuteFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -200,7 +220,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|p| {
-                (1..=5).contains(&p.len())
+                (1..=5).contains(&p.chars().count())
                     && p.bytes().all(|b| b.is_ascii_digit())
                     && p.parse::<u16>().is_ok_and(|v| v > 0)
             })
@@ -209,13 +229,13 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
-fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
+pub(crate) fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     for value in [
         scope.id.as_deref(),
         scope.company_id.as_deref(),
@@ -242,24 +262,24 @@ fn bounded_scope(scope: &NativeReadPlanScope) -> Result<(), BusinessError> {
     .into_iter()
     .flatten()
     {
-        if value.is_empty() || value.len() > 200 {
+        if value.is_empty() || value.chars().count() > 200 {
             return Err(invalid());
         }
     }
-    if let Some(witness) = scope.witness.as_deref() {
-        if witness.is_empty() || witness.len() > 16384 {
-            return Err(invalid());
-        }
+    if let Some(witness) = scope.witness.as_deref()
+        && (witness.is_empty() || witness.chars().count() > 16384)
+    {
+        return Err(invalid());
     }
-    if let Some(modules) = scope.modules_json.as_deref() {
-        if modules.is_empty() || modules.len() > 512 {
-            return Err(invalid());
-        }
+    if let Some(modules) = scope.modules_json.as_deref()
+        && (modules.is_empty() || modules.chars().count() > 512)
+    {
+        return Err(invalid());
     }
-    if let Some(segment) = scope.eng_scheduled.as_deref() {
-        if segment.is_empty() || segment.len() > 32768 {
-            return Err(invalid());
-        }
+    if let Some(segment) = scope.eng_scheduled.as_deref()
+        && (segment.is_empty() || segment.chars().count() > 32768)
+    {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -374,9 +394,9 @@ async fn read_plan(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
@@ -391,19 +411,28 @@ async fn read_plan(
             .await
             .map_err(|_| invalid())?;
         let envelope: PlanEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if envelope.kind.is_empty() || envelope.kind.len() > 120 {
+        if envelope.kind.is_empty() || envelope.kind.chars().count() > 120 {
             return Err(invalid());
         }
-        target
-            .backend
-            .plan(NativeReadPlanRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                kind: &envelope.kind,
-                scope: &envelope.scope,
-            })
-            .await
+        bounded_scope(&envelope.scope)?;
+        let request = NativeReadPlanRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            kind: &envelope.kind,
+            scope: &envelope.scope,
+        };
+        if let Some(data) = target.backend.execute_plan(request).await? {
+            return Ok(data);
+        }
+        let request = NativeReadPlanRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            kind: &envelope.kind,
+            scope: &envelope.scope,
+        };
+        target.backend.plan(request).await
     }
     .await;
     match result {
@@ -432,9 +461,9 @@ async fn plan_lock(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
@@ -450,7 +479,7 @@ async fn plan_lock(
             .map_err(|_| invalid())?;
         let envelope: LockEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         if !envelope.kind.starts_with("manufacturing_lock_")
-            || envelope.kind.len() > 120
+            || envelope.kind.chars().count() > 120
             || envelope.values.len() > 8
             || envelope
                 .values
@@ -496,9 +525,9 @@ async fn plan_write_handler(
             .or_else(|| {
                 origin
                     .strip_prefix("https://")
-                    .and_then(|rest| match rest.rsplit_once(':') {
-                        Some((h, _)) => Some(h),
-                        None => Some(rest),
+                    .map(|rest| match rest.rsplit_once(':') {
+                        Some((h, _)) => h,
+                        None => rest,
                     })
                     .and_then(|h| state.targets.get(&(h.to_owned(), slug.clone())))
             })
@@ -514,7 +543,7 @@ async fn plan_write_handler(
             .map_err(|_| invalid())?;
         let envelope: LockEnvelope = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         if !envelope.kind.starts_with("manufacturing_write_")
-            || envelope.kind.len() > 120
+            || envelope.kind.chars().count() > 120
             || !envelope.kind["manufacturing_write_".len()..]
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -527,6 +556,18 @@ async fn plan_write_handler(
             return Err(invalid());
         }
         let sql = plan_write(&envelope.kind, envelope.values.len()).ok_or_else(invalid)?;
+        if let Some(data) = target
+            .backend
+            .execute_write_plan(
+                &target.host,
+                &target.holding_slug,
+                &envelope.kind,
+                &envelope.values,
+            )
+            .await?
+        {
+            return Ok(data);
+        }
         Ok(serde_json::json!({
             "statements": [{"sql": sql, "values": envelope.values}]
         }))
@@ -701,11 +742,8 @@ mod tests {
         };
         assert!(plan(kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ, &at_bounds).is_ok());
         assert!(plan(kinds::GUARD_ATTACHMENT_PURCHASE_SOURCE, &at_bounds).is_ok());
-        // Bounds are UTF-8 bytes (`String::len`), not chars: 'é' is 2 bytes,
-        // so 101 copies exceed the 200-byte field cap and 8193 exceed the
-        // 16384-byte witness cap, while exactly-at-bound byte counts pass.
         let wide_company = NativeReadPlanScope {
-            company_id: Some("é".repeat(101)),
+            company_id: Some("é".repeat(201)),
             ..scope()
         };
         assert_eq!(
@@ -715,7 +753,7 @@ mod tests {
             "MANUFACTURING_READ_PLAN_INVALID"
         );
         let wide_witness = NativeReadPlanScope {
-            witness: Some("é".repeat(8193)),
+            witness: Some("é".repeat(16385)),
             ..scope()
         };
         assert_eq!(
@@ -724,13 +762,19 @@ mod tests {
                 .code,
             "MANUFACTURING_READ_PLAN_INVALID"
         );
-        let at_byte_bounds = NativeReadPlanScope {
-            company_id: Some("é".repeat(100)),
-            witness: Some("é".repeat(8192)),
+        let at_scalar_bounds = NativeReadPlanScope {
+            company_id: Some("é".repeat(200)),
+            witness: Some("é".repeat(16384)),
             ..scope()
         };
-        assert!(plan(kinds::RD_SPECIFICATIONS, &at_byte_bounds).is_ok());
-        assert!(plan(kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ, &at_byte_bounds).is_ok());
+        assert!(plan(kinds::RD_SPECIFICATIONS, &at_scalar_bounds).is_ok());
+        assert!(
+            plan(
+                kinds::RD_ATTACHMENT_PURCHASE_ALLOWED_READ,
+                &at_scalar_bounds
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -1461,6 +1505,191 @@ mod tests {
         .await;
         assert!(response.starts_with("HTTP/1.1 422 "), "{response}");
         assert_eq!(body_of(&response), INVALID_BODY);
+        server.abort();
+    }
+
+    struct ExecutingProbe {
+        seen: std::sync::Mutex<Vec<String>>,
+        planned: std::sync::Mutex<usize>,
+        write_seen: std::sync::Mutex<Vec<String>>,
+        deny: std::sync::Mutex<bool>,
+    }
+
+    impl ExecutingProbe {
+        fn new() -> Self {
+            Self {
+                seen: std::sync::Mutex::new(Vec::new()),
+                planned: std::sync::Mutex::new(0),
+                write_seen: std::sync::Mutex::new(Vec::new()),
+                deny: std::sync::Mutex::new(false),
+            }
+        }
+    }
+
+    impl NativeReadPlanBackend for ExecutingProbe {
+        fn plan<'a>(&'a self, request: NativeReadPlanRequest<'a>) -> NativeReadPlanFuture<'a> {
+            *self.planned.lock().unwrap() += 1;
+            let value = plan(request.kind, request.scope);
+            Box::pin(async move { value })
+        }
+
+        fn execute_plan<'a>(
+            &'a self,
+            request: NativeReadPlanRequest<'a>,
+        ) -> NativePlanExecuteFuture<'a> {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.kind,
+                request.scope.company_id.as_deref().unwrap_or_default(),
+                request.scope.branch_id.as_deref().unwrap_or_default(),
+                request.scope.id.as_deref().unwrap_or_default()
+            ));
+            let deny = *self.deny.lock().unwrap();
+            Box::pin(async move {
+                if deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(Some(serde_json::json!({
+                    "kind": "orders",
+                    "caller": "probe",
+                    "rows": [{"id": "order-1"}],
+                })))
+            })
+        }
+
+        fn execute_write_plan<'a>(
+            &'a self,
+            host: &'a str,
+            holding_slug: &'a str,
+            kind: &'a str,
+            values: &'a [serde_json::Value],
+        ) -> NativePlanExecuteFuture<'a> {
+            self.write_seen.lock().unwrap().push(format!(
+                "{host}|{holding_slug}|{kind}|{}",
+                serde_json::to_string(&values.to_vec()).unwrap()
+            ));
+            Box::pin(async move {
+                Ok(Some(serde_json::json!({
+                    "kind": kind,
+                    "executed": true,
+                    "rows": 1,
+                })))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn read_and_write_plan_routes_execute_with_full_payload_before_planning() {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        let probe = Arc::new(ExecutingProbe::new());
+        let router = native_manufacturing_read_router(vec![NativeReadPlanTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: probe.clone() as Arc<dyn NativeReadPlanBackend>,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let read_path = "/api/v1/holdings/acme/manufacturing/read-plan";
+        let origin = "https://acme.example.test";
+        let response = raw_http(
+            addr,
+            &post(
+                read_path,
+                "acme.example.test",
+                Some(origin),
+                r#"{"kind":"orders","scope":{"companyId":"company-1","branchId":"branch-1","id":"order-1"}}"#,
+            ),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let value: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        assert_eq!(value["data"]["rows"][0]["id"], "order-1");
+        assert_eq!(
+            probe.seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme|orders|company-1|branch-1|order-1"]
+        );
+        assert_eq!(*probe.planned.lock().unwrap(), 0);
+
+        let missing = raw_http(
+            addr,
+            &post(
+                "/api/v1/holdings/missing/manufacturing/read-plan",
+                "acme.example.test",
+                Some(origin),
+                r#"{"kind":"orders","scope":{"companyId":"company-1"}}"#,
+            ),
+        )
+        .await;
+        assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
+        assert_eq!(body_of(&missing), NOT_FOUND_BODY);
+        assert_eq!(probe.seen.lock().unwrap().len(), 1);
+
+        let write_path = "/api/v1/holdings/acme/manufacturing/write-plan";
+        let response = raw_http(
+            addr,
+            &post(
+                write_path,
+                "acme.example.test",
+                Some(origin),
+                r#"{"kind":"manufacturing_write_order_version_step","values":[1798761600000,"order-1",3]}"#,
+            ),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let value: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        assert_eq!(value["data"]["executed"], serde_json::json!(true));
+        assert_eq!(value["data"]["rows"], serde_json::json!(1));
+        assert_eq!(
+            probe.write_seen.lock().unwrap().as_slice(),
+            [
+                "acme.example.test|acme|manufacturing_write_order_version_step|[1798761600000,\"order-1\",3]"
+            ]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn read_plan_execution_denial_fails_closed_without_planning() {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        let probe = Arc::new(ExecutingProbe::new());
+        *probe.deny.lock().unwrap() = true;
+        let router = native_manufacturing_read_router(vec![NativeReadPlanTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: probe.clone() as Arc<dyn NativeReadPlanBackend>,
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let response = raw_http(
+            addr,
+            &post(
+                "/api/v1/holdings/acme/manufacturing/read-plan",
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                r#"{"kind":"orders","scope":{"companyId":"company-1"}}"#,
+            ),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+        let value: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        assert_eq!(value["error"]["code"], "PLAN_DENIED");
+        assert_eq!(*probe.planned.lock().unwrap(), 0);
         server.abort();
     }
 }

@@ -19,10 +19,21 @@ type Settings = Readonly<{
 type NativeWorkflowContext = {
   holdingId?: string;
   companyId?: string;
+  userId?: string;
+  assignmentId?: string;
   key?: string;
   now?: number;
   db?: SqlDatabase;
 };
+
+function actorHeaders(ctx: NativeWorkflowContext): Record<string, string> {
+  if (!ctx.userId || !ctx.assignmentId)
+    throw new ApiError(503, 'NATIVE_WORKFLOW_WAVE3_AUTHORITY_INVALID', 'No native Workflow authority is configured.');
+  return {
+    'x-erpx-context-user': ctx.userId,
+    'x-erpx-context-assignment': ctx.assignmentId,
+  };
+}
 
 export type NativeWorkflowWrite = SqlStatement & {
   readonly __nativeWrite: true;
@@ -52,6 +63,7 @@ export async function planNativeWorkflowWrite(
   const ctx = descriptor.context ?? {};
   if (!ctx.companyId || !ctx.db)
     throw new ApiError(503, 'NATIVE_WORKFLOW_WAVE3_AUTHORITY_INVALID', 'No native Workflow authority is configured.');
+  const actor = actorHeaders(ctx);
   const now = ctx.now || Date.now();
   const key = ctx.key || `wf-owner-${descriptor.kind}-${now}`;
   let response: Response;
@@ -64,6 +76,7 @@ export async function planNativeWorkflowWrite(
           'content-type': 'application/json',
           'idempotency-key': key,
           'x-erpx-context-company': ctx.companyId,
+          ...actor,
         },
         body: JSON.stringify({ kind: descriptor.kind, values: descriptor.values, now }),
         cache: 'no-store',
@@ -102,6 +115,7 @@ async function executeNative(
     'content-type': 'application/json',
     'idempotency-key': key,
     'x-erpx-context-holding': holdingId,
+    ...actorHeaders(ctx),
   });
   let response: Response;
   try {

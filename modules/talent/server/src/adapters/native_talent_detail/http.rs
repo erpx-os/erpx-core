@@ -5,10 +5,10 @@
 //! the complete detail payload. Target, host and scope isolation follow the
 //! other mounted Talent owner routes.
 
+use crate::adapters::native_talent_detail::postgres::PgTalentDetailRead;
 use crate::application::native_talent_detail::{
     TalentDetailHandler, TalentDetailPurchases, TalentDetailQuery, TalentDetailRead,
 };
-use crate::adapters::native_talent_detail::postgres::PgTalentDetailRead;
 use crate::domain::native_talent_detail::{MAX_IDENTIFIER, invalid};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -30,6 +30,16 @@ const TALENT_WRITE: HeaderName = HeaderName::from_static("x-erpx-talent-write");
 pub struct TalentDetailTarget {
     pub host: String,
     pub holding_slug: String,
+}
+
+pub struct TalentDetailBrowserAuthorization {
+    _seal: (),
+}
+
+impl TalentDetailBrowserAuthorization {
+    pub fn authorized_by_browser_layer() -> Self {
+        Self { _seal: () }
+    }
 }
 
 struct TargetHandlers {
@@ -57,10 +67,10 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.chars().count() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -126,8 +136,18 @@ fn handlers(reader: Arc<dyn TalentDetailRead>) -> TargetHandlers {
 }
 
 /// Build from one owner pool shared by all targets.
-pub fn router(pool: DatabasePool, targets: Vec<TalentDetailTarget>) -> Result<Router, BusinessError> {
-    router_for_holdings(targets.into_iter().map(|target| (target, pool.clone())).collect())
+pub fn router(
+    authorization: TalentDetailBrowserAuthorization,
+    pool: DatabasePool,
+    targets: Vec<TalentDetailTarget>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings(
+        authorization,
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
+    )
 }
 
 fn holdings_router(
@@ -160,6 +180,7 @@ fn holdings_router(
 /// binds the purchase resolver through
 /// [`router_for_holdings_with_purchases`] at the detail mount).
 pub fn router_for_holdings(
+    _authorization: TalentDetailBrowserAuthorization,
     targets: Vec<(TalentDetailTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
     holdings_router(targets, None)
@@ -169,6 +190,7 @@ pub fn router_for_holdings(
 /// the resolver runs on each reader's Pg unit connection and returns wire
 /// null in disabled enforcement mode.
 pub fn router_for_holdings_with_purchases(
+    _authorization: TalentDetailBrowserAuthorization,
     targets: Vec<(TalentDetailTarget, DatabasePool)>,
     purchases: Arc<dyn TalentDetailPurchases>,
 ) -> Result<Router, BusinessError> {
@@ -178,6 +200,7 @@ pub fn router_for_holdings_with_purchases(
 /// Reader-injected variant used by unit tests and by a composition that already
 /// owns the pooled reader instance. No TypeScript reader is ever consulted.
 pub fn router_with_reader(
+    _authorization: TalentDetailBrowserAuthorization,
     reader: Arc<dyn TalentDetailRead>,
     targets: Vec<TalentDetailTarget>,
 ) -> Result<Router, BusinessError> {
@@ -232,17 +255,16 @@ async fn read_detail(
         if has_query {
             return Err(invalid_request());
         }
-        let company = unique_header(&headers, CONTEXT_COMPANY)?
-            .ok_or_else(invalid_request)?;
+        let company = unique_header(&headers, CONTEXT_COMPANY)?.ok_or_else(invalid_request)?;
         let actor = unique_header(&headers, CONTEXT_ACTOR)?.ok_or_else(invalid_request)?;
         let branch = unique_header(&headers, CONTEXT_BRANCH)?;
         let department = unique_header(&headers, CONTEXT_DEPARTMENT)?;
         let can_manage_documents = documents(unique_header(&headers, TALENT_DOCUMENTS)?)?;
         let can_write = documents(unique_header(&headers, TALENT_WRITE)?)?;
         if company.is_empty()
-            || company.len() > MAX_IDENTIFIER
+            || company.chars().count() > MAX_IDENTIFIER
             || actor.is_empty()
-            || actor.len() > MAX_IDENTIFIER
+            || actor.chars().count() > MAX_IDENTIFIER
         {
             return Err(invalid_request());
         }
@@ -348,11 +370,15 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     fn purchases_probe() -> Probe {
-        let control = json!({"newWork": true, "settleExisting": false, "history": true, "revision": "rev-1"});
+        let control =
+            json!({"newWork": true, "settleExisting": false, "history": true, "revision": "rev-1"});
         Probe {
             purchases: Some(json!({
                 "recruit.positions": control.clone(),
@@ -368,10 +394,17 @@ mod tests {
     }
 
     async fn serve_reader(reader: Probe) -> (u16, tokio::task::JoinHandle<()>) {
-        let router = router_with_reader(Arc::new(reader), vec![target()]).unwrap();
+        let router = router_with_reader(
+            TalentDetailBrowserAuthorization::authorized_by_browser_layer(),
+            Arc::new(reader),
+            vec![target()],
+        )
+        .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         (addr.port(), server)
     }
 
@@ -457,11 +490,53 @@ mod tests {
         assert_eq!(body["error"]["code"], "TALENT_APPLICATION_NOT_FOUND");
     }
 
+    fn bare_request(host: &str, id: &str, headers: &str) -> String {
+        format!(
+            "GET /api/v1/holdings/acme/talent/applications/{id}/detail HTTP/1.1\r\n\
+             Host: {host}\r\nAccept: application/json\r\nConnection: close\r\n{headers}\r\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn missing_company_fails_closed() {
+        let (port, server) = serve_probe().await;
+        let (status, body) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            bare_request(
+                "acme.example.test",
+                "app-1",
+                "x-erpx-context-actor: user-1\r\n",
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "TALENT_DETAIL_INVALID");
+    }
+
+    #[tokio::test]
+    async fn missing_actor_fails_closed() {
+        let (port, server) = serve_probe().await;
+        let (status, body) = http(
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            bare_request(
+                "acme.example.test",
+                "app-1",
+                "x-erpx-context-company: company-1\r\n",
+            ),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "TALENT_DETAIL_INVALID");
+    }
+
     #[test]
     fn configuration_requires_exact_distinct_holdings() {
         let probe = Arc::new(Probe { purchases: None });
-        assert!(router_with_reader(probe.clone(), vec![target()]).is_ok());
-        assert!(router_with_reader(probe.clone(), vec![target(), target()]).is_err());
-        assert!(router_with_reader(probe, vec![]).is_err());
+        let auth = || TalentDetailBrowserAuthorization::authorized_by_browser_layer();
+        assert!(router_with_reader(auth(), probe.clone(), vec![target()]).is_ok());
+        assert!(router_with_reader(auth(), probe.clone(), vec![target(), target()]).is_err());
+        assert!(router_with_reader(auth(), probe, vec![]).is_err());
     }
 }

@@ -45,7 +45,7 @@ impl RetiredAccountChild {
         environment: &str,
         holding_id: HoldingId,
     ) -> Result<Self, BusinessError> {
-        if !valid_environment(environment) || audience.is_empty() || audience.len() > 256 {
+        if !valid_environment(environment) || audience.is_empty() || audience.chars().count() > 256 {
             return Err(reentry_required());
         }
         Ok(Self {

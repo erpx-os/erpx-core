@@ -3,9 +3,11 @@ import { ownedReleaseReadDiagnostics } from "@erpx/platform-runtime-server/adapt
 import {expect,it,vi} from "vitest";
 import {pmsPackageCommandAllowed} from "@erpx/pms-ui/lib/package-access";
 import {ApiError,errorResponse} from "@erpx/platform-runtime-server/adapters/http";
+import {pmsProductOperationAllowed} from "@erpx/platform-runtime-ui/lib/product-api-policy";
+import {productHostForHost} from "@erpx/platform-runtime-ui/lib/product-hosts";
 
 import {createGuestBookingDocument} from "@erpx/pms-server/application/guest-document";
-type GuestDocumentUnit = Parameters<Parameters<typeof createGuestBookingDocument>[0]["repository"]["transaction"]>[0];
+type GuestDocumentUnit = Parameters<Parameters<Parameters<typeof createGuestBookingDocument>[0]["repository"]["transaction"]>[0]>[0];
 import {createStaffBookingChange} from "@erpx/pms-server/application/staff-booking-changes";
 import {createPmsRollout,type PmsRolloutRepository} from "@erpx/pms-server/application/hospitality-rollout";
 import {createPmsImport,type PmsImportRepository} from "@erpx/pms-server/application/import";
@@ -19,26 +21,18 @@ function repository<T extends object>(operations:Partial<T>):T{return new Proxy(
 const error=(_status:number,code:string)=>new Error(code),clock={now:()=>100};
 const actor:WorkContext={userId:"reviewer",name:"Reviewer",email:"reviewer@example.test",assignmentId:"assignment",role:"holding_owner",companyId:"company",branchId:null,departmentId:null,holdingId:"H001",holdingSlug:"test",holdingName:"Test",scope:{kind:"holding",holdingId:"H001",holdingSlug:"test",holdingName:"Test",companyId:"company"},assignmentScope:"holding",inherited:false,modules:["pms"],assignments:[],workspaces:[]};
 const snapshot=()=>newProperty("hotel","company","branch","Hotel","2026-10-05");
-it("the actual PMS endpoint rejects a Finance reservation command before acquiring the Holding database and retains the unchanged transfer command",async()=>{
- const command=vi.fn(async()=>({id:"transfer",version:2})),resources=vi.fn(async()=>({write:{}}));
- const modules=["@erpx/pms-server/public/pms","@erpx/identity-access-server/public/authorization","@erpx/platform-runtime-server/public/runtime","@erpx/platform-runtime-server/public/runtime/types","@erpx/manage-erpx-server/public/public-origin","@erpx/platform-runtime-server/public/runtime/read-request","@erpx/platform-runtime-server/public/runtime/read-metrics"];
+it("the Finance product host retains only the shared PMS setup and transfer-verification operations",()=>{
  vi.stubEnv("ERPX_PRODUCT_ROUTING","enabled");vi.stubEnv("ERPX_PRODUCT_SSO","enabled");vi.stubEnv("ERPX_PRODUCT_ENVIRONMENT","development");vi.stubEnv("ERPX_ENVIRONMENT","local");
- vi.doMock(modules[0],()=>({pmsCommand:command,pmsWorkspace:vi.fn()}));
- vi.doMock(modules[1],()=>({requireWorkContext:async()=>actor}));
- vi.doMock(modules[2],()=>({holdingResources:resources}));
- vi.doMock(modules[3],()=>({isTransactionalSqlDatabase:()=>true}));
- vi.doMock(modules[4],()=>({requestPublicOrigin:()=>"https://finance-dev-erpx.jesadakorn.com"}));
- vi.doMock(modules[5],()=>({measureReadRequest:async(_name:string,read:()=>Promise<unknown>)=>read()}));
- vi.doMock(modules[6],()=>({measureReadPhase:async(_name:string,read:()=>Promise<unknown>)=>read()}));
  try{
-  const {POST}=await import("@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/pms/route");
-  const request=(body:unknown)=>new Request("https://finance-dev-erpx.jesadakorn.com/api/v1/holdings/test/pms",{method:"POST",headers:{host:"finance-dev-erpx.jesadakorn.com",origin:"https://finance-dev-erpx.jesadakorn.com","Content-Type":"application/json","Idempotency-Key":"same-native-key"},body:JSON.stringify(body)});
-  const denied=await POST(request({operation:"reservation.check_in",propertyId:"hotel",input:{id:"reservation"}}),{params:Promise.resolve({holdingSlug:"test"})});
-  expect(denied.status).toBe(404);expect(await denied.json()).toMatchObject({error:{code:"NOT_FOUND"}});expect(resources).not.toHaveBeenCalled();expect(command).not.toHaveBeenCalled();
-  const body={operation:"payment.verify_transfer",propertyId:"hotel",expectedVersion:3,input:{id:"transfer",expectedTransferVersion:1,bankTransactionId:"bank",bankVersion:2}};
-  const accepted=await POST(request(body),{params:Promise.resolve({holdingSlug:"test"})});
-  expect(accepted.status).toBe(200);expect(resources).toHaveBeenCalledOnce();expect(command).toHaveBeenCalledWith({},actor,body,"same-native-key");
- }finally{for(const mockedModule of modules)vi.doUnmock(mockedModule);vi.unstubAllEnvs();}
+  const host=productHostForHost("finance-dev-erpx.jesadakorn.com");
+  expect(host).toBe("finance");
+  expect(pmsProductOperationAllowed(host,"reservation.check_in")).toBe(false);
+  expect(pmsProductOperationAllowed(host,"guest.save")).toBe(false);
+  expect(pmsProductOperationAllowed(host,"payment.verify_transfer")).toBe(true);
+  expect(pmsProductOperationAllowed(host,"property.create")).toBe(true);
+  expect(pmsProductOperationAllowed("pms","reservation.check_in")).toBe(true);
+  expect(pmsProductOperationAllowed(null,"reservation.check_in")).toBe(true);
+ }finally{vi.unstubAllEnvs();}
 });
 it("guest document lookup is bound to the authorized hotel and booking",async()=>{const unit=repository<GuestDocumentUnit>({authorized:async(token,now)=>{expect([token,now]).toEqual(["management",100]);return {s:snapshot(),id:"booking"};},document:async(id,property,reservation)=>{expect([id,property,reservation]).toEqual(["doc","hotel","booking"]);return null;}});const app=createGuestBookingDocument({repository:{transaction:async work=>work(unit)},clock,error});await expect(app("management",{id:"doc"})).rejects.toThrow("PMS_DOCUMENT_NOT_FOUND");});
 it("guest document preserves its issued amounts and excludes Finance and personal identifiers",async()=>{const unit=repository<GuestDocumentUnit>({authorized:async()=>({s:snapshot(),id:"booking"}),document:async()=>({kind:"invoice",created_at:1,snapshot_json:JSON.stringify({property:{name:"Issued Hotel",currency:"THB",chartId:"private"},guest:{name:"Guest",identityNumber:"private"},guestAccount:{name:"Room",due:77,partyId:"private"},amount:123,businessDate:"2026-10-01",issuedBy:"private",entries:[{data:{date:"2026-10-01",description:"Room",net:100,service:10,tax:13,total:123,actorId:"private"}}]})})});const result=await createGuestBookingDocument({repository:{transaction:async work=>work(unit)},clock,error})("management",{id:"doc"});expect(result).toMatchObject({hotel:"Issued Hotel",amount:123,dueAtIssue:77,entries:[{total:123}]});expect(JSON.stringify(result)).not.toContain("private");});

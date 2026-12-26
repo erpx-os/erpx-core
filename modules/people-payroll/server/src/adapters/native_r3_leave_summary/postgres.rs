@@ -247,6 +247,14 @@ impl LeaveSummaryRead for PgLeaveSummaryRead {
                     let purchase = if mode == PackageEnforcementMode::Disabled {
                         None
                     } else {
+                        sqlx::query("LOCK TABLE company_package_grants IN SHARE MODE")
+                            .execute(&mut *connection)
+                            .await
+                            .map_err(|_| unavailable())?;
+                        sqlx::query("LOCK TABLE company_package_history_rights IN SHARE MODE")
+                            .execute(&mut *connection)
+                            .await
+                            .map_err(|_| unavailable())?;
                         let company =
                             CompanyId::new(query.company_id.as_str()).map_err(|_| unavailable())?;
                         let catalogue = current_package_catalogue()?;

@@ -14,7 +14,7 @@ import {assignmentReadSql} from "@erpx/identity-access-server/public/record-sour
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/adapters/people-purchases";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";

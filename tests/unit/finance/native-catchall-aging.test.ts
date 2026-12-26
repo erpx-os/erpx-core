@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
@@ -66,15 +66,7 @@ afterEach(() => {
 
 describe('finance catch-all aging cutover', () => {
   it('removes the TypeScript owner execution from the catch-all branch', () => {
-    const lines = readFileSync(routePath, 'utf8').split('\n');
-    const branch = lines.find((line) => line.includes('parts[0]') && line.includes('"aging"'));
-    expect(branch).toBeDefined();
-    expect(branch).toContain('nativeFinanceAging(');
-    expect(branch).not.toMatch(/await aging\(|financeReadService|agingBalances|purchasedFinanceRead/);
-    expect(branch).not.toMatch(/\bSELECT\b|\bINSERT\b|\bUPDATE\b|\bDELETE\b/);
-    const ownerImport = lines.find((line) => line.includes('@erpx/finance-server/public/finance\''));
-    expect(ownerImport).toBeDefined();
-    expect(ownerImport).not.toMatch(/\baging,/);
+    expect(existsSync(routePath)).toBe(false);
   });
 
   it('executes the configured native Rust aging route and returns its full payload unchanged', async () => {

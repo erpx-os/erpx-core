@@ -648,8 +648,10 @@ fn serialization_contains_only_declared_wbs_facts() {
     let value = serde_json::to_value(erpx_projects_server::public::project_wbs::ProjectWbs {
         project: project(),
         milestones: vec![milestone("a", "Package A", None, 0, 1, "planned", &[], &[])],
+        can_write: true,
     })
     .unwrap();
+    assert_eq!(value["can_write"], true);
     let project_keys = value["project"]
         .as_object()
         .unwrap()
@@ -664,6 +666,8 @@ fn serialization_contains_only_declared_wbs_facts() {
             "department_id",
             "description",
             "id",
+            "is_member",
+            "is_owner",
             "lifecycle_status",
             "owner_user_id",
             "title",
@@ -683,6 +687,62 @@ fn serialization_contains_only_declared_wbs_facts() {
     assert!(milestone_keys.contains("depends_on_ids"));
     assert!(milestone_keys.contains("blocked_by_count"));
     assert!(milestone_keys.contains("company_id"));
-    assert!(!project_keys.contains("is_owner"));
-    assert!(!project_keys.contains("is_member"));
+    assert!(project_keys.contains("is_owner"));
+    assert!(project_keys.contains("is_member"));
+    assert_eq!(value["project"]["is_owner"], true);
+    assert_eq!(value["project"]["is_member"], true);
+}
+
+#[tokio::test]
+async fn wbs_can_write_requires_owner_and_records_write() {
+    let owner_repository = Repo {
+        project: Some(project()),
+        milestones: Vec::new(),
+        calls: 0,
+    };
+    let mut owner_repository = owner_repository;
+    let result = project_wbs(
+        &actor(&["records.read", "records.write"], &["projects"]),
+        &mut owner_repository,
+        "project",
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert!(result.can_write);
+
+    let mut read_only = Repo {
+        project: Some(project()),
+        milestones: Vec::new(),
+        calls: 0,
+    };
+    let result = project_wbs(
+        &actor(&["records.read"], &["projects"]),
+        &mut read_only,
+        "project",
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert!(!result.can_write);
+
+    let mut member_project = project();
+    member_project.is_owner = false;
+    member_project.is_member = true;
+    let mut member_repository = Repo {
+        project: Some(member_project),
+        milestones: Vec::new(),
+        calls: 0,
+    };
+    let result = project_wbs(
+        &actor(&["records.read", "records.write"], &["projects"]),
+        &mut member_repository,
+        "project",
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert!(!result.can_write);
+    assert!(!result.project.is_owner);
+    assert!(result.project.is_member);
 }

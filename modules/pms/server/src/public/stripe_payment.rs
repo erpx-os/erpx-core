@@ -22,6 +22,7 @@ pub use crate::adapters::stripe_payment_provider::{
 };
 pub use crate::application::stripe_payment::{
     AllowCounterPurchaseGuard, CounterCreateResult, CounterDrainReport, CounterFinanceRow,
+    CounterRecovery,
     CounterMoneyCapture, CounterPaymentProvider, CounterPaymentRepository, CounterPropertyFacts,
     CounterPurchaseGuard, CounterReconcileOutcome, CounterRefundProcessOutcome,
     CounterVerifiedTime, UnavailableCounterMoneyCapture, UnavailableCounterPaymentProvider,

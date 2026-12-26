@@ -97,7 +97,7 @@ pub fn invalid_company() -> BusinessError {
 
 pub fn validate_company(company: &str) -> Result<(), BusinessError> {
     if company.is_empty()
-        || company.len() > MAX_COMPANY_BYTES
+        || company.chars().count() > MAX_COMPANY_BYTES
         || !RecordId::new(company).is_ok()
         || !company
             .bytes()
@@ -117,7 +117,7 @@ pub fn invalid_engagement() -> BusinessError {
 
 pub fn validate_engagement(engagement: &str) -> Result<(), BusinessError> {
     if engagement.is_empty()
-        || engagement.len() > MAX_COMPANY_BYTES
+        || engagement.chars().count() > MAX_COMPANY_BYTES
         || !RecordId::new(engagement).is_ok()
         || !engagement
             .bytes()

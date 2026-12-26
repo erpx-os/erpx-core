@@ -24,7 +24,7 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 
 import { marketingCampaigns, marketingCostSources } from "@erpx/marketing-server/adapters/campaigns";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {marketingFormReadiness,marketingPresentationAssertions} from "@erpx/marketing-server/adapters/public-form";
 import {
   nativeMarketingPlan,
@@ -74,8 +74,8 @@ async sourceForm(formId,formVersion){
       return row&&typeof row.configuration_json==='string'?{configuration_json:row.configuration_json}:null;},
 async asset(id){return nativeMarketingReadFirst<Row>('marketing-asset-point',{assetId:id,companyId:a.companyId},write);},
 candidate:async(id,lock=false)=>{
-   if(!lock)return nativeMarketingReadFirst<Row>('marketing-candidate-point',{recordId:id,companyId:a.companyId},write);
-   const plan=await nativeMarketingPlan('marketing-candidate-point',{recordId:id,companyId:a.companyId});
+   if(!lock)return nativeMarketingReadFirst<Row>('marketing-candidate-point',{recordId:id,companyId:a.companyId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions},write);
+   const plan=await nativeMarketingPlan('marketing-candidate-point',{recordId:id,companyId:a.companyId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions});
    return executeNativeFirst<Row>(write,{sql:`${plan.sql}${contract.candidatePointLockTail}`,values:plan.values});},
 async detail(id){return (await readMarketingLane40(LANE40_CANDIDATE_DETAIL, a, {
       recordId: id,
@@ -83,8 +83,8 @@ async detail(id){return (await readMarketingLane40(LANE40_CANDIDATE_DETAIL, a, {
       departmentId: a.departmentId,
     }))[0] ?? null;},
 async history(id){return readMarketingLane40(LANE40_CANDIDATE_HISTORY, a, {recordId: id});},
-async workRows(){return (await nativeMarketingReadAll<Row>((await commercePackageEnforcementMode())==='disabled'?'marketing-work-pending':'marketing-work-pending-purchased',{companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId},write)).results;},
-async evidence(metric,recordId,range){if(metric==="marketing-lead-candidates")return nativeMarketingReadFirst<Row>('marketing-evidence-candidate',{recordId,companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId},write);if(!range)return null;return nativeMarketingReadFirst<Row>('marketing-evidence-event',{recordId,companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId,userId:String(range.from),role:String(range.toExclusive)},write);},
+async workRows(){return (await nativeMarketingReadAll<Row>((await commercePackageEnforcementMode())==='disabled'?'marketing-work-pending':'marketing-work-pending-purchased',{companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions},write)).results;},
+async evidence(metric,recordId,range){if(metric==="marketing-lead-candidates")return nativeMarketingReadFirst<Row>('marketing-evidence-candidate',{recordId,companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions},write);if(!range)return null;return nativeMarketingReadFirst<Row>('marketing-evidence-event',{recordId,companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId,actorId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions,userId:String(range.from),role:String(range.toExclusive)},write);},
 
 campaigns:()=>marketingCampaigns(a),costSources:()=>marketingCostSources(a),formReadiness:configuration=>marketingFormReadiness(write,a.holdingSlug,a.companyId,configuration),publications:async(id)=>(await listAttachmentPublications(write,a,'marketing_asset',id)).items,preparePresentation:async (key,configuration)=>marketingPresentationAssertions(write,key,a.companyId,configuration),
 replay:(key,operation,id,input)=>replayCommand(write,a,key,operation,id,input),createCRMLead:(raw,key)=>createCRMLeadInTransaction(write,a,raw,key),commit:(mutation,result)=>commit(write,a,mutation,result),

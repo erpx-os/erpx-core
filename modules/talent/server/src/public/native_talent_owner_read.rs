@@ -15,5 +15,6 @@ pub use crate::application::native_talent_owner_read::{
     OwnerReadFuture, OwnerReadQuery, TalentOwnerRead,
 };
 pub use crate::domain::native_talent_owner_read::{
-    MAX_BIND_LEN, OWNER_READ_KINDS, invalid, owner_read_binds, unavailable, validate_values,
+    MAX_BIND_LEN, OWNER_READ_KINDS, OwnerReadActor, apply_actor, company_bind_indexes, invalid,
+    owner_read_binds, unavailable, validate_values,
 };

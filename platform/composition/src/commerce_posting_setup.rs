@@ -1115,26 +1115,30 @@ async fn sales_goods_view_unit(
     }))
 }
 
+struct InitPosting<'a> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
+    sessions: &'a Arc<dyn PostingPrereqSessionPort>,
+    host: &'a str,
+    holding_slug: &'a str,
+    headers: &'a HeaderMap,
+    session: &'a PostingPrereqSession,
+    raw: &'a Value,
+    input: &'a PostingSetupInput,
+    key: &'a str,
+    now: i64,
+}
+
 async fn init_posting_unit(
     connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
-    sessions: &Arc<dyn PostingPrereqSessionPort>,
-    host: String,
-    holding_slug: String,
-    headers: HeaderMap,
-    session: PostingPrereqSession,
-    raw: Value,
-    input: PostingSetupInput,
-    key: String,
-    now: i64,
+    args: &InitPosting<'_>,
 ) -> PgResult<Value> {
     lock_finance_setup_sources(connection).await?;
-    let company_id = session.actor.company_id.clone();
-    let user_id = session.actor.user_id.clone();
-    require_post_authority(&session, false).map_err(PgTransactionError::Business)?;
+    let company_id = args.session.actor.company_id.clone();
+    let user_id = args.session.actor.user_id.clone();
+    require_post_authority(args.session, false).map_err(PgTransactionError::Business)?;
     assert_modules(connection, &company_id, &["procurement", "finance"]).await?;
-    let replay = receipt_exists(connection, &key, POSTING_OPERATION, &user_id, &company_id).await?;
-    let accesses = purchases
+    let replay = receipt_exists(connection, args.key, POSTING_OPERATION, &user_id, &company_id).await?;
+    let accesses = args.purchases
         .read_purchased_accesses(
             connection,
             FinanceEnforcementMode::Enforced,
@@ -1159,24 +1163,24 @@ async fn init_posting_unit(
         }
         let refs = read_refs(connection, &company_id).await?;
         references_image = refs.image.clone();
-        expected_context = posting_context_key(&session, &refs.image);
-        if expected_context != input.context_key {
+        expected_context = posting_context_key(args.session, &refs.image);
+        if expected_context != args.input.context_key {
             return Err(conflict("COMMERCE_POSTING_CONTEXT_CHANGED", "The selected work context or accounting references changed. Keep your draft and review the current setup.").into());
         }
-        validate_references(connection, &company_id, &refs, &input).await?;
+        validate_references(connection, &company_id, &refs, args.input).await?;
     }
     let result = initialize_posting_setup(
         connection,
         &company_id,
         &user_id,
-        &raw,
-        &key,
-        now,
+        args.raw,
+        args.key,
+        args.now,
         &expected_context,
     )
     .await?;
-    let current = resolve_drift(sessions, &host, &holding_slug, &headers).await?;
-    if drift_changed(&session, &current, false) {
+    let current = resolve_drift(args.sessions, args.host, args.holding_slug, args.headers).await?;
+    if drift_changed(args.session, &current, false) {
         return Err(conflict(
             "COMMERCE_POSTING_CONTEXT_CHANGED",
             "The selected Finance authority changed before configuration completed.",
@@ -1190,7 +1194,7 @@ async fn init_posting_unit(
         &["procurement", "finance"],
     )
     .await?;
-    if !same_mapping(&current_mapping(connection, &company_id).await?, &input) {
+    if !same_mapping(&current_mapping(connection, &company_id).await?, args.input) {
         return Err(conflict(
             "COMMERCE_POSTING_SOURCE_CHANGED",
             "The original Company posting mapping changed before completion.",
@@ -1226,33 +1230,37 @@ fn approved_default_matches(defaults: &Option<EditionRow>, input: &PostingSetupI
             || input.get("outputTaxAccountId") == defaults.tax_account_id.as_deref())
 }
 
+struct InitSalesGoods<'a> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
+    sessions: &'a Arc<dyn PostingPrereqSessionPort>,
+    host: &'a str,
+    holding_slug: &'a str,
+    headers: &'a HeaderMap,
+    session: &'a PostingPrereqSession,
+    raw: &'a Value,
+    input: &'a SalesGoodsPostingSetupInput,
+    key: &'a str,
+    now: i64,
+}
+
 async fn init_sales_goods_unit(
     connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
-    sessions: &Arc<dyn PostingPrereqSessionPort>,
-    host: String,
-    holding_slug: String,
-    headers: HeaderMap,
-    session: PostingPrereqSession,
-    raw: Value,
-    input: SalesGoodsPostingSetupInput,
-    key: String,
-    now: i64,
+    args: &InitSalesGoods<'_>,
 ) -> PgResult<Value> {
     lock_finance_setup_sources(connection).await?;
-    let company_id = session.actor.company_id.clone();
-    let user_id = session.actor.user_id.clone();
-    require_post_authority(&session, true).map_err(PgTransactionError::Business)?;
+    let company_id = args.session.actor.company_id.clone();
+    let user_id = args.session.actor.user_id.clone();
+    require_post_authority(args.session, true).map_err(PgTransactionError::Business)?;
     assert_modules(connection, &company_id, &["sales", "finance"]).await?;
     let replay = receipt_exists(
         connection,
-        &key,
+        args.key,
         SALES_GOODS_OPERATION,
         &user_id,
         &company_id,
     )
     .await?;
-    let accesses = purchases
+    let accesses = args.purchases
         .read_purchased_accesses(
             connection,
             FinanceEnforcementMode::Enforced,
@@ -1271,12 +1279,12 @@ async fn init_sales_goods_unit(
     let configuration = current_mapping(connection, &company_id).await?;
     let finance = read_finance_state(connection, &company_id).await?;
     let documents = read_document_state(connection, &company_id).await?;
-    let computed_context = sales_goods_context_key(&session, &finance, &documents, &configuration);
+    let computed_context = sales_goods_context_key(args.session, &finance, &documents, &configuration);
     if !replay {
         if configuration.is_some() {
             return Err(conflict("COMMERCE_POSTING_ALREADY_CONFIGURED", "The existing Company posting mapping is retained. Initial setup cannot replace it.").into());
         }
-        if input.base.context_key != computed_context {
+        if args.input.base.context_key != computed_context {
             return Err(conflict("SALES_GOODS_POSTING_CONTEXT_CHANGED", "The selected context, reviewed defaults or original documents changed. Keep the draft and review the current setup.").into());
         }
         if documents.goods {
@@ -1285,14 +1293,14 @@ async fn init_sales_goods_unit(
         if finance.history_invalid {
             return Err(conflict("SALES_GOODS_POSTING_HISTORY_REQUIRES_REVIEW", "The existing Sales financial source has a missing or foreign owner relationship. Reconcile the original source before initial goods setup.").into());
         }
-        validate_references(connection, &company_id, &finance.refs, &input.base).await?;
+        validate_references(connection, &company_id, &finance.refs, &args.input.base).await?;
         if finance.defaults_blocked || (documents.history && finance.defaults.is_none()) {
             return Err(conflict("SALES_DEFAULTS_REQUIRED", "Restore or independently approve current Sales defaults before adding goods posting to existing documents.").into());
         }
-        if input.expected_sales_defaults != finance.expected_sales_defaults {
+        if args.input.expected_sales_defaults != finance.expected_sales_defaults {
             return Err(conflict("SALES_GOODS_POSTING_DEFAULTS_CHANGED", "The reviewed Sales defaults edition changed. Keep the mapping draft and review the current edition.").into());
         }
-        if !approved_default_matches(&finance.defaults, &input.base) {
+        if !approved_default_matches(&finance.defaults, &args.input.base) {
             return Err(conflict("SALES_GOODS_POSTING_DEFAULTS_CHANGED", "Retain the current independently approved Sales ledger, currency, receivable, revenue and VAT settings.").into());
         }
     }
@@ -1305,14 +1313,14 @@ async fn init_sales_goods_unit(
         connection,
         &company_id,
         &user_id,
-        &raw,
-        &key,
-        now,
+        args.raw,
+        args.key,
+        args.now,
         &expected_context,
     )
     .await?;
-    let current = resolve_drift(sessions, &host, &holding_slug, &headers).await?;
-    if drift_changed(&session, &current, true) {
+    let current = resolve_drift(args.sessions, args.host, args.holding_slug, args.headers).await?;
+    if drift_changed(args.session, &current, true) {
         return Err(conflict(
             "SALES_GOODS_POSTING_CONTEXT_CHANGED",
             "The selected Finance authority changed before Sales goods setup completed.",
@@ -1323,7 +1331,7 @@ async fn init_sales_goods_unit(
     assert_modules(connection, &current.actor.company_id, &["sales", "finance"]).await?;
     if !same_mapping(
         &current_mapping(connection, &company_id).await?,
-        &input.base,
+        &args.input.base,
     ) {
         return Err(conflict(
             "SALES_GOODS_POSTING_SOURCE_CHANGED",
@@ -1465,16 +1473,18 @@ impl PostingSetupHttpBackend for CommercePostingSetupBackend {
                     Box::pin(async move {
                         init_posting_unit(
                             connection,
-                            &purchases,
-                            &sessions,
-                            host,
-                            holding_slug,
-                            headers,
-                            session,
-                            raw,
-                            input,
-                            key,
-                            now,
+                            &InitPosting {
+                                purchases: &purchases,
+                                sessions: &sessions,
+                                host: &host,
+                                holding_slug: &holding_slug,
+                                headers: &headers,
+                                session: &session,
+                                raw: &raw,
+                                input: &input,
+                                key: &key,
+                                now,
+                            },
                         )
                         .await
                     })
@@ -1557,16 +1567,18 @@ impl PostingSetupHttpBackend for CommercePostingSetupBackend {
                     Box::pin(async move {
                         init_sales_goods_unit(
                             connection,
-                            &purchases,
-                            &sessions,
-                            host,
-                            holding_slug,
-                            headers,
-                            session,
-                            raw,
-                            input,
-                            key,
-                            now,
+                            &InitSalesGoods {
+                                purchases: &purchases,
+                                sessions: &sessions,
+                                host: &host,
+                                holding_slug: &holding_slug,
+                                headers: &headers,
+                                session: &session,
+                                raw: &raw,
+                                input: &input,
+                                key: &key,
+                                now,
+                            },
                         )
                         .await
                     })
@@ -1593,21 +1605,31 @@ pub(crate) fn commerce_posting_setup_backend(
     ))
 }
 
+pub struct CommercePostingSetupRouter {
+    pub host: String,
+    pub holding_slug: String,
+    pub origin: String,
+    pub pool: DatabasePool,
+    pub clock: Arc<dyn Clock + Send + Sync>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub policy: Arc<AccountPolicy>,
+    pub holding: HoldingId,
+}
+
 pub fn commerce_posting_setup_composed_router(
-    host: impl Into<String>,
-    holding_slug: impl Into<String>,
-    origin: impl Into<String>,
-    pool: DatabasePool,
-    clock: Arc<dyn Clock + Send + Sync>,
-    authorizer: Arc<HoldingWorkAuthorizer>,
-    policy: Arc<AccountPolicy>,
-    holding: HoldingId,
+    args: CommercePostingSetupRouter,
 ) -> Result<Router, BusinessError> {
     commerce_posting_setup_http_router(vec![PostingSetupHttpTarget {
-        host: host.into(),
-        holding_slug: holding_slug.into(),
-        origin: origin.into(),
-        backend: commerce_posting_setup_backend(pool, clock, authorizer, policy, holding),
+        host: args.host,
+        holding_slug: args.holding_slug,
+        origin: args.origin,
+        backend: commerce_posting_setup_backend(
+            args.pool,
+            args.clock,
+            args.authorizer,
+            args.policy,
+            args.holding,
+        ),
     }])
 }
 

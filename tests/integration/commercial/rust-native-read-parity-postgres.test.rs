@@ -33,7 +33,7 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 const TS_PG: &str =
     include_str!("../../../modules/commercial/server/src/adapters/package-grants.ts");
 const TS_PB: &str =
-    include_str!("../../../modules/commercial/server/src/adapters/purchase-command-boundary.ts");
+    include_str!("../../../modules/commercial/server/src/public/purchase-boundary-client.ts");
 const TS_PROJ: &str = include_str!("../../../modules/commercial/server/src/adapters/projection.ts");
 const TS_SEATS: &str = include_str!("../../../modules/commercial/server/src/adapters/seats.ts");
 const TS_BRIDGE: &str =
@@ -311,9 +311,14 @@ fn advisory_locks_are_frozen_owner_owned_and_stay_independent() {
 /// does not serve.
 #[test]
 fn retired_typescript_read_tail_holds_no_sql_and_delegates_to_the_owner() {
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/adapters/purchase-command-boundary.ts")
+            .exists()
+    );
     for (name, source) in [
         ("package-grants.ts", TS_PG),
-        ("purchase-command-boundary.ts", TS_PB),
+        ("purchase-boundary-client.ts", TS_PB),
         ("projection.ts", TS_PROJ),
         ("seats.ts", TS_SEATS),
     ] {
@@ -333,11 +338,11 @@ fn retired_typescript_read_tail_holds_no_sql_and_delegates_to_the_owner() {
     // both of its plans are retired with no TypeScript caller left.
     assert!(
         !TS_PB.contains("SELECT"),
-        "purchase-command-boundary.ts still emits SQL"
+        "purchase-boundary-client.ts still emits SQL"
     );
     assert!(
         !TS_PB.contains("nativeCommercialOwnerRead("),
-        "purchase-command-boundary.ts still calls the owner-read bridge"
+        "purchase-boundary-client.ts still calls the owner-read bridge"
     );
     for adapter in [TS_PG, TS_PROJ] {
         assert!(

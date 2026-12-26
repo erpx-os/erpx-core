@@ -86,7 +86,10 @@ mod tests {
             ..query()
         };
         assert_eq!(
-            customer_access_sources(&mut fake, bad).await.unwrap_err().code,
+            customer_access_sources(&mut fake, bad)
+                .await
+                .unwrap_err()
+                .code,
             "CUSTOMER_ACCESS_SOURCES_INVALID"
         );
         assert_eq!(fake.calls, 0);
@@ -102,7 +105,10 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(
-            customer_access_sources(&mut fake, query()).await.unwrap_err().code,
+            customer_access_sources(&mut fake, query())
+                .await
+                .unwrap_err()
+                .code,
             unavailable().code
         );
     }

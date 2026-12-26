@@ -307,7 +307,7 @@ pub struct ValidatedReview {
 fn validated_reason(value: &str) -> Result<String, BusinessError> {
     let value = js_trim(value);
     let chars = value.chars().count();
-    if chars < 3 || value.len() > MAX_REASON || value.chars().any(char::is_control) {
+    if chars < 3 || chars > MAX_REASON || value.chars().any(char::is_control) {
         return Err(request_invalid());
     }
     Ok(value.to_owned())
@@ -341,7 +341,7 @@ pub fn parse_quantity_milli(value: &str) -> Option<i64> {
     let fraction = match fraction {
         Some(fraction) => {
             if fraction.is_empty()
-                || fraction.len() > 3
+                || fraction.chars().count() > 3
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
             {
                 return None;

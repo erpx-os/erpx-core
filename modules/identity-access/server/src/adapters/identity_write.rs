@@ -7,8 +7,9 @@
 //! module executes the statement on the caller-owned serializable transaction
 //! and commits a receipt, audit and outbox event in the same unit (CQRS command
 //! side). There is no TypeScript SQL copy and no fallback writer.
+use super::control_read_plan_execute::declared_casts;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row, query::Query};
 
@@ -229,7 +230,7 @@ fn sql(kind: &str) -> Option<&'static str> {
             "UPDATE iam_members SET status=?,version=version+1,updated_at=? WHERE company_id=? AND user_id=?"
         }
         IAM_ROLE_UPDATE => {
-            "UPDATE iam_roles SET published_revision=?,updated_at=? WHERE id=? AND company_id IN ('*',?)"
+            "UPDATE iam_roles SET published_revision=?,updated_at=? WHERE id=? AND company_id=?"
         }
         IAM_SESSION_DELETE => "DELETE FROM session WHERE id=?",
         IAM_REVOKED_SESSION_INSERT => {
@@ -319,7 +320,8 @@ fn positional(sql: &str) -> String {
 fn bind_value<'q>(
     mut query: Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     value: &'q Value,
-) -> Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    cast: Option<&str>,
+) -> Result<Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>, Error> {
     match value {
         Value::String(text) => query = query.bind(text.as_str()),
         Value::Number(number) => {
@@ -330,10 +332,72 @@ fn bind_value<'q>(
             }
         }
         Value::Bool(flag) => query = query.bind(*flag),
-        Value::Null => query = query.bind(Option::<&str>::None),
+        Value::Null => match cast {
+            Some(
+                "bigint[]" | "integer[]" | "int[]" | "int4[]" | "int8[]" | "smallint[]"
+                | "int2[]",
+            ) => query = query.bind(Option::<Vec<i64>>::None),
+            Some("boolean[]" | "bool[]") => query = query.bind(Option::<Vec<bool>>::None),
+            Some(kind) if kind.ends_with("[]") => {
+                query = query.bind(Option::<Vec<String>>::None)
+            }
+            Some("bigint" | "integer" | "int" | "int4" | "int8" | "smallint") => {
+                query = query.bind(Option::<i64>::None)
+            }
+            Some("boolean" | "bool") => query = query.bind(Option::<bool>::None),
+            Some("jsonb" | "json") => query = query.bind(Option::<Value>::None),
+            _ => query = query.bind(Option::<&str>::None),
+        },
+        Value::Array(items) if !matches!(cast, Some("jsonb" | "json")) => {
+            let kind = cast.filter(|kind| kind.ends_with("[]"));
+            if matches!(
+                kind,
+                Some(
+                    "bigint[]" | "integer[]" | "int[]" | "int4[]" | "int8[]" | "smallint[]"
+                        | "int2[]"
+                )
+            ) {
+                match items.iter().map(Value::as_i64).collect::<Option<Vec<_>>>() {
+                    Some(values) => query = query.bind(values),
+                    None => return Err(invalid().into()),
+                }
+            } else if matches!(kind, Some("boolean[]" | "bool[]")) {
+                match items.iter().map(Value::as_bool).collect::<Option<Vec<_>>>() {
+                    Some(values) => query = query.bind(values),
+                    None => return Err(invalid().into()),
+                }
+            } else if kind.is_some() {
+                if items.iter().all(|i| i.is_string()) {
+                    query = query.bind(
+                        items
+                            .iter()
+                            .map(|i| i.as_str().unwrap_or_default().to_owned())
+                            .collect::<Vec<_>>(),
+                    );
+                } else {
+                    return Err(invalid().into());
+                }
+            } else if items.iter().all(|i| i.is_string()) {
+                query = query.bind(
+                    items
+                        .iter()
+                        .map(|i| i.as_str().unwrap_or_default().to_owned())
+                        .collect::<Vec<_>>(),
+                );
+            } else if items.iter().map(Value::as_i64).all(|v| v.is_some()) {
+                query = query.bind(
+                    items
+                        .iter()
+                        .filter_map(Value::as_i64)
+                        .collect::<Vec<_>>(),
+                );
+            } else {
+                query = query.bind(value.clone());
+            }
+        }
         object => query = query.bind(object.clone()),
     }
-    query
+    Ok(query)
 }
 
 async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
@@ -456,6 +520,540 @@ fn owner_write_invalid(code: &'static str) -> Error {
     Error::from(PersistenceError::new(code))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScopeRule {
+    CompanyBind(usize),
+    AppendCompany(&'static str),
+    ClaimSweep,
+    Global,
+    Reject,
+    PlatformOnly,
+    Generated,
+}
+
+fn scope_rule(kind: &str) -> ScopeRule {
+    match kind {
+        INVITATION_INSERT | INVITATION_DELIVERY_INSERT => ScopeRule::CompanyBind(3),
+        INVITATION_DELIVERY_REQUEUE => ScopeRule::CompanyBind(4),
+        INVITATION_REVOKE | IAM_ASSIGNMENT_REVOKE | IAM_MEMBER_UPDATE => ScopeRule::CompanyBind(2),
+        IAM_GRANT_INSERT
+        | IAM_REVIEW_INSERT
+        | IAM_RECEIPT_INSERT
+        | IAM_AUDIT_INSERT
+        | IAM_REVOKED_SESSION_INSERT
+        | IAM_MIGRATION_RECORD
+        | DIRECTORY_OPERATION_INSERT => ScopeRule::CompanyBind(1),
+        IAM_ROLE_UPDATE => ScopeRule::CompanyBind(3),
+        INVITATION_DELIVERY_CANCEL_SUPERSEDED => ScopeRule::AppendCompany("i.company_id"),
+        INVITATION_SUPERSEDE
+        | INVITATION_DELIVERY_CANCEL
+        | INVITATION_DELIVERY_PROMOTE
+        | INVITATION_DELIVERY_REJECT
+        | INVITATION_DELIVERY_RECOVER
+        | INVITATION_DELIVERY_CANCEL_UNAVAILABLE
+        | INVITATION_DELIVERY_SENT
+        | INVITATION_DELIVERY_FAILED
+        | IAM_MIGRATION_MARK
+        | PEOPLE_TEMPLATE_ATTRIBUTE_UPDATE
+        | PEOPLE_DIRECTORY_FACT_UPDATE
+        | PAYROLL_OWNER_FACT_UPDATE
+        | DEPARTMENT_RELOCATION_UPDATE => ScopeRule::AppendCompany("company_id"),
+        INVITATION_DELIVERY_CLAIM => ScopeRule::ClaimSweep,
+        DIRECTORY_MEMBERSHIP_REVOKE
+        | DIRECTORY_MEMBERSHIP_DELETE
+        | DIRECTORY_MEMBERSHIP_TRACK
+        | "w_e38263fec07c"
+        | "w_13b4ed2f8cc9"
+        | "w_eb1c107068b8" => ScopeRule::Reject,
+        "w_b56d93903546" => ScopeRule::PlatformOnly,
+        "w_4db5f896c556" => ScopeRule::CompanyBind(1),
+        ACCOUNT_PREFERENCE_INSERT
+        | ACCOUNT_PREFERENCE_UPDATE
+        | ACCOUNT_USER_NAME_UPDATE
+        | TIME_PREFERENCE_INSERT
+        | TIME_PREFERENCE_UPDATE
+        | IAM_THROTTLE_INCREMENT
+        | IAM_SESSION_DELETE
+        | SSO_BINDING_INSERT
+        | SSO_TRANSACTION_INSERT
+        | SSO_GRANT_INSERT
+        | SSO_SESSION_INSERT
+        | SSO_TRANSACTION_CONSUME
+        | SSO_GRANT_CONSUME
+        | PROVIDER_CONTEXT_INSERT
+        | PROVIDER_CONTEXT_UPDATE
+        | WORKSPACE_PREFERENCE_UPSERT
+        | BETA_INVITATION_INSERT
+        | BETA_STATE_UPDATE
+        | BETA_ONBOARDING_EFFECT
+        | PEOPLE_LIFECYCLE_EFFECT => ScopeRule::Global,
+        _ => ScopeRule::Generated,
+    }
+}
+
+fn scope_error() -> Error {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IDENTITY_OWNER_WRITE_COMPANY_SCOPE",
+        "The identity write is outside the company scope.",
+    )
+    .into()
+}
+
+const COMPANY_TABLES: &[&str] = &[
+    "iam_roles",
+    "iam_role_revisions",
+    "iam_members",
+    "iam_connections",
+    "iam_groups",
+    "iam_identities",
+    "iam_reviews",
+    "iam_audit",
+    "iam_receipts",
+    "iam_grants",
+    "iam_migrations",
+    "iam_revoked_sessions",
+    "iam_mappings",
+    "assignments",
+    "account_invitations",
+    "account_invitation_delivery_jobs",
+    "organization_gpo_rules",
+    "organization_gpo_previews",
+    "position_gpo_policies",
+    "position_gpo_revisions",
+    "position_gpo_tasks",
+    "active_work_contexts",
+    "people_directory_operations",
+    "people_directory_membership_sources",
+    "account_recovery_delivery_jobs",
+    "um_attributes",
+    "um_groups",
+    "um_history",
+];
+
+const GLOBAL_TABLES: &[&str] = &[
+    "session",
+    "user",
+    "account",
+    "verification",
+    "principals",
+    "sso_session_bindings",
+    "sso_browser_transactions",
+    "sso_authorization_grants",
+    "admin_provider_contexts",
+    "account_preferences",
+    "account_time_preferences",
+    "account_workspace_preferences",
+    "iam_throttles",
+    "beta_invitations",
+    "beta_requests",
+    "beta_onboarding_effects",
+    "people_lifecycle_effects",
+];
+
+fn target_table(statement: &str) -> Option<String> {
+    let upper = statement.to_ascii_uppercase();
+    for marker in ["INSERT INTO ", "DELETE FROM ", "UPDATE "] {
+        if let Some(start) = upper.find(marker) {
+            let rest = &statement[start + marker.len()..];
+            let token: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '"' | '.'))
+                .collect();
+            let name = token.rsplit('.').next().unwrap_or_default().trim_matches('"');
+            if !name.is_empty() {
+                return Some(name.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+fn bind_ordinal_before(statement: &str, byte: usize) -> usize {
+    statement[..byte].matches('?').count()
+}
+
+fn split_top_level_with_offsets(text: &str) -> Vec<(String, usize)> {
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    let mut quoted = false;
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if quoted {
+            current.push(ch);
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    current.push(chars.next().unwrap().1);
+                } else {
+                    quoted = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                quoted = true;
+                current.push(ch);
+            }
+            '(' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                current.push(ch);
+            }
+            ',' if depth == 0 => {
+                let raw = &text[start..at];
+                let offset = start + (raw.len() - raw.trim_start().len());
+                items.push((current.trim().to_owned(), offset));
+                current = String::new();
+                start = at + ch.len_utf8();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() || !items.is_empty() {
+        let raw = &text[start..];
+        let offset = start + (raw.len() - raw.trim_start().len());
+        items.push((current.trim().to_owned(), offset));
+    }
+    items
+}
+
+fn split_top_level(text: &str) -> Vec<String> {
+    split_top_level_with_offsets(text)
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect()
+}
+
+fn matching_paren(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quoted = false;
+    let mut chars = text[open..].char_indices().peekable();
+    while let Some((rel, ch)) = chars.next() {
+        if quoted {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    quoted = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => quoted = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + rel);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn upsert_guard_ok(statement: &str) -> bool {
+    let upper = statement.to_ascii_uppercase();
+    let Some(conflict_at) = upper.find("ON CONFLICT") else {
+        return true;
+    };
+    let Some(update_rel) = upper[conflict_at..].find("DO UPDATE") else {
+        return true;
+    };
+    let update_at = conflict_at + update_rel;
+    let Some(table) = target_table(statement) else {
+        return true;
+    };
+    if !COMPANY_TABLES.contains(&table.as_str()) {
+        return true;
+    }
+    let segment = &statement[conflict_at + "ON CONFLICT".len()..update_at];
+    if let Some(open) = segment.find('(') {
+        if let Some(close_rel) = segment[open..].find(')') {
+            let targets = split_top_level(&segment[open + 1..open + close_rel]);
+            if targets
+                .iter()
+                .any(|c| c.trim_matches('"').eq_ignore_ascii_case("company_id"))
+            {
+                return true;
+            }
+        }
+    }
+    let compact: String = upper.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let qualified = format!("WHERE{}.COMPANY_ID=EXCLUDED.COMPANY_ID", table.to_ascii_uppercase());
+    compact.contains(&qualified) || compact.contains("WHERECOMPANY_ID=EXCLUDED.COMPANY_ID")
+}
+
+fn verify_company_bind(values: &[Value], index: usize, scope: &str) -> Result<(), Error> {
+    match values.get(index).and_then(Value::as_str) {
+        Some(company) if company == scope => Ok(()),
+        _ => Err(scope_error()),
+    }
+}
+
+fn generated_scope_ok(statement: &str, values: &[Value], scope: &str) -> Result<(), Error> {
+    if !upsert_guard_ok(statement) {
+        return Err(scope_error());
+    }
+    let upper = statement.to_ascii_uppercase();
+    if let Some(insert_at) = upper.find("INSERT INTO") {
+        let after = &statement[insert_at + "INSERT INTO".len()..];
+        if let Some(open) = after.find('(') {
+            let table_part = &after[..open];
+            if !table_part.to_ascii_uppercase().contains("SELECT") {
+                if let Some(close) = after[open..].find(')') {
+                    let columns = split_top_level(&after[open + 1..open + close]);
+                    if let Some(position) = columns
+                        .iter()
+                        .position(|c| c.trim_matches('"').eq_ignore_ascii_case("company_id"))
+                    {
+                        let values_at = insert_at
+                            + "INSERT INTO".len()
+                            + open
+                            + close
+                            + 1;
+                        let tail = &statement[values_at..];
+                        let tail_upper = tail.to_ascii_uppercase();
+                        if let Some(vat) = tail_upper.find("VALUES") {
+                            let vtail = &tail[vat + "VALUES".len()..];
+                            if let Some(vopen) = vtail.find('(') {
+                                if let Some(vclose_rel) = vtail[vopen..].find(')') {
+                                    let items = split_top_level_with_offsets(
+                                        &vtail[vopen + 1..vopen + vclose_rel],
+                                    );
+                                    let item = items
+                                        .get(position)
+                                        .map(|(text, _)| text.as_str())
+                                        .unwrap_or("");
+                                    let item = item.trim();
+                                    if item == "?" {
+                                        let byte = values_at
+                                            + vat
+                                            + "VALUES".len()
+                                            + vopen
+                                            + 1
+                                            + items[position].1;
+                                        return verify_company_bind(
+                                            values,
+                                            bind_ordinal_before(statement, byte),
+                                            scope,
+                                        );
+                                    }
+                                    if let Some(digits) = item.strip_prefix('$').map(|d| {
+                                        d.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()
+                                    }) {
+                                        if let Ok(n) = digits.parse::<usize>() {
+                                            if n >= 1 {
+                                                return verify_company_bind(values, n - 1, scope);
+                                            }
+                                        }
+                                        return Err(scope_error());
+                                    }
+                                    if let Some(literal) =
+                                        item.strip_prefix('\'').and_then(|i| i.strip_suffix('\''))
+                                    {
+                                        return if literal == scope {
+                                            Ok(())
+                                        } else {
+                                            Err(scope_error())
+                                        };
+                                    }
+                                    return Err(scope_error());
+                                }
+                            }
+                        }
+                        return Err(scope_error());
+                    }
+                }
+            }
+        }
+    }
+    let mut verified: Vec<usize> = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = upper[search_from..].find("COMPANY_ID") {
+        let at = search_from + rel;
+        let tail = &upper[at + "COMPANY_ID".len()..];
+        let tail = tail.trim_start_matches(|ch| ch == '.' || ch == ' ');
+        let tail_offset = (at + "COMPANY_ID".len())
+            + (upper[at + "COMPANY_ID".len()..].len() - tail.len());
+        if let Some(rest) = tail.strip_prefix('=') {
+            let rest_trim = rest.trim_start_matches(' ');
+            let bind_at = tail_offset + 1 + (rest.len() - rest_trim.len());
+            let bind = if rest_trim.starts_with('?') {
+                Some(bind_ordinal_before(statement, bind_at))
+            } else if let Some(d) = rest_trim.strip_prefix('$') {
+                d.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+            } else {
+                None
+            };
+            match bind {
+                Some(index) => verified.push(index),
+                None => return Err(scope_error()),
+            }
+        } else if tail.starts_with("IN") {
+            let segment = &statement[tail_offset..];
+            let Some(open_rel) = segment.find('(') else {
+                return Err(scope_error());
+            };
+            if !segment[..open_rel].trim().eq_ignore_ascii_case("IN") {
+                return Err(scope_error());
+            }
+            let Some(close_rel) = matching_paren(statement, tail_offset + open_rel) else {
+                return Err(scope_error());
+            };
+            let inner_start = tail_offset + open_rel + 1;
+            let list = &statement[inner_start..close_rel];
+            if !list.trim().to_ascii_uppercase().starts_with("SELECT") {
+                let items = split_top_level_with_offsets(list);
+                if items.is_empty() {
+                    return Err(scope_error());
+                }
+                for (item, offset) in items {
+                    let item = item.trim();
+                    if item.starts_with('?') {
+                        verified.push(bind_ordinal_before(statement, inner_start + offset));
+                    } else if let Some(digits) = item.strip_prefix('$') {
+                        let digits: String =
+                            digits.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        match digits.parse::<usize>() {
+                            Ok(n) if n >= 1 => verified.push(n - 1),
+                            _ => return Err(scope_error()),
+                        }
+                    } else if item.starts_with('\'') {
+                        let mut literal = String::new();
+                        let mut closed = false;
+                        let mut lit_chars = item[1..].chars().peekable();
+                        while let Some(ch) = lit_chars.next() {
+                            if ch == '\'' {
+                                if lit_chars.peek() == Some(&'\'') {
+                                    literal.push(lit_chars.next().unwrap());
+                                    continue;
+                                }
+                                closed = true;
+                                break;
+                            }
+                            literal.push(ch);
+                        }
+                        if !closed || literal == "*" || literal != scope {
+                            return Err(scope_error());
+                        }
+                    } else {
+                        return Err(scope_error());
+                    }
+                }
+            }
+        }
+        search_from = at + "COMPANY_ID".len();
+    }
+    if !verified.is_empty() {
+        for index in verified {
+            verify_company_bind(values, index, scope)?;
+        }
+        return Ok(());
+    }
+    let target = target_table(statement);
+    if target
+        .as_deref()
+        .is_some_and(|t| COMPANY_TABLES.contains(&t))
+    {
+        return Err(scope_error());
+    }
+    if target
+        .as_deref()
+        .is_some_and(|t| GLOBAL_TABLES.contains(&t))
+    {
+        return Ok(());
+    }
+    Err(scope_error())
+}
+
+fn returning_start(statement: &str) -> Option<usize> {
+    let bytes = statement.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\'' | b'"' => {
+                let quote = bytes[index];
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] != quote {
+                        index += 1;
+                        continue;
+                    }
+                    if bytes.get(index + 1) == Some(&quote) {
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    break;
+                }
+            }
+            b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                while index + 1 < bytes.len() && bytes[index..index + 2] != *b"*/" {
+                    index += 1;
+                }
+                index = (index + 2).min(bytes.len());
+            }
+            b'r' | b'R' if word(statement, index, "returning") => return Some(index),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn request_hash(scope: &str, actor: &str, kind: &str, values: &[Value]) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = serde_json::json!([scope, actor, kind, values]).to_string();
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(canonical.as_bytes()) {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn stored_outcome(kind: &str, result: &Value) -> Result<OwnerWriteOutcome, Error> {
+    let rows = result
+        .get("rows")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| owner_write_invalid("IDENTITY_OWNER_WRITE_RECEIPT_INVALID"))?;
+    let returning = match result.get("returning") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => items.clone(),
+        Some(_) => {
+            return Err(owner_write_invalid("IDENTITY_OWNER_WRITE_RECEIPT_INVALID"));
+        }
+    };
+    if result.get("kind").and_then(Value::as_str) != Some(kind) {
+        return Err(owner_write_invalid("IDENTITY_OWNER_WRITE_RECEIPT_INVALID"));
+    }
+    Ok(OwnerWriteOutcome {
+        kind: kind.to_owned(),
+        rows,
+        returning,
+    })
+}
+
 /// Execute one owner write kind on the caller-owned serializable unit and
 /// commit its receipt/audit/outbox ledger rows in the same transaction.
 pub async fn execute(
@@ -469,6 +1067,12 @@ pub async fn execute(
 ) -> Result<OwnerWriteOutcome, Error> {
     ready(connection).await?;
     if !supported(kind) || values.is_empty() || values.len() > 64 {
+        return Err(invalid().into());
+    }
+    let bounded = |text: &str| {
+        !text.is_empty() && text.chars().count() <= 200 && !text.chars().any(char::is_control)
+    };
+    if !bounded(scope) || !bounded(actor) || !bounded(key) {
         return Err(invalid().into());
     }
     let statement = sql(kind).ok_or_else(invalid)?;
@@ -494,18 +1098,115 @@ pub async fn execute(
     if values.len() != expected {
         return Err(invalid().into());
     }
-    let rendered = if dollar {
-        statement.to_owned()
-    } else {
-        positional(statement)
+    let (raw, bound): (String, Vec<Value>) = match scope_rule(kind) {
+        ScopeRule::CompanyBind(index) => {
+            verify_company_bind(values, index, scope)?;
+            (statement.to_owned(), values.to_vec())
+        }
+        ScopeRule::AppendCompany(predicate) => {
+            let at = returning_start(statement).unwrap_or(statement.len());
+            let mut next = statement[..at].trim_end().to_owned();
+            next.push_str(&format!(" AND {predicate}=? "));
+            next.push_str(&statement[at..]);
+            let mut bound = values.to_vec();
+            bound.push(Value::String(scope.to_owned()));
+            (next, bound)
+        }
+        ScopeRule::ClaimSweep => {
+            let Some(at) = statement.find(" ORDER BY created_at,id") else {
+                return Err(scope_error());
+            };
+            let scope_at = statement[..at].matches('?').count();
+            let mut next = statement[..at].to_owned();
+            next.push_str(" AND company_id=?");
+            next.push_str(&statement[at..]);
+            let mut bound = values.to_vec();
+            bound.insert(scope_at, Value::String(scope.to_owned()));
+            (next, bound)
+        }
+        ScopeRule::Reject => return Err(scope_error()),
+        ScopeRule::PlatformOnly => {
+            if scope != "platform" {
+                return Err(scope_error());
+            }
+            (statement.to_owned(), values.to_vec())
+        }
+        ScopeRule::Global => (statement.to_owned(), values.to_vec()),
+        ScopeRule::Generated => {
+            generated_scope_ok(statement, values, scope)?;
+            (statement.to_owned(), values.to_vec())
+        }
     };
+    let rendered = if raw.contains("$1") {
+        raw.clone()
+    } else {
+        positional(&raw)
+    };
+    let casts = declared_casts(&rendered, bound.len());
+    let hash = request_hash(scope, actor, kind, values);
+    let receipt_id = format!("identity-write-{scope}-{key}");
+    let existing = sqlx::query("SELECT request_hash,result FROM iam_receipts WHERE id=$1")
+        .bind(&receipt_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    if let Some(row) = existing {
+        let stored_hash: String = row.try_get("request_hash").map_err(owner_write_error)?;
+        if stored_hash != hash {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "IDEMPOTENCY_CONFLICT",
+                "This command was already used for a different write.",
+            )
+            .into());
+        }
+        let result: Value = row.try_get("result").map_err(owner_write_error)?;
+        if result.as_object().is_some_and(|o| !o.is_empty()) {
+            return stored_outcome(kind, &result);
+        }
+        return Err(owner_write_invalid("IDENTITY_OWNER_WRITE_RECEIPT_PENDING"));
+    }
+    let claimed = sqlx::query(
+        "INSERT INTO iam_receipts(id,company_id,actor_id,request_hash,result,created_at) \
+         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(&receipt_id)
+    .bind(scope)
+    .bind(actor)
+    .bind(&hash)
+    .bind(serde_json::json!({}))
+    .bind(now)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    if claimed != 1 {
+        let existing = sqlx::query("SELECT request_hash,result FROM iam_receipts WHERE id=$1")
+            .bind(&receipt_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+        if let Some(row) = existing {
+            let stored_hash: String = row.try_get("request_hash").map_err(owner_write_error)?;
+            if stored_hash == hash {
+                let result: Value = row.try_get("result").map_err(owner_write_error)?;
+                if result.as_object().is_some_and(|o| !o.is_empty()) {
+                    return stored_outcome(kind, &result);
+                }
+                return Err(owner_write_invalid("IDENTITY_OWNER_WRITE_RECEIPT_PENDING"));
+            }
+        }
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT",
+            "This command was already used for a different write.",
+        )
+        .into());
+    }
     // A registry statement that yields `RETURNING` rows is wrapped so the
     // transport can carry the value the legacy `.first()` caller reads.
     let wrapped = returning(&rendered).then(|| returning_statement(&rendered));
     let source = wrapped.as_deref().unwrap_or(rendered.as_str()).to_owned();
     let mut query = sqlx::query(sqlx::AssertSqlSafe(source));
-    for value in values {
-        query = bind_value(query, value);
+    for (index, value) in bound.iter().enumerate() {
+        query = bind_value(query, value, casts.get(index).and_then(Option::as_deref))?;
     }
     let (rows, returning_rows) = match wrapped {
         Some(_) => {
@@ -533,35 +1234,25 @@ pub async fn execute(
         ),
     };
 
-    // CQRS command ledger: receipt + audit + outbox in this same unit.
-    let result = serde_json::json!({"kind": kind, "rows": rows});
-    let changed = sqlx::query(
-        "INSERT INTO iam_receipts(id,company_id,actor_id,request_hash,result,created_at) \
-         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING",
-    )
-    .bind(format!("identity-write-{key}"))
-    .bind(scope)
-    .bind(actor)
-    .bind(format!("identity-write:{kind}"))
-    .bind(&result)
-    .bind(now)
-    .execute(&mut *connection)
-    .await?
-    .rows_affected();
+    let mut result = serde_json::json!({"kind": kind, "rows": rows});
+    if !returning_rows.is_empty() {
+        result["returning"] = serde_json::json!(returning_rows.clone());
+    }
+    let changed = sqlx::query("UPDATE iam_receipts SET result=$2 WHERE id=$1")
+        .bind(&receipt_id)
+        .bind(&result)
+        .execute(&mut *connection)
+        .await?
+        .rows_affected();
     if changed != 1 {
-        return Err(BusinessError::new(
-            FailureKind::Conflict,
-            "IDEMPOTENCY_CONFLICT",
-            "This command was already used for a different write.",
-        )
-        .into());
+        return Err(owner_write_invalid("IDENTITY_OWNER_WRITE_RECEIPT_MISSING"));
     }
     let audit = serde_json::json!({"kind": kind, "rows": rows});
     sqlx::query(
         "INSERT INTO iam_audit(id,company_id,actor_id,assignment_id,action,target_id,evidence,created_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING",
     )
-    .bind(format!("identity-write-audit-{key}"))
+    .bind(format!("identity-write-audit-{scope}-{key}"))
     .bind(scope)
     .bind(actor)
     .bind(actor)
@@ -575,7 +1266,7 @@ pub async fn execute(
         "INSERT INTO iam_audit(id,company_id,actor_id,assignment_id,action,target_id,evidence,created_at) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING",
     )
-    .bind(format!("identity-write-outbox-{key}"))
+    .bind(format!("identity-write-outbox-{scope}-{key}"))
     .bind(scope)
     .bind(actor)
     .bind(actor)
@@ -691,6 +1382,293 @@ mod tests {
                 "{kind} must yield RETURNING rows"
             );
         }
+    }
+
+    #[test]
+    fn every_hand_kind_has_a_scope_rule() {
+        for kind in KINDS {
+            assert_ne!(scope_rule(kind), ScopeRule::Generated, "{kind}");
+        }
+        assert_eq!(scope_rule(INVITATION_INSERT), ScopeRule::CompanyBind(3));
+        assert_eq!(scope_rule(IAM_ROLE_UPDATE), ScopeRule::CompanyBind(3));
+        assert_eq!(
+            scope_rule(INVITATION_DELIVERY_CANCEL_SUPERSEDED),
+            ScopeRule::AppendCompany("i.company_id")
+        );
+        assert_eq!(scope_rule(INVITATION_DELIVERY_CLAIM), ScopeRule::ClaimSweep);
+        assert_eq!(scope_rule(DIRECTORY_MEMBERSHIP_DELETE), ScopeRule::Reject);
+        assert_eq!(scope_rule(IAM_THROTTLE_INCREMENT), ScopeRule::Global);
+        assert_eq!(scope_rule("w_e38263fec07c"), ScopeRule::Reject);
+        assert_eq!(scope_rule("w_13b4ed2f8cc9"), ScopeRule::Reject);
+        assert_eq!(scope_rule("w_eb1c107068b8"), ScopeRule::Reject);
+        assert_eq!(scope_rule("w_b56d93903546"), ScopeRule::PlatformOnly);
+        assert_eq!(scope_rule("w_4db5f896c556"), ScopeRule::CompanyBind(1));
+    }
+
+    #[test]
+    fn company_bind_verification_pins_the_scope_value() {
+        let values = vec![
+            Value::from("i1"),
+            Value::from("tok"),
+            Value::from("holding-1"),
+            Value::from("company-1"),
+            Value::from("person-1"),
+        ];
+        assert!(verify_company_bind(&values, 3, "company-1").is_ok());
+        assert!(verify_company_bind(&values, 3, "company-2").is_err());
+        assert!(verify_company_bind(&values, 9, "company-1").is_err());
+        let numeric = vec![Value::from(7)];
+        assert!(verify_company_bind(&numeric, 0, "7").is_err());
+    }
+
+    #[test]
+    fn generated_scope_reads_insert_and_predicate_binds() {
+        let insert = "INSERT INTO iam_members(company_id,user_id) VALUES(?,?)";
+        assert!(generated_scope_ok(insert, &[Value::from("c1"), Value::from("u1")], "c1").is_ok());
+        assert!(generated_scope_ok(insert, &[Value::from("c2"), Value::from("u1")], "c1").is_err());
+        let dollar = "UPDATE iam_roles SET name=$1 WHERE company_id=$2 AND id=$3";
+        assert!(generated_scope_ok(
+            dollar,
+            &[Value::from("n"), Value::from("c1"), Value::from("r1")],
+            "c1"
+        )
+        .is_ok());
+        assert!(generated_scope_ok(
+            dollar,
+            &[Value::from("n"), Value::from("c2"), Value::from("r1")],
+            "c1"
+        )
+        .is_err());
+        let scoped = "UPDATE iam_mappings SET status='revoked' WHERE id=$1 AND company_id=$2";
+        assert!(generated_scope_ok(scoped, &[Value::from("m1"), Value::from("c1")], "c1").is_ok());
+    }
+
+    #[test]
+    fn generated_scope_rejects_unverifiable_company_tables() {
+        let unscoped = "UPDATE iam_identities SET user_id=$1 WHERE id=$2";
+        assert!(generated_scope_ok(unscoped, &[Value::from("u1"), Value::from("i1")], "c1").is_err());
+        let literal = "INSERT INTO iam_audit(id,company_id,actor_id) VALUES(?,'platform',?)";
+        assert!(generated_scope_ok(literal, &[Value::from("a1"), Value::from("u1")], "c1").is_err());
+        assert!(generated_scope_ok(literal, &[Value::from("a1"), Value::from("u1")], "platform").is_ok());
+        let global = "DELETE FROM session WHERE id=? AND \"userId\"=?";
+        assert!(generated_scope_ok(global, &[Value::from("s1"), Value::from("u1")], "c1").is_ok());
+        let select_company = "INSERT INTO iam_revoked_sessions SELECT DISTINCT ?,company_id FROM assignments WHERE user_id=?";
+        assert!(generated_scope_ok(
+            select_company,
+            &[Value::from("r1"), Value::from("u1")],
+            "c1"
+        )
+        .is_err());
+        let membership_delete =
+            "DELETE FROM people_directory_membership_sources WHERE application_id=ANY($1::text[])";
+        assert!(generated_scope_ok(membership_delete, &[serde_json::json!(["a1"])], "c1").is_err());
+        assert!(
+            generated_scope_ok(membership_delete, &[serde_json::json!(["a1"])], "platform").is_err()
+        );
+        let membership_insert =
+            "INSERT INTO people_directory_membership_sources VALUES($1,$2,$3,'external',NULL,$4) ON CONFLICT DO NOTHING";
+        assert!(generated_scope_ok(
+            membership_insert,
+            &[
+                Value::from("c1"),
+                Value::from("g1"),
+                Value::from("m1"),
+                Value::from(7)
+            ],
+            "c1"
+        )
+        .is_err());
+        let recovery_claim = "UPDATE account_recovery_delivery_jobs SET state='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE id=(SELECT id FROM account_recovery_delivery_jobs WHERE state='queued' AND next_attempt_at<=? ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,user_id,url_ciphertext,attempts,expires_at";
+        assert!(generated_scope_ok(
+            recovery_claim,
+            &[
+                Value::from("lease"),
+                Value::from(1),
+                Value::from(1),
+                Value::from(1)
+            ],
+            "c1"
+        )
+        .is_err());
+        let unknown_table = "INSERT INTO iam_oidc_subjects VALUES(?,?,?,?)";
+        assert!(generated_scope_ok(
+            unknown_table,
+            &[
+                Value::from("conn"),
+                Value::from("iss"),
+                Value::from("sub"),
+                Value::from("ext")
+            ],
+            "c1"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn declared_casts_follow_positional_binds() {
+        let casts = declared_casts(
+            "DELETE FROM t WHERE a=ANY($1::text[]) AND b=$2::bigint AND c=$3 AND d=$4::jsonb",
+            4,
+        );
+        assert_eq!(casts[0].as_deref(), Some("text[]"));
+        assert_eq!(casts[1].as_deref(), Some("bigint"));
+        assert_eq!(casts[2], None);
+        assert_eq!(casts[3].as_deref(), Some("jsonb"));
+        let literal = declared_casts("SELECT '?::int[]', $1::bigint[]", 1);
+        assert_eq!(literal[0].as_deref(), Some("bigint[]"));
+        let mixed = declared_casts("SELECT $2::text[], ?::int[]", 3);
+        assert_eq!(mixed[0], None);
+        assert_eq!(mixed[1].as_deref(), Some("text[]"));
+        assert_eq!(mixed[2].as_deref(), Some("int[]"));
+    }
+
+    #[test]
+    fn request_hash_binds_company_actor_kind_and_payload() {
+        let values = vec![Value::from("a1")];
+        let base = request_hash("c1", "u1", IAM_GRANT_INSERT, &values);
+        assert_eq!(base, request_hash("c1", "u1", IAM_GRANT_INSERT, &values));
+        assert_ne!(base, request_hash("c2", "u1", IAM_GRANT_INSERT, &values));
+        assert_ne!(base, request_hash("c1", "u2", IAM_GRANT_INSERT, &values));
+        assert_ne!(base, request_hash("c1", "u1", IAM_REVIEW_INSERT, &values));
+        assert_ne!(
+            base,
+            request_hash("c1", "u1", IAM_GRANT_INSERT, &[Value::from("a2")])
+        );
+        assert_eq!(base.len(), 64);
+    }
+
+    #[test]
+    fn stored_outcome_round_trip_pins_the_replay_shape() {
+        let result = serde_json::json!({"kind": IAM_GRANT_INSERT, "rows": 1});
+        let outcome = stored_outcome(IAM_GRANT_INSERT, &result).unwrap();
+        assert_eq!(outcome.rows, 1);
+        assert!(outcome.returning.is_empty());
+        let with_rows =
+            serde_json::json!({"kind": IAM_GRANT_INSERT, "rows": 2, "returning": [{"id": "x"}]});
+        let outcome = stored_outcome(IAM_GRANT_INSERT, &with_rows).unwrap();
+        assert_eq!(outcome.returning, vec![serde_json::json!({"id": "x"})]);
+        assert!(stored_outcome(IAM_REVIEW_INSERT, &result).is_err());
+        assert!(stored_outcome(IAM_GRANT_INSERT, &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn cross_company_upsert_needs_company_guard() {
+        let unguarded = "INSERT INTO organization_gpo_rules(id,company_id,version) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version";
+        let foreign = [
+            Value::from("rule-of-other-company"),
+            Value::from("c1"),
+            Value::from(2),
+        ];
+        assert!(generated_scope_ok(unguarded, &foreign, "c1").is_err());
+        let guarded = format!("{unguarded} WHERE organization_gpo_rules.company_id=excluded.company_id");
+        assert!(generated_scope_ok(&guarded, &foreign, "c1").is_ok());
+        let targeted = "INSERT INTO iam_members(company_id,user_id) VALUES(?,?) ON CONFLICT(company_id,user_id) DO UPDATE SET user_id=excluded.user_id";
+        assert!(generated_scope_ok(
+            targeted,
+            &[Value::from("c1"), Value::from("u1")],
+            "c1"
+        )
+        .is_ok());
+        let registry = sql("w_8b6f1cdbeb4b").unwrap();
+        assert!(registry.contains("WHERE organization_gpo_rules.company_id=excluded.company_id"));
+        let values = [
+            Value::from("rule-of-other-company"),
+            Value::from("c1"),
+            Value::from("target-kind"),
+            Value::from("target-1"),
+            Value::from(1),
+            Value::from(1),
+            Value::from("conn-1"),
+            Value::from("gpo-1"),
+            Value::from("filter-1"),
+            Value::from("ou-1"),
+            Value::from("actor-1"),
+            Value::from("reason-1"),
+            Value::from(7),
+        ];
+        assert!(generated_scope_ok(registry, &values, "c1").is_ok());
+    }
+
+    #[test]
+    fn generated_scope_rejects_wildcard_and_foreign_in_binds() {
+        let wild = "UPDATE iam_roles SET name=? WHERE company_id IN ('*',?)";
+        assert!(generated_scope_ok(
+            wild,
+            &[Value::from("n"), Value::from("c1")],
+            "c1"
+        )
+        .is_err());
+        let dollar_wild = "UPDATE iam_roles SET name=$1 WHERE company_id IN ('*',$2)";
+        assert!(generated_scope_ok(
+            dollar_wild,
+            &[Value::from("n"), Value::from("c1")],
+            "c1"
+        )
+        .is_err());
+        let pair = "UPDATE iam_roles SET name=? WHERE company_id IN (?,?)";
+        assert!(generated_scope_ok(
+            pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c2")],
+            "c1"
+        )
+        .is_err());
+        assert!(generated_scope_ok(
+            pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c1")],
+            "c1"
+        )
+        .is_ok());
+        let dollar_pair = "UPDATE iam_roles SET name=$1 WHERE company_id IN ($2,$3)";
+        assert!(generated_scope_ok(
+            dollar_pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c2")],
+            "c1"
+        )
+        .is_err());
+        assert!(generated_scope_ok(
+            dollar_pair,
+            &[Value::from("n"), Value::from("c1"), Value::from("c1")],
+            "c1"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn generated_scope_reads_spaced_insert_values() {
+        assert_eq!(
+            split_top_level_with_offsets("? , ? , ?"),
+            vec![
+                ("?".to_owned(), 0),
+                ("?".to_owned(), 4),
+                ("?".to_owned(), 8)
+            ]
+        );
+        let spaced = "INSERT INTO iam_members(user_id,principal_id,company_id) VALUES(? , ? , ?)";
+        assert!(generated_scope_ok(
+            spaced,
+            &[Value::from("u1"), Value::from("p1"), Value::from("c1")],
+            "c1"
+        )
+        .is_ok());
+        assert!(generated_scope_ok(
+            spaced,
+            &[Value::from("u1"), Value::from("p1"), Value::from("c2")],
+            "c1"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn bind_value_rejects_cast_array_mismatches() {
+        let strings = serde_json::json!(["a", "b"]);
+        assert!(bind_value(sqlx::query("SELECT $1"), &strings, Some("bigint[]")).is_err());
+        let numbers = serde_json::json!([1, 2]);
+        assert!(bind_value(sqlx::query("SELECT $1"), &numbers, Some("bool[]")).is_err());
+        assert!(bind_value(sqlx::query("SELECT $1"), &numbers, Some("text[]")).is_err());
+        assert!(bind_value(sqlx::query("SELECT $1"), &numbers, Some("bigint[]")).is_ok());
+        assert!(bind_value(sqlx::query("SELECT $1"), &strings, Some("text[]")).is_ok());
+        let flags = serde_json::json!([true, false]);
+        assert!(bind_value(sqlx::query("SELECT $1"), &flags, Some("boolean[]")).is_ok());
     }
 
     #[test]

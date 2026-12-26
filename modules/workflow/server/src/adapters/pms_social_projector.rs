@@ -122,8 +122,10 @@ pub async fn project_pms_social(
         return Ok(Some(()));
     };
 
-    let result: Value =
-        serde_json::from_str(&original.result_json).map_err(|_| result_invalid())?;
+    let result: Value = serde_json::from_str(
+        original.result_json.as_deref().ok_or_else(result_invalid)?,
+    )
+    .map_err(|_| result_invalid())?;
     let result_id = result.get("id").and_then(Value::as_str);
     let property_id = result
         .get("propertyId")

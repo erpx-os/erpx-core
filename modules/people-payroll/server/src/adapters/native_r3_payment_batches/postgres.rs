@@ -7,11 +7,13 @@
 //! 43/44/45 with journal steps), each closing with the workflow
 //! ledger like the landed lifecycle slice.
 
-use super::application::{BatchFuture, BatchReads, BatchUnit, key_invalid};
+use super::application::{
+    BatchFuture, BatchReads, BatchUnit, ConfirmCommit, ExportCommit, key_invalid,
+};
 use super::domain::{
     ApproveBatchRow, ApproveResult, BankTxRow, BatchActor, Bind, ConfirmBatchRow, ConfirmItemRow,
-    ConfirmPlan, ConfirmResult, ConfirmRow, CreateInput, CreatePlan, CreateResult, ExportBatchRow,
-    ExportItemPlan, ExportItemRow, ExportResult, InvoiceRow, OP_APPROVE, OP_CONFIRM, OP_CREATE,
+    ConfirmResult, CreateInput, CreatePlan, CreateResult, ExportBatchRow,
+    ExportItemRow, ExportResult, InvoiceRow, OP_APPROVE, OP_CONFIRM, OP_CREATE,
     OP_EXPORT, OP_RETRY, PayrollItemRow, PostedRow, PostingRow, RetryBatchRow, RetryResult,
     SourceRow, Stmt, command_digest, confirm_input_json, create_input_json, expected_version_json,
     request_hash, unavailable, valid_commit_key, valid_id,
@@ -957,16 +959,18 @@ impl BatchUnit for PgPaymentBatches {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_CREATE,
-                        "hr_payment_batches",
-                        "people-payment-batch",
-                        &result.id,
-                        1,
-                        &result,
-                        "draft",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_CREATE,
+                            record_type: "hr_payment_batches",
+                            audit_stem: "people-payment-batch",
+                            record_id: &result.id,
+                            version: 1,
+                            result: &result,
+                            state: "draft",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1051,16 +1055,18 @@ impl BatchUnit for PgPaymentBatches {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_RETRY,
-                        "hr_payment_batches",
-                        "people-payment-batch",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "draft",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_RETRY,
+                            record_type: "hr_payment_batches",
+                            audit_stem: "people-payment-batch",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "draft",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1150,16 +1156,18 @@ impl BatchUnit for PgPaymentBatches {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_APPROVE,
-                        "hr_payment_batches",
-                        "people-payment-batch",
-                        &result.id,
-                        1,
-                        &result,
-                        "approved",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_APPROVE,
+                            record_type: "hr_payment_batches",
+                            audit_stem: "people-payment-batch",
+                            record_id: &result.id,
+                            version: 1,
+                            result: &result,
+                            state: "approved",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1170,18 +1178,18 @@ impl BatchUnit for PgPaymentBatches {
         })
     }
 
-    fn commit_export<'a>(
-        &'a self,
-        actor: &'a BatchActor,
-        batch: &'a ExportBatchRow,
-        items: &'a [ExportItemPlan],
-        eligible_status: &'a str,
-        file_key: &'a str,
-        checksum: &'a str,
-        total_minor: i64,
-        key: &'a str,
-        now_ms: i64,
-    ) -> BatchFuture<'a, ExportResult> {
+    fn commit_export<'a>(&'a self, commit: &ExportCommit<'a>) -> BatchFuture<'a, ExportResult> {
+        let &ExportCommit {
+            actor,
+            batch,
+            items,
+            eligible_status,
+            file_key,
+            checksum,
+            total_minor,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let batch = batch.clone();
         let items = items.to_vec();
@@ -1319,16 +1327,18 @@ impl BatchUnit for PgPaymentBatches {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_EXPORT,
-                        "hr_payment_batches",
-                        "people-payment-batch",
-                        &result.id,
-                        batch.version + 1,
-                        &result,
-                        "exported",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_EXPORT,
+                            record_type: "hr_payment_batches",
+                            audit_stem: "people-payment-batch",
+                            record_id: &result.id,
+                            version: batch.version + 1,
+                            result: &result,
+                            state: "exported",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1339,16 +1349,16 @@ impl BatchUnit for PgPaymentBatches {
         })
     }
 
-    fn commit_confirm<'a>(
-        &'a self,
-        actor: &'a BatchActor,
-        batch: &'a ConfirmBatchRow,
-        rows: &'a [ConfirmRow],
-        plans: &'a [ConfirmPlan],
-        status: &'a str,
-        key: &'a str,
-        now_ms: i64,
-    ) -> BatchFuture<'a, ConfirmResult> {
+    fn commit_confirm<'a>(&'a self, commit: &ConfirmCommit<'a>) -> BatchFuture<'a, ConfirmResult> {
+        let &ConfirmCommit {
+            actor,
+            batch,
+            rows,
+            plans,
+            status,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let batch = batch.clone();
         let rows = rows.to_vec();
@@ -1460,16 +1470,18 @@ impl BatchUnit for PgPaymentBatches {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_CONFIRM,
-                        "hr_payment_batches",
-                        "people-payment-batch",
-                        &result.id,
-                        batch.version + 1,
-                        &result,
-                        &result.status.clone(),
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_CONFIRM,
+                            record_type: "hr_payment_batches",
+                            audit_stem: "people-payment-batch",
+                            record_id: &result.id,
+                            version: batch.version + 1,
+                            result: &result,
+                            state: &result.status.clone(),
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1481,20 +1493,36 @@ impl BatchUnit for PgPaymentBatches {
     }
 }
 
+struct LedgerInsert<'a, T: serde::Serialize> {
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
     actor: &BatchActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    insert: &LedgerInsert<'_, T>,
 ) -> Result<(), TxError> {
+    let &LedgerInsert {
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = insert;
     let authority = serde_json::json!({
         "role": actor.role,
         "assignmentId": actor.assignment_id,

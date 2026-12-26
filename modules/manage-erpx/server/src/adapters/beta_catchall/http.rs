@@ -8,7 +8,7 @@
 //! `ports.clock.now()`. Session authority stays with the gateway: the
 //! validated `x-erpx-context-company`/`x-erpx-context-user` pair is the
 //! only actor input, as in the sibling beta routers.
-use crate::adapters::beta_catchall::application::BetaCatchallBackend;
+use crate::adapters::beta_catchall::application::{BetaCatchallBackend, BetaInvitationRequest};
 use crate::adapters::beta_catchall::domain::{
     action_unavailable, configuration_invalid, ensure_not_self_revoke, invalid_request, missing,
     month_of, parse_billing_action, parse_branch_name, parse_feedback_body, parse_invitation,
@@ -77,7 +77,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -359,17 +359,17 @@ async fn create_invitation(
         let (company, user) = actor(&headers)?;
         target
             .backend
-            .create_invitation(
-                &company,
-                &user,
-                &target.holding_id,
-                &slug,
-                &key,
-                &parsed.email,
-                &parsed.branch_id,
-                &parsed.role,
-                now_ms(),
-            )
+            .create_invitation(BetaInvitationRequest {
+                company: &company,
+                user: &user,
+                holding_id: &target.holding_id,
+                holding_slug: &slug,
+                key: &key,
+                email: &parsed.email,
+                branch_id: &parsed.branch_id,
+                role: &parsed.role,
+                now_ms: now_ms(),
+            })
             .await
     }
     .await;
@@ -557,16 +557,19 @@ mod tests {
 
         fn create_invitation<'a>(
             &'a self,
-            company: &'a str,
-            user: &'a str,
-            holding_id: &'a str,
-            holding_slug: &'a str,
-            key: &'a str,
-            email: &'a str,
-            branch_id: &'a str,
-            role: &'a str,
-            _now_ms: i64,
+            invitation: BetaInvitationRequest<'a>,
         ) -> BetaCatchallFuture<'a, Value> {
+            let BetaInvitationRequest {
+                company,
+                user,
+                holding_id,
+                holding_slug,
+                key,
+                email,
+                branch_id,
+                role,
+                ..
+            } = invitation;
             self.seen.lock().unwrap().push(format!(
                 "invite:{company}:{user}:{holding_id}:{holding_slug}:{key}:{email}:{branch_id}:{role}"
             ));

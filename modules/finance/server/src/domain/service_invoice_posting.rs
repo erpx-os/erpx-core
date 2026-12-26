@@ -191,14 +191,14 @@ pub fn validate_service_invoice_post_request(
             Some((whole, fraction)) => {
                 !whole.is_empty()
                     && whole.bytes().all(|b| b.is_ascii_digit())
-                    && (1..=6).contains(&fraction.len())
+                    && (1..=6).contains(&fraction.chars().count())
                     && fraction.bytes().all(|b| b.is_ascii_digit())
             }
             None => !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()),
         }
     };
     if period.is_empty()
-        || date.len() != 10
+        || date.chars().count() != 10
         || !time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
             .is_ok_and(|format| time::Date::parse(date, &format).is_ok())
         || version.is_some_and(|v| !(1..=9_007_199_254_740_991).contains(&v))

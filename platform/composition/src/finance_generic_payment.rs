@@ -61,13 +61,14 @@ pub async fn payment_is_field(
         return Ok(false);
     };
     let invoice = creation_invoice(c, company, id, &creator).await?;
-    let source: Option<String> = sqlx::query_scalar(
+    let source: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT source_type FROM finance_invoices WHERE id=$1 AND company_id=$2",
     )
     .bind(invoice)
     .bind(company)
     .fetch_optional(&mut *c)
-    .await?;
+    .await?
+    .flatten();
     Ok(source.as_deref() == Some("field_service"))
 }
 /// Whether a persisted native command receipt names a supported open generic
@@ -125,6 +126,16 @@ pub async fn read_finance_generic_payment_workspace<C: Clock + Send + Sync>(
     }
     let facts = service_payment_routing_facts(c, &finance_actor(current), id).await?;
     let invoice = creation_invoice(c, config.company.as_str(), id, &facts.creator).await?;
+    let invoice_owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM finance_invoices WHERE id=$1 AND company_id=$2)",
+    )
+    .bind(&invoice)
+    .bind(config.company.as_str())
+    .fetch_one(&mut *c)
+    .await?;
+    if !invoice_owned {
+        return Err(changed().into());
+    }
     let bank = read_service_receipt_bank_origins(c, &config.company, id).await?;
     let mut reader = PgCompanyPurchaseReader::new(
         config.holding.clone(),

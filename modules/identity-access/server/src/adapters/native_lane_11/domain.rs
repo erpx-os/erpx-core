@@ -60,8 +60,11 @@ const MAX_DIRECTORY_ROWS: usize = 500;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DirectoryConfigRequest {
-    #[serde(default)]
+pub struct DirectoryConfigRequest {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ActorScope {
+    pub active: bool,
     pub can_manage: bool,
 }
 
@@ -85,13 +88,21 @@ impl DirectoryConfigResponse {
                     || row
                         .get("id")
                         .and_then(Value::as_str)
-                        .is_none_or(|id| id.is_empty() || id.len() > 200)
+                        .is_none_or(|id| id.is_empty() || id.chars().count() > 200)
             })
         {
             return Err(unavailable());
         }
         Ok(self)
     }
+}
+
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IDENTITY_ACCESS_NATIVE_LANE_11_ACTOR_FORBIDDEN",
+        "The actor is not an active member of this company.",
+    )
 }
 
 pub fn invalid() -> BusinessError {
@@ -159,9 +170,9 @@ impl RoleRevision {
     /// a malformed permission set.
     pub fn validated(self) -> Result<Self, BusinessError> {
         if self.id.is_empty()
-            || self.id.len() > 200
+            || self.id.chars().count() > 200
             || self.name.is_empty()
-            || self.name.len() > 200
+            || self.name.chars().count() > 200
             || self.status != "active"
         {
             return Err(unavailable());
@@ -185,7 +196,7 @@ pub fn configuration_invalid() -> BusinessError {
 pub fn valid_company(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -196,7 +207,7 @@ pub fn valid_company(value: &str) -> bool {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| !b.is_ascii_control() && b != b'\'' && b != b'"')
@@ -205,7 +216,7 @@ pub fn valid_id(value: &str) -> bool {
 /// Registered Holding slugs are lowercase, bounded path segments.
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')

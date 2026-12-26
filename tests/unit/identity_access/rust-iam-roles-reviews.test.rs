@@ -174,6 +174,47 @@ fn review() -> ReviewRow {
     }
 }
 
+fn concrete_payload() -> Value {
+    json!({
+        "id": "custom_role",
+        "name": "Custom role",
+        "revision": 2,
+        "expectedVersion": 1,
+        "permissions": ["agent.menu.visible:menu-shift-record", "iam.read"],
+        "grantablePermissions": ["agent.menu.visible:menu-shift-record"],
+        "affected": ["target"],
+        "scopeKind": "holding",
+        "scopeNodeId": null,
+        "authorizingAssignmentId": "assignment-proposer",
+    })
+}
+
+fn concrete_review() -> ReviewRow {
+    ReviewRow {
+        payload: concrete_payload(),
+        ..review()
+    }
+}
+
+fn menu_reviewer() -> IamRoleActor {
+    actor(
+        &["iam.roles.manage", "iam.review"],
+        &[
+            "agent.menu.visible:*",
+            "iam.manage",
+            "iam.read",
+            "iam.roles.manage",
+        ],
+    )
+}
+
+fn concrete_proposer(grantable: &[&str]) -> ProposerAuthority {
+    ProposerAuthority {
+        role: "it_admin".into(),
+        grantable_permissions: grantable.iter().map(|value| (*value).to_owned()).collect(),
+    }
+}
+
 impl IamRolesReviewRepository for Fake {
     type Error = BusinessError;
 
@@ -462,7 +503,7 @@ async fn role_save_appends_revision_review_and_replays_the_exact_receipt() {
 
     fake.receipt = Some(IamReceiptSnapshot {
         request_hash: "a".repeat(64),
-        result_json: plan.receipt_json(),
+        result_json: Some(plan.receipt_json()),
         operation: "iam.role.save".into(),
         actor_id: actor.user_id.as_str().into(),
         record_id: plan.review_id.clone(),
@@ -714,6 +755,165 @@ async fn review_decision_enforces_independence_scope_delegation_and_publication(
     assert_eq!(plan.reason, "Independent decision");
     assert_eq!(plan.publication.as_ref().unwrap().revision, 2);
     assert_eq!(plan.publication.as_ref().unwrap().id, "custom_role");
+}
+
+#[tokio::test]
+async fn review_publish_accepts_concrete_menu_visible_under_proposer_wildcard() {
+    let service = permission_catalog().unwrap();
+    let reviewer = menu_reviewer();
+    let mut fake = ready();
+    fake.review = Some(concrete_review());
+    fake.proposer = Some(concrete_proposer(&["agent.menu.visible:*", "iam.read"]));
+    let value = decide_review(
+        &mut fake,
+        &reviewer,
+        service,
+        &key(),
+        "iam-review-iam-role-key-1",
+        &decision("approve"),
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        value,
+        json!({"id": "iam-review-iam-role-key-1", "status": "approved"})
+    );
+    let publication = fake.review_commits[0].publication.as_ref().unwrap();
+    assert_eq!(
+        publication.permissions,
+        vec!["agent.menu.visible:menu-shift-record", "iam.read"]
+    );
+    assert_eq!(
+        publication.grantable_permissions,
+        vec!["agent.menu.visible:menu-shift-record"]
+    );
+
+    let mut exact = ready();
+    exact.review = Some(concrete_review());
+    exact.proposer = Some(concrete_proposer(&[
+        "agent.menu.visible:menu-shift-record",
+        "iam.read",
+    ]));
+    let value = decide_review(
+        &mut exact,
+        &reviewer,
+        service,
+        &key(),
+        "iam-review-iam-role-key-1",
+        &decision("approve"),
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(value["status"], "approved");
+    assert_eq!(exact.review_commits.len(), 1);
+}
+
+#[tokio::test]
+async fn review_publish_rejects_concrete_menu_visible_without_proposer_wildcard() {
+    let service = permission_catalog().unwrap();
+    let reviewer = menu_reviewer();
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["iam.read"],
+        vec!["agent.menu.visible:menu-other", "iam.read"],
+    ];
+    for grantable in cases {
+        let mut fake = ready();
+        fake.review = Some(concrete_review());
+        fake.proposer = Some(concrete_proposer(&grantable));
+        assert_eq!(
+            decide_review(
+                &mut fake,
+                &reviewer,
+                service,
+                &key(),
+                "iam-review-iam-role-key-1",
+                &decision("approve"),
+                NOW,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "DELEGATION_EXCEEDED"
+        );
+        assert!(fake.review_commits.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn review_publish_rejects_foreign_namespace_and_malformed_concrete_menu_visible() {
+    let service = permission_catalog().unwrap();
+    let platform_reviewer = IamRoleActor {
+        platform: true,
+        permissions: vec!["platform.iam.review".into()],
+        grantable_permissions: vec!["agent.menu.visible:*".into(), "iam.read".into()],
+        ..menu_reviewer()
+    };
+    let mut fake = ready();
+    fake.review = Some(concrete_review());
+    fake.proposer = Some(concrete_proposer(&["agent.menu.visible:*", "iam.read"]));
+    assert_eq!(
+        decide_review(
+            &mut fake,
+            &platform_reviewer,
+            service,
+            &key(),
+            "iam-review-iam-role-key-1",
+            &decision("approve"),
+            NOW,
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "IAM_ROLES_REVIEWS_SOURCE_INVALID"
+    );
+    assert!(fake.review_commits.is_empty());
+
+    let mut payload = concrete_payload();
+    payload["permissions"] = json!(["agent.menu.visible:has space", "iam.read"]);
+    payload["grantablePermissions"] = json!(["agent.menu.visible:has space"]);
+    let mut malformed = ready();
+    malformed.review = Some(ReviewRow {
+        payload,
+        ..concrete_review()
+    });
+    malformed.proposer = Some(concrete_proposer(&["agent.menu.visible:*", "iam.read"]));
+    assert_eq!(
+        decide_review(
+            &mut malformed,
+            &menu_reviewer(),
+            service,
+            &key(),
+            "iam-review-iam-role-key-1",
+            &decision("approve"),
+            NOW,
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "IAM_ROLES_REVIEWS_SOURCE_INVALID"
+    );
+    assert!(malformed.review_commits.is_empty());
+}
+
+#[test]
+fn proposer_wildcard_grantable_covers_only_valid_concrete_menu_visible_ids() {
+    let wildcard = concrete_proposer(&["agent.menu.visible:*"]);
+    assert!(wildcard.owns_grantable("agent.menu.visible:*"));
+    assert!(wildcard.owns_grantable("agent.menu.visible:menu-1"));
+    assert!(wildcard.owns_grantable(&format!("agent.menu.visible:{}", "x".repeat(180))));
+    assert!(!wildcard.owns_grantable("agent.menu.visible:"));
+    assert!(!wildcard.owns_grantable("agent.menu.visible:has space"));
+    assert!(!wildcard.owns_grantable("agent.menu.visible:has\ttab"));
+    assert!(!wildcard.owns_grantable("agent.menu.visible:menu\u{0001}"));
+    assert!(!wildcard.owns_grantable(&format!("agent.menu.visible:{}", "x".repeat(181))));
+    assert!(!wildcard.owns_grantable("iam.read"));
+
+    let exact = concrete_proposer(&["agent.menu.visible:menu-1"]);
+    assert!(exact.owns_grantable("agent.menu.visible:menu-1"));
+    assert!(!exact.owns_grantable("agent.menu.visible:menu-2"));
+    assert!(!exact.owns_grantable("agent.menu.visible:*"));
 }
 
 #[tokio::test]
@@ -1192,7 +1392,7 @@ async fn receipts_reject_foreign_authority_and_malformed_results() {
     let mut fake = ready();
     fake.receipt = Some(IamReceiptSnapshot {
         request_hash: "b".repeat(64),
-        result_json: json!({"id": "iam-review-iam-role-key-1", "status": "pending"}).to_string(),
+        result_json: Some(json!({"id": "iam-review-iam-role-key-1", "status": "pending"}).to_string()),
         operation: "iam.role.save".into(),
         actor_id: actor.user_id.as_str().into(),
         record_id: "iam-review-iam-role-key-1".into(),
@@ -1207,7 +1407,7 @@ async fn receipts_reject_foreign_authority_and_malformed_results() {
     );
     fake.receipt = Some(IamReceiptSnapshot {
         request_hash: "a".repeat(64),
-        result_json: json!({"id": "iam-review-iam-role-key-1", "status": "approved"}).to_string(),
+        result_json: Some(json!({"id": "iam-review-iam-role-key-1", "status": "approved"}).to_string()),
         ..fake.receipt.clone().unwrap()
     });
     assert_eq!(

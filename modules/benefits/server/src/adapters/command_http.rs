@@ -10,6 +10,8 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
 use crate::adapters::native_benefit_lock_sql::lock_statement;
+use crate::adapters::benefits_plan_execute::{PlanDispatch, command_plan_executes};
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use crate::adapters::benefit_source_read_scope::{
     BenefitSourceReadScopeActor, BenefitSourceReadScopeAuthority, benefit_source_read_scope_inbox,
     benefit_source_read_scope_records, benefit_source_read_scope_staff,
@@ -56,6 +58,24 @@ pub trait BenefitsCommandHttpBackend: Send + Sync {
     ) -> BenefitsCommandHttpFuture<'a, BenefitsCommandHttpResponse>;
 }
 
+pub type BenefitsPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct BenefitsPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [serde_json::Value],
+}
+
+pub trait BenefitsPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: BenefitsPlanExecuteRequest<'a>,
+    ) -> BenefitsPlanExecuteFuture<'a>;
+}
+
 pub struct BenefitsCommandHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -66,6 +86,7 @@ pub struct BenefitsCommandHttpTarget {
 
 struct BenefitsCommandHttpState {
     targets: BTreeMap<(String, String), BenefitsCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn BenefitsPlanExecutePort>>,
 }
 
 fn missing() -> BusinessError {
@@ -111,7 +132,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -119,7 +140,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -171,6 +192,13 @@ fn target<'a>(
 pub fn benefits_command_http_router(
     targets: Vec<BenefitsCommandHttpTarget>,
 ) -> Result<Router, BusinessError> {
+    benefits_command_http_router_with_plan_executor(targets, None)
+}
+
+pub fn benefits_command_http_router_with_plan_executor(
+    targets: Vec<BenefitsCommandHttpTarget>,
+    plan_executor: Option<Arc<dyn BenefitsPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -197,22 +225,37 @@ pub fn benefits_command_http_router(
         )
         .with_state(Arc::new(BenefitsCommandHttpState {
             targets: configured,
+            plan_executor,
         })))
 }
 
-/// Resolve one allow-listed read, lock, write or engineering-template
-/// kind. Only the typed kind and its positional values cross the wire; the
-/// caller executes the planned statement on its own open unit.
+pub fn benefits_command_http_router_for_holdings(
+    targets: Vec<(BenefitsCommandHttpTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    let mut plain = Vec::with_capacity(targets.len());
+    let mut pools = Vec::with_capacity(targets.len());
+    for (target, pool) in targets {
+        pools.push((
+            (target.host.clone(), target.holding_slug.clone()),
+            pool,
+        ));
+        plain.push(target);
+    }
+    benefits_command_http_router_with_plan_executor(
+        plain,
+        Some(Arc::new(PlanDispatch::pools(pools))),
+    )
+}
 
 fn scope_text(value: &serde_json::Value, key: &str) -> Result<Option<String>, BusinessError> {
     match value.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(text)) if text.len() <= 512 => Ok(Some(text.clone())),
+        Some(serde_json::Value::String(text)) if text.chars().count() <= 512 => Ok(Some(text.clone())),
         _ => Err(malformed()),
     }
 }
 fn scope_required(value: &serde_json::Value, key: &str) -> Result<String, BusinessError> {
-    scope_text(value, key)?.filter(|text| !text.is_empty() && text.len() <= 256).ok_or_else(malformed)
+    scope_text(value, key)?.filter(|text| !text.is_empty() && text.chars().count() <= 256).ok_or_else(malformed)
 }
 fn scope_int(value: &serde_json::Value, key: &str) -> Result<Option<i64>, BusinessError> {
     match value.get(key) {
@@ -225,7 +268,7 @@ fn scope_strings(value: &serde_json::Value, key: &str) -> Result<Vec<String>, Bu
     let items = value.get(key).and_then(serde_json::Value::as_array).filter(|items| items.len() <= 256).ok_or_else(malformed)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let text = item.as_str().filter(|text| text.len() <= 256).ok_or_else(malformed)?;
+        let text = item.as_str().filter(|text| text.chars().count() <= 256).ok_or_else(malformed)?;
         out.push(text.to_owned());
     }
     Ok(out)
@@ -237,7 +280,7 @@ fn scope_strings(value: &serde_json::Value, key: &str) -> Result<Vec<String>, Bu
 /// actor facts and the scheduled string cross the wire; no SQL does.
 fn plan_source_scope(scope: &serde_json::Value) -> Result<serde_json::Value, BusinessError> {
     let surface = scope_required(scope, "surface")?;
-    let scheduled = scope.get("scheduled").and_then(serde_json::Value::as_str).filter(|text| text.len() <= 32768).ok_or_else(malformed)?.to_owned();
+    let scheduled = scope.get("scheduled").and_then(serde_json::Value::as_str).filter(|text| text.chars().count() <= 32768).ok_or_else(malformed)?.to_owned();
     let actor = scope.get("actor").filter(|value| value.is_object()).ok_or_else(malformed)?;
     let authority = match actor.get("authority") {
         None | Some(serde_json::Value::Null) => None,
@@ -277,6 +320,9 @@ fn plan_source_scope(scope: &serde_json::Value) -> Result<serde_json::Value, Bus
     Ok(serde_json::json!({"statements": [{"sql": sql, "values": values}]}))
 }
 
+/// Resolve one allow-listed read, lock, write or engineering-template
+/// kind. Only the typed kind and its positional values cross the wire; the
+/// caller executes the planned statement on its own open unit.
 fn plan_read_body(body: &[u8]) -> Result<serde_json::Value, BusinessError> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| malformed())?;
     if let Some(scope) = value.get("sourceScope") {
@@ -324,6 +370,51 @@ fn plan_read_body(body: &[u8]) -> Result<serde_json::Value, BusinessError> {
     }))
 }
 
+async fn planned_with_rows(
+    state: &BenefitsCommandHttpState,
+    target: &BenefitsCommandHttpTarget,
+    headers: &HeaderMap,
+    body: &[u8],
+    data: serde_json::Value,
+) -> Result<serde_json::Value, BusinessError> {
+    let Some(executor) = &state.plan_executor else {
+        return Ok(data);
+    };
+    let parsed: serde_json::Value = serde_json::from_slice(body).map_err(|_| malformed())?;
+    let Some(kind) = parsed.get("kind").and_then(serde_json::Value::as_str) else {
+        return Ok(data);
+    };
+    let values = parsed
+        .get("values")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !command_plan_executes(kind, &values) {
+        return Ok(data);
+    }
+    let result = executor
+        .execute_plan(BenefitsPlanExecuteRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            kind,
+            values: &values,
+        })
+        .await?;
+    let mut data = data;
+    if let serde_json::Value::Object(object) = &mut data {
+        match &result {
+            serde_json::Value::Object(_) if result.get("affected").is_some() => {
+                object.insert("affected".to_owned(), result["affected"].clone());
+            }
+            _ => {
+                object.insert("rows".to_owned(), result);
+            }
+        }
+    }
+    Ok(data)
+}
+
 async fn plan_read(
     State(state): State<Arc<BenefitsCommandHttpState>>,
     Path(slug): Path<String>,
@@ -333,11 +424,13 @@ async fn plan_read(
         if request.uri().query().is_some() {
             return Err(malformed());
         }
-        target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
+        let headers = request.headers().clone();
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| malformed())?;
-        plan_read_body(&body)
+        let data = plan_read_body(&body)?;
+        planned_with_rows(&state, target, &headers, &body, data).await
     }
     .await;
     match result {
@@ -404,8 +497,9 @@ mod tests {
         LK_SOURCE_READ_SHARE_ROW_EXCLUSIVE,
     };
     use crate::adapters::native_owner_read_sql::{
-        RD_ATTACHMENT_BENEFIT_DEPENDENTS, RD_ATTACHMENT_BENEFIT_ELECTIONS,
-        RD_EXEC_METRIC_ACTIVE_ELECTIONS_SOURCE_ENG_PERM_AUTH_HR_REV,
+        GUARD_ATTACHMENT_PLAN_VERSION, RD_ATTACHMENT_BENEFIT_DEPENDENTS,
+        RD_ATTACHMENT_BENEFIT_ELECTIONS, RD_EXEC_METRIC_ACTIVE_ELECTIONS_SOURCE_ENG_PERM_AUTH_HR_REV,
+        RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN, RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,
         RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR,
         RD_WORKSPACE_RECORD_READ_PERM_REV_NOAUTH_NOHR,
         WRITE_ATTACHMENT_VERSION_STEP_DEPENDENT, WRITE_ATTACHMENT_VERSION_STEP_ELECTION,
@@ -648,5 +742,271 @@ mod tests {
             serde_json::from_slice(&scope_body("staff", "TRUE")).unwrap();
         bad_permissions["sourceScope"]["actor"]["permissions"] = serde_json::json!([1]);
         assert!(plan_read_body(&serde_json::to_vec(&bad_permissions).unwrap()).is_err());
+    }
+
+    #[test]
+    fn slug_bound_counts_unicode_scalars() {
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
+        assert!(!valid_slug(&"é".repeat(128)));
+        assert!(!valid_slug(&"é".repeat(129)));
+    }
+
+    #[test]
+    fn scope_text_bounds_count_unicode_scalars() {
+        let role = |text: String| serde_json::json!({ "role": text });
+        assert!(scope_required(&role("😀".repeat(256)), "role").is_ok());
+        assert!(scope_required(&role("😀".repeat(257)), "role").is_err());
+        let permissions = |text: String| serde_json::json!({ "permissions": [text] });
+        assert!(scope_strings(&permissions("ก".repeat(256)), "permissions").is_ok());
+        assert!(scope_strings(&permissions("😀".repeat(257)), "permissions").is_err());
+        assert!(scope_text(&role("😀".repeat(512)), "role").is_ok());
+        assert!(scope_text(&role("😀".repeat(513)), "role").is_err());
+    }
+
+    struct Probe;
+
+    impl BenefitsCommandHttpBackend for Probe {
+        fn command<'a>(
+            &'a self,
+            _request: BenefitsCommandHttpRequest<'a>,
+        ) -> BenefitsCommandHttpFuture<'a, BenefitsCommandHttpResponse> {
+            Box::pin(async {
+                Ok(BenefitsCommandHttpResponse {
+                    data: serde_json::Value::Null,
+                    context: serde_json::Value::Null,
+                })
+            })
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::str::FromStr;
+        let options = sqlx::postgres::PgConnectOptions::from_str(
+            "postgres://erpx_test@127.0.0.1:5432/erpx_test_fixture",
+        )
+        .unwrap();
+        let config = DatabaseConfig::from_options(options).unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    fn holdings_target(host: &str, slug: &str) -> BenefitsCommandHttpTarget {
+        BenefitsCommandHttpTarget {
+            host: host.to_owned(),
+            holding_slug: slug.to_owned(),
+            origin: format!("https://{host}"),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    #[tokio::test]
+    async fn holdings_router_rejects_empty_and_duplicate_targets() {
+        let empty = benefits_command_http_router_for_holdings(Vec::new()).unwrap_err();
+        assert_eq!(empty.code, "BENEFITS_COMMAND_CONFIGURATION_INVALID");
+        let duplicate = benefits_command_http_router_for_holdings(vec![
+            (
+                holdings_target("acme.example.test", "acme"),
+                lazy_pool(),
+            ),
+            (
+                holdings_target("acme.example.test", "acme"),
+                lazy_pool(),
+            ),
+        ])
+        .unwrap_err();
+        assert_eq!(duplicate.code, "BENEFITS_COMMAND_CONFIGURATION_INVALID");
+    }
+
+    struct RecordingExecutor {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        fail: bool,
+    }
+
+    impl BenefitsPlanExecutePort for RecordingExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: BenefitsPlanExecuteRequest<'a>,
+        ) -> BenefitsPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(request.kind.to_owned());
+                if self.fail {
+                    return Err(crate::adapters::benefits_plan_execute::unavailable());
+                }
+                Ok(serde_json::json!([{"allowed": true}]))
+            })
+        }
+    }
+
+    fn plan_state(
+        executor: RecordingExecutor,
+    ) -> BenefitsCommandHttpState {
+        BenefitsCommandHttpState {
+            targets: BTreeMap::new(),
+            plan_executor: Some(Arc::new(executor)),
+        }
+    }
+
+    fn plan_target() -> BenefitsCommandHttpTarget {
+        BenefitsCommandHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    async fn planned(
+        state: &BenefitsCommandHttpState,
+        raw: &[u8],
+    ) -> Result<serde_json::Value, BusinessError> {
+        let data = plan_read_body(raw)?;
+        planned_with_rows(
+            state,
+            &plan_target(),
+            &HeaderMap::new(),
+            raw,
+            data,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn plan_route_executes_only_reads_and_guards() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = plan_state(RecordingExecutor {
+            seen: seen.clone(),
+            fail: false,
+        });
+        let read = planned(
+            &state,
+            &body(
+                RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+                &[serde_json::json!("company-1")],
+            ),
+        )
+        .await
+        .expect("read executes");
+        assert_eq!(read["rows"], serde_json::json!([{"allowed": true}]));
+        let guard = planned(
+            &state,
+            &body(
+                GUARD_ATTACHMENT_PLAN_VERSION,
+                &[
+                    serde_json::json!("target-1"),
+                    serde_json::json!("company-1"),
+                    serde_json::json!(7),
+                ],
+            ),
+        )
+        .await
+        .expect("guard executes");
+        assert_eq!(guard["rows"], serde_json::json!([{"allowed": true}]));
+        let mut eng_values: Vec<serde_json::Value> =
+            (0..26).map(|_| serde_json::json!("x")).collect();
+        eng_values.push(serde_json::json!("FALSE"));
+        let eng = planned(
+            &state,
+            &body(RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, &eng_values),
+        )
+        .await
+        .expect("eng read executes");
+        assert_eq!(eng["rows"], serde_json::json!([{"allowed": true}]));
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+                GUARD_ATTACHMENT_PLAN_VERSION,
+                RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_route_keeps_locks_writes_and_fragments_plan_only() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = plan_state(RecordingExecutor {
+            seen: seen.clone(),
+            fail: false,
+        });
+        let lock = planned(&state, &body(LK_PACKAGE_OBLIGATIONS_SHARE, &[]))
+            .await
+            .expect("lock plan");
+        assert!(lock.get("rows").is_none());
+        let write = planned(
+            &state,
+            &body(
+                WRITE_ATTACHMENT_VERSION_STEP_PLAN,
+                &[
+                    serde_json::json!(1_700_000_000_000_i64),
+                    serde_json::json!("target-1"),
+                    serde_json::json!(1),
+                ],
+            ),
+        )
+        .await
+        .expect("write plan");
+        assert!(write.get("rows").is_none());
+        assert!(write.get("affected").is_none());
+        let fragment_values: Vec<serde_json::Value> =
+            (0..24).map(|_| serde_json::json!("x")).collect();
+        let fragment = planned(
+            &state,
+            &body(
+                RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,
+                &fragment_values,
+            ),
+        )
+        .await
+        .expect("fragment plan");
+        assert!(fragment.get("rows").is_none());
+        let scope = planned(&state, &scope_body("records", "TRUE"))
+            .await
+            .expect("source scope plan");
+        assert!(scope.get("rows").is_none());
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_route_read_failure_fails_closed_without_fallback_rows() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = plan_state(RecordingExecutor {
+            seen: seen.clone(),
+            fail: true,
+        });
+        let error = planned(
+            &state,
+            &body(
+                RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN,
+                &[serde_json::json!("company-1")],
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "BENEFITS_PLAN_EXECUTE_UNAVAILABLE");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN]
+        );
+    }
+
+    #[tokio::test]
+    async fn holdings_router_accepts_distinct_targets() {
+        let router = benefits_command_http_router_for_holdings(vec![
+            (
+                holdings_target("acme.example.test", "acme"),
+                lazy_pool(),
+            ),
+            (
+                holdings_target("globex.example.test", "globex"),
+                lazy_pool(),
+            ),
+        ]);
+        assert!(router.is_ok());
     }
 }

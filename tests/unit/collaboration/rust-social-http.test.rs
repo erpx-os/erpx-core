@@ -513,7 +513,7 @@ async fn feed_and_story_wire_shape_match_the_retired_next_transport() {
     )
     .await;
     let (status, value) = reply(response).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::CREATED);
     assert_eq!(value["data"]["id"], "post-key");
     assert_eq!(value["data"]["status"], "published");
     assert!(probe.commands.lock().unwrap()[0].contains("CreateStory"));

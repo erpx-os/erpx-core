@@ -55,6 +55,8 @@ pub struct TailReadsTarget {
     pub holding_slug: String,
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn PayrollTailRead>>;
+
 struct TailState {
     targets: BTreeMap<(String, String), Arc<dyn PayrollTailRead>>,
     /// Thai profile writers per target; absent only for the reader-only
@@ -136,7 +138,7 @@ fn actor(headers: &HeaderMap) -> Result<TailActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (TailReadsTarget, Arc<dyn PayrollTailRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PayrollTailRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -242,14 +244,9 @@ pub fn router_with_reader(
     Ok(finish(configure(targets)?, BTreeMap::new()))
 }
 
-/// Reader+writer injection path used by owner-local contract tests.
-pub fn router_with_ports(
-    targets: Vec<(
-        TailReadsTarget,
-        Arc<dyn PayrollTailRead>,
-        Arc<dyn ThaiProfileWrite>,
-    )>,
-) -> Result<Router, BusinessError> {
+type TailPorts = (TailReadsTarget, Arc<dyn PayrollTailRead>, Arc<dyn ThaiProfileWrite>);
+
+pub fn router_with_ports(targets: Vec<TailPorts>) -> Result<Router, BusinessError> {
     let mut readers = Vec::new();
     let mut writers = Vec::new();
     for (target, reader, writer) in targets {

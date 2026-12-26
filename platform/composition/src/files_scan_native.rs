@@ -1,19 +1,30 @@
 //! Actual unmounted native Files worker. Operator mapping/provider paths are
 //! trusted configuration; jobs select none of these roots, binaries or argv.
+use crate::field_files_runtime_configuration::FieldFilesProviderTarget;
 use crate::files_system_scan::{
     DevelopmentFilesScanConfiguration, DevelopmentFilesScanTransactions,
     assemble_development_files_scan,
 };
+use crate::runtime_database::IsolatedDatabaseBinding;
 use erpx_files_server::public::{
     attachment_scan::{
-        AttachmentSanitizationProvider, AttachmentScanRunOutcome, LocalSanitizationStore,
-        NativeAttachmentSanitizer, run_next_attachment_scan,
+        AttachmentSanitizationProvider, AttachmentScanEvidence, AttachmentScanFailure,
+        AttachmentScanRunOutcome, AttachmentScanScope, AttachmentScanSettlement,
+        AttachmentScanTransactions, LocalSanitizationStore, NativeAttachmentSanitizer,
+        PreparedAttachmentScan, claim_field_attachment_scan, claim_non_field_attachment_scan,
+        fail_current_attachment_scan, prepare_current_attachment_scan,
+        retain_current_attachment_scan, run_next_attachment_scan,
     },
     malware_scanner::{ClamAvConfig, ClamAvScanner},
     preview::{BoundedPreviewRenderer, PreviewToolConfiguration},
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, RecordId};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, PoolLimits, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, FailureKind, IdentifierSource, RecordId,
+};
+use sqlx::PgConnection;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -21,6 +32,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::sync::Mutex;
 type Error = PgTransactionError<BusinessError>;
@@ -103,17 +115,15 @@ impl<C: Clock + Send + Sync + 'static> NativeFilesScanWorker<C> {
     #[allow(dead_code)]
     pub(crate) fn cleanup_worker(
         &self,
-        writer: erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter,
+        target: &FieldFilesProviderTarget,
     ) -> Result<crate::field_files_cleanup_worker::FieldFilesCleanupWorker<C>, BusinessError> {
         if !self.field_only {
             return Err(unavailable());
         }
-        Ok(
-            crate::field_files_cleanup_worker::FieldFilesCleanupWorker::new(
-                self.transactions.clone(),
-                writer,
-                self.clock.clone(),
-            ),
+        crate::field_files_cleanup_worker::FieldFilesCleanupWorker::bound(
+            self.transactions.clone(),
+            target,
+            self.clock.clone(),
         )
     }
     #[allow(dead_code)]
@@ -267,6 +277,217 @@ async fn assemble_native_files_scan<C: Clock + Send + Sync + 'static>(
             Err(error)
         }
     }
+}
+struct IndependentState<C> {
+    pool: DatabasePool,
+    uow: PgUnitOfWork,
+    scope: AttachmentScanScope,
+    expected: (String, String),
+    clock: Arc<C>,
+    field_only: bool,
+}
+pub struct IndependentFilesScanTransactions<C> {
+    state: Arc<IndependentState<C>>,
+}
+impl<C> Clone for IndependentFilesScanTransactions<C> {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+        }
+    }
+}
+impl<C: Clock + Send + Sync + 'static> IndependentFilesScanTransactions<C> {
+    pub fn scope(&self) -> &AttachmentScanScope {
+        &self.state.scope
+    }
+    pub async fn close(self) {
+        self.state.pool.close().await;
+    }
+    async fn phase<T, F>(&self, action: F) -> Result<T, Error>
+    where
+        T: Send + 'static,
+        F: for<'c> Fn(&'c mut PgConnection) -> PgWorkFuture<'c, T, BusinessError>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        let state = self.state.clone();
+        let closure_state = state.clone();
+        state
+            .uow
+            .run(TransactionOptions::default(), move |c| {
+                let state = closure_state.clone();
+                let action = action.clone();
+                Box::pin(async move {
+                    require_files_identity(c, &state.expected).await?;
+                    let result = action(c).await?;
+                    require_files_identity(c, &state.expected).await?;
+                    Ok(result)
+                })
+            })
+            .await
+    }
+}
+impl<C: Clock + Send + Sync + 'static> AttachmentScanTransactions
+    for IndependentFilesScanTransactions<C>
+{
+    type Error = Error;
+    async fn claim_and_prepare(
+        &self,
+        source_filter: Option<&str>,
+    ) -> Result<Option<PreparedAttachmentScan>, Error> {
+        let filter = source_filter.map(RecordId::new).transpose()?;
+        let scope = self.state.scope.clone();
+        let clock = self.state.clock.clone();
+        let field_only = self.state.field_only;
+        self.phase(move |c| {
+            let filter = filter.clone();
+            let scope = scope.clone();
+            let clock = clock.clone();
+            Box::pin(async move {
+                let claim = if field_only {
+                    claim_field_attachment_scan(
+                        c,
+                        &scope,
+                        filter.as_ref(),
+                        clock.as_ref(),
+                        &mut Identifiers,
+                    )
+                    .await?
+                } else {
+                    claim_non_field_attachment_scan(
+                        c,
+                        &scope,
+                        filter.as_ref(),
+                        clock.as_ref(),
+                        &mut Identifiers,
+                    )
+                    .await?
+                };
+                let Some(claim) = claim else {
+                    return Ok(None);
+                };
+                Ok(Some(
+                    prepare_current_attachment_scan(c, claim, clock.as_ref()).await?,
+                ))
+            })
+        })
+        .await
+    }
+    async fn retain_current(
+        &self,
+        prepared: PreparedAttachmentScan,
+        evidence: AttachmentScanEvidence,
+    ) -> Result<AttachmentScanSettlement, Error> {
+        if prepared.claim().scope() != &self.state.scope {
+            return Err(unavailable().into());
+        }
+        let prepared = Arc::new(prepared);
+        let evidence = Arc::new(evidence);
+        let clock = self.state.clock.clone();
+        self.phase(move |c| {
+            let prepared = prepared.clone();
+            let evidence = evidence.clone();
+            let clock = clock.clone();
+            Box::pin(async move {
+                let receipt = retain_current_attachment_scan(
+                    c,
+                    &prepared,
+                    &evidence,
+                    clock.as_ref(),
+                    &mut Identifiers,
+                )
+                .await?;
+                sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                    .execute(&mut *c)
+                    .await?;
+                receipt.require_current(c, clock.as_ref()).await?;
+                Ok(receipt.outcome())
+            })
+        })
+        .await
+    }
+    async fn fail_current(
+        &self,
+        prepared: PreparedAttachmentScan,
+        failure: AttachmentScanFailure,
+    ) -> Result<AttachmentScanSettlement, Error> {
+        if prepared.claim().scope() != &self.state.scope {
+            return Err(unavailable().into());
+        }
+        let prepared = Arc::new(prepared);
+        let failure = Arc::new(failure);
+        let clock = self.state.clock.clone();
+        self.phase(move |c| {
+            let prepared = prepared.clone();
+            let failure = failure.clone();
+            let clock = clock.clone();
+            Box::pin(async move {
+                let receipt = fail_current_attachment_scan(
+                    c,
+                    &prepared,
+                    &failure,
+                    clock.as_ref(),
+                    &mut Identifiers,
+                )
+                .await?;
+                sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                    .execute(&mut *c)
+                    .await?;
+                receipt.require_current(c, clock.as_ref()).await?;
+                Ok(receipt.outcome())
+            })
+        })
+        .await
+    }
+}
+struct Identifiers;
+impl IdentifierSource for Identifiers {
+    fn next(&mut self) -> RecordId {
+        RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+async fn require_files_identity(
+    c: &mut PgConnection,
+    expected: &(String, String),
+) -> Result<(), Error> {
+    use sqlx::Row as _;
+    let row = sqlx::query(
+        "SELECT current_database()::text AS database,current_user::text AS role",
+    )
+    .fetch_one(&mut *c)
+    .await?;
+    let database: String = row.try_get("database")?;
+    let role: String = row.try_get("role")?;
+    if database != expected.0 || role != expected.1 {
+        return Err(unavailable().into());
+    }
+    Ok(())
+}
+pub(crate) async fn assemble_independent_files_scan<C: Clock + Send + Sync + 'static>(
+    binding: &IsolatedDatabaseBinding,
+    scope: AttachmentScanScope,
+    clock: Arc<C>,
+    field_only: bool,
+) -> Result<IndependentFilesScanTransactions<C>, Error> {
+    let pool = binding
+        .connect(PoolLimits {
+            max_connections: 2,
+            acquire_timeout: Duration::from_secs(5),
+        })
+        .await?;
+    let expected = binding.expected_identity().clone();
+    Ok(IndependentFilesScanTransactions {
+        state: Arc::new(IndependentState {
+            uow: PgUnitOfWork::new(pool.clone()),
+            pool,
+            scope,
+            expected,
+            clock,
+            field_only,
+        }),
+    })
 }
 fn unavailable() -> BusinessError {
     BusinessError::new(

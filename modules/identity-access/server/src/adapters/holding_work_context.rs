@@ -174,6 +174,13 @@ impl HoldingAccountWorkScope {
             )
             .into());
         }
+        let active: bool = sqlx::query_scalar("SELECT iam_principal_active($1,$2,$3)")
+            .bind(self.request.user_id.as_str())
+            .bind(self.request.company_id.as_str())
+            .bind(now)
+            .fetch_one(&mut *c)
+            .await?;
+        member(active).map_err(PgTransactionError::Business)?;
         Ok(())
     }
 }
@@ -338,6 +345,59 @@ impl HoldingWorkContextInspector {
             + Sync
             + 'static,
     {
+        self.run_holding_account(host, proof, sources, false, work)
+            .await
+    }
+
+    pub async fn with_holding_account_and_control_write<Output, Sources, Work>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        sources: Sources,
+        work: Work,
+    ) -> Result<Output, PgTransactionError<BusinessError>>
+    where
+        Output: Send + 'static,
+        Sources: super::authorized_work::HoldingWorkSourcePreparation + Send + Sync + 'static,
+        Work: for<'c> Fn(
+                &'c mut sqlx::PgConnection,
+                &'c mut sqlx::PgConnection,
+                &'c HoldingAccountScope,
+            ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
+                'c,
+                Output,
+                BusinessError,
+            > + Send
+            + Sync
+            + 'static,
+    {
+        self.run_holding_account(host, proof, sources, true, work)
+            .await
+    }
+
+    async fn run_holding_account<Output, Sources, Work>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        sources: Sources,
+        writes_control: bool,
+        work: Work,
+    ) -> Result<Output, PgTransactionError<BusinessError>>
+    where
+        Output: Send + 'static,
+        Sources: super::authorized_work::HoldingWorkSourcePreparation + Send + Sync + 'static,
+        Work: for<'c> Fn(
+                &'c mut sqlx::PgConnection,
+                &'c mut sqlx::PgConnection,
+                &'c HoldingAccountScope,
+            ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
+                'c,
+                Output,
+                BusinessError,
+            > + Send
+            + Sync
+            + 'static,
+    {
         let Some(RequestAudience::Holding { audience }) = self.policy.audience(host) else {
             return Err(missing().into());
         };
@@ -362,6 +422,11 @@ impl HoldingWorkContextInspector {
         self.control
             .run(move |connection| {
                 Box::pin(async move {
+                    if writes_control {
+                        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                            .execute(&mut *connection)
+                            .await?;
+                    }
                     let session = verify_session_in_transaction(
                         connection,
                         &proof,
@@ -395,7 +460,7 @@ impl HoldingWorkContextInspector {
                         prefer_indexed_reads: false,
                     };
                     let result = holding
-                        .run_with_context(options, &mut *connection, move |c, control| {
+                        .run_with_control(options, &mut *connection, writes_control, move |c, control| {
                             let session_id = session_id.clone();
                             let user_id = user_id.clone();
                             let user = user.clone();
@@ -438,4 +503,31 @@ fn missing() -> BusinessError {
         "WORKSPACE_NOT_FOUND",
         "Workspace not found.",
     )
+}
+fn member(active: bool) -> Result<(), BusinessError> {
+    if active {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ACCOUNT_ACCESS_UNAVAILABLE",
+            "The Company account is unavailable.",
+        ))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrong_company_member_gate_rejects() {
+        let error = member(false).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "ACCOUNT_ACCESS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn member_company_gate_preserves_allowed_access() {
+        assert!(member(true).is_ok());
+    }
 }

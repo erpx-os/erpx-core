@@ -35,7 +35,7 @@ pub struct CommandActor {
 impl CommandActor {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if self.role.is_empty()
-            || self.role.len() > 128
+            || self.role.chars().count() > 128
             || self.role.chars().any(char::is_control)
             || !matches!(
                 self.assignment_scope_kind.as_str(),
@@ -279,4 +279,27 @@ pub(crate) fn historical_actor(actor: &CommandActor, saved: &CommandJson) -> Opt
         assignment_version: number("assignmentVersion")?,
     });
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_bound_counts_unicode_scalars() {
+        let actor = |role: String| CommandActor {
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            role,
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: CommandField::Omitted,
+            department_id: CommandField::Omitted,
+            authority: CommandField::Omitted,
+            iam: CommandField::Omitted,
+            assignment_scope_kind: "branch".into(),
+            assignment_scope_node_id: None,
+        };
+        assert!(actor("é".repeat(128)).validate().is_ok());
+        assert!(actor("é".repeat(129)).validate().is_err());
+    }
 }

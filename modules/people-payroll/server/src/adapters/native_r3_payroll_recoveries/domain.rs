@@ -19,6 +19,7 @@ pub const POLICY_VERSION: &str = "TH-recovery-2026-10-03-r1";
 pub const POLICY_EFFECTIVE_FROM: &str = "2026-01-01";
 pub const POLICY_EFFECTIVE_TO: &str = "2026-12-31";
 pub const POLICY_INDIVIDUAL_BPS: i128 = 1000;
+#[cfg(test)]
 pub const POLICY_AGGREGATE_BPS: i128 = 2000;
 
 /// Exact `JSON.stringify(payrollRecoveryPolicy)` output (retained
@@ -758,6 +759,7 @@ pub fn parse_recognize(body: &Value) -> Result<RecognizeInput, BusinessError> {
 }
 
 /// JSON fingerprint of parsed `payrollRecoveryRequestSchema`.
+#[cfg(test)]
 pub fn request_input_json(input: &RequestInput) -> String {
     format!(
         "{{\"expectedVersion\":{},\"originalItemId\":{},\"sourceRef\":{},\"amountMinor\":{},\"installmentCount\":{},\"firstDeductionPeriod\":{},\"reason\":{},\"evidenceRef\":{}}}",

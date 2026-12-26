@@ -507,16 +507,16 @@ fn workspace_people_project_redaction_visibility_and_both_issue_kinds() {
     // No HR details and no People Manager grant for the manager: both
     // people in the branch window are redacted, the manager picks up the
     // manager-grant issue, and the other-branch person is out of window.
-    let projected = project_workspace_people(
-        people.clone(),
-        &[ceo_position.clone(), staff_position.clone()],
-        &[],
-        true,
-        false,
-        Some("branch"),
-        None,
-        "2026-06-01",
-    );
+    let projected = project_workspace_people(WorkspacePeopleRequest {
+        people: people.clone(),
+        positions: &[ceo_position.clone(), staff_position.clone()],
+        grants: &[],
+        can_manage: true,
+        can_read_hr_details: false,
+        branch_id: Some("branch"),
+        department_id: None,
+        today: "2026-06-01",
+    });
     assert_eq!(projected.len(), 2);
     assert!(projected.iter().all(|person| person.email.is_none()
         && person.start_date.is_empty()
@@ -536,16 +536,16 @@ fn workspace_people_project_redaction_visibility_and_both_issue_kinds() {
         scope_kind: "holding".into(),
         scope_node_id: None,
     }];
-    let projected = project_workspace_people(
+    let projected = project_workspace_people(WorkspacePeopleRequest {
         people,
-        &[ceo_position, staff_position],
-        &grants,
-        true,
-        true,
-        None,
-        None,
-        "2026-06-01",
-    );
+        positions: &[ceo_position, staff_position],
+        grants: &grants,
+        can_manage: true,
+        can_read_hr_details: true,
+        branch_id: None,
+        department_id: None,
+        today: "2026-06-01",
+    });
     assert_eq!(projected.len(), 3);
     let manager_row = projected.iter().find(|person| person.person_id == "manager").unwrap();
     assert!(manager_row.issues.is_empty());

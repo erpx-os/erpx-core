@@ -139,16 +139,12 @@ pub(crate) fn js_trim(value: &str) -> &str {
     value.trim_matches(is_edge_whitespace)
 }
 
-fn utf16(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn valid_text(value: &str, min: usize, max: usize) -> bool {
-    let count = utf16(js_trim(value));
+    let count = js_trim(value).chars().count();
     (min..=max).contains(&count) && !value.contains('\0')
 }
 
@@ -202,8 +198,8 @@ fn valid_attribution(attribution: &BTreeMap<String, String>) -> bool {
     attribution.len() <= ATTRIBUTION_KEYS
         && attribution.iter().all(|(key, value)| {
             !key.is_empty()
-                && key.len() <= 200
-                && utf16(value) <= ATTRIBUTION_VALUE
+                && key.chars().count() <= 200
+                && value.chars().count() <= ATTRIBUTION_VALUE
                 && !key.chars().any(char::is_control)
                 && !value.chars().any(char::is_control)
         })
@@ -219,8 +215,8 @@ pub struct MarketingCampaignCreateInput {
 impl MarketingCampaignCreateInput {
     pub fn validate(&self) -> Result<(), BusinessError> {
         let code = js_trim(&self.code);
-        if code.len() < 2
-            || code.len() > CODE_LIMIT
+        if code.chars().count() < 2
+            || code.chars().count() > CODE_LIMIT
             || !code
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
@@ -273,7 +269,7 @@ fn validate_form_presentation(value: &serde_json::Value) -> Result<(), BusinessE
     for key in ["contentAssetId", "mediaPublicationId"] {
         if let Some(item) = value.get(key) {
             let text = item.as_str().ok_or_else(|| expected_string(item))?;
-            let length = utf16(text);
+            let length = text.chars().count();
             if length < 1 {
                 return Err(fail("Too small: expected string to have >=1 characters"));
             }
@@ -329,8 +325,8 @@ impl MarketingAssetCreateInput {
             self.kind.as_str(),
             "form" | "content" | "domain" | "provider"
         ) || !valid_text(&self.name, 2, NAME_LIMIT)
-            || self.configuration_json.len() > MAX_JSON
-            || self.preview_json.len() > MAX_JSON
+            || self.configuration_json.chars().count() > MAX_JSON
+            || self.preview_json.chars().count() > MAX_JSON
         {
             return Err(invalid(
                 "MARKETING_ASSET_INPUT_INVALID",
@@ -600,8 +596,8 @@ impl MarketingAssetProfile {
                 "draft" | "active" | "rejected" | "retired"
             )
             || self.version < 1
-            || self.configuration_json.len() > MAX_JSON
-            || self.preview_json.len() > MAX_JSON
+            || self.configuration_json.chars().count() > MAX_JSON
+            || self.preview_json.chars().count() > MAX_JSON
             || serde_json::from_str::<serde_json::Value>(&self.configuration_json)
                 .ok()
                 .is_none_or(|value| !value.is_object())
@@ -644,7 +640,7 @@ impl MarketingAssetReviewRow {
             )
             || self.version < 1
             || !valid_id(&self.created_by)
-            || self.configuration_json.len() > MAX_JSON
+            || self.configuration_json.chars().count() > MAX_JSON
             || serde_json::from_str::<serde_json::Value>(&self.configuration_json)
                 .ok()
                 .is_none_or(|value| !value.is_object())
@@ -872,7 +868,7 @@ pub fn crm_request(
         let millis = now.saturating_add(days * 86_400_000);
         date_from_millis(millis)
     });
-    if utf16(&candidate.contact_detail) > 2_000 || utf16(&candidate.brief) > 2_000 {
+    if candidate.contact_detail.chars().count() > 2_000 || candidate.brief.chars().count() > 2_000 {
         return Err(invalid(
             "MARKETING_HANDOFF_SOURCE_INVALID",
             "Shorten the candidate contact detail or brief before CRM handoff.",
@@ -1037,14 +1033,6 @@ pub fn form_not_ready() -> BusinessError {
     )
 }
 
-pub fn form_readiness_port_required() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "MARKETING_FORM_READINESS_PORT_REQUIRED",
-        "The Files-owned form/creative readiness port is not mounted for this form.",
-    )
-}
-
 pub fn independent_review_required() -> BusinessError {
     conflict(
         "MARKETING_INDEPENDENT_REVIEW_REQUIRED",
@@ -1072,4 +1060,34 @@ pub fn readback_invalid() -> BusinessError {
         "MARKETING_READBACK_INVALID",
         "The recorded Marketing change could not be read back.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(valid_text(&"😀".repeat(160), 2, 160));
+        assert!(!valid_text(&"😀".repeat(161), 2, 160));
+        assert!(valid_text(&"ก".repeat(160), 2, 160));
+        assert!(valid_text("😀😀😀", 3, 10));
+        assert!(!valid_text("😀😀", 3, 10));
+        assert!(!valid_text("éé", 3, 10));
+        assert!(valid_id(&"é".repeat(200)));
+        assert!(!valid_id(&"é".repeat(201)));
+        let input = MarketingCampaignCreateInput {
+            code: "SPRING-1".into(),
+            name: "😀".repeat(160),
+        };
+        assert!(input.validate().is_ok());
+        let over = MarketingCampaignCreateInput {
+            code: "SPRING-1".into(),
+            name: "😀".repeat(161),
+        };
+        assert_eq!(
+            over.validate().unwrap_err().code,
+            "MARKETING_CAMPAIGN_INPUT_INVALID"
+        );
+    }
 }

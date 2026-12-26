@@ -153,7 +153,7 @@ fn build_source(
     let mut projected = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let quantity = item.get("quantity").and_then(serde_json::Value::as_str).unwrap_or("");
-        let requested_milli = quantity_milli(quantity).map_err(|_| source_invalid())?;
+        let requested_milli = quantity_milli(quantity).ok_or_else(source_invalid)?;
         let allocated = allocations
             .iter()
             .find(|allocation| allocation.ordinal == i32::try_from(index).ok())
@@ -447,6 +447,9 @@ impl RfqWriteStaging for PgRfqWriteStaging {
     }
 }
 
+pub type RfqEvidenceBindingFactory =
+    Arc<dyn Fn(&RfqActor) -> Arc<dyn RfqEvidenceBindingPort> + Send + Sync>;
+
 /// Bind [`PgRfqHttpBackend`](crate::adapters::native_r3_rfq_http::PgRfqHttpBackend)
 /// with same-connection staging: no pool is captured, and every staging
 /// hook receives the backend unit's own connection through the `*_on`
@@ -459,9 +462,7 @@ pub fn pg_rfq_http_backend_with_staging<A>(
     actor_of: A,
     purchase: Option<Arc<dyn CommercePurchaseAccessPort>>,
     mode: CommerceEnforcementMode,
-    evidence: Option<
-        Arc<dyn Fn(&RfqActor) -> Arc<dyn RfqEvidenceBindingPort> + Send + Sync>,
-    >,
+    evidence: Option<RfqEvidenceBindingFactory>,
     notice: Option<Arc<dyn RfqNoticePort>>,
 ) -> crate::adapters::native_r3_rfq_http::PgRfqHttpBackend<
     A,
@@ -486,6 +487,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::native_r3_rfq::{RfqEventInsert, RfqOfferLineInsert};
 
     fn row(items_json: &str) -> EmployeeRequestRow {
         EmployeeRequestRow {
@@ -806,16 +808,16 @@ mod tests {
 
     const NOW_TS: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
 
-    struct ConnRepo {
-        connection: PgConnection,
+    struct ConnRepo<'c> {
+        connection: sqlx::Transaction<'c, PgConnection>,
         log: Log,
         pending: Vec<String>,
         committed: Vec<String>,
         detail: Option<Value>,
     }
 
-    impl ConnRepo {
-        fn new(connection: PgConnection, log: Log, detail: Option<Value>) -> Self {
+    impl<'c> ConnRepo<'c> {
+        fn new(connection: sqlx::Transaction<'c, PgConnection>, log: Log, detail: Option<Value>) -> Self {
             Self { connection, log, pending: Vec::new(), committed: Vec::new(), detail }
         }
         fn note(&mut self, name: &str) {
@@ -826,12 +828,12 @@ mod tests {
             self.pending.push(name.to_owned());
         }
         async fn note_pid(&mut self, name: &str) {
-            let pid = FakeEvidencePort::pid(&mut self.connection).await;
+            let pid = FakeEvidencePort::pid(&mut *self.connection).await;
             note(&self.log, format!("{name}:{pid}"));
         }
     }
 
-    fn settle(repo: &mut ConnRepo, ok: bool) {
+    fn settle(repo: &mut ConnRepo<'_>, ok: bool) {
         if ok {
             let mut pending = std::mem::take(&mut repo.pending);
             repo.committed.append(&mut pending);
@@ -854,15 +856,17 @@ mod tests {
         connection
     }
 
-    async fn begin_serializable(connection: &mut PgConnection) {
-        sqlx::query("BEGIN ISOLATION LEVEL SERIALIZABLE")
-            .execute(connection)
+    async fn begin_serializable<'c>(
+        connection: &'c mut PgConnection,
+    ) -> sqlx::Transaction<'c, PgConnection> {
+        connection
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
-            .unwrap();
+            .unwrap()
     }
 
-    async fn end_tx(connection: &mut PgConnection) {
-        let _ = sqlx::query("ROLLBACK").execute(connection).await;
+    async fn end_tx(connection: sqlx::Transaction<'_, PgConnection>) {
+        let _ = connection.rollback().await;
     }
 
     fn create_input() -> Value {
@@ -918,11 +922,11 @@ mod tests {
         assert!(first_at < second_at, "{first} must precede {second} in {names:?}");
     }
 
-    impl RfqWriteRepository for ConnRepo {
+    impl RfqWriteRepository for ConnRepo<'_> {
         type Error = Error;
 
         fn staging_connection(&mut self) -> Option<&mut PgConnection> {
-            Some(&mut self.connection)
+            Some(&mut *self.connection)
         }
         fn receipt<'a>(&'a mut self, _: &'a str) -> RfqFuture<'a, Option<StoredRfqReceipt>, Error> {
             self.note("receipt");
@@ -991,7 +995,7 @@ mod tests {
                 Ok(())
             })
         }
-        fn insert_offer_line<'a>(&'a mut self, _: &'a str, _: usize, _: &'a str, _: i64, _: i64, _: i64, _: i64) -> RfqFuture<'a, (), Error> {
+        fn insert_offer_line<'a>(&'a mut self, _: &'a RfqOfferLineInsert<'a>) -> RfqFuture<'a, (), Error> {
             self.write("insert_offer_line");
             Box::pin(async move { Ok(()) })
         }
@@ -1011,7 +1015,7 @@ mod tests {
             self.write("apply_status");
             Box::pin(async move { Ok(()) })
         }
-        fn insert_event<'a>(&'a mut self, _: &'a RfqActor, _: &'a str, _: &'a str, _: i64, _: &'a str, _: &'a str, _: Option<&'a str>, _: TimestampMillis) -> RfqFuture<'a, (), Error> {
+        fn insert_event<'a>(&'a mut self, _: &'a RfqEventInsert<'a>) -> RfqFuture<'a, (), Error> {
             self.write("insert_event");
             Box::pin(async move { Ok(()) })
         }
@@ -1033,7 +1037,7 @@ mod tests {
     async fn create_with_notice_port_succeeds_on_one_connection() {
         let Some(mut connection) = gated_connection().await else { return };
         let pid = FakeEvidencePort::pid(&mut connection).await;
-        begin_serializable(&mut connection).await;
+        let tx = begin_serializable(&mut connection).await;
         let log = new_log();
         let notice = FakeNoticePort::ok(log.clone());
         let seen = notice.seen.clone();
@@ -1043,7 +1047,7 @@ mod tests {
             Some(Arc::new(FakeEvidencePort::ok(log.clone()))),
             Some(Arc::new(notice)),
         );
-        let mut repo = ConnRepo::new(connection, log.clone(), None);
+        let mut repo = ConnRepo::new(tx, log.clone(), None);
         let actor = port_actor();
         let receipt = rfq_create(&actor, &mut repo, &mut staging, &create_input(), "key-1", NOW_TS)
             .await
@@ -1056,18 +1060,19 @@ mod tests {
         );
         let names = log_names(&log);
         assert_before(&names, "insert_event", "notify_rfq");
+        assert!(repo.connection.is_in_transaction(), "managed fixture transaction must be visible at depth > 0");
         assert_before(&names, "notify_rfq", "insert_receipt");
         let pids = log_pids(&log);
         assert!(!pids.is_empty() && pids.iter().all(|seen_pid| *seen_pid == pid), "all hooks on pid {pid}: {pids:?}");
         assert!(repo.committed.iter().any(|row| row == "insert_receipt"));
-        end_tx(&mut repo.connection).await;
+        end_tx(repo.connection).await;
     }
 
     #[tokio::test]
     async fn offer_with_evidence_and_notice_ports_succeeds_on_one_connection() {
         let Some(mut connection) = gated_connection().await else { return };
         let pid = FakeEvidencePort::pid(&mut connection).await;
-        begin_serializable(&mut connection).await;
+        let tx = begin_serializable(&mut connection).await;
         let log = new_log();
         let evidence = FakeEvidencePort::ok(log.clone());
         let seen_sets = evidence.seen_sets.clone();
@@ -1079,7 +1084,7 @@ mod tests {
             Some(Arc::new(evidence)),
             Some(Arc::new(notice)),
         );
-        let mut repo = ConnRepo::new(connection, log.clone(), Some(collecting_detail()));
+        let mut repo = ConnRepo::new(tx, log.clone(), Some(collecting_detail()));
         let actor = port_actor();
         let receipt = rfq_act(&actor, &mut repo, &mut staging, "rfq-1", &offer_input(), "key-1", NOW_TS)
             .await
@@ -1105,13 +1110,13 @@ mod tests {
         let pids = log_pids(&log);
         assert!(!pids.is_empty() && pids.iter().all(|seen_pid| *seen_pid == pid), "all hooks on pid {pid}: {pids:?}");
         assert!(repo.committed.iter().any(|row| row == "insert_receipt"));
-        end_tx(&mut repo.connection).await;
+        end_tx(repo.connection).await;
     }
 
     #[tokio::test]
     async fn notice_port_error_rolls_back_create_with_no_partial_rows() {
         let Some(mut connection) = gated_connection().await else { return };
-        begin_serializable(&mut connection).await;
+        let tx = begin_serializable(&mut connection).await;
         let log = new_log();
         let mut staging = PgRfqWriteStaging::with_evidence_and_notice(
             None,
@@ -1119,7 +1124,7 @@ mod tests {
             Some(Arc::new(FakeEvidencePort::ok(log.clone()))),
             Some(Arc::new(FakeNoticePort::failing(log.clone()))),
         );
-        let mut repo = ConnRepo::new(connection, log.clone(), None);
+        let mut repo = ConnRepo::new(tx, log.clone(), None);
         let actor = port_actor();
         let error = rfq_create(&actor, &mut repo, &mut staging, &create_input(), "key-1", NOW_TS)
             .await
@@ -1130,13 +1135,13 @@ mod tests {
         assert!(names.iter().any(|name| name == "insert_rfq"), "write reached the unit: {names:?}");
         assert!(!names.iter().any(|name| name == "insert_receipt"), "no commit evidence: {names:?}");
         assert!(repo.pending.is_empty() && repo.committed.is_empty(), "rollback leaves no partial rows");
-        end_tx(&mut repo.connection).await;
+        end_tx(repo.connection).await;
     }
 
     #[tokio::test]
     async fn evidence_steps_port_error_rolls_back_offer_with_no_partial_rows() {
         let Some(mut connection) = gated_connection().await else { return };
-        begin_serializable(&mut connection).await;
+        let tx = begin_serializable(&mut connection).await;
         let log = new_log();
         let mut staging = PgRfqWriteStaging::with_evidence_and_notice(
             None,
@@ -1144,7 +1149,7 @@ mod tests {
             Some(Arc::new(FakeEvidencePort::failing(log.clone(), "steps"))),
             Some(Arc::new(FakeNoticePort::ok(log.clone()))),
         );
-        let mut repo = ConnRepo::new(connection, log.clone(), Some(collecting_detail()));
+        let mut repo = ConnRepo::new(tx, log.clone(), Some(collecting_detail()));
         let actor = port_actor();
         let error = rfq_act(&actor, &mut repo, &mut staging, "rfq-1", &offer_input(), "key-1", NOW_TS)
             .await
@@ -1156,15 +1161,15 @@ mod tests {
         assert!(!names.iter().any(|name| name == "insert_receipt"), "no commit evidence: {names:?}");
         assert!(!names.iter().any(|name| name == "notify_rfq"), "notify never reached: {names:?}");
         assert!(repo.pending.is_empty() && repo.committed.is_empty(), "rollback leaves no partial rows");
-        end_tx(&mut repo.connection).await;
+        end_tx(repo.connection).await;
     }
 
     #[tokio::test]
     async fn absent_ports_fail_loud_on_the_unit_connection() {
         let Some(mut connection) = gated_connection().await else { return };
-        begin_serializable(&mut connection).await;
+        let tx = begin_serializable(&mut connection).await;
         let log = new_log();
-        let mut repo = ConnRepo::new(connection, log.clone(), None);
+        let mut repo = ConnRepo::new(tx, log.clone(), None);
         let mut staging = PgRfqWriteStaging::new(None, CommerceEnforcementMode::Disabled);
         let actor = port_actor();
         // End-to-end create reaches notify and fails loud there,
@@ -1178,23 +1183,23 @@ mod tests {
         // Direct `*_on` hooks: absent evidence port fails loud,
         // empty-attachment prepare stays an `Ok` no-op.
         assert_eq!(
-            error_code(&staging.prepare_evidence_on(&mut repo.connection, &binding(&["set-1"])).await.unwrap_err()),
+            error_code(&staging.prepare_evidence_on(&mut *repo.connection, &binding(&["set-1"])).await.unwrap_err()),
             "PROCUREMENT_RFQ_EVIDENCE_PORT_UNAVAILABLE"
         );
-        assert!(staging.prepare_evidence_on(&mut repo.connection, &binding(&[])).await.is_ok());
+        assert!(staging.prepare_evidence_on(&mut *repo.connection, &binding(&[])).await.is_ok());
         assert_eq!(
-            error_code(&staging.stage_evidence_guards_on(&mut repo.connection, &binding(&["set-1"])).await.unwrap_err()),
-            "PROCUREMENT_RFQ_EVIDENCE_PORT_UNAVAILABLE"
-        );
-        assert_eq!(
-            error_code(&staging.stage_evidence_steps_on(&mut repo.connection, &binding(&["set-1"])).await.unwrap_err()),
+            error_code(&staging.stage_evidence_guards_on(&mut *repo.connection, &binding(&["set-1"])).await.unwrap_err()),
             "PROCUREMENT_RFQ_EVIDENCE_PORT_UNAVAILABLE"
         );
         assert_eq!(
-            error_code(&staging.notify_rfq_on(&mut repo.connection, &actor, "rfq-key-1", "key-1").await.unwrap_err()),
+            error_code(&staging.stage_evidence_steps_on(&mut *repo.connection, &binding(&["set-1"])).await.unwrap_err()),
+            "PROCUREMENT_RFQ_EVIDENCE_PORT_UNAVAILABLE"
+        );
+        assert_eq!(
+            error_code(&staging.notify_rfq_on(&mut *repo.connection, &actor, "rfq-key-1", "key-1").await.unwrap_err()),
             "PROCUREMENT_RFQ_NOTIFICATION_PORT_UNAVAILABLE"
         );
-        end_tx(&mut repo.connection).await;
+        end_tx(repo.connection).await;
     }
 }
 

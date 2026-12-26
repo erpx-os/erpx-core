@@ -28,7 +28,9 @@ import { accountKeys,formatPosMoney,businessDate } from "@erpx/pos-server/public
 import { portion,recipeQuantities } from "@erpx/pos-server/domain/pos";
 import { scaledAmount } from "@erpx/commerce-ui/lib/commerce-math";
 import { defaultConfig,pmsAccountKeys } from "@erpx/pms-server/public/rules/pms";
-import {drainPos,posStripeWebhook,verifyPosStripeSignature} from '@erpx/pos-server/public/pos-stripe';
+import {createPosStripe} from '@erpx/pos-server/application/pos-stripe';
+import {posStripePorts} from '@erpx/pos-server/adapters/pos-stripe';
+import {drainPos,verifyPosStripeSignature} from '@erpx/pos-server/public/pos-stripe';
 import type { PermissionActor } from "@erpx/identity-access-ui/lib/iam";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import {posCustomers} from "@erpx/pos-server/adapters/pos-daily";
@@ -37,6 +39,7 @@ import { attachmentBindingState,enableAttachmentV2ForTest,seedAttachmentSet } fr
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",async()=>{const {env}=await import("../../support/runtime-env");return {runtimeEnv:async()=>env,holdingResources:async()=>({write:env.H001_DB})};});
 const db=env.H001_DB;
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.unstubAllEnvs();});
+const {posStripeWebhook}=createPosStripe(posStripePorts());
 const actor={userId:'cashier',assignmentId:'pos-cashier',role:'holding_owner',companyId:'pos-company',branchId:null,departmentId:null,holdingId:'h001',holdingSlug:'pos-test',name:'Cashier',email:'cashier@example.test',assignmentScope:'holding',scope:{kind:'holding',holdingId:'h001',holdingSlug:'pos-test',holdingName:'POS',companyId:'pos-company'},modules:['pos'],assignments:[],workspaces:[],inherited:false,holdingName:'POS'} as WorkContext;
 const manager={...actor,userId:'manager',assignmentId:'pos-manager'};
 const hotelManager={...actor,userId:'hotel-manager',assignmentId:'hotel-manager'};
@@ -720,7 +723,7 @@ describe('POS committed business flows',()=>{
  it('executes scoped commerce, finance and inventory page queries',async()=>{
   const {commercePage}=await import("@erpx/commerce-server/public/commerce");
   const {invoicesPage,bankWorkspace}=await import("@erpx/finance-server/public/finance");
-  const {countsPage}=await import("@erpx/inventory-server/public/inventory-counts");
+  const {nativeCountPage}=await import("@erpx/inventory-server/public/native-count-read");
   const {transfersPage}=await import("@erpx/inventory-server/public/inventory-transfers");
   const reader={...actor,modules:['pos','commerce','finance','inventory']};
   for(const view of ['sales','purchase','quote','products','parties','warehouses','stock']){
@@ -728,7 +731,11 @@ describe('POS committed business flows',()=>{
    expect(page.options).toBeNull();
   }
   expect((await invoicesPage(reader,{})).items).toEqual([]);
-  expect((await countsPage(reader,{})).items).toEqual([]);
+  vi.stubEnv('ERPX_NATIVE_INVENTORY_COUNT_CONFIG',JSON.stringify({privateBaseUrl:'http://127.0.0.1:34567',timeoutMs:10000,holdings:[{origin:'https://pos.example.test',holdingSlug:reader.holdingSlug,holdingId:reader.holdingId}]}));
+  const countFetch=vi.fn(async(url:string|URL|Request,init?:RequestInit)=>{expect(String(url)).toContain('/api/v1/holdings/pos-test/stock-counts/page');expect(new Headers(init?.headers).get('host')).toBe('pos.example.test');return new Response(JSON.stringify({data:{items:[],nextCursor:null,previousCursor:null,hasMore:false}}));});
+  vi.stubGlobal('fetch',countFetch);
+  expect((await nativeCountPage(new Request('https://pos.example.test/api/v1/holdings/pos-test/stock-counts/page',{headers:{host:'pos.example.test'}}),reader.holdingSlug,{})).items).toEqual([]);expect(countFetch).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();vi.unstubAllEnvs();
   expect((await transfersPage(reader,{})).items).toEqual([]);
   const bank=await bankWorkspace(reader,{});expect(bank.transactionPage).not.toBeNull();expect(bank.statementPage).not.toBeNull();
  });
@@ -1437,16 +1444,16 @@ describe('POS presentation movement query',()=>{
    expect(body.kind).toBe('pos_readposmovementsale_530');
    return Promise.resolve(new Response(JSON.stringify({data:{sql:movementSql,values:body.values}}),{status:200,headers:{'content-type':'application/json'}}));
   }));
-  const {findPosMovementSale}=await import("@erpx/pos-server/public/movement-presentation-query");
+  const {posMovementSaleForPresentation}=await import("@erpx/pos-server/public/movement-presentation-query");
   const sale=await createSale();await add(sale);await pay(sale);await change('sale.complete',sale);
   const movement=await one(db,'SELECT m.id FROM pos_stock_moves m JOIN pos_lines l ON l.fulfillment_id=m.fulfillment_id WHERE l.sale_id=? ORDER BY m.created_at LIMIT 1',sale);
   expect(movement).not.toBeNull();
   const movementId=String(movement!.id),before=await all(db,'SELECT row_to_json(s)::text row FROM pos_sales s ORDER BY id');
-  expect(await findPosMovementSale(db,movementId,actor.companyId,null)).toEqual({sale_id:sale});
-  expect(await findPosMovementSale(db,movementId,actor.companyId,'pos-branch')).toEqual({sale_id:sale});
-  expect(await findPosMovementSale(db,movementId,actor.companyId,'other-branch')).toBeNull();
-  expect(await findPosMovementSale(db,movementId,'other-company',null)).toBeNull();
-  expect(await findPosMovementSale(db,'missing-movement',actor.companyId,null)).toBeNull();
+  expect(await posMovementSaleForPresentation({...actor,branchId:null},movementId)).toEqual({sale_id:sale});
+  expect(await posMovementSaleForPresentation({...actor,branchId:'pos-branch'},movementId)).toEqual({sale_id:sale});
+  expect(await posMovementSaleForPresentation({...actor,branchId:'other-branch'},movementId)).toBeNull();
+  expect(await posMovementSaleForPresentation({...actor,companyId:'other-company',branchId:null},movementId)).toBeNull();
+  expect(await posMovementSaleForPresentation({...actor,branchId:null},'missing-movement')).toBeNull();
   expect(await all(db,'SELECT row_to_json(s)::text row FROM pos_sales s ORDER BY id')).toEqual(before);
  });
 });

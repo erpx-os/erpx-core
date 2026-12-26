@@ -10,6 +10,10 @@ use crate::domain::work_card_availability::{WorkCapabilitiesFact, WorkItemFact};
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
+use erpx_workflow_server::public::flow_resolution::{
+    FlowItemResolver, FlowResolutionRef, PgFlowRouting,
+    RoutingFlowFact as WorkflowRoutingFlowFact,
+};
 use sqlx::{PgConnection, Row};
 
 /// The Commercial capability the Expense creation gate intersects, exactly
@@ -315,6 +319,61 @@ pub async fn routing_attention_available(
         return Ok(false);
     }
     resolve_routing_attention(probe.routing_item_flows(connection, current, items, now)).await
+}
+
+pub struct PgRoutingAttentionProbe<R> {
+    routing: PgFlowRouting<R>,
+}
+
+impl<R: FlowItemResolver> PgRoutingAttentionProbe<R> {
+    pub fn new(resolver: R) -> Self {
+        Self {
+            routing: PgFlowRouting::new(resolver),
+        }
+    }
+}
+
+fn routing_probe_refs(items: &[RoutingItemRef]) -> Vec<FlowResolutionRef> {
+    items
+        .iter()
+        .map(|item| FlowResolutionRef {
+            flow_kind: item.flow_kind.clone(),
+            id: item.id.clone(),
+        })
+        .collect()
+}
+
+fn routing_probe_facts(
+    facts: Vec<Option<WorkflowRoutingFlowFact>>,
+) -> Vec<Option<RoutingFlowFact>> {
+    facts
+        .into_iter()
+        .map(|fact| {
+            fact.map(|fact| RoutingFlowFact {
+                can_manage: fact.can_manage,
+                has_current: fact.has_current,
+                blocker: fact.blocker,
+            })
+        })
+        .collect()
+}
+
+impl<R: FlowItemResolver> RoutingAttentionProbe for PgRoutingAttentionProbe<R> {
+    fn routing_item_flows<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        current: &'a AuthorizedWorkContext,
+        items: &'a [RoutingItemRef],
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, Vec<Option<RoutingFlowFact>>, BusinessError> {
+        Box::pin(async move {
+            let actor =
+                super::native_r3_work_summary_ports::work_summary_flow_resolution_actor(current);
+            let refs = routing_probe_refs(items);
+            let facts = self.routing.resolve_batch(connection, &actor, &refs, now).await?;
+            Ok(routing_probe_facts(facts))
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -726,5 +785,65 @@ mod tests {
             }
             PgTransactionError::Persistence(_) => panic!("probe error must stay business"),
         }
+    }
+
+    #[test]
+    fn routing_probe_refs_preserve_order_kinds_and_ids() {
+        let refs = routing_probe_refs(&[
+            RoutingItemRef {
+                flow_kind: "staff_task".into(),
+                id: "task-1".into(),
+            },
+            RoutingItemRef {
+                flow_kind: "landed_cost".into(),
+                id: "cost-1".into(),
+            },
+            RoutingItemRef {
+                flow_kind: "request".into(),
+                id: "svc-1".into(),
+            },
+        ]);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(
+            (refs[0].flow_kind.as_str(), refs[0].id.as_str()),
+            ("staff_task", "task-1")
+        );
+        assert_eq!(
+            (refs[1].flow_kind.as_str(), refs[1].id.as_str()),
+            ("landed_cost", "cost-1")
+        );
+        assert_eq!(
+            (refs[2].flow_kind.as_str(), refs[2].id.as_str()),
+            ("request", "svc-1")
+        );
+        assert!(routing_probe_refs(&[]).is_empty());
+    }
+
+    #[test]
+    fn routing_probe_facts_map_fields_and_keep_alignment() {
+        let facts = routing_probe_facts(vec![
+            None,
+            Some(WorkflowRoutingFlowFact {
+                can_manage: true,
+                has_current: true,
+                blocker: Some("Blocked.".into()),
+            }),
+            Some(WorkflowRoutingFlowFact {
+                can_manage: false,
+                has_current: false,
+                blocker: None,
+            }),
+            Some(WorkflowRoutingFlowFact {
+                can_manage: true,
+                has_current: true,
+                blocker: Some(String::new()),
+            }),
+        ]);
+        assert_eq!(facts.len(), 4);
+        assert_eq!(facts[0], None);
+        assert_eq!(facts[1], Some(routing_fact(true, true, Some("Blocked."))));
+        assert_eq!(facts[2], Some(routing_fact(false, false, None)));
+        assert_eq!(facts[3], Some(routing_fact(true, true, Some(""))));
+        assert!(routing_probe_facts(vec![]).is_empty());
     }
 }

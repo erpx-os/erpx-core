@@ -18,8 +18,10 @@ use std::sync::Arc;
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const BODY_LIMIT: usize = 16 * 1024;
 
+type RouteReaders = BTreeMap<(String, String), Arc<dyn PersonRouteRead>>;
+
 struct RouteState {
-    targets: BTreeMap<(String, String), Arc<dyn PersonRouteRead>>,
+    targets: RouteReaders,
 }
 
 fn missing() -> BusinessError {
@@ -79,7 +81,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn configure_readers(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn PersonRouteRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PersonRouteRead>>, BusinessError> {
+) -> Result<RouteReaders, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -97,9 +99,7 @@ fn configure_readers(
     Ok(configured)
 }
 
-fn finish(
-    configured: BTreeMap<(String, String), Arc<dyn PersonRouteRead>>,
-) -> Result<Router, BusinessError> {
+fn finish(configured: RouteReaders) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people-payroll/route-people",

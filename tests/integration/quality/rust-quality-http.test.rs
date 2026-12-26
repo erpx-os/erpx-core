@@ -377,6 +377,7 @@ fn router(backend: Arc<Backend>) -> Router {
     quality_router(vec![QualityHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "company".into(),
         origin: "https://acme.example.test".into(),
         backend,
     }])
@@ -877,6 +878,7 @@ fn rejects_configuration_that_can_escape_the_registered_origin() {
     let error = quality_router(vec![QualityHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "company".into(),
         origin: "https://acme.example.test/path".into(),
         backend: Arc::new(Backend::new()),
     }])
@@ -1060,5 +1062,119 @@ async fn specification_post_returns_exact_receipt_and_dispatches_edit_before_act
     }));
     assert_eq!(backend.spec_saves.load(Ordering::SeqCst), 2);
     assert_eq!(backend.spec_actions.load(Ordering::SeqCst), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn company_keyed_targets_select_exact_backend_and_deny_ambiguity() {
+    let target = |company_id: &str, origin: &str, backend: Arc<Backend>| QualityHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        company_id: company_id.into(),
+        origin: origin.into(),
+        backend,
+    };
+    let duplicate = quality_router(vec![
+        target("company", "https://acme.example.test", Arc::new(Backend::new())),
+        target("company", "https://acme.example.test", Arc::new(Backend::new())),
+    ])
+    .unwrap_err();
+    assert_eq!(duplicate.code, "QUALITY_CONFIGURATION_INVALID");
+    let empty = quality_router(vec![target(
+        "",
+        "https://acme.example.test",
+        Arc::new(Backend::new()),
+    )])
+    .unwrap_err();
+    assert_eq!(empty.code, "QUALITY_CONFIGURATION_INVALID");
+
+    let acme = Arc::new(Backend::new());
+    let beacon = Arc::new(Backend::new());
+    let app = quality_router(vec![
+        target("company", "https://acme.example.test", acme.clone()),
+        target("beacon-co", "https://beacon.example.test", beacon.clone()),
+    ])
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        serve(listener, app).await.unwrap();
+    });
+
+    let (status, _) = call(
+        address,
+        "GET",
+        "/api/v1/holdings/acme/quality",
+        &[("x-erpx-context-company", "beacon-co")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(beacon.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(acme.reads.load(Ordering::SeqCst), 0);
+    let (status, _) = call(
+        address,
+        "GET",
+        "/api/v1/holdings/acme/quality",
+        &[("x-erpx-context-company", "company")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(acme.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(beacon.reads.load(Ordering::SeqCst), 1);
+
+    let (status, value) = call(address, "GET", "/api/v1/holdings/acme/quality", &[], None).await;
+    assert_eq!(status, 409);
+    assert_eq!(value["error"]["code"], "WORK_COMPANY_REQUIRED");
+    let (status, value) = call(
+        address,
+        "GET",
+        "/api/v1/holdings/acme/quality",
+        &[("x-erpx-context-company", "unknown-co")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert_eq!(value["error"]["code"], "WORK_CONTEXT_CHANGED");
+    assert_eq!(acme.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(beacon.reads.load(Ordering::SeqCst), 1);
+
+    let body = json!({
+        "expectedVersion": 1,
+        "action": "request",
+        "reason": "Wrong origin for the selected company"
+    });
+    let (status, value) = call(
+        address,
+        "POST",
+        "/api/v1/holdings/acme/quality/hold-a/cancel",
+        &[
+            ("Origin", "https://acme.example.test"),
+            ("Idempotency-Key", "quality-cancel-beacon"),
+            ("x-erpx-context-company", "beacon-co"),
+        ],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(value["error"]["code"], "ORIGIN_FORBIDDEN");
+    assert_eq!(beacon.cancels.load(Ordering::SeqCst), 0);
+
+    let (status, value) = call(
+        address,
+        "POST",
+        "/api/v1/holdings/acme/quality/hold-a/cancel",
+        &[
+            ("Origin", "https://beacon.example.test"),
+            ("Idempotency-Key", "quality-cancel-beacon"),
+            ("x-erpx-context-company", "beacon-co"),
+        ],
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(beacon.cancels.load(Ordering::SeqCst), 1);
+    assert_eq!(acme.cancels.load(Ordering::SeqCst), 0);
     task.abort();
 }

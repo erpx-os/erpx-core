@@ -3,6 +3,7 @@ mod fixture;
 use erpx_platform_runtime_server::public::postgres::{
     MigrationFile, MigrationTrack, inspect_migrations, load_migrations, migrate_database,
 };
+use erpx_platform_runtime_server::public::preflight_migrations;
 use fixture::with_database;
 
 #[tokio::test]
@@ -51,6 +52,19 @@ async fn inspection_refuses_privileged_table_fallback_when_the_narrow_reader_is_
         assert_eq!(inspect_migrations(&pool,MigrationTrack::Control,&files).await.unwrap_err().code,"MIGRATION_RECEIPTS_UNAVAILABLE");
         sqlx::raw_sql("CREATE FUNCTION erpx_migration_receipts() RETURNS TABLE(name text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public AS $$ SELECT name FROM erpx_migrations $$").execute(pool.raw()).await.unwrap();
         let status=inspect_migrations(&pool,MigrationTrack::Control,&files).await.unwrap();assert_eq!(status.applied,1);assert!(status.pending.is_empty());
+    }).await;
+}
+#[tokio::test]
+async fn preflight_refuses_name_only_receipts_with_synthesized_empty_checksum() {
+    with_database(2,|pool|async move {
+        let files=vec![MigrationFile::from_sql("0001_init.sql","CREATE TABLE owner_data(id int)").unwrap()];
+        migrate_database(&pool,MigrationTrack::Control,&files).await.unwrap();
+        assert_eq!(preflight_migrations(&pool,MigrationTrack::Control,&files).await.unwrap_err().code,"MIGRATION_RECEIPTS_UNAVAILABLE");
+        sqlx::raw_sql("CREATE FUNCTION erpx_migration_receipts() RETURNS TABLE(name text) LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public AS $$ SELECT name FROM erpx_migrations $$").execute(pool.raw()).await.unwrap();
+        let err=preflight_migrations(&pool,MigrationTrack::Control,&files).await.unwrap_err();
+        assert_eq!(err.code,"MIGRATION_CHANGED");
+        assert_eq!(err.to_string(),"MIGRATION_CHANGED:control:0001_init.sql");
+        assert_eq!(inspect_migrations(&pool,MigrationTrack::Control,&files).await.unwrap().applied,1);
     }).await;
 }
 #[tokio::test]

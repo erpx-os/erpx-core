@@ -160,10 +160,8 @@ fn month_value(query: Option<&str>) -> Result<Option<String>, BusinessError> {
         .filter(|part| !part.is_empty())
     {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if name == "month" {
-            if found.replace(value.to_owned()).is_some() {
-                return Err(invalid());
-            }
+        if name == "month" && found.replace(value.to_owned()).is_some() {
+            return Err(invalid());
         }
     }
     Ok(found)

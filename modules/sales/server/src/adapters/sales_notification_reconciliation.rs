@@ -16,6 +16,7 @@ use crate::domain::sales_notification_reconciliation::{
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -196,7 +197,7 @@ impl<'c> PgNotificationReconciliation<'c> {
                 && source.provider_message_id.as_deref() == Some(plan.observation.id.as_str())
                 && source.source_hash == plan.attempt.source_hash
         });
-        let attempt: Option<String> = sqlx::query_scalar(
+        let attempt: Option<String> = sqlx::query_scalar::<_, Option<String>>(
             "SELECT provider_message_id FROM sales_notification_execution_attempts \
              WHERE id=$1 AND notification_id=$2 AND company_id=$3 AND state='unknown'",
         )
@@ -204,14 +205,15 @@ impl<'c> PgNotificationReconciliation<'c> {
         .bind(plan.notification_id)
         .bind(&plan.actor.company_id)
         .fetch_optional(&mut *self.connection)
-        .await?;
+        .await?
+        .flatten();
         let reconciliation: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sales_notification_reconciliations \
              WHERE id=$1 AND command_id=$2 AND notification_id=$3 AND attempt_id=$4 \
                AND company_id=$5 AND source_hash=$6 AND provider_message_id=$7 \
                AND outcome=$8 AND notification_version=$9)",
         )
-        .bind(&plan.event_id)
+        .bind(plan.event_id)
         .bind(plan.key)
         .bind(plan.notification_id)
         .bind(&plan.attempt.id)
@@ -234,6 +236,9 @@ impl NotificationReconciliationRepository for PgNotificationReconciliation<'_> {
     fn lock_command<'a>(&'a mut self, key: &'a str) -> ReconcileFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready()?;
+            if self.mode != PackageEnforcementMode::Disabled {
+                lock_purchase_read_sources(&mut *self.connection).await?;
+            }
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
                 .bind(format!("sales-notification-reconciliation:{key}"))
                 .execute(&mut *self.connection)
@@ -389,7 +394,7 @@ impl NotificationReconciliationRepository for PgNotificationReconciliation<'_> {
                  provider_event,outcome,provider_observation_json,provider_observed_at,reason,created_at) \
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
             )
-            .bind(&plan.event_id)
+            .bind(plan.event_id)
             .bind(plan.key)
             .bind(plan.notification_id)
             .bind(&plan.attempt.id)

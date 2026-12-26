@@ -14,7 +14,7 @@ export async function grantNativeEngineeringCatalogLocks(input:{dockerHost:strin
  // Check all physical identities before granting even the first privilege.
  for(const e of input.roster.entries){
   const name=`erpx_dev_rust_${e.token}`;
-  const check=`SELECT (d.oid=${e.oid}::oid AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND shobj_description(d.oid,'pg_database')='erpx-rust-test:${e.token}' AND current_database()=d.datname AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=${input.roster.postmasterStartedMs} AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolreplication AND NOT r.rolbypassrls AND r.rolcanlogin AND r.rolcreatedb AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a WHERE a.grantee=0 AND a.privilege_type='CONNECT')) FROM pg_database d JOIN pg_roles r ON r.rolname='erpx_test_admin' WHERE d.datname=current_database()`;
+  const check=`SELECT (d.oid=${e.oid}::oid AND pg_get_userbyid(d.datdba)='erpx_test_admin' AND shobj_description(d.oid,'pg_database')='erpx-rust-test:${e.token}:${e.binding.toLowerCase()}' AND current_database()=d.datname AND floor(extract(epoch FROM pg_postmaster_start_time())*1000)::bigint=${input.roster.postmasterStartedMs} AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolreplication AND NOT r.rolbypassrls AND r.rolcanlogin AND r.rolcreatedb AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a WHERE a.grantee=0 AND a.privilege_type='CONNECT')) FROM pg_database d JOIN pg_roles r ON r.rolname='erpx_test_admin' WHERE d.datname=current_database()`;
   if((await command(name,check)).stdout.trim()!=='t')throw Error('NATIVE_CATALOG_GRANT_DATABASE_INVALID');
  }
  for(const e of input.roster.entries){

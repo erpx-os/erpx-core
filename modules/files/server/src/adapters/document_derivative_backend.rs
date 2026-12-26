@@ -16,15 +16,19 @@ use crate::adapters::document_derivative_http::{
     DerivativeHttpFuture, DocumentDerivativeBackend, DocumentDerivativeReply,
     DocumentDerivativeSaveRequest, unique_header,
 };
-use crate::adapters::document_derivative_postgres::PgDocumentDerivativePorts;
-use crate::application::document_derivative::{
-    DocumentDerivativeByteStore, SaveDocumentPage, save_document_page,
+use crate::adapters::document_derivative_postgres::{
+    ExpenseDerivativeAuthority, PgDocumentDerivativePorts,
 };
+use crate::application::document_derivative::{
+    DocumentDerivativeByteStore, DocumentDerivativePorts, SaveDocumentPage, save_document_page,
+};
+use crate::domain::document_derivative::DerivativeAuthority;
 use erpx_platform_runtime_server::public::http_support::{HeaderName, header};
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use sqlx::{Connection, PgConnection, Postgres, Transaction};
 use erpx_workflow_server::public::commands::CommandActor;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -75,6 +79,128 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+pub struct PooledExpenseDerivativeAuthority {
+    inner: PgExpenseDerivativeAuthority,
+    finance_pool: Option<DatabasePool>,
+}
+
+impl PooledExpenseDerivativeAuthority {
+    pub fn shared() -> Self {
+        Self {
+            inner: PgExpenseDerivativeAuthority,
+            finance_pool: None,
+        }
+    }
+
+    pub fn independent(finance_pool: DatabasePool) -> Self {
+        Self {
+            inner: PgExpenseDerivativeAuthority,
+            finance_pool: Some(finance_pool),
+        }
+    }
+
+    fn select(pool: &DatabasePool, finance_pool: DatabasePool) -> Self {
+        let holding = pool.raw().connect_options();
+        let finance = finance_pool.raw().connect_options();
+        if Arc::ptr_eq(&holding, &finance) {
+            Self::shared()
+        } else {
+            Self::independent(finance_pool)
+        }
+    }
+
+    async fn pooled_transaction<'c>(
+        connection: &'c mut sqlx::pool::PoolConnection<Postgres>,
+    ) -> Result<Transaction<'c, Postgres>, PgTransactionError<BusinessError>> {
+        (**connection)
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| PgTransactionError::Business(unavailable()))
+    }
+
+    async fn pooled_connection(
+        &self,
+    ) -> Result<Option<sqlx::pool::PoolConnection<Postgres>>, PgTransactionError<BusinessError>>
+    {
+        match &self.finance_pool {
+            Some(pool) => pool
+                .raw()
+                .acquire()
+                .await
+                .map(Some)
+                .map_err(|_| PgTransactionError::Business(unavailable())),
+            None => Ok(None),
+        }
+    }
+}
+
+impl ExpenseDerivativeAuthority for PooledExpenseDerivativeAuthority {
+    fn payment_expense<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        company_id: &'a str,
+        payment_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
+        Box::pin(async move {
+            match self.pooled_connection().await? {
+                Some(mut pooled) => {
+                    let mut tx = Self::pooled_transaction(&mut pooled).await?;
+                    let result = self
+                        .inner
+                        .payment_expense(&mut tx, company_id, payment_id)
+                        .await;
+                    match result {
+                        Ok(value) => {
+                            tx.commit()
+                                .await
+                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            Ok(value)
+                        }
+                        Err(error) => {
+                            let _ = tx.rollback().await;
+                            Err(error)
+                        }
+                    }
+                }
+                None => self.inner.payment_expense(c, company_id, payment_id).await,
+            }
+        })
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a CommandActor,
+        expense_id: &'a str,
+        payment_id: Option<&'a str>,
+    ) -> PgWorkFuture<'a, DerivativeAuthority, BusinessError> {
+        Box::pin(async move {
+            match self.pooled_connection().await? {
+                Some(mut pooled) => {
+                    let mut tx = Self::pooled_transaction(&mut pooled).await?;
+                    let result = self
+                        .inner
+                        .prepare(&mut tx, actor, expense_id, payment_id)
+                        .await;
+                    match result {
+                        Ok(value) => {
+                            tx.commit()
+                                .await
+                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            Ok(value)
+                        }
+                        Err(error) => {
+                            let _ = tx.rollback().await;
+                            Err(error)
+                        }
+                    }
+                }
+                None => self.inner.prepare(c, actor, expense_id, payment_id).await,
+            }
+        })
+    }
+}
+
 /// Postgres-backed derivative backend: one serializable unit per save, the
 /// in-crate expense authority, and the composition byte store. `holding_id`
 /// is the registered Holding identity used in the derivative object key
@@ -82,7 +208,7 @@ fn now_millis() -> i64 {
 /// it from the actor's Holding.
 pub struct PgDocumentDerivativeBackend {
     pool: DatabasePool,
-    ports: Arc<PgDocumentDerivativePorts<PgExpenseDerivativeAuthority>>,
+    ports: Arc<PgDocumentDerivativePorts<PooledExpenseDerivativeAuthority>>,
     store: Arc<dyn DocumentDerivativeByteStore>,
     resolver: Arc<dyn DocumentDerivativeActorResolver>,
     holding_id: String,
@@ -92,6 +218,47 @@ impl PgDocumentDerivativeBackend {
     pub fn new(
         pool: DatabasePool,
         ports: PgDocumentDerivativePorts<PgExpenseDerivativeAuthority>,
+        store: Arc<dyn DocumentDerivativeByteStore>,
+        resolver: Arc<dyn DocumentDerivativeActorResolver>,
+        holding_id: impl Into<String>,
+    ) -> Self {
+        let read_only = ports.read_only();
+        let uploads_frozen = ports.uploads_frozen();
+        Self::new_pooled(
+            pool,
+            PgDocumentDerivativePorts::new(
+                PooledExpenseDerivativeAuthority::shared(),
+                read_only,
+                uploads_frozen,
+            ),
+            store,
+            resolver,
+            holding_id,
+        )
+    }
+
+    pub fn new_with_finance_pool(
+        pool: DatabasePool,
+        finance_pool: DatabasePool,
+        read_only: bool,
+        uploads_frozen: bool,
+        store: Arc<dyn DocumentDerivativeByteStore>,
+        resolver: Arc<dyn DocumentDerivativeActorResolver>,
+        holding_id: impl Into<String>,
+    ) -> Self {
+        let authority = PooledExpenseDerivativeAuthority::select(&pool, finance_pool);
+        Self::new_pooled(
+            pool,
+            PgDocumentDerivativePorts::new(authority, read_only, uploads_frozen),
+            store,
+            resolver,
+            holding_id,
+        )
+    }
+
+    fn new_pooled(
+        pool: DatabasePool,
+        ports: PgDocumentDerivativePorts<PooledExpenseDerivativeAuthority>,
         store: Arc<dyn DocumentDerivativeByteStore>,
         resolver: Arc<dyn DocumentDerivativeActorResolver>,
         holding_id: impl Into<String>,
@@ -117,6 +284,25 @@ impl PgDocumentDerivativeBackend {
         Self::new(
             pool,
             ports,
+            Arc::new(UnavailableDocumentDerivativeByteStore),
+            resolver,
+            holding_id,
+        )
+    }
+
+    pub fn new_fail_closed_with_finance_pool(
+        pool: DatabasePool,
+        finance_pool: DatabasePool,
+        read_only: bool,
+        uploads_frozen: bool,
+        resolver: Arc<dyn DocumentDerivativeActorResolver>,
+        holding_id: impl Into<String>,
+    ) -> Self {
+        Self::new_with_finance_pool(
+            pool,
+            finance_pool,
+            read_only,
+            uploads_frozen,
             Arc::new(UnavailableDocumentDerivativeByteStore),
             resolver,
             holding_id,
@@ -260,6 +446,24 @@ mod tests {
             Arc<dyn DocumentDerivativeActorResolver>,
             String,
         ) -> PgDocumentDerivativeBackend = PgDocumentDerivativeBackend::new;
+        let _pin_finance: fn(
+            DatabasePool,
+            DatabasePool,
+            bool,
+            bool,
+            Arc<dyn DocumentDerivativeByteStore>,
+            Arc<dyn DocumentDerivativeActorResolver>,
+            String,
+        ) -> PgDocumentDerivativeBackend = PgDocumentDerivativeBackend::new_with_finance_pool;
+        let _pin_finance_fail_closed: fn(
+            DatabasePool,
+            DatabasePool,
+            bool,
+            bool,
+            Arc<dyn DocumentDerivativeActorResolver>,
+            String,
+        ) -> PgDocumentDerivativeBackend =
+            PgDocumentDerivativeBackend::new_fail_closed_with_finance_pool;
 
         let config =
             DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
@@ -292,6 +496,64 @@ mod tests {
             }])
             .unwrap();
             let _ = router;
+        }
+    }
+
+    #[test]
+    fn same_underlying_pool_selects_shared_authority() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::time::Duration;
+
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let limits = PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_millis(50),
+        };
+        let holding = connect_pool_lazy(&config, limits).unwrap();
+        assert!(
+            PooledExpenseDerivativeAuthority::select(&holding, holding.clone())
+                .finance_pool
+                .is_none()
+        );
+        let other = connect_pool_lazy(&config, limits).unwrap();
+        assert!(
+            PooledExpenseDerivativeAuthority::select(&holding, other)
+                .finance_pool
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_authority_selects_transaction_local_reads() {
+        let authority = PooledExpenseDerivativeAuthority::shared();
+        assert!(authority.pooled_connection().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn independent_authority_fails_closed_without_transaction_fallback() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::time::Duration;
+
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let limits = PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_millis(50),
+        };
+        let pool = connect_pool_lazy(&config, limits).unwrap();
+        let authority = PooledExpenseDerivativeAuthority::independent(pool);
+        let error = authority.pooled_connection().await.unwrap_err();
+        match error {
+            PgTransactionError::Business(business) => {
+                assert_eq!(business.code, "DOCUMENT_DERIVATIVE_UNAVAILABLE");
+                assert_eq!(business.kind, FailureKind::Unavailable);
+            }
+            other => panic!("expected business unavailable, got {other:?}"),
         }
     }
 }

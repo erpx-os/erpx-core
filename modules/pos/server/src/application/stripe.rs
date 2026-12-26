@@ -36,13 +36,13 @@ impl StripeProviderRequest {
     ) -> Result<Self, BusinessError> {
         if [job_id, company, holding].iter().any(|v| {
             v.is_empty()
-                || v.len() > 200
+                || v.chars().count() > 200
                 || !v
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
-        }) || country.len() != 2
+        }) || country.chars().count() != 2
             || !country.bytes().all(|b| b.is_ascii_uppercase())
-            || settlement_currency.len() != 3
+            || settlement_currency.chars().count() != 3
             || !settlement_currency.bytes().all(|b| b.is_ascii_uppercase())
         {
             return Err(provider_mismatch());
@@ -89,12 +89,12 @@ impl StripeProviderRequest {
     ) -> Result<Self, BusinessError> {
         if !stripe_id(account, "acct_")
             || job_id.is_empty()
-            || job_id.len() > 200
+            || job_id.chars().count() > 200
             || !job_id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             || !return_url.starts_with("https://")
-            || return_url.len() > 2048
+            || return_url.chars().count() > 2048
             || return_url
                 .bytes()
                 .any(|b| b <= 0x20 || b >= 0x7f || b == b'\\' || b == b'#')
@@ -130,7 +130,7 @@ impl StripeProviderRequest {
         })
     }
     pub fn country(country: &str, mode: StripeMode) -> Result<Self, BusinessError> {
-        if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+        if country.chars().count() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
             return Err(provider_mismatch());
         }
         Ok(Self {
@@ -178,7 +178,7 @@ impl StripeProviderRequest {
         // The exact registered Holding origin is checked by composition. A
         // path/query supplied by a browser is never accepted by this builder.
         if !return_url.starts_with("https://")
-            || return_url.len() > 2048
+            || return_url.chars().count() > 2048
             || return_url
                 .bytes()
                 .any(|b| b <= 0x20 || b >= 0x7f || b == b'\\' || b == b'#')
@@ -365,7 +365,7 @@ impl StripeProviderRequest {
     ) -> Result<Self, BusinessError> {
         snapshot.validate()?;
         if refund_payment_id.is_empty()
-            || refund_payment_id.len() > 200
+            || refund_payment_id.chars().count() > 200
             || !refund_payment_id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -661,7 +661,7 @@ impl StripeWorkPayload {
             &self.actor.company_id,
         ] {
             if id.is_empty()
-                || id.len() > 200
+                || id.chars().count() > 200
                 || !id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
@@ -669,7 +669,7 @@ impl StripeWorkPayload {
                 return Err(provider_mismatch());
             }
         }
-        if self.actor.binding_json.len() > 16_384 {
+        if self.actor.binding_json.chars().count() > 16_384 {
             return Err(provider_mismatch());
         }
         let binding: Value =
@@ -696,12 +696,12 @@ impl StripeWorkPayload {
                 mode: _,
             } => {
                 if self.actor.branch_id.is_some()
-                    || country.len() != 2
+                    || country.chars().count() != 2
                     || !country.bytes().all(|b| b.is_ascii_uppercase())
-                    || settlement_currency.len() != 3
+                    || settlement_currency.chars().count() != 3
                     || !settlement_currency.bytes().all(|b| b.is_ascii_uppercase())
                     || holding_slug.is_empty()
-                    || holding_slug.len() > 128
+                    || holding_slug.chars().count() > 128
                     || !holding_slug.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
                     })
@@ -762,18 +762,14 @@ impl StripeWorkPayload {
                 payment,
                 refund_instructions_attempts,
                 ..
-            } => {
-                // TS pos-core.ts:1561-1563 bounds corrections at ten, and
-                // pos-stripe.ts:795 locks them to PromptPay refunds.
-                if refund_instructions_attempts.len() > 10
-                    || refund_instructions_attempts
-                        .iter()
-                        .any(|email| !crate::domain::commands::valid_email(email))
-                    || (!refund_instructions_attempts.is_empty()
-                        && payment.method != "stripe_promptpay")
-                {
-                    return Err(provider_mismatch());
-                }
+            } if refund_instructions_attempts.len() > 10
+                || refund_instructions_attempts
+                    .iter()
+                    .any(|email| !crate::domain::commands::valid_email(email))
+                || (!refund_instructions_attempts.is_empty()
+                    && payment.method != "stripe_promptpay") =>
+            {
+                return Err(provider_mismatch());
             }
             _ => {}
         }
@@ -870,7 +866,7 @@ fn provider_text<'a>(value: &'a Value, key: &str) -> Result<&'a str, BusinessErr
     value
         .get(key)
         .and_then(Value::as_str)
-        .filter(|v| !v.is_empty() && v.len() <= 4096)
+        .filter(|v| !v.is_empty() && v.chars().count() <= 4096)
         .ok_or_else(provider_mismatch)
 }
 fn connected_get(
@@ -1587,8 +1583,7 @@ pub async fn perform_stripe_work<P: StripeProviderPort, A: StripeWorkAuthority>(
             // more than the bounded 100 pages fail closed. The walk
             // itself settles nothing; returns carry no money fields.
             let mut after: Option<String> = None;
-            let mut pages: u32 = 0;
-            for page in 0..100u32 {
+            for (pages, page) in (1_u32..).zip(0..100u32) {
                 let list = call(
                     provider,
                     authority,
@@ -1608,7 +1603,6 @@ pub async fn perform_stripe_work<P: StripeProviderPort, A: StripeWorkAuthority>(
                     .get("has_more")
                     .and_then(Value::as_bool)
                     .ok_or_else(provider_mismatch)?;
-                pages += 1;
                 if !has_more {
                     return Ok(StripeWorkOutcome::BalanceSync {
                         account_id: account_id.clone(),

@@ -4,14 +4,14 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import type {WorkAssignment} from '@erpx/identity-access-server/public/authorization';
 import {workRoleDisplayChoices,platformRoleDisplayChoices} from '@erpx/identity-access-ui/lib/work-role-display';
 vi.mock('server-only',()=>({}));
-const mocks=vi.hoisted(()=>({roles:vi.fn(),management:vi.fn(),platform:vi.fn(),from:vi.fn(),switch:vi.fn(),session:vi.fn(),host:vi.fn(),provider:vi.fn(),accountOrigin:vi.fn()}));
+const mocks=vi.hoisted(()=>({roles:vi.fn(),management:vi.fn(),platform:vi.fn(),from:vi.fn(),switch:vi.fn(),session:vi.fn(),host:vi.fn(),provider:vi.fn(),accountOrigin:vi.fn(),choices:vi.fn(async()=>[]),accessUnavailable:vi.fn(()=>false)}));
 vi.mock("@erpx/identity-access-server/public/authorization",()=>({assignmentApplies:()=>false,canEnterManageErpx:async()=>false,currentSession:mocks.session,requireManageErpxContext:mocks.management,requirePlatformContext:mocks.platform}));
 vi.mock("@erpx/work-projection-server/public/work-role-options",()=>({workRoleOptions:mocks.roles}));
-vi.mock("@erpx/organization-server/public/workspace-choices",()=>({workspaceChoices:async()=>[]}));
+vi.mock("@erpx/organization-server/public/workspace-choices",()=>({workspaceChoices:mocks.choices}));
 vi.mock("@erpx/identity-access-server/public/native-quick-access",()=>({readNativeQuickAccessPreferenceForRequest:async()=>({})}));
 vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
 vi.mock("@erpx/identity-access-server/public/account-preference-snapshot",()=>({preferredAccountLanguage:async()=> 'en',preferredAccountAppearance:async()=> 'system'}));
-vi.mock("@erpx/platform-workplace/components/forbidden-context",()=>({requestedPage:mocks.from,accessUnavailable:()=>false}));
+vi.mock("@erpx/platform-workplace/components/forbidden-context",()=>({requestedPage:mocks.from,accessUnavailable:mocks.accessUnavailable}));
 vi.mock("@erpx/platform-workplace/components/context-switch-provider",()=>({useContextSwitch:()=>({busy:false,switchContext:mocks.switch})}));
 vi.mock("@erpx/platform-workplace/components/context-switch-context",()=>({useContextSwitch:()=>({busy:false,switchContext:mocks.switch})}));
 vi.mock("@erpx/platform-runtime-ui/lib/product-hosts",()=>({productHostForHost:mocks.host,configuredProductHandoff:()=>null,configuredProductOrigin:mocks.accountOrigin}));
@@ -30,7 +30,7 @@ function find(node:ReactNode,name:string|ReactElement['type']):ReactElement<Reco
  if(node.type===name||typeof name==='string'&&typeof node.type==='function'&&node.type.name===name)return node as ReactElement<Record<string,unknown>>;
  return find(node.props.children,name);
 }
-beforeEach(()=>{vi.clearAllMocks();mocks.host.mockReturnValue(null);mocks.accountOrigin.mockReturnValue(null);mocks.provider.mockResolvedValue({accountKey:'a'.repeat(64),contextKey:'b'.repeat(64),selectedId:'platform-choice',revision:1,choices:[{id:'platform-choice',label:'Assigned Platform administrator',version:'c'.repeat(64)}]});mocks.from.mockResolvedValue('/holdings/acme/work');mocks.session.mockResolvedValue({session:{user:{id:'user',name:'User',email:'fixture@example.test'},session:{id:'session'}}});mocks.roles.mockResolvedValue({access:{scope,userId:'user',email:'fixture@example.test'},options:[source],selected:null,selection:{revision:9}});mocks.management.mockResolvedValue({platform:{userId:'user',assignmentId:'platform-choice',assignments:[platformSource]}});mocks.platform.mockResolvedValue({userId:'user',assignmentId:'platform-choice',assignments:[platformSource]});});
+beforeEach(()=>{vi.clearAllMocks();mocks.host.mockReturnValue(null);mocks.accountOrigin.mockReturnValue(null);mocks.provider.mockResolvedValue({accountKey:'a'.repeat(64),contextKey:'b'.repeat(64),selectedId:'platform-choice',revision:1,choices:[{id:'platform-choice',label:'Assigned Platform administrator',version:'c'.repeat(64)}]});mocks.from.mockResolvedValue('/holdings/acme/work');mocks.session.mockResolvedValue({session:{user:{id:'user',name:'User',email:'fixture@example.test'},session:{id:'session'}}});mocks.roles.mockResolvedValue({access:{scope,userId:'user',email:'fixture@example.test'},options:[source],selected:null,selection:{revision:9}});mocks.management.mockResolvedValue({platform:{userId:'user',assignmentId:'platform-choice',assignments:[platformSource]}});mocks.platform.mockResolvedValue({userId:'user',assignmentId:'platform-choice',assignments:[platformSource]});mocks.choices.mockResolvedValue([]);mocks.accessUnavailable.mockReturnValue(false);});
 it('rebuilds an exact minimal allowlist while preserving selection version, Company fallback and display fields',()=>{
  const work=workRoleDisplayChoices([source]);expect(work).toEqual([{id:'choice',version:7,label:'Finance reviewer · Branch One',role:'finance_approver',companyId:'company',scopeKind:'branch'}]);assertNoPrivate(work);expect(work[0]).not.toBe(source);const platform=platformRoleDisplayChoices([platformSource]);expect(platform).toEqual([{id:'platform-choice',role:'platform_admin'}]);assertNoPrivate(platform);expect(Object.keys(platform[0])).toEqual(['id','role']);
 });
@@ -40,6 +40,14 @@ it('projects actual standalone work-role page Client props before serialization 
 });
 it('projects the actual forbidden recovery AccountSwitcher choices before the Client boundary',async()=>{
  const {ForbiddenRecoveryShell}=await import('@erpx/platform-workplace/components/forbidden-recovery'),page=await ForbiddenRecoveryShell(),menu=find(page,'AccountSwitcher');expect(menu).toBeDefined();expect(menu!.props.assignments).toEqual(workRoleDisplayChoices([source]));expect(menu!.props.contextRevision).toBe(9);expect(menu!.props.companyId).toBe('company');assertNoPrivate(menu!.props);expect(mocks.switch).not.toHaveBeenCalled();
+});
+it('renders forbidden recovery with no workspace choices when the choice read is access-unavailable',async()=>{
+ mocks.choices.mockRejectedValue(new Error('BRAND_WORKSPACE_CHOICE_READ_FAILED'));mocks.accessUnavailable.mockReturnValue(true);
+ const {ForbiddenRecoveryShell}=await import('@erpx/platform-workplace/components/forbidden-recovery'),page=await ForbiddenRecoveryShell(),menu=find(page,'WorkspaceMenu');expect(menu).toBeDefined();expect(menu!.props.choices).toEqual([]);
+});
+it('surfaces unexpected workspace choice failures through page error in forbidden recovery',async()=>{
+ mocks.choices.mockRejectedValue(new Error('BRAND_WORKSPACE_CHOICE_READ_FAILED'));mocks.accessUnavailable.mockReturnValue(false);
+ const {ForbiddenRecoveryShell}=await import('@erpx/platform-workplace/components/forbidden-recovery');await expect(ForbiddenRecoveryShell()).rejects.toThrow('BRAND_WORKSPACE_CHOICE_READ_FAILED');
 });
 it('projects actual legacy Management Platform choices before the Client boundary without serializing Company modules or grants',async()=>{
  const {default:ManageErpxLayout}=await import('@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/manage-erpx/layout'),page=await ManageErpxLayout({params:Promise.resolve({holdingSlug:'erpx'}),children:'Original Management body'}),picker=find(page,'PlatformRoleSwitcher');expect(picker).toBeDefined();expect(picker!.props.assignments).toEqual(platformRoleDisplayChoices([platformSource]));expect(picker!.props.activeAssignmentId).toBe('platform-choice');assertNoPrivate(picker!.props);expect(mocks.switch).not.toHaveBeenCalled();

@@ -224,7 +224,7 @@ pub fn unavailable() -> BusinessError {
 /// Company scope must be a real `WorkContext` identity, not arbitrary SQL.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && RecordId::new(value).is_ok()
         && value
             .bytes()
@@ -236,7 +236,7 @@ pub fn validate(kind: LaneKind, company: &str, record: &str) -> Result<(), Busin
     if !valid_id(company) || !valid_id(record) {
         return Err(invalid());
     }
-    if kind == LaneKind::DocumentPage && record.len() > 200 {
+    if kind == LaneKind::DocumentPage && record.chars().count() > 200 {
         return Err(invalid());
     }
     Ok(())

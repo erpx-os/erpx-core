@@ -64,10 +64,7 @@ impl TalentEnforcementMode {
     /// environment is an environment error. `value` is the raw
     /// environment value and `environment_is_local` the binding's
     /// runtime-environment witness.
-    pub fn resolve(
-        value: Option<&str>,
-        environment_is_local: bool,
-    ) -> Result<Self, BusinessError> {
+    pub fn resolve(value: Option<&str>, environment_is_local: bool) -> Result<Self, BusinessError> {
         match value.unwrap_or("disabled") {
             "disabled" => Ok(Self::Disabled),
             "shadow" | "enforced" => {

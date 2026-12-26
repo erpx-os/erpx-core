@@ -19,7 +19,7 @@ pub async fn read_company_display_name(
     c: &mut PgConnection,
     company: &str,
 ) -> Result<String, Error> {
-    if !c.is_in_transaction() || company.is_empty() || company.len() > 200 {
+    if !c.is_in_transaction() || company.is_empty() || company.chars().count() > 200 {
         return Err(PersistenceError::new("POS_ORGANIZATION_SOURCE_INVALID").into());
     }
     let name = sqlx::query_scalar(

@@ -123,7 +123,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -461,7 +461,7 @@ fn parse_timestamp(value: &str) -> Option<i64> {
                 return None;
             }
             index += 6;
-            let value = i64::from(hours) * 60 + i64::from(minutes);
+            let value = hours * 60 + minutes;
             if sign == b'+' { value } else { -value }
         }
         _ => return None,
@@ -472,9 +472,9 @@ fn parse_timestamp(value: &str) -> Option<i64> {
     let days = days_from_civil(year, month, day)?;
     let local = days
         .checked_mul(86_400_000)?
-        .checked_add(i64::from(hour) * 3_600_000)?
-        .checked_add(i64::from(minute) * 60_000)?
-        .checked_add(i64::from(second) * 1_000)?
+        .checked_add(hour * 3_600_000)?
+        .checked_add(minute * 60_000)?
+        .checked_add(second * 1_000)?
         .checked_add(millis)?;
     let utc = local.checked_sub(offset_minutes.checked_mul(60_000)?)?;
     (0..=MAX_TIMESTAMP).contains(&utc).then_some(utc)

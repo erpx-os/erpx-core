@@ -12,7 +12,8 @@ use crate::application::supplier_bill_command::{
     BillHead, CaptureAttributes, CaptureLineFact, CaptureOrderFact, CapturePostingFact,
     CapturePreparedLine, CaptureReceiptFact, PolicyHead, PostingConfig, StoredSupplierBillReceipt,
     SupplierBillCapturePlan, SupplierBillCommandFuture, SupplierBillCommandRepository,
-    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillPolicyPlan,
+    SupplierBillCommitPlan, SupplierBillDecidePlan, SupplierBillInsertReceipt,
+    SupplierBillPolicyPlan,
 };
 use crate::domain::supplier_bill_command::{
     SupplierBillCommandActor, SupplierBillReadback, SupplierBillRecordReceipt,
@@ -34,7 +35,7 @@ impl<'c> PgSupplierBillCommand<'c> {
 
     /// Composition-owned cross-owner staging shares the caller transaction.
     pub fn connection(&mut self) -> &mut PgConnection {
-        &mut self.connection
+        self.connection
     }
 
     async fn ready(&mut self) -> Result<(), Error> {
@@ -177,20 +178,43 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
     fn posting_config<'a>(
         &'a mut self,
         actor: &'a SupplierBillCommandActor,
+        journal_chart_id: &'a str,
+        currency: &'a str,
     ) -> SupplierBillCommandFuture<'a, Option<PostingConfig>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row: Option<(String, String, String)> = sqlx::query_as(
-                "SELECT chart_id,payable_account_id,input_tax_account_id \
-                 FROM commerce_settings WHERE company_id=$1",
+            let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT c.id,\
+                 (SELECT a.id FROM finance_accounts a \
+                  WHERE a.company_id=$1 AND a.chart_id=c.id AND a.code=src_pay.code \
+                    AND a.status='active' \
+                    AND COALESCE(a.currency,c.base_currency)=c.base_currency \
+                  ORDER BY a.id LIMIT 1),\
+                 (SELECT a.id FROM finance_accounts a \
+                  WHERE a.company_id=$1 AND a.chart_id=c.id AND a.code=src_tax.code \
+                    AND a.status='active' \
+                    AND COALESCE(a.currency,c.base_currency)=c.base_currency \
+                  ORDER BY a.id LIMIT 1) \
+                 FROM commerce_settings s \
+                 JOIN finance_charts c ON c.id=$2 AND c.company_id=s.company_id \
+                   AND c.status='active' AND c.base_currency=$3 \
+                 JOIN finance_accounts src_pay ON src_pay.id=s.payable_account_id \
+                   AND src_pay.company_id=s.company_id \
+                 JOIN finance_accounts src_tax ON src_tax.id=s.input_tax_account_id \
+                   AND src_tax.company_id=s.company_id \
+                 WHERE s.company_id=$1",
             )
             .bind(actor.company_id.as_str())
+            .bind(journal_chart_id)
+            .bind(currency)
             .fetch_optional(&mut *self.connection)
             .await?;
-            Ok(row.map(|(chart_id, payable_account_id, input_tax_account_id)| PostingConfig {
-                chart_id,
-                payable_account_id,
-                input_tax_account_id,
+            Ok(row.and_then(|(chart_id, payable_account_id, input_tax_account_id)| {
+                Some(PostingConfig {
+                    chart_id,
+                    payable_account_id: payable_account_id?,
+                    input_tax_account_id: input_tax_account_id?,
+                })
             }))
         })
     }
@@ -417,9 +441,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
             .await?;
             image
                 .map(|text| serde_json::from_str(&text).map_err(|_| invalid_image()))
-                .transpose()
-                .map_err(Into::into)
-        })
+                .transpose()})
     }
 
     fn verify_capture_receipts<'a>(
@@ -543,7 +565,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
             .await;
             match inserted {
                 Ok(_) => Ok(()),
-                Err(error) if is_conflict(&error) => Err(changed().into()),
+                Err(error) if is_conflict(&error) => Err(changed()),
                 Err(error) => Err(error.into()),
             }
         })
@@ -559,10 +581,8 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
         Box::pin(async move {
             self.ready().await?;
             // procurement_stmt_5 bind order. The retained commit stores the
-            // post-stage receipt version (`expectedVersion + 1`): the staging
-            // step advances the Commerce fulfillment inside this same unit.
             let id = format!("{}-receipt-{index}", plan.match_id);
-            let captured = expected_version.checked_add(1).ok_or_else(changed)?;
+            let captured = expected_version.checked_add(2).ok_or_else(changed)?;
             let inserted = sqlx::query(
                 "INSERT INTO procurement_bill_match_receipts(id,match_id,fulfillment_id,captured_version) VALUES($1,$2,$3,$4)",
             )
@@ -574,7 +594,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
             .await;
             match inserted {
                 Ok(_) => Ok(()),
-                Err(error) if is_conflict(&error) => Err(changed().into()),
+                Err(error) if is_conflict(&error) => Err(changed()),
                 Err(error) => Err(error.into()),
             }
         })
@@ -607,7 +627,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
                 .await;
                 match inserted {
                     Ok(_) => (),
-                    Err(error) if is_conflict(&error) => return Err(changed().into()),
+                    Err(error) if is_conflict(&error) => return Err(changed()),
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -738,14 +758,7 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
 
     fn insert_receipt<'a>(
         &'a mut self,
-        key: &'a str,
-        operation: &'a str,
-        actor: &'a SupplierBillCommandActor,
-        request_fingerprint: &'a str,
-        record_id: &'a str,
-        result_json: &'a str,
-        authority_json: &'a str,
-        now: TimestampMillis,
+        receipt: &'a SupplierBillInsertReceipt<'a>,
     ) -> SupplierBillCommandFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
@@ -755,14 +768,14 @@ impl SupplierBillCommandRepository for PgSupplierBillCommand<'_> {
                   authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
                  ON CONFLICT(command_id) DO NOTHING",
             )
-            .bind(key)
-            .bind(operation)
-            .bind(&actor.user_id)
-            .bind(request_fingerprint)
-            .bind(record_id)
-            .bind(result_json)
-            .bind(now.get())
-            .bind(authority_json)
+            .bind(receipt.key)
+            .bind(receipt.operation)
+            .bind(&receipt.actor.user_id)
+            .bind(receipt.request_fingerprint)
+            .bind(receipt.record_id)
+            .bind(receipt.result_json)
+            .bind(receipt.now.get())
+            .bind(receipt.authority_json)
             .execute(&mut *self.connection)
             .await?
             .rows_affected();

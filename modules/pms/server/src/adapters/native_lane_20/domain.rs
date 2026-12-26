@@ -15,7 +15,7 @@ pub struct PropertyReadinessFacts {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -24,7 +24,7 @@ pub fn valid_slug(value: &str) -> bool {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || byte == b'-'
@@ -38,18 +38,18 @@ pub fn valid_id(value: &str) -> bool {
 /// counts, so the wire shape has no ambiguous missing/zero distinction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RoomSummaryFacts {
-    pub total: i32,
-    pub active: i32,
-    pub dirty: i32,
-    pub clean: i32,
-    pub inspected: i32,
-    pub dnd: i32,
-    pub occupied: i32,
+    pub total: i64,
+    pub active: i64,
+    pub dirty: i64,
+    pub clean: i64,
+    pub inspected: i64,
+    pub dnd: i64,
+    pub occupied: i64,
 }
 
 /// Optional room-list filters are bounded but may be empty.
 pub fn valid_filter(value: &str) -> bool {
-    value.len() <= 200
+    value.chars().count() <= 200
 }
 
 /// A calendar record after the retired `decodePmsRecord` step. The owner
@@ -59,7 +59,7 @@ pub struct CalendarRecord {
     pub id: String,
     pub kind: String,
     pub data: serde_json::Value,
-    pub version: i32,
+    pub version: i64,
     pub updated_at: i64,
 }
 

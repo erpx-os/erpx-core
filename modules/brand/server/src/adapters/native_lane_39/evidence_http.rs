@@ -89,7 +89,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -194,7 +194,7 @@ async fn search(
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
         let company = unique_header(&headers, CONTEXT_COMPANY)?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?
             .to_owned();
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)

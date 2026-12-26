@@ -9,6 +9,7 @@ use crate::adapters::lead_candidate_use_cases::{
     MarketingAuditEntry, MarketingLeadRepository, MarketingOutboxEntry, MarketingReceiptEntry,
     MarketingStoredReceipt,
 };
+use crate::adapters::native_public_presentation::readiness_on_connection;
 use crate::domain::lead_candidate::{
     ASSET_LIMIT, CANDIDATE_LIMIT, HISTORY_LIMIT, MarketingAssetProfile, MarketingAssetReviewRow,
     MarketingCampaignCreateInput, MarketingCampaignReadback, MarketingCandidateReadback,
@@ -195,7 +196,7 @@ impl MarketingLeadRepository for PgMarketingLead {
             row.map(|row| {
                 Ok::<_, Error>(MarketingStoredReceipt {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: row.try_get::<Option<String>, _>("result_json")?,
                     operation: row.try_get("operation")?,
                     record_id: row.try_get("record_id")?,
                 })
@@ -245,6 +246,20 @@ impl MarketingLeadRepository for PgMarketingLead {
             .fetch_optional(&mut *c)
             .await?;
             Ok(row.map(|configuration_json| MarketingFormAssetFacts { configuration_json }))
+        })
+    }
+
+    fn form_readiness<'a>(
+        &'a mut self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        configuration_json: &'a str,
+    ) -> PgWorkFuture<'a, Value, BusinessError> {
+        Box::pin(async move {
+            PgMarketingLead::ready(c).await?;
+            readiness_on_connection(c, &actor.company_id, configuration_json)
+                .await
+                .map_err(PgTransactionError::Business)
         })
     }
 
@@ -770,7 +785,7 @@ impl MarketingLeadRepository for PgMarketingLead {
             let changed = sqlx::query(
                 "INSERT INTO command_receipts\
                  (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,\
-                 authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
+                 authority_json) VALUES($1,$2,$3,$4,$5,$6::text,$7,$8::text) \
                  ON CONFLICT(command_id) DO NOTHING",
             )
             .bind(entry.key)

@@ -10,7 +10,8 @@ const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 
 const followupSource = existsSync(resolve(srcRoot, 'adapters/followup-source-sql.ts')) ? read('followup-source-sql.ts') : '';
 const registry = read('native_sales_read_sql.rs');
 const workflowSource = read('workflow-notification-source.ts');
-const followups = read('followups.ts');
+const followups = read('followups.rs');
+const followupDetail = read('native_r3_followup_detail/domain.rs');
 const notifications = read('notifications.ts');
 const purchases = read('followup-purchases.ts');
 const obligations = read('package-obligations.ts');
@@ -54,7 +55,8 @@ describe('Sales read-tail r34 pointRead folded onto native reads', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/by-key.ts'))).toBe(false);
     expect(workflowSource).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflowSource).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
-    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
+    expect(followupDetail).toContain('customer_followup_events');
+    expect(followupDetail).toContain('ORDER BY version DESC');
     expect(notifications).toContain("nativeSalesReadRows<Row>('sales_rd_notification_settings',[actor.companyId])");
   });
 });

@@ -12,12 +12,12 @@ use serde_json::Value;
 pub trait SlaPorts {
     fn now(&self) -> i64;
     fn authorize<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         manage: bool,
     ) -> impl std::future::Future<Output = Result<(), BusinessError>> + Send + 'a;
     fn replay<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         key: &'a str,
         operation: &'a str,
@@ -25,43 +25,43 @@ pub trait SlaPorts {
         input: &'a Value,
     ) -> impl std::future::Future<Output = Result<Option<Value>, BusinessError>> + Send + 'a;
     fn policy<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         id: &'a str,
     ) -> impl std::future::Future<Output = Result<(PolicySnapshot, SlaPolicy), BusinessError>> + Send + 'a;
     fn ticket<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         id: &'a str,
     ) -> impl std::future::Future<Output = Result<TicketSnapshot, BusinessError>> + Send + 'a;
     fn alert<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         id: &'a str,
     ) -> impl std::future::Future<Output = Result<crate::domain::sla::AlertSnapshot, BusinessError>> + Send + 'a;
     fn commit_create<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         key: &'a str,
         plan: &'a PolicyCreatePlan,
         input: &'a Value,
     ) -> impl std::future::Future<Output = Result<Value, BusinessError>> + Send + 'a;
     fn commit_change<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         key: &'a str,
         plan: &'a PolicyChangePlan,
         input: &'a Value,
     ) -> impl std::future::Future<Output = Result<Value, BusinessError>> + Send + 'a;
     fn commit_attach<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         key: &'a str,
         plan: &'a ClockAttachPlan,
         input: &'a Value,
     ) -> impl std::future::Future<Output = Result<Value, BusinessError>> + Send + 'a;
     fn commit_ack<'a>(
-        &'a self,
+        &'a mut self,
         actor: &'a SlaActor,
         key: &'a str,
         plan: &'a AlertAcknowledgePlan,
@@ -74,7 +74,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 pub async fn create_policy<P: SlaPorts>(
-    ports: &P,
+    ports: &mut P,
     actor: &SlaActor,
     input: &PolicyCreate,
     key: &str,
@@ -94,7 +94,7 @@ pub async fn create_policy<P: SlaPorts>(
 }
 
 pub async fn change_policy<P: SlaPorts>(
-    ports: &P,
+    ports: &mut P,
     actor: &SlaActor,
     id: &str,
     input: &PolicyChange,
@@ -113,7 +113,7 @@ pub async fn change_policy<P: SlaPorts>(
 }
 
 pub async fn attach_clock<P: SlaPorts>(
-    ports: &P,
+    ports: &mut P,
     actor: &SlaActor,
     id: &str,
     input: &ClockAttach,
@@ -135,7 +135,7 @@ pub async fn attach_clock<P: SlaPorts>(
 }
 
 pub async fn acknowledge_alert<P: SlaPorts>(
-    ports: &P,
+    ports: &mut P,
     actor: &SlaActor,
     id: &str,
     input: &AlertAcknowledge,
@@ -185,7 +185,7 @@ mod tests {
         fn now(&self) -> i64 {
             1_793_757_600_000
         }
-        async fn authorize(&self, _: &SlaActor, _: bool) -> Result<(), BusinessError> {
+        async fn authorize(&mut self, _: &SlaActor, _: bool) -> Result<(), BusinessError> {
             if self.denied {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
@@ -196,7 +196,7 @@ mod tests {
             Ok(())
         }
         async fn replay(
-            &self,
+            &mut self,
             _: &SlaActor,
             key: &str,
             _: &str,
@@ -206,7 +206,7 @@ mod tests {
             Ok(self.replay.lock().unwrap().get(key).cloned())
         }
         async fn policy(
-            &self,
+            &mut self,
             _: &SlaActor,
             _: &str,
         ) -> Result<(PolicySnapshot, SlaPolicy), BusinessError> {
@@ -219,7 +219,7 @@ mod tests {
             })
         }
         async fn ticket(
-            &self,
+            &mut self,
             _: &SlaActor,
             _: &str,
         ) -> Result<TicketSnapshot, BusinessError> {
@@ -232,7 +232,7 @@ mod tests {
             })
         }
         async fn alert(
-            &self,
+            &mut self,
             _: &SlaActor,
             _: &str,
         ) -> Result<AlertSnapshot, BusinessError> {
@@ -245,7 +245,7 @@ mod tests {
             })
         }
         async fn commit_create(
-            &self,
+            &mut self,
             _: &SlaActor,
             key: &str,
             plan: &PolicyCreatePlan,
@@ -255,7 +255,7 @@ mod tests {
             Ok(serde_json::json!({"id": plan.id, "version": 1}))
         }
         async fn commit_change(
-            &self,
+            &mut self,
             _: &SlaActor,
             key: &str,
             plan: &PolicyChangePlan,
@@ -265,7 +265,7 @@ mod tests {
             Ok(serde_json::json!({"id": plan.id, "version": plan.version}))
         }
         async fn commit_attach(
-            &self,
+            &mut self,
             _: &SlaActor,
             key: &str,
             plan: &ClockAttachPlan,
@@ -275,7 +275,7 @@ mod tests {
             Ok(serde_json::json!({"id": plan.ticket_id, "version": plan.ticket_version}))
         }
         async fn commit_ack(
-            &self,
+            &mut self,
             _: &SlaActor,
             key: &str,
             plan: &AlertAcknowledgePlan,
@@ -324,31 +324,31 @@ mod tests {
 
     #[test]
     fn creates_once_and_replays_the_original_result() {
-        let fake = Fake::default();
+        let mut fake = Fake::default();
         let input = PolicyCreate {
             name: "Standard support".into(),
             policy: policy(),
             reason: "Draft the standard support target".into(),
         };
-        let first = block_on(create_policy(&fake, &actor(), &input, "key")).unwrap();
+        let first = block_on(create_policy(&mut fake, &actor(), &input, "key")).unwrap();
         assert_eq!(first["id"], "support-policy-key");
         assert_eq!(fake.committed.lock().unwrap().len(), 1);
         fake.replay.lock().unwrap().insert("key".into(), first.clone());
-        let second = block_on(create_policy(&fake, &actor(), &input, "key")).unwrap();
+        let second = block_on(create_policy(&mut fake, &actor(), &input, "key")).unwrap();
         assert_eq!(second, first);
         assert_eq!(fake.committed.lock().unwrap().len(), 1);
     }
 
     #[test]
     fn approves_an_independent_policy_and_attaches_it() {
-        let fake = Fake::default();
+        let mut fake = Fake::default();
         *fake.policy.lock().unwrap() = Some((snapshot(PolicyStatus::Draft), policy()));
         let approve = PolicyChange::Approve {
             expected_version: 1,
             reason: "Independent approval".into(),
         };
         block_on(change_policy(
-            &fake,
+            &mut fake,
             &actor(),
             "support-policy-1",
             &approve,
@@ -370,13 +370,13 @@ mod tests {
             policy_version: 1,
             reason: "Attach the standard target".into(),
         };
-        let result = block_on(attach_clock(&fake, &actor(), "ticket-1", &attach, "attach")).unwrap();
+        let result = block_on(attach_clock(&mut fake, &actor(), "ticket-1", &attach, "attach")).unwrap();
         assert_eq!(result["version"], 2);
     }
 
     #[test]
     fn acknowledges_once_and_denies_missing_authority() {
-        let fake = Fake::default();
+        let mut fake = Fake::default();
         *fake.alert.lock().unwrap() = Some(AlertSnapshot {
             id: "support-breach-ticket-1".into(),
             ticket_id: "ticket-1".into(),
@@ -391,7 +391,7 @@ mod tests {
             reason: "Take responsibility and follow the recovery plan".into(),
         };
         let result = block_on(acknowledge_alert(
-            &fake,
+            &mut fake,
             &actor(),
             "support-breach-ticket-1",
             &input,
@@ -399,13 +399,13 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(result["version"], 2);
-        let denied = Fake {
+        let mut denied = Fake {
             denied: true,
             ..Default::default()
         };
         assert_eq!(
             block_on(acknowledge_alert(
-                &denied,
+                &mut denied,
                 &actor(),
                 "support-breach-ticket-1",
                 &input,

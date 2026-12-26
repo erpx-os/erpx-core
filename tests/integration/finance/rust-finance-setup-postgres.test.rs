@@ -688,3 +688,190 @@ async fn period_create_and_http_setup_routes() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn setup_mutations_require_current_finance_write_authority() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
+        let (status, version): (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM finance_accounts WHERE id='cash' AND company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let accounts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_accounts WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let charts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_charts WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        let periods: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_periods WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES\
+             ('*','custom_finance_review',2,'[\"finance.read\",\"module.finance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture-a',0);\
+             UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        service(&p)
+            .finance_setup_workspace("acme.example.test", p.maker.clone(), owned_maker(&p))
+            .await
+            .unwrap();
+        match service(&p)
+            .create_account(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new("setup-denied-account-0001").unwrap(),
+                "chart".into(),
+                CreateAccountInput {
+                    chart_id: "chart".into(),
+                    code: "1900".into(),
+                    name: "Denied setup account".into(),
+                    category: "asset".into(),
+                    parent_id: None,
+                    currency: None,
+                    is_control: false,
+                    control_kind: "none".into(),
+                },
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "PERMISSION_REQUIRED");
+            }
+            other => panic!("missing finance.write must deny account create: {other:?}"),
+        }
+        match service(&p)
+            .create_chart(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new("setup-denied-chart-0001").unwrap(),
+                CreateChartInput {
+                    name: "Denied setup chart".into(),
+                    base_currency: "THB".into(),
+                    accounting_basis: "IFRS".into(),
+                },
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "PERMISSION_REQUIRED");
+            }
+            other => panic!("missing finance.write must deny chart create: {other:?}"),
+        }
+        match service(&p)
+            .import_accounts(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new("setup-denied-import-0001").unwrap(),
+                ImportAccountsInput {
+                    chart_id: "chart".into(),
+                    rows: vec![AccountImportRow {
+                        code: "1950".into(),
+                        name: "Denied imported account".into(),
+                        category: "asset".into(),
+                        currency: None,
+                        control_kind: None,
+                    }],
+                },
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "PERMISSION_REQUIRED");
+            }
+            other => panic!("missing finance.write must deny account import: {other:?}"),
+        }
+        match service(&p)
+            .change_account_status(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new("setup-denied-status-0001").unwrap(),
+                "chart".into(),
+                "cash".into(),
+                ChangeAccountStatusInput {
+                    status: "inactive".into(),
+                    expected_version: version,
+                    reason: "Denied account lifecycle review".into(),
+                },
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "PERMISSION_REQUIRED");
+            }
+            other => panic!("missing finance.write must deny account status: {other:?}"),
+        }
+        match service(&p)
+            .create_period(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new("setup-denied-period-0001").unwrap(),
+                CreatePeriodInput {
+                    name: "Denied setup period".into(),
+                    start_date: "2026-04-01".into(),
+                    end_date: "2026-04-30".into(),
+                },
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "PERMISSION_REQUIRED");
+            }
+            other => panic!("missing finance.write must deny period create: {other:?}"),
+        }
+        let after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_accounts WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after, accounts);
+        let after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_charts WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(after, charts);
+        let after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_periods WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(after, periods);
+        let (after_status, after_version): (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM finance_accounts WHERE id='cash' AND company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!((after_status, after_version), (status, version));
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            let denied: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE command_id IN ('setup-denied-account-0001','setup-denied-chart-0001','setup-denied-import-0001','setup-denied-status-0001','setup-denied-period-0001')"
+            )))
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(denied, 0, "{table} must not record denied setup commands");
+        }
+    })
+    .await;
+}

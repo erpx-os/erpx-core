@@ -18,6 +18,28 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::Row;
 
+fn dollar_form(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut rest = sql;
+    let mut index = 1_usize;
+    while let Some(at) = rest.find('?') {
+        out.push_str(&rest[..at]);
+        out.push('$');
+        out.push_str(&index.to_string());
+        rest = &rest[at + 1..];
+        index += 1;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn query(sql: &str) -> sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    sqlx::query_with(
+        sqlx::AssertSqlSafe(dollar_form(sql)),
+        sqlx::postgres::PgArguments::default(),
+    )
+}
+
 /// Postgres-backed owner reader. `beta_feedback` is manage_erpx-owned; the
 /// Company scope is the only authorization boundary this read asserts.
 pub struct PgBetaFeedbackQuery {
@@ -38,7 +60,7 @@ impl BetaFeedbackQuery for PgBetaFeedbackQuery {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let company = company.clone();
                 Box::pin(async move {
-                    let rows = sqlx::query(FEEDBACK_SQL)
+                    let rows = query(FEEDBACK_SQL)
                         .bind(company.as_str())
                         .fetch_all(&mut *connection)
                         .await
@@ -91,7 +113,7 @@ impl BetaInvitationQuery for PgBetaInvitationQuery {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let company = company.clone();
                 Box::pin(async move {
-                    let rows = sqlx::query(INVITATIONS_SQL)
+                    let rows = query(INVITATIONS_SQL)
                         .bind(company.as_str())
                         .fetch_all(&mut *connection)
                         .await
@@ -155,7 +177,7 @@ impl EmailReceiptQuery for PgEmailReceiptQuery {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let delivery_key = delivery_key.clone();
                 Box::pin(async move {
-                    let row = sqlx::query(EMAIL_RECEIPT_SQL)
+                    let row = query(EMAIL_RECEIPT_SQL)
                         .bind(delivery_key.as_str())
                         .fetch_optional(&mut *connection)
                         .await
@@ -191,5 +213,36 @@ impl EmailReceiptQuery for PgEmailReceiptQuery {
                 PgTransactionError::Persistence(_) => unavailable(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dollar_form;
+    use crate::adapters::native_lane_34::domain::{
+        EMAIL_RECEIPT_SQL, FEEDBACK_SQL, INVITATIONS_SQL,
+    };
+
+    #[test]
+    fn owner_binds_translate_to_positional_dollar_form() {
+        for (sql, expected) in [
+            (
+                FEEDBACK_SQL,
+                "SELECT id,body,created_at FROM beta_feedback WHERE company_id=$1 ORDER BY created_at DESC LIMIT 100",
+            ),
+            (
+                EMAIL_RECEIPT_SQL,
+                "SELECT delivery_key,recipient,subject,body_text,body_ciphertext,provider_id FROM sandbox_email_deliveries WHERE delivery_key=$1",
+            ),
+        ] {
+            let translated = dollar_form(sql);
+            assert_eq!(translated, expected);
+            assert_eq!(translated.matches('$').count(), 1);
+            assert!(!translated.contains('?'));
+        }
+        let translated = dollar_form(INVITATIONS_SQL);
+        assert_eq!(translated.matches('$').count(), 1);
+        assert!(!translated.contains('?'));
+        assert!(translated.contains("WHERE b.company_id=$1 ORDER BY i.created_at DESC LIMIT 100"));
     }
 }

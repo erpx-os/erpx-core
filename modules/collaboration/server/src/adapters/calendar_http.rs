@@ -87,7 +87,7 @@ pub struct CalendarQueryInput {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CalendarReadKind {
-    Data(CalendarQueryInput),
+    Data(Box<CalendarQueryInput>),
     Availability {
         user_ids: Vec<String>,
         from: i64,
@@ -577,7 +577,7 @@ pub async fn read_data(
 ) -> Response {
     let headers = request.headers().clone();
     let kind = match parse_calendar_query(&raw_query(&request), None) {
-        Ok(input) => CalendarReadKind::Data(input),
+        Ok(input) => CalendarReadKind::Data(Box::new(input)),
         Err(error) => return error_response(error),
     };
     respond(state, slug, kind, headers).await
@@ -590,7 +590,7 @@ pub async fn read_appointments(
 ) -> Response {
     let headers = request.headers().clone();
     let kind = match parse_calendar_query(&raw_query(&request), Some("appointments")) {
-        Ok(input) => CalendarReadKind::Data(input),
+        Ok(input) => CalendarReadKind::Data(Box::new(input)),
         Err(error) => return error_response(error),
     };
     respond(state, slug, kind, headers).await
@@ -607,7 +607,7 @@ pub async fn read_announcements(
         CalendarReadKind::PublishedAnnouncements
     } else {
         match parse_calendar_query(&raw, Some("announcements")) {
-            Ok(input) => CalendarReadKind::Data(input),
+            Ok(input) => CalendarReadKind::Data(Box::new(input)),
             Err(error) => return error_response(error),
         }
     };

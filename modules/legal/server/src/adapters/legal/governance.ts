@@ -1,5 +1,5 @@
 import {withLegalPurchasedCommand,legalPurchaseControls,requireLegalItemPurchasedRead,inLegacyLegalOperationsUnit} from '@erpx/legal-server/adapters/purchases';
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import "server-only";
 import {samePerson} from "@erpx/platform-contracts/iam";
 import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";

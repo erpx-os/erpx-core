@@ -29,7 +29,9 @@ use erpx_commercial_server::public::purchases::{
     PackageEnforcementMode, current_package_catalogue,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, TimestampMillis,
+};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::collections::BTreeMap;
@@ -312,7 +314,7 @@ impl<'c> PgLearning<'c> {
     /// before any probe or fact read; shadow/enforced revalidate the current
     /// assignment, then share one Commercial purchase snapshot across the
     /// five capabilities (codes dropped, flags/revision kept).
-    async fn purchase_controls(
+    pub(crate) async fn purchase_controls(
         &mut self,
         actor: &LearningActor,
         now: i64,
@@ -323,6 +325,26 @@ impl<'c> PgLearning<'c> {
         if !self.current_assignment(actor).await? {
             return Err(access_changed().into());
         }
+        self.purchase_snapshot(&actor.company_id, mode, now).await
+    }
+
+    pub(crate) async fn purchase_controls_for_company(
+        &mut self,
+        company_id: &CompanyId,
+        now: i64,
+    ) -> Result<Option<LearningPurchaseControls>, Error> {
+        let Some(mode) = package_mode()? else {
+            return Ok(None);
+        };
+        self.purchase_snapshot(company_id, mode, now).await
+    }
+
+    async fn purchase_snapshot(
+        &mut self,
+        company_id: &CompanyId,
+        mode: PackageEnforcementMode,
+        now: i64,
+    ) -> Result<Option<LearningPurchaseControls>, Error> {
         let catalogue = match current_package_catalogue() {
             Ok(catalogue) => catalogue,
             Err(_) => return Err(source_invalid().into()),
@@ -332,7 +354,7 @@ impl<'c> PgLearning<'c> {
             .map(|code| (*code).to_owned())
             .collect();
         let accesses = PgCapabilityDecisionReader::new(
-            actor.company_id.clone(),
+            company_id.clone(),
             &mut *self.connection,
             &catalogue,
         )
@@ -857,7 +879,7 @@ impl LearningCommandRepository for PgLearning<'_> {
             let Some(evidence) = evidence.as_deref_mut() else {
                 return Err(evidence_port_required().into());
             };
-            let prepared = evidence.prepare(&mut **connection, request).await?;
+            let prepared = evidence.prepare(connection, request).await?;
             Ok(prepared)
         })
     }
@@ -875,9 +897,7 @@ impl LearningCommandRepository for PgLearning<'_> {
             let Some(evidence) = evidence.as_deref_mut() else {
                 return Err(evidence_port_required().into());
             };
-            evidence
-                .require_current(&mut **connection, prepared)
-                .await?;
+            evidence.require_current(connection, prepared).await?;
             Ok(())
         })
     }
@@ -1454,6 +1474,14 @@ impl LearningReadRepository for PgLearning<'_> {
                 .collect::<Result<Vec<_>, sqlx::Error>>()
                 .map_err(Into::into)
         })
+    }
+
+    fn course<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        id: &'a str,
+    ) -> LearningFuture<'a, Option<CourseRow>, Self::Error> {
+        Box::pin(async move { self.row_course(actor, id, "").await })
     }
 
     fn assignment<'a>(

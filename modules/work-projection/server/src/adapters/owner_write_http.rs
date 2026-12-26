@@ -99,7 +99,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -108,7 +108,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -205,11 +205,11 @@ async fn decode(request: Request) -> Result<OwnerWriteCommandInput, BusinessErro
         .map_err(|_| invalid())?;
     let command: OwnerWriteCommandInput = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if command.kind.is_empty()
-        || command.kind.len() > 120
+        || command.kind.chars().count() > 120
         || command.values.len() > 64
         || (command.values.is_empty()
             && !crate::domain::native_read_registry::is_plan(&command.kind))
-        || command.company_id.len() > 200
+        || command.company_id.chars().count() > 200
     {
         return Err(invalid());
     }
@@ -251,7 +251,6 @@ async fn write(
         // The application envelope ({ok,kind,result,returning}) IS the data
         // payload: wrapping it again in a second {ok,kind,result} layer made
         // `data.result` the whole envelope instead of the owner result (the
-        // plan {sql,values} / RETURNING row / read row), breaking every
         // nativeOwnerWriteRow consumer. Single-wrap, like the settled
         // Commercial/POS/Collaboration owner-write routes.
         Ok(serde_json::json!({"data": result}))
@@ -310,7 +309,7 @@ mod tests {
                 Ok(serde_json::json!({
                     "ok": true,
                     "kind": kind,
-                    "result": {"sql": "SELECT 1", "values": []},
+                    "result": {"affected": 0},
                     "returning": false,
                 }))
             })
@@ -338,7 +337,6 @@ mod tests {
     }
 
     /// Wire shape pin: `data` is the application envelope itself, so
-    /// `data.result` is the owner result ({sql,values} for plan kinds) that
     /// the TS `nativeOwnerWriteRow` client unwraps — no second envelope.
     #[tokio::test]
     async fn write_route_returns_single_wrapped_application_envelope() {
@@ -372,11 +370,50 @@ mod tests {
             payload["data"]["kind"],
             "wp_lock_calendar_settlement_sources"
         );
-        assert_eq!(payload["data"]["result"]["sql"], "SELECT 1");
-        assert_eq!(payload["data"]["result"]["values"], serde_json::json!([]));
+        assert_eq!(payload["data"]["result"]["affected"], 0);
+        assert!(payload["data"]["result"]["sql"].is_null());
         assert_eq!(payload["data"]["returning"], false);
         // No second envelope layer between data.result and the owner result.
         assert!(payload["data"]["result"]["result"].is_null());
+        let _ = server.abort();
+    }
+
+    #[tokio::test]
+    async fn company_bound_counts_unicode_scalars() {
+        let router = owner_write_router(vec![OwnerWriteHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            control: false,
+            backend: Arc::new(EnvelopeBackend),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let send = |company: String| {
+            let body = serde_json::json!({
+                "kind": "wp_lock_calendar_settlement_sources",
+                "values": [],
+                "companyId": company,
+                "now": 1,
+            })
+            .to_string();
+            format!(
+                "POST /api/v1/holdings/acme/work/owner-write HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nIdempotency-Key: work-plan-key-1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (status, _) = http(addr, send("é".repeat(200))).await;
+        assert_eq!(status, 200);
+        let (status, _) = http(addr, send("😀".repeat(200))).await;
+        assert_eq!(status, 200);
+        let (status, reply) = http(addr, send("ก".repeat(201))).await;
+        assert_eq!(status, 422);
+        assert_eq!(reply["error"]["code"], "WORK_OWNER_WRITE_INVALID");
         let _ = server.abort();
     }
 }

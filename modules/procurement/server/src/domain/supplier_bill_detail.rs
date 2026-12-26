@@ -112,16 +112,14 @@ pub fn validate_bill(actor: &SupplierBillDetailActor, bill: &Row) -> Result<(), 
     if bill.get("company_id").and_then(Value::as_str) != Some(actor.company_id.as_str()) {
         return Err(not_found());
     }
-    if let Some(branch) = &actor.branch_id {
-        if bill.get("branch_id").and_then(Value::as_str) != Some(branch.as_str()) {
+    if let Some(branch) = &actor.branch_id
+        && bill.get("branch_id").and_then(Value::as_str) != Some(branch.as_str()) {
             return Err(not_found());
         }
-    }
-    if let Some(department) = &actor.department_id {
-        if bill.get("department_id").and_then(Value::as_str) != Some(department.as_str()) {
+    if let Some(department) = &actor.department_id
+        && bill.get("department_id").and_then(Value::as_str) != Some(department.as_str()) {
             return Err(not_found());
         }
-    }
     Ok(())
 }
 

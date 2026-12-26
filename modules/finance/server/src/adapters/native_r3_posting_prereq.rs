@@ -383,7 +383,7 @@ pub struct SalesViewFacts {
 }
 
 fn date10(value: &str) -> Result<String, BusinessError> {
-    if value.len() < 10 {
+    if value.chars().count() < 10 {
         return Err(data_unavailable());
     }
     Ok(value[..10].to_owned())
@@ -640,7 +640,7 @@ pub fn sales_view(
 // ---------------------------------------------------------------------------
 
 pub fn valid_context_key(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -866,12 +866,12 @@ fn valid_rate_quote(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (value, None),
     };
-    (1..=20).contains(&whole.len())
+    (1..=20).contains(&whole.chars().count())
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && match fraction {
             None => true,
             Some(fraction) => {
-                (1..=18).contains(&fraction.len())
+                (1..=18).contains(&fraction.chars().count())
                     && fraction.bytes().all(|byte| byte.is_ascii_digit())
             }
         }
@@ -901,7 +901,7 @@ pub struct ConfirmRateInput {
 
 impl PostingRateInput {
     pub fn into_setup(self) -> Result<ConfirmRateInput, BusinessError> {
-        if self.currency.len() != 3 || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        if self.currency.chars().count() != 3 || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         {
             return Err(validation_failed("Use a current ISO 4217 code."));
         }

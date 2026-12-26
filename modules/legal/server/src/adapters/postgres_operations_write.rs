@@ -15,14 +15,15 @@ use crate::{
     application::{
         operations::{LegalOperationsPorts, OperationsError, OperationsFuture},
         operations_write::{
-            LegalWriteAction, LegalWriteOperationsPorts, execute_import_commit_command,
+            CommitRevision, LegalWriteAction, LegalWriteOperationsPorts,
+            execute_import_commit_command,
             execute_request_convert_command, execute_revision_create_command,
             execute_template_apply_command,
         },
     },
     domain::{
         auxiliary::LegalAuxiliaryActor,
-        legal_records::{LegalRecord, LegalRecordsActor, sha256_hex},
+        legal_records::{LegalRecord, LegalRecordsActor, not_found, sha256_hex},
         operations_write::{CREATE_OPERATION, EDIT_PERMISSION, REVISION_OPERATION},
     },
 };
@@ -46,6 +47,53 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 
 fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Forbidden, code, message)
+}
+
+fn require_create(actor: &LegalAuxiliaryActor) -> Result<(), BusinessError> {
+    if actor.can("legal.create") {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        ))
+    }
+}
+
+fn receipt_owner_matches(
+    saved_actor: Option<&str>,
+    saved_authority: Option<&str>,
+    actor: &LegalAuxiliaryActor,
+) -> bool {
+    let Some(value) = saved_authority
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
+        return false;
+    };
+    let Some(authority) = value.as_object() else {
+        return false;
+    };
+    let required = |key: &str, expected: &str| {
+        authority.get(key).and_then(Value::as_str) == Some(expected)
+    };
+    let optional = |key: &str, expected: Option<&str>| match (authority.get(key), expected) {
+        (Some(Value::Null), None) => true,
+        (Some(Value::String(actual)), Some(expected)) => actual.as_str() == expected,
+        _ => false,
+    };
+    saved_actor == Some(actor.user_id.as_str())
+        && required("companyId", actor.company_id.as_str())
+        && required("userId", actor.user_id.as_str())
+        && required("assignmentId", actor.assignment_id.as_str())
+        && required("role", &actor.role)
+        && optional(
+            "branchId",
+            actor.branch_id.as_ref().map(|value| value.as_str()),
+        )
+        && optional(
+            "departmentId",
+            actor.department_id.as_ref().map(|value| value.as_str()),
+        )
 }
 
 fn short_hash(value: &str) -> String {
@@ -214,10 +262,27 @@ impl LegalWriteOperationsPorts for PgLegalOperationsWrite<'_> {
     ) -> OperationsFuture<'a, Value> {
         Box::pin(async move {
             self.ready().await?;
+            require_create(actor).map_err(OperationsError::from)?;
+            let saved: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT actor_id,authority_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+            )
+            .bind(key.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            if let Some((saved_actor, saved_authority)) = saved
+                && !receipt_owner_matches(
+                    saved_actor.as_deref(),
+                    saved_authority.as_deref(),
+                    actor,
+                )
+            {
+                return Err(not_found().into());
+            }
             {
                 let mut ops = PgLegalOperations::new(&mut *self.connection);
                 if let Some(prior) = ops
                     .replay(
+                        actor,
                         key,
                         request_hash,
                         CREATE_OPERATION,
@@ -473,6 +538,7 @@ impl LegalWriteOperationsPorts for PgLegalOperationsWrite<'_> {
 
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -482,23 +548,51 @@ impl LegalWriteOperationsPorts for PgLegalOperationsWrite<'_> {
         Box::pin(async move {
             self.ready().await?;
             let mut ops = PgLegalOperations::new(&mut *self.connection);
-            ops.replay(key, request_hash, operation, aggregate, raw)
+            ops.replay(actor, key, request_hash, operation, aggregate, raw)
                 .await
         })
     }
 
     fn commit_revision<'a>(
         &'a mut self,
-        actor: &'a LegalAuxiliaryActor,
-        key: &'a CommandKey,
-        request_hash: &'a str,
-        aggregate: &'a str,
-        version: i64,
-        result: Value,
-        now: i64,
+        req: CommitRevision<'a>,
     ) -> OperationsFuture<'a, Value> {
+        let CommitRevision {
+            actor,
+            key,
+            request_hash,
+            aggregate,
+            version,
+            result,
+            now,
+        } = req;
         Box::pin(async move {
             self.ready().await?;
+            let current: Option<i64> = sqlx::query_scalar(
+                "SELECT version::bigint FROM legal_items WHERE id=$1 AND company_id=$2 FOR UPDATE",
+            )
+            .bind(aggregate)
+            .bind(actor.company_id.as_str())
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            match current {
+                None => {
+                    return Err(BusinessError::new(
+                        FailureKind::NotFound,
+                        "LEGAL_NOT_FOUND",
+                        "Legal record unavailable.",
+                    )
+                    .into());
+                }
+                Some(found) if found != version => {
+                    return Err(conflict(
+                        "LEGAL_VERSION_CONFLICT",
+                        "This record changed. Refresh before saving.",
+                    )
+                    .into());
+                }
+                Some(_) => {}
+            }
             let mut ops = PgLegalOperations::new(&mut *self.connection);
             ops.commit(
                 actor,
@@ -603,4 +697,66 @@ pub fn legal_operations_write<'c>(
     now: i64,
 ) -> PgLegalOperationsWrite<'c> {
     PgLegalOperationsWrite::new(connection, actor, holding_slug, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CompanyId, HoldingId, RecordId, UserId,
+    };
+
+    fn actor() -> LegalAuxiliaryActor {
+        LegalAuxiliaryActor {
+            user_id: UserId::new("user").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            holding_id: HoldingId::new("holding").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            role: "legal_manager".to_owned(),
+            permissions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn receipt_owner_matches_only_the_stored_actor() {
+        let stored = r#"{"companyId":"company","branchId":null,"departmentId":null,"role":"legal_manager","userId":"user","assignmentId":"assignment"}"#;
+        assert!(receipt_owner_matches(Some("user"), Some(stored), &actor()));
+        assert!(!receipt_owner_matches(
+            Some("other-user"),
+            Some(stored),
+            &actor()
+        ));
+        assert!(!receipt_owner_matches(None, Some(stored), &actor()));
+        assert!(!receipt_owner_matches(Some("user"), None, &actor()));
+        assert!(!receipt_owner_matches(
+            Some("user"),
+            Some("not-json"),
+            &actor()
+        ));
+        let mut foreign = actor();
+        foreign.user_id = UserId::new("other-user").unwrap();
+        assert!(!receipt_owner_matches(Some("user"), Some(stored), &foreign));
+        let mut foreign = actor();
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        assert!(!receipt_owner_matches(Some("user"), Some(stored), &foreign));
+        let mut foreign = actor();
+        foreign.assignment_id = AssignmentId::new("other-assignment").unwrap();
+        assert!(!receipt_owner_matches(Some("user"), Some(stored), &foreign));
+        let mut foreign = actor();
+        foreign.branch_id = Some(RecordId::new("branch").unwrap());
+        assert!(!receipt_owner_matches(Some("user"), Some(stored), &foreign));
+    }
+
+    #[test]
+    fn require_create_rejects_edit_only_actor() {
+        let mut edit = actor();
+        edit.permissions = vec!["legal.edit".to_owned()];
+        assert_eq!(require_create(&edit).unwrap_err().code, "PERMISSION_REQUIRED");
+        let mut granted = actor();
+        assert!(require_create(&granted).is_err());
+        granted.permissions = vec!["legal.create".to_owned()];
+        assert!(require_create(&granted).is_ok());
+    }
 }

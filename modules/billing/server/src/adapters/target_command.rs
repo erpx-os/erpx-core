@@ -4,9 +4,9 @@
 //! required; no commit, Stripe call, rating, invoice or Holding write occurs.
 use crate::application::BillingFuture;
 use crate::application::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
-use crate::application::target_command::AssignTargetRepository;
+use crate::application::target_command::{AssignInsert, AssignTargetRepository};
 use crate::domain::actor::BillingActor;
-use crate::domain::target_command::{TargetCommandPrice, ValidatedAssignment};
+use crate::domain::target_command::TargetCommandPrice;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
@@ -39,14 +39,11 @@ const APPROVED_ROLLOUT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM billing_target_r
 const INSERT_ASSIGNMENT_SQL: &str = "INSERT INTO billing_target_assignments\
      (holding_id,effective_month,price_id,mode,service_started_at,assigned_by,reason,created_at) \
      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING holding_id";
-const INCREMENT_ACCOUNT_VERSION_SQL: &str =
-    "UPDATE billing_accounts SET version=version+1 \
+const INCREMENT_ACCOUNT_VERSION_SQL: &str = "UPDATE billing_accounts SET version=version+1 \
      WHERE holding_id=$1 AND version=$2 RETURNING version";
-const INSERT_AUDIT_SQL: &str =
-    "INSERT INTO billing_audit(id,holding_id,actor,action,reason,details_json,created_at) \
+const INSERT_AUDIT_SQL: &str = "INSERT INTO billing_audit(id,holding_id,actor,action,reason,details_json,created_at) \
      VALUES($1,$2,$3,$4,$5,$6,$7)";
-const INSERT_RECEIPT_SQL: &str =
-    "INSERT INTO billing_receipts(id,digest,result_json,created_at) \
+const INSERT_RECEIPT_SQL: &str = "INSERT INTO billing_receipts(id,digest,result_json,created_at) \
      VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING";
 
 async fn serializable(connection: &mut PgConnection) -> Result<(), Error> {
@@ -79,12 +76,10 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
     fn digest<'a>(&'a mut self, value: &'a str) -> BillingFuture<'a, String, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            Ok(
-                sqlx::query_scalar(DIGEST_SQL)
-                    .bind(value)
-                    .fetch_one(&mut *self.connection)
-                    .await?,
-            )
+            Ok(sqlx::query_scalar(DIGEST_SQL)
+                .bind(value)
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -140,9 +135,9 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             Ok(sqlx::query_scalar::<_, bool>(HOLDING_EXISTS_SQL)
-            .bind(holding.as_str())
-            .fetch_one(&mut *self.connection)
-            .await?)
+                .bind(holding.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -153,9 +148,9 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(ACCOUNT_FOR_UPDATE_SQL)
-                    .bind(holding.as_str())
-                    .fetch_optional(&mut *self.connection)
-                    .await?;
+                .bind(holding.as_str())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             row.map(|row| {
                 Ok::<_, Error>(AccountSnapshot {
                     version: i64::from(row.try_get::<i32, _>("version")?),
@@ -172,9 +167,9 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(CURRENT_PRICE_SQL)
-            .bind(month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(month)
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.map(|row| TargetCommandPrice {
                 id: row.get("id"),
                 effective_month: row.get("effective_month"),
@@ -190,10 +185,10 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(SELECTED_PRICE_SQL)
-            .bind(id)
-            .bind(month)
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(id)
+                .bind(month)
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.map(|row| TargetCommandPrice {
                 id: row.get("id"),
                 effective_month: row.get("effective_month"),
@@ -208,9 +203,9 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             Ok(sqlx::query_scalar::<_, bool>(SANDBOX_DESIGNATED_SQL)
-            .bind(holding.as_str())
-            .fetch_one(&mut *self.connection)
-            .await?)
+                .bind(holding.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -222,36 +217,39 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             Ok(sqlx::query_scalar::<_, bool>(APPROVED_ROLLOUT_SQL)
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_one(&mut *self.connection)
-            .await?)
+                .bind(holding.as_str())
+                .bind(month)
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
     fn insert_assignment<'a>(
         &'a mut self,
-        assignment: &'a ValidatedAssignment,
-        holding: &'a HoldingId,
-        price_id: &'a str,
-        service_started_at: i64,
-        actor: &'a BillingActor,
-        reason: &'a str,
-        now: TimestampMillis,
+        insert: AssignInsert<'a>,
     ) -> BillingFuture<'a, bool, Self::Error> {
+        let AssignInsert {
+            assignment,
+            holding,
+            price_id,
+            service_started_at,
+            actor,
+            reason,
+            now,
+        } = insert;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(INSERT_ASSIGNMENT_SQL)
-            .bind(holding.as_str())
-            .bind(&assignment.target_month)
-            .bind(price_id)
-            .bind(&assignment.target_mode)
-            .bind(service_started_at)
-            .bind(actor.user_id.as_str())
-            .bind(reason)
-            .bind(now.get())
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(holding.as_str())
+                .bind(&assignment.target_month)
+                .bind(price_id)
+                .bind(&assignment.target_mode)
+                .bind(service_started_at)
+                .bind(actor.user_id.as_str())
+                .bind(reason)
+                .bind(now.get())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.is_some())
         })
     }
@@ -264,10 +262,10 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(INCREMENT_ACCOUNT_VERSION_SQL)
-            .bind(holding.as_str())
-            .bind(expected_version)
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(holding.as_str())
+                .bind(expected_version)
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.map(|row| i64::from(row.get::<i32, _>("version"))))
         })
     }
@@ -280,16 +278,16 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(INSERT_AUDIT_SQL)
-            .bind(format!("billing-audit-{}", entry.key))
-            .bind(entry.target.as_str())
-            .bind(entry.actor.user_id.as_str())
-            .bind(entry.action)
-            .bind(entry.reason)
-            .bind(entry.details_json)
-            .bind(now.get())
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
+                .bind(format!("billing-audit-{}", entry.key))
+                .bind(entry.target.as_str())
+                .bind(entry.actor.user_id.as_str())
+                .bind(entry.action)
+                .bind(entry.reason)
+                .bind(entry.details_json)
+                .bind(now.get())
+                .execute(&mut *self.connection)
+                .await?
+                .rows_affected();
             Ok(changed == 1)
         })
     }
@@ -304,13 +302,13 @@ impl AssignTargetRepository for PgAssignTargetRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(INSERT_RECEIPT_SQL)
-            .bind(key)
-            .bind(digest)
-            .bind(result_json)
-            .bind(now.get())
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
+                .bind(key)
+                .bind(digest)
+                .bind(result_json)
+                .bind(now.get())
+                .execute(&mut *self.connection)
+                .await?
+                .rows_affected();
             Ok(changed == 1)
         })
     }
@@ -451,9 +449,10 @@ mod tests {
     fn target_command_audit_and_receipt_match_ts_record_command_kinds() {
         // TS record_command_audit: INSERT INTO billing_audit VALUES($1..$7)
         // in table order; the native form names the same column order.
-        assert!(INSERT_AUDIT_SQL.contains(
-            "(id,holding_id,actor,action,reason,details_json,created_at)"
-        ));
+        assert!(
+            INSERT_AUDIT_SQL
+                .contains("(id,holding_id,actor,action,reason,details_json,created_at)")
+        );
         assert!(INSERT_AUDIT_SQL.contains("VALUES($1,$2,$3,$4,$5,$6,$7)"));
         // TS record_command_receipt: INSERT INTO billing_receipts
         // VALUES($1..$4); ON CONFLICT(id) DO NOTHING makes the native
@@ -476,7 +475,9 @@ mod tests {
         let mut previous = 0;
         for index in 1..=8 {
             let needle = format!("${index}");
-            let at = INSERT_ASSIGNMENT_SQL.find(&needle).expect("assignment bind");
+            let at = INSERT_ASSIGNMENT_SQL
+                .find(&needle)
+                .expect("assignment bind");
             assert!(at > previous, "{needle}");
             previous = at;
         }

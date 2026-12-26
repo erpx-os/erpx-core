@@ -27,7 +27,7 @@ use erpx_identity_access_server::public::{
     },
     work_context::HoldingWorkspaceRequest,
 };
-use erpx_platform_runtime_server::public::http_support::{HeaderMap, header};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, HoldingId, TimestampMillis};
 use sqlx::PgConnection;

@@ -10,12 +10,17 @@
 //! surrounding authority, purchase, eligibility, replay/commit
 //! transaction and source-witness guards.
 
+#[cfg(test)]
 use super::application::{HirePayGroupFuture, HirePayGroupStorePort};
+#[cfg(test)]
 use super::domain::{invalid, unavailable};
+#[cfg(test)]
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
+#[cfg(test)]
 use erpx_platform_shared_server::public::BusinessError;
+#[cfg(test)]
 use serde_json::Value;
 
 /// Consumed check, binds `[handoffId, companyId]`.
@@ -24,6 +29,7 @@ pub const SQL_HIRE_HANDOFF_CONSUMED: &str =
 /// Same-currency active groups, binds `[companyId, currency]`.
 pub const SQL_HIRE_PAY_GROUPS: &str = "SELECT id FROM hr_pay_groups WHERE company_id=$1 AND currency=$2 AND status='active' ORDER BY id";
 /// Command-receipt history read, binds `[key]`.
+#[cfg(test)]
 pub const SQL_HIRE_COMMAND_RECEIPT: &str =
     "SELECT record_id FROM command_receipts WHERE command_id=$1";
 /// Created-image witness, binds `[payGroupId, companyId]`.
@@ -34,6 +40,7 @@ pub const SQL_HIRE_PAY_GROUP_IMAGE: &str =
 /// overtimeMultiplierBps, prorationMethod, userId, now, now]`.
 pub const SQL_PAY_GROUP_INSERT: &str = "INSERT INTO hr_pay_groups(id,company_id,name,country_code,currency,frequency,timezone,overtime_multiplier_bps,proration_method,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)";
 
+#[cfg(test)]
 pub const ALL_STATEMENTS: [&str; 5] = [
     SQL_HIRE_HANDOFF_CONSUMED,
     SQL_HIRE_PAY_GROUPS,
@@ -134,6 +141,7 @@ pub const SQL_FINANCE_FLUSH: [&str; 3] = [
 ];
 
 /// SHA-256 of each executed statement, pinned in the owner contract test.
+#[cfg(test)]
 pub const SQL_ORACLE_SHA256: [&str; 5] = [
     "e2ef5ea6917622de7d987678ea03c1ca6876d1541957f946b5c94f2d5c01784d",
     "54ee17337eb63e1c962ea45ceff7e045af05508f8490f4c1a6458ed4e9078f85",
@@ -142,6 +150,7 @@ pub const SQL_ORACLE_SHA256: [&str; 5] = [
     "ea1ab0a55b2c1929a4b11998f76d01ccab90e3b0a793db20fa89280fa050a946",
 ];
 
+#[cfg(test)]
 fn map_err(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -149,6 +158,7 @@ fn map_err(error: PgTransactionError<BusinessError>) -> BusinessError {
     }
 }
 
+#[cfg(test)]
 fn bind_count(sql: &str) -> usize {
     let mut max = 0usize;
     let bytes = sql.as_bytes();
@@ -170,6 +180,7 @@ fn bind_count(sql: &str) -> usize {
     max
 }
 
+#[cfg(test)]
 fn text_at(binds: &[Value], index: usize) -> Option<String> {
     match binds.get(index) {
         Some(Value::String(value)) => Some(value.clone()),
@@ -178,6 +189,7 @@ fn text_at(binds: &[Value], index: usize) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 fn int_at(binds: &[Value], index: usize) -> Option<i64> {
     match binds.get(index) {
         Some(Value::Number(number)) => number.as_i64(),
@@ -186,16 +198,19 @@ fn int_at(binds: &[Value], index: usize) -> Option<i64> {
     }
 }
 
+#[cfg(test)]
 pub struct PgHirePayGroupStore {
     pool: DatabasePool,
 }
 
+#[cfg(test)]
 impl PgHirePayGroupStore {
     pub fn new(pool: DatabasePool) -> Self {
         Self { pool }
     }
 }
 
+#[cfg(test)]
 impl HirePayGroupStorePort for PgHirePayGroupStore {
     fn execute<'a>(
         &'a self,

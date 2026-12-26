@@ -88,7 +88,7 @@ fn slug(header: &HeaderMap, name: &'static str) -> Result<Option<String>, Busine
     unique_request_header(header, name)?
         .map(|value| {
             if value.is_empty()
-                || value.len() > 128
+                || value.chars().count() > 128
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

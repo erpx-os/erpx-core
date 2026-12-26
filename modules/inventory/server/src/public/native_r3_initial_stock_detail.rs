@@ -5,4 +5,6 @@ pub use crate::adapters::native_r3_initial_stock_detail::{
     DetailQuery, DetailRow, DetailTarget, InitialStockDetailRead, PgInitialStockDetailRead,
     READ_PATH, envelope, read_detail, record,
 };
-pub use crate::adapters::native_r3_initial_stock_detail::{router, router_for_holdings};
+pub use crate::adapters::native_r3_initial_stock_detail::{
+    DetailAuthorityFuture, InitialStockDetailAuthority, router, router_for_holdings,
+};

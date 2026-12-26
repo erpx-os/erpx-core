@@ -1,6 +1,6 @@
 //! Native Company Finance period close.
 pub use crate::adapters::period_close::{
-    CloseReconciliation, ExpansionClosePendingRow, PERIOD_CLOSE_WORKPAPER_BINDING_TYPE,
+    ClosePeriodWithEvidenceParams, CloseReconciliation, ExpansionClosePendingRow, PERIOD_CLOSE_WORKPAPER_BINDING_TYPE,
     PERIOD_CLOSE_WORKPAPER_COMPONENT_KIND, PERIOD_CLOSE_WORKPAPER_COMPONENT_REF,
     PERIOD_CLOSE_WORKPAPER_MAX_SETS, PERIOD_CLOSE_WORKPAPER_PURPOSE_KEY,
     PERIOD_CLOSE_WORKPAPER_TARGET_TYPE, PeriodCloseCancelInput, PeriodCloseEvidenceRequest,

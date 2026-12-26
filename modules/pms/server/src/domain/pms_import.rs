@@ -147,6 +147,7 @@ pub enum PmsImportInput<'a> {
 }
 
 impl PmsImportInput<'_> {
+    #[cfg(test)]
     pub fn operation(&self) -> &'static str {
         match self {
             Self::Preview(_) => IMPORT_PREVIEW_OPERATION,
@@ -251,7 +252,9 @@ pub fn idempotency_conflict() -> BusinessError {
 
 fn text<'a>(raw: &'a Value, field: &str, max: usize) -> Result<&'a str, BusinessError> {
     match raw.get(field) {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= max => Ok(value),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= max => {
+            Ok(value)
+        }
         _ => Err(invalid()),
     }
 }
@@ -263,7 +266,9 @@ fn optional_text<'a>(
 ) -> Result<Option<&'a str>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= max => Ok(Some(value)),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= max => {
+            Ok(Some(value))
+        }
         _ => Err(invalid()),
     }
 }

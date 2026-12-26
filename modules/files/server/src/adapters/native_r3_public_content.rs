@@ -31,6 +31,13 @@ use sqlx::{PgConnection, Row};
 use crate::adapters::native_media_publications::{PublicationFileStore, PublicationObject};
 use crate::adapters::native_r3_profile_media::valid_slug;
 
+pub type PublicationStores = (Arc<dyn PublicationContentRead>, Arc<dyn PublicationFileStore>);
+pub type PublicContentEntry = (
+    PublicContentTarget,
+    Arc<dyn PublicationContentRead>,
+    Arc<dyn PublicationFileStore>,
+);
+
 pub type ContentFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// Exact registered Holding target for the public route. Slug exactness is
@@ -209,13 +216,7 @@ impl PublicationContentRead for PgPublicationContentRead {
 // adapters: axum transport -----------------------------------------------------
 
 struct ContentState {
-    targets: BTreeMap<
-        (String, String),
-        (
-            Arc<dyn PublicationContentRead>,
-            Arc<dyn PublicationFileStore>,
-        ),
-    >,
+    targets: BTreeMap<(String, String), PublicationStores>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -303,11 +304,7 @@ pub fn public_content_router_per_target(
 
 /// Constructor with explicit readers (composition wiring / tests).
 pub fn public_content_router_with_readers(
-    targets: Vec<(
-        PublicContentTarget,
-        Arc<dyn PublicationContentRead>,
-        Arc<dyn PublicationFileStore>,
-    )>,
+    targets: Vec<PublicContentEntry>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader, files) in targets {

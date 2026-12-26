@@ -79,7 +79,7 @@ pub fn parse_query(request: &Request) -> Result<(String, String), BusinessError>
         }
     }
     let path = path
-        .filter(|value| (1..=1500).contains(&value.len()))
+        .filter(|value| (1..=1500).contains(&value.chars().count()))
         .ok_or_else(invalid)?
         .to_owned();
     let mode = match mode {

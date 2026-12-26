@@ -28,14 +28,14 @@ pub struct PayrollInputsRequest {
 
 pub(crate) fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -50,7 +50,7 @@ impl PayrollInputsRequest {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !valid_id(&self.company_id)
             || !valid_id(&self.engagement_id)
-            || self.currency.len() != 3
+            || self.currency.chars().count() != 3
             || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
             || !valid_date(&self.period_end)
             || !valid_date(&self.period_start)
@@ -117,6 +117,20 @@ mod tests {
     #[test]
     fn accepts_one_bounded_request() {
         assert!(request().validate().is_ok());
+    }
+
+    #[test]
+    fn currency_and_date_bounds_count_unicode_scalars() {
+        let mut value = request();
+        value.currency = "ÉÉÉ".into();
+        assert!(value.validate().is_err());
+        let mut value = request();
+        value.period_start = "é".repeat(10);
+        assert!(value.validate().is_err());
+        let mut value = request();
+        value.currency = "THB".into();
+        value.period_start = "2026-01-01".into();
+        assert!(value.validate().is_ok());
     }
 
     #[test]

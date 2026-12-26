@@ -5,10 +5,9 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {lockQueuedCommandAuthority,requireQueuedAccountAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {privateFileDenialAuthoritySourceLocks} from '@erpx/identity-access-server/public/private-file-denial-authority';
 import {companyPurchaseReadLocks,checkPurchasedCapability,readPurchasedAccess,primePurchaseBoundary,runPurchaseBoundary,purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
-import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
@@ -21,7 +20,7 @@ type Unit={companyId:string;actorKey:string;checks:Array<()=>Promise<void>>;targ
 const units=new WeakMap<SqlDatabase,Unit>();
 const actorKey=(actor:WorkContext)=>JSON.stringify([actor.companyId,actor.branchId,actor.departmentId,actor.userId,actor.assignmentId,actor.role,actor.authority??null,actor.iam??null]);
 export async function requireMessagingCurrentAccount(database:SqlDatabase,actor:WorkContext){if(await appsPackageEnforcementMode()!=='disabled')await requireQueuedAccountAuthority(database,actor);}
-async function released(database:SqlDatabase,companyId:string){return !!await nativeOwnerReadFirst<boolean>(database,companyId,'messaging_purchase_released',[companyId],'allowed',{runtimePredicate:scheduledFeaturePredicate('message_release.company_id','collaboration')});}
+async function released(database:SqlDatabase,companyId:string){return !!await nativeOwnerReadFirst<boolean>(database,companyId,'messaging_purchase_released',[companyId],'allowed');}
 export async function messagingPurchaseControls(database:SqlDatabase,actor:WorkContext):Promise<MessagingPurchaseControls|undefined>{
  const mode=await appsPackageEnforcementMode();if(mode==='disabled')return;await requireMessagingCurrentAccount(database,actor);const access=await readPurchasedAccess(database,mode,{companyId:actor.companyId,capability:'work.messages'}),ready=await released(database,actor.companyId);return {newWork:ready&&access.newWork,settleExisting:ready&&access.settleExisting,history:ready&&access.history,revision:access.revision};
 }

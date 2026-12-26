@@ -80,6 +80,14 @@ name = "supplier_bill_command_postgres"
 path = "../../../tests/integration/procurement/rust-supplier-bill-command-postgres.test.rs"
 
 [[test]]
+name = "supplier_bill_settle_postgres"
+path = "../../../tests/integration/procurement/rust-supplier-bill-settle-postgres.test.rs"
+
+[[test]]
+name = "supplier_bill_notify_postgres"
+path = "../../../tests/integration/procurement/rust-supplier-bill-notify-postgres.test.rs"
+
+[[test]]
 name = "rfq_award"
 path = "../../../tests/unit/procurement/rust-rfq-award.test.rs"
 
@@ -113,3 +121,15 @@ path = "tests/rust-supplier-bill-workspace-http.test.rs"
 [[test]]
 name = "supplier_bill_command_http"
 path = "tests/rust-supplier-bill-command-http.test.rs"
+
+[[test]]
+name = "planned_write_postgres"
+path = "tests/rust-planned-write-postgres.test.rs"
+
+[[test]]
+name = "rfq_standalone_postgres"
+path = "tests/rust-rfq-standalone-postgres.test.rs"
+
+[[test]]
+name = "supplier_payment_read"
+path = "tests/rust-supplier-payment-read.test.rs"

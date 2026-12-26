@@ -51,7 +51,7 @@
 //! detail read mirrors retained `getLeave` (the `history` gate plus
 //! the `purchase` controls field when enforcement is not disabled).
 
-use super::application::{LeaveActor, LeaveFuture, LeaveRequestsBackend};
+use super::application::{LeaveActor, LeaveCommand, LeaveFuture, LeaveRequestsBackend};
 use super::domain::{LeaveCommandKind, invalid, valid_id};
 use super::preview;
 use crate::adapters::expense_approval::{SQL_ELIGIBLE_ROLE_USERS, SQL_HR_SEAT};
@@ -78,10 +78,11 @@ use crate::adapters::native_read_sql::{
     RD_COMMAND_RECEIPT_PRIOR, RD_WORKFORCE_SOURCE_LEAVE, read_statement,
 };
 use crate::application::leave::{
-    LeaveApprovalInstance, LeaveApprovalPort as ApplicationApprovalPort, LeaveApprovalView,
-    LeaveDecisionFact, LeaveEvidencePort, LeaveRoute, LeaveRoutePort, LeaveRouteStep,
-    LeaveStaffFacts, LeaveStaffPort, create_leave, decide_leave, decide_leave_cancellation,
-    get_leave, save_or_submit_leave, transition_leave,
+    CreateLeave, DecideCancellation, DecideLeave, LeaveApprovalInstance,
+    LeaveApprovalPort as ApplicationApprovalPort, LeaveApprovalView, LeaveDecisionFact,
+    LeaveEvidencePort, LeaveRoute, LeaveRoutePort, LeaveRouteStep, LeaveStaffFacts, LeaveStaffPort,
+    SaveLeave, TransitionLeave, create_leave, decide_leave, decide_leave_cancellation, get_leave,
+    save_or_submit_leave, transition_leave,
 };
 use crate::domain::leave::{
     LEAVE_APPROVE_OPERATION, LEAVE_CANCELLATION_APPROVE_OPERATION, LEAVE_CANCELLATION_OPERATION,
@@ -520,23 +521,31 @@ struct PreparedDecision {
     approve: bool,
     note: String,
     expected_version: i64,
-    instance_id: String,
     instance_version: i64,
     final_decision: bool,
     can_override: bool,
     current_approver_user_id: String,
 }
 
+struct DecisionKey<'a> {
+    key: &'a str,
+    kind: &'a str,
+    record_id: &'a str,
+    approve: bool,
+    note: &'a str,
+    expected_version: i64,
+}
+
 impl PreparedDecision {
-    fn matches(
-        &self,
-        key: &str,
-        kind: &str,
-        record_id: &str,
-        approve: bool,
-        note: &str,
-        expected_version: i64,
-    ) -> bool {
+    fn matches(&self, wanted: DecisionKey<'_>) -> bool {
+        let DecisionKey {
+            key,
+            kind,
+            record_id,
+            approve,
+            note,
+            expected_version,
+        } = wanted;
         self.key == key
             && self.kind == kind
             && self.record_id == record_id
@@ -546,14 +555,17 @@ impl PreparedDecision {
     }
 
     fn from_preview(
-        key: &str,
-        kind: &str,
-        record_id: &str,
-        approve: bool,
-        note: &str,
-        expected_version: i64,
+        wanted: DecisionKey<'_>,
         preview: &LeaveDecisionPreview,
     ) -> Self {
+        let DecisionKey {
+            key,
+            kind,
+            record_id,
+            approve,
+            note,
+            expected_version,
+        } = wanted;
         Self {
             key: key.to_owned(),
             kind: kind.to_owned(),
@@ -561,7 +573,6 @@ impl PreparedDecision {
             approve,
             note: note.to_owned(),
             expected_version,
-            instance_id: preview.instance_id.clone(),
             instance_version: preview.instance_version,
             final_decision: preview.final_decision,
             can_override: preview.can_override,
@@ -646,23 +657,34 @@ async fn read_leave_source(
     }))
 }
 
+struct WorkflowOpen<'a> {
+    key: &'a str,
+    record_type: &'a str,
+    record_id: &'a str,
+    requester: &'a str,
+    route: &'a LeaveRoute,
+    version: i64,
+    actor: &'a WorkforceCommandActor,
+    now: i64,
+}
+
 /// `open` request mapping: actor company, route scope, `phase`
 /// fixed `"request"` (all three TS leave opens), assignee always
 /// `None`, snapshots stringified only here. `blocked_reason`
 /// forwards so the Workflow port's retained first-statement refusal
 /// (`409 APPROVAL_ROUTE_BLOCKED`) stands for any other caller; the
 /// application already refuses a blocked route before calling.
-#[allow(clippy::too_many_arguments)]
-fn workflow_open_request(
-    key: &str,
-    record_type: &str,
-    record_id: &str,
-    requester: &str,
-    route: &LeaveRoute,
-    version: i64,
-    actor: &WorkforceCommandActor,
-    now: i64,
-) -> Result<LeaveWorkflowOpenRequest, BusinessError> {
+fn workflow_open_request(input: WorkflowOpen<'_>) -> Result<LeaveWorkflowOpenRequest, BusinessError> {
+    let WorkflowOpen {
+        key,
+        record_type,
+        record_id,
+        requester,
+        route,
+        version,
+        actor,
+        now,
+    } = input;
     let mut steps = Vec::with_capacity(route.steps.len());
     for step in &route.steps {
         let snapshot_json = match step.snapshot.as_ref() {
@@ -697,18 +719,26 @@ fn workflow_open_request(
     })
 }
 
-/// `close` request mapping: actor company/user, record version
-/// verbatim (stored as `reviewed_version` only by the Workflow close).
-#[allow(clippy::too_many_arguments)]
-fn workflow_close_request(
-    key: &str,
-    record_type: &str,
-    record_id: &str,
-    reason: &str,
+struct WorkflowClose<'a> {
+    key: &'a str,
+    record_type: &'a str,
+    record_id: &'a str,
+    reason: &'a str,
     expected_version: i64,
-    actor: &WorkforceCommandActor,
+    actor: &'a WorkforceCommandActor,
     now: i64,
-) -> LeaveWorkflowCloseRequest {
+}
+
+fn workflow_close_request(input: WorkflowClose<'_>) -> LeaveWorkflowCloseRequest {
+    let WorkflowClose {
+        key,
+        record_type,
+        record_id,
+        reason,
+        expected_version,
+        actor,
+        now,
+    } = input;
     LeaveWorkflowCloseRequest {
         key: key.to_owned(),
         company_id: actor.company_id.as_str().to_owned(),
@@ -760,7 +790,7 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
             let Some(connection) = unit else {
                 return Err(leave_approval_port_unavailable());
             };
-            let request = workflow_open_request(
+            let request = workflow_open_request(WorkflowOpen {
                 key,
                 record_type,
                 record_id,
@@ -768,8 +798,8 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
                 route,
                 version,
                 actor,
-                now.get(),
-            )?;
+                now: now.get(),
+            })?;
             let instance_id = self
                 .workflow
                 .open_owner(connection, &request)
@@ -815,12 +845,14 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
             .await
             .map_err(map_tx)?;
             self.prepared = Some(PreparedDecision::from_preview(
-                key,
-                record_type,
-                record_id,
-                approve,
-                note,
-                expected_version,
+                DecisionKey {
+                    key,
+                    kind: record_type,
+                    record_id,
+                    approve,
+                    note,
+                    expected_version,
+                },
                 &preview,
             ));
             Ok(LeaveDecisionFact {
@@ -849,7 +881,14 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
                 return Err(leave_approval_port_unavailable());
             };
             let cached = self.prepared.clone().filter(|prepared| {
-                prepared.matches(key, record_type, record_id, approve, note, expected_version)
+                prepared.matches(DecisionKey {
+                    key,
+                    kind: record_type,
+                    record_id,
+                    approve,
+                    note,
+                    expected_version,
+                })
             });
             let prepared = match cached {
                 Some(prepared) => prepared,
@@ -872,12 +911,14 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
                     .await
                     .map_err(map_tx)?;
                     PreparedDecision::from_preview(
-                        key,
-                        record_type,
-                        record_id,
-                        approve,
-                        note,
-                        expected_version,
+                        DecisionKey {
+                            key,
+                            kind: record_type,
+                            record_id,
+                            approve,
+                            note,
+                            expected_version,
+                        },
                         &preview,
                     )
                 }
@@ -936,15 +977,15 @@ impl<W: LeaveWorkflowApprovalPort> ApplicationApprovalPort for PgLeaveApprovalAd
             let Some(connection) = unit else {
                 return Err(leave_approval_port_unavailable());
             };
-            let request = workflow_close_request(
+            let request = workflow_close_request(WorkflowClose {
                 key,
                 record_type,
                 record_id,
                 reason,
                 expected_version,
                 actor,
-                now.get(),
-            );
+                now: now.get(),
+            });
             self.workflow
                 .close_owner(connection, &request)
                 .await
@@ -1518,6 +1559,14 @@ where
     evidence: Arc<dyn Fn() -> E + Send + Sync>,
 }
 
+pub struct LeaveCommandOn<'a> {
+    pub kind: LeaveCommandKind,
+    pub id: Option<&'a str>,
+    pub body: &'a Value,
+    pub key: Option<&'a str>,
+    pub timestamp: TimestampMillis,
+}
+
 impl<S, R, A, E> PgLeaveRequestsBackend<S, R, A, E>
 where
     S: LeaveStaffPort + 'static,
@@ -1567,24 +1616,18 @@ where
         &self,
         connection: &mut PgConnection,
         workforce: &WorkforceCommandActor,
-        kind: LeaveCommandKind,
-        id: Option<&str>,
-        body: &Value,
-        key: Option<&str>,
-        timestamp: TimestampMillis,
+        input: LeaveCommandOn<'_>,
     ) -> Result<Value, BusinessError> {
         command_with(
-            &self.staff,
-            &self.route,
-            &self.approval,
-            &self.evidence,
+            CommandPorts {
+                staff: &self.staff,
+                route: &self.route,
+                approval: &self.approval,
+                evidence: &self.evidence,
+            },
             connection,
             workforce,
-            kind,
-            id,
-            body,
-            key,
-            timestamp,
+            &input,
         )
         .await
     }
@@ -1828,21 +1871,31 @@ async fn leave_source_exists(
     Ok(image.is_some())
 }
 
+struct PurchaseCheck<'a> {
+    kind: LeaveCommandKind,
+    id: Option<&'a str>,
+    body: &'a Value,
+    key: &'a str,
+    timestamp: TimestampMillis,
+}
+
 /// Retained `withWorkforcePurchasedCommand` pre-checks on the caller
 /// transaction: disabled mode opens untouched; otherwise the
 /// capability purpose (or `history` for a prior receipt), then current
 /// People authority, then the target source
 /// (`WORKFORCE_SOURCE_NOT_FOUND`).
-#[allow(clippy::too_many_arguments)]
 async fn require_leave_purchase(
     connection: &mut PgConnection,
     workforce: &WorkforceCommandActor,
-    kind: LeaveCommandKind,
-    id: Option<&str>,
-    body: &Value,
-    key: &str,
-    timestamp: TimestampMillis,
+    input: PurchaseCheck<'_>,
 ) -> Result<(), BusinessError> {
+    let PurchaseCheck {
+        kind,
+        id,
+        body,
+        key,
+        timestamp,
+    } = input;
     let mode = preview::people_enforcement_mode()?;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(());
@@ -1861,14 +1914,12 @@ async fn require_leave_purchase(
         &unavailable(),
     )
     .await?;
-    if let Some(id) = id {
-        if !leave_source_exists(connection, workforce, id).await? {
-            return Err(BusinessError::new(
-                FailureKind::NotFound,
-                "WORKFORCE_SOURCE_NOT_FOUND",
-                "The original Workforce source was not found in this Company.",
-            ));
-        }
+    if let Some(id) = id && !leave_source_exists(connection, workforce, id).await? {
+        return Err(BusinessError::new(
+            FailureKind::NotFound,
+            "WORKFORCE_SOURCE_NOT_FOUND",
+            "The original Workforce source was not found in this Company.",
+        ));
     }
     Ok(())
 }
@@ -1946,19 +1997,18 @@ where
     Ok(value)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct CommandPorts<'a, S, R, A, E> {
+    staff: &'a Arc<dyn Fn() -> S + Send + Sync>,
+    route: &'a Arc<dyn Fn() -> R + Send + Sync>,
+    approval: &'a Arc<dyn Fn() -> A + Send + Sync>,
+    evidence: &'a Arc<dyn Fn() -> E + Send + Sync>,
+}
+
 async fn command_with<S, R, A, E>(
-    staff: &Arc<dyn Fn() -> S + Send + Sync>,
-    route: &Arc<dyn Fn() -> R + Send + Sync>,
-    approval: &Arc<dyn Fn() -> A + Send + Sync>,
-    evidence: &Arc<dyn Fn() -> E + Send + Sync>,
+    ports: CommandPorts<'_, S, R, A, E>,
     connection: &mut PgConnection,
     workforce: &WorkforceCommandActor,
-    kind: LeaveCommandKind,
-    id: Option<&str>,
-    body: &Value,
-    key: Option<&str>,
-    timestamp: TimestampMillis,
+    input: &LeaveCommandOn<'_>,
 ) -> Result<Value, BusinessError>
 where
     S: LeaveStaffPort + 'static,
@@ -1966,6 +2016,11 @@ where
     A: ApplicationApprovalPort + 'static,
     E: LeaveEvidencePort + 'static,
 {
+    let kind = input.kind;
+    let id = input.id;
+    let body = input.body;
+    let key = input.key;
+    let timestamp = input.timestamp;
     if kind == LeaveCommandKind::Preview {
         return preview::preview_leave(connection, workforce, body).await;
     }
@@ -1980,88 +2035,90 @@ where
     require_leave_purchase(
         connection,
         workforce,
-        kind,
-        required_id,
-        body,
-        raw_key,
-        timestamp,
+        PurchaseCheck {
+            kind,
+            id: required_id,
+            body,
+            key: raw_key,
+            timestamp,
+        },
     )
     .await?;
-    let mut staff_g = staff();
-    let mut route_g = route();
-    let mut approval_g = approval();
-    let mut evidence_g = evidence();
+    let mut staff_g = (ports.staff)();
+    let mut route_g = (ports.route)();
+    let mut approval_g = (ports.approval)();
+    let mut evidence_g = (ports.evidence)();
     let mut repository = PgLeaveCommand::new(connection, workforce);
     let result = match kind {
         LeaveCommandKind::Create => {
-            create_leave(
-                workforce,
-                body,
-                &command_key,
-                &mut repository,
-                &mut staff_g,
-                &mut route_g,
-                &mut approval_g,
-                &mut evidence_g,
-                timestamp,
-            )
+            create_leave(CreateLeave {
+                actor: workforce,
+                raw: body,
+                key: &command_key,
+                repository: &mut repository,
+                staff: &mut staff_g,
+                route: &mut route_g,
+                approval: &mut approval_g,
+                evidence: &mut evidence_g,
+                now: timestamp,
+            })
             .await
         }
         LeaveCommandKind::Edit => {
-            save_or_submit_leave(
-                workforce,
-                required_id.unwrap(),
-                body,
-                &command_key,
-                &mut repository,
-                &mut staff_g,
-                &mut route_g,
-                &mut approval_g,
-                &mut evidence_g,
-                timestamp,
-            )
+            save_or_submit_leave(SaveLeave {
+                actor: workforce,
+                id: required_id.unwrap(),
+                raw: body,
+                key: &command_key,
+                repository: &mut repository,
+                staff: &mut staff_g,
+                route: &mut route_g,
+                approval: &mut approval_g,
+                evidence: &mut evidence_g,
+                now: timestamp,
+            })
             .await
         }
         LeaveCommandKind::Transition => {
-            transition_leave(
-                workforce,
-                required_id.unwrap(),
-                body,
-                &command_key,
-                &mut repository,
-                &mut route_g,
-                &mut approval_g,
-                &mut evidence_g,
-                timestamp,
-            )
+            transition_leave(TransitionLeave {
+                actor: workforce,
+                id: required_id.unwrap(),
+                raw: body,
+                key: &command_key,
+                repository: &mut repository,
+                route: &mut route_g,
+                approval: &mut approval_g,
+                evidence: &mut evidence_g,
+                now: timestamp,
+            })
             .await
         }
         LeaveCommandKind::CancellationReview => {
             let approve = body.get("decision").and_then(Value::as_str) == Some("approve");
-            decide_leave_cancellation(
-                workforce,
-                required_id.unwrap(),
-                body,
-                &command_key,
+            decide_leave_cancellation(DecideCancellation {
+                actor: workforce,
+                id: required_id.unwrap(),
+                raw: body,
+                key: &command_key,
                 approve,
-                &mut repository,
-                &mut approval_g,
-                timestamp,
-            )
+                repository: &mut repository,
+                approval: &mut approval_g,
+                now: timestamp,
+            })
             .await
         }
         LeaveCommandKind::Approve => {
-            decide_leave(
-                workforce,
-                required_id.unwrap(),
-                body,
-                &command_key,
-                true,
-                &mut repository,
-                &mut approval_g,
-                &mut evidence_g,
-                timestamp,
-            )
+            decide_leave(DecideLeave {
+                actor: workforce,
+                id: required_id.unwrap(),
+                raw: body,
+                key: &command_key,
+                approve: true,
+                repository: &mut repository,
+                approval: &mut approval_g,
+                evidence: &mut evidence_g,
+                now: timestamp,
+            })
             .await
         }
         LeaveCommandKind::Preview => unreachable!("preview handled above"),
@@ -2183,11 +2240,14 @@ where
         _host: &'a str,
         _headers: &'a HeaderMap,
         actor: &'a LeaveActor,
-        kind: LeaveCommandKind,
-        id: Option<&'a str>,
-        body: &'a Value,
-        key: Option<&'a str>,
+        command: LeaveCommand<'a>,
     ) -> LeaveFuture<'a, Value> {
+        let LeaveCommand {
+            kind,
+            id,
+            body,
+            key,
+        } = command;
         let pool = self.pool_for(&actor.company);
         let resolver = self.resolve_actor.clone();
         let staff = self.staff.clone();
@@ -2215,17 +2275,21 @@ where
                 let key = key.clone();
                 Box::pin(async move {
                     command_with(
-                        &staff,
-                        &route,
-                        &approval,
-                        &evidence,
+                        CommandPorts {
+                            staff: &staff,
+                            route: &route,
+                            approval: &approval,
+                            evidence: &evidence,
+                        },
                         connection,
                         &workforce,
-                        kind,
-                        id.as_deref(),
-                        &body,
-                        key.as_deref(),
-                        timestamp,
+                        &LeaveCommandOn {
+                            kind,
+                            id: id.as_deref(),
+                            body: &body,
+                            key: key.as_deref(),
+                            timestamp,
+                        },
                     )
                     .await
                     .map_err(PgTransactionError::Business)
@@ -2273,10 +2337,12 @@ mod tests {
                 "acme.test",
                 &HeaderMap::new(),
                 &actor,
-                LeaveCommandKind::Create,
-                None,
-                &json!({}),
-                Some("k1"),
+                LeaveCommand {
+                    kind: LeaveCommandKind::Create,
+                    id: None,
+                    body: &json!({}),
+                    key: Some("k1"),
+                },
             ))
             .unwrap_err();
         assert_eq!(err.code, "LEAVE_CONTEXT_REQUIRED");
@@ -2623,9 +2689,17 @@ mod tests {
             department_id: Some("dept-1".into()),
             blocked_reason: None,
         };
-        let request =
-            workflow_open_request("key-1", "leave", "leave-1", "owner", &route, 2, &actor, 42)
-                .unwrap();
+        let request = workflow_open_request(WorkflowOpen {
+            key: "key-1",
+            record_type: "leave",
+            record_id: "leave-1",
+            requester: "owner",
+            route: &route,
+            version: 2,
+            actor: &actor,
+            now: 42,
+        })
+        .unwrap();
         assert_eq!(request.key, "key-1");
         assert_eq!(request.company_id, "company");
         assert_eq!(request.branch_id.as_deref(), Some("branch-1"));
@@ -2650,7 +2724,15 @@ mod tests {
     #[test]
     fn workflow_close_request_passes_actor_and_version_through() {
         let actor = approval_actor();
-        let request = workflow_close_request("key-1", "leave", "leave-1", "cancel", 7, &actor, 99);
+        let request = workflow_close_request(WorkflowClose {
+            key: "key-1",
+            record_type: "leave",
+            record_id: "leave-1",
+            reason: "cancel",
+            expected_version: 7,
+            actor: &actor,
+            now: 99,
+        });
         assert_eq!(request.key, "key-1");
         assert_eq!(request.company_id, "company");
         assert_eq!(request.record_id, "leave-1");
@@ -2670,19 +2752,61 @@ mod tests {
             approve: true,
             note: "ok".into(),
             expected_version: 2,
-            instance_id: "approval-key-1".into(),
             instance_version: 3,
             final_decision: true,
             can_override: false,
             current_approver_user_id: "manager".into(),
         };
-        assert!(cached.matches("key-1", "leave", "leave-1", true, "ok", 2));
-        assert!(!cached.matches("key-2", "leave", "leave-1", true, "ok", 2));
-        assert!(!cached.matches("key-1", "leave_cancellation", "leave-1", true, "ok", 2));
-        assert!(!cached.matches("key-1", "leave", "leave-2", true, "ok", 2));
-        assert!(!cached.matches("key-1", "leave", "leave-1", false, "ok", 2));
-        assert!(!cached.matches("key-1", "leave", "leave-1", true, "no", 2));
-        assert!(!cached.matches("key-1", "leave", "leave-1", true, "ok", 3));
+        let key = |kind: &'static str| DecisionKey {
+            key: "key-1",
+            kind,
+            record_id: "leave-1",
+            approve: true,
+            note: "ok",
+            expected_version: 2,
+        };
+        assert!(cached.matches(key("leave")));
+        assert!(!cached.matches(DecisionKey {
+            key: "key-2",
+            kind: "leave",
+            record_id: "leave-1",
+            approve: true,
+            note: "ok",
+            expected_version: 2,
+        }));
+        assert!(!cached.matches(key("leave_cancellation")));
+        assert!(!cached.matches(DecisionKey {
+            key: "key-1",
+            kind: "leave",
+            record_id: "leave-2",
+            approve: true,
+            note: "ok",
+            expected_version: 2,
+        }));
+        assert!(!cached.matches(DecisionKey {
+            key: "key-1",
+            kind: "leave",
+            record_id: "leave-1",
+            approve: false,
+            note: "ok",
+            expected_version: 2,
+        }));
+        assert!(!cached.matches(DecisionKey {
+            key: "key-1",
+            kind: "leave",
+            record_id: "leave-1",
+            approve: true,
+            note: "no",
+            expected_version: 2,
+        }));
+        assert!(!cached.matches(DecisionKey {
+            key: "key-1",
+            kind: "leave",
+            record_id: "leave-1",
+            approve: true,
+            note: "ok",
+            expected_version: 3,
+        }));
         // Even a matched cache fails closed without a connection,
         // before the Workflow port is touched.
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -2715,9 +2839,17 @@ mod tests {
             department_id: None,
             blocked_reason: Some("Appoint an independent HR reviewer for this request.".into()),
         };
-        let request =
-            workflow_open_request("key-1", "leave", "leave-1", "owner", &route, 2, &actor, 42)
-                .unwrap();
+        let request = workflow_open_request(WorkflowOpen {
+            key: "key-1",
+            record_type: "leave",
+            record_id: "leave-1",
+            requester: "owner",
+            route: &route,
+            version: 2,
+            actor: &actor,
+            now: 42,
+        })
+        .unwrap();
         assert_eq!(
             request.blocked_reason.as_deref(),
             Some("Appoint an independent HR reviewer for this request.")
@@ -2731,16 +2863,22 @@ mod tests {
             instance_id: "instance-1".into(),
             instance_version: 7,
             final_decision: true,
-            can_decide: true,
             can_override: true,
             current_approver_user_id: "manager".into(),
-            blocked_reason: None,
         };
-        let prepared =
-            PreparedDecision::from_preview("key-1", "leave", "leave-1", true, "ok", 2, &preview);
+        let prepared = PreparedDecision::from_preview(
+            DecisionKey {
+                key: "key-1",
+                kind: "leave",
+                record_id: "leave-1",
+                approve: true,
+                note: "ok",
+                expected_version: 2,
+            },
+            &preview,
+        );
         // The Workflow decide compares the INSTANCE version (7),
         // never the people record version passed as expected_version (2).
-        assert_eq!(prepared.instance_id, "instance-1");
         assert_eq!(prepared.instance_version, 7);
         assert_eq!(prepared.expected_version, 2);
         assert!(prepared.final_decision);
@@ -3021,19 +3159,26 @@ mod tests {
                 now: now.get(),
             };
             let no_port = NoLeaveWorkflowApprovalPort;
-            let open_request = workflow_open_request(
-                "key-1",
-                "leave",
-                "leave-1",
-                "owner",
-                &route,
-                2,
-                &actor,
-                now.get(),
-            )
+            let open_request = workflow_open_request(WorkflowOpen {
+                key: "key-1",
+                record_type: "leave",
+                record_id: "leave-1",
+                requester: "owner",
+                route: &route,
+                version: 2,
+                actor: &actor,
+                now: now.get(),
+            })
             .unwrap();
-            let close_request =
-                workflow_close_request("key-1", "leave", "leave-1", "cancel", 2, &actor, now.get());
+            let close_request = workflow_close_request(WorkflowClose {
+                key: "key-1",
+                record_type: "leave",
+                record_id: "leave-1",
+                reason: "cancel",
+                expected_version: 2,
+                actor: &actor,
+                now: now.get(),
+            });
             for result in [
                 no_port
                     .open_owner(&mut connection, &open_request)

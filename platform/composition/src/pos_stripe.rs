@@ -6,7 +6,7 @@ use erpx_identity_access_server::public::effective_authority::{
 use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
 use erpx_platform_shared_server::public::BusinessError;
 use erpx_pos_server::public::stripe::{
-    CurrentStripeDispatchSource, LeasedStripeWork, PgStripeWorkRepository,
+    CurrentStripeDispatchSource, LeasedStripeWork, PgStripeWorkRepository, StoreResult,
 };
 use sqlx::PgConnection;
 #[derive(Clone)]
@@ -400,7 +400,7 @@ impl<P: StripeProviderPort + 'static, C: Clock + Send + Sync + 'static> PosStrip
             } => {
                 let j = job.clone();
                 let now = self.clock.now().get();
-                PgUnitOfWork::new(self.pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),move|c|{let j=j.clone();let p=profile.clone();let url=onboarding_url.clone();Box::pin(async move{let mut r=PgStripeWorkRepository::new(c);r.save_connection(&j,&p,now).await?;r.store_result(&j,"connection",&j.payload.actor.company_id,&p.account_id,&p.account_id,&serde_json::json!({"profile":p,"onboardingUrl":url,"expiresAt":expires_at}),now).await?;r.complete(&j,now).await})}).await?;
+                PgUnitOfWork::new(self.pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),move|c|{let j=j.clone();let p=profile.clone();let url=onboarding_url.clone();Box::pin(async move{let mut r=PgStripeWorkRepository::new(c);r.save_connection(&j,&p,now).await?;r.store_result(&j,&StoreResult{kind:"connection",source_id:&j.payload.actor.company_id,account:&p.account_id,provider_id:&p.account_id,evidence:&serde_json::json!({"profile":p,"onboardingUrl":url,"expiresAt":expires_at}),now}).await?;r.complete(&j,now).await})}).await?;
                 Ok(false)
             }
             StripeWorkOutcome::Checkout(evidence @ StripePaymentEvidence::Paid { .. }) => {
@@ -533,7 +533,7 @@ impl<P: StripeProviderPort + 'static, C: Clock + Send + Sync + 'static> PosStrip
             } => {
                 let j = job.clone();
                 let now = self.clock.now().get();
-                PgUnitOfWork::new(self.pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),move|c|{let j=j.clone();let account_id=account_id.clone();Box::pin(async move{let mut r=PgStripeWorkRepository::new(c);r.store_result(&j,"balance_sync",&j.payload.actor.company_id,&account_id,&account_id,&serde_json::json!({"accountId":account_id,"mode":mode,"pages":pages}),now).await?;r.complete(&j,now).await})}).await?;
+                PgUnitOfWork::new(self.pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),move|c|{let j=j.clone();let account_id=account_id.clone();Box::pin(async move{let mut r=PgStripeWorkRepository::new(c);r.store_result(&j,&StoreResult{kind:"balance_sync",source_id:&j.payload.actor.company_id,account:&account_id,provider_id:&account_id,evidence:&serde_json::json!({"accountId":account_id,"mode":mode,"pages":pages}),now}).await?;r.complete(&j,now).await})}).await?;
                 Ok(false)
             }
             StripeWorkOutcome::Refund { provider_id, state } => {
@@ -623,7 +623,7 @@ impl<P: StripeProviderPort + 'static, C: Clock + Send + Sync + 'static> PosStrip
                             });
                             {
                                 let mut r = PgStripeWorkRepository::new(c);
-                                r.store_result(&j, "settlement", &company, &account_id, &object_id, &evidence, now).await?;
+                                r.store_result(&j, &StoreResult{kind:"settlement",source_id:&company,account:&account_id,provider_id:&object_id,evidence:&evidence,now}).await?;
                             }
                             for bt in &balance_transactions {
                                 let bt_id = bt.get("id").and_then(serde_json::Value::as_str).ok_or_else(source_changed)?;

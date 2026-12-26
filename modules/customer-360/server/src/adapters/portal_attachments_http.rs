@@ -230,7 +230,7 @@ fn respond(status: StatusCode, result: Result<serde_json::Value, BusinessError>)
 }
 fn content_response(result: Result<PortalAttachmentContent, BusinessError>) -> Response {
     match result {
-        Err(error) => return error_response(error),
+        Err(error) => error_response(error),
         Ok(content) => {
             let media_type = HeaderValue::try_from(content.media_type.as_str())
                 .map_err(|_| reservation_unavailable());
@@ -278,7 +278,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -318,13 +318,13 @@ fn command_key(headers: &HeaderMap) -> Result<String, BusinessError> {
 }
 async fn bounded_json(
     request: Request,
-) -> Result<Result<serde_json::Value, BusinessError>, Response> {
+) -> Result<Result<serde_json::Value, BusinessError>, Box<Response>> {
     let bytes = match to_bytes(request.into_body(), JSON_BODY_LIMIT + 1).await {
         Ok(bytes) => bytes,
-        Err(_) => return Err(body_too_large_response()),
+        Err(_) => return Err(Box::new(body_too_large_response())),
     };
     if bytes.len() > JSON_BODY_LIMIT {
-        return Err(body_too_large_response());
+        return Err(Box::new(body_too_large_response()));
     }
     Ok(serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|_| invalid_json()))
 }
@@ -504,7 +504,7 @@ async fn create_set(
     let value = match bounded_json(request).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return error_response(error),
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let result = async move {
         let body: PortalCreateSetBody = serde_json::from_value(value)
@@ -551,7 +551,7 @@ async fn reserve_file(
     let value = match bounded_json(request).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return error_response(error),
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let result = async move {
         let body: PortalReserveFileBody = serde_json::from_value(value)
@@ -613,7 +613,7 @@ async fn withdraw(
     let value = match bounded_json(request).await {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return error_response(error),
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let result = async move {
         let body: PortalWithdrawBody = serde_json::from_value(value)

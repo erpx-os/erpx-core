@@ -11,6 +11,14 @@ import { pmsHospitalitySetupCommerceFacts } from "@erpx/commerce-server/public/p
 import { pmsHospitalitySetupPosFacts } from "@erpx/pos-server/public/pms-hospitality-setup-facts";
 import { pmsHospitalitySetupIdentityAccessFacts } from "@erpx/identity-access-server/public/pms-hospitality-setup-facts";
 import { pmsHospitalitySetupFinanceFacts } from "@erpx/finance-server/public/pms-hospitality-setup-facts";
+function setupRow(r: Record<string, unknown>): PmsSetupRow {
+    const out: PmsSetupRow = {};
+    for (const [k, v] of Object.entries(r)) {
+        if (v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
+        else throw new ApiError(503, "PMS_SETUP_ROLES_INVALID", "The hospitality setup roles are unavailable.");
+    }
+    return out;
+}
 function repository(db: SqlDatabase): PmsSetupRepository {
     const organization = pmsHospitalitySetupOrganizationFacts(db);
     const commerce = pmsHospitalitySetupCommerceFacts(db);
@@ -27,7 +35,7 @@ function repository(db: SqlDatabase): PmsSetupRepository {
         settings: facts => pos.settings(facts),
         warehouses: facts => commerce.warehouses(facts),
         registers: facts => pos.registers(facts),
-        roles: facts => identity_access.roles(facts),
+        roles: async facts => (await identity_access.roles(facts)).map(setupRow),
         periods: facts => finance.periods(facts),
         charts: facts => finance.charts(facts),
         accounts: facts => finance.accounts(facts),

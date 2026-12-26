@@ -65,7 +65,7 @@ impl PosServicePolicy {
             || self.provenance.chars().count() > 500
             || self.provenance.chars().any(char::is_control)
             || self.revenue_account_id.as_ref().is_some_and(|id| {
-                id.is_empty() || id.len() > 200 || id.chars().any(char::is_control)
+                id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control)
             })
             || self.enabled && self.revenue_account_id.is_none()
         {

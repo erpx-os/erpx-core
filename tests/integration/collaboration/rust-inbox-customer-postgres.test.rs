@@ -8,7 +8,8 @@
 //! exact oracle 404 codes and messages. The enforced-mode tests pin
 //! `PackageEnforcementMode::Enforced` through the delegate's explicit mode
 //! seam instead of mutating process environment (unsafe env mutation is
-//! forbidden by workspace lints).
+//! forbidden by workspace lints); every other helper pins
+//! `PackageEnforcementMode::Disabled` the same way.
 //!
 //! History decisions require company package history rights as well as the
 //! grant and its event, exactly like the commercial decision port reads
@@ -18,7 +19,9 @@ mod fixture;
 use erpx_collaboration_server::public::inbox::{
     CustomerInboxTargets, InboxTarget, InboxTargetPort, PgInboxTargets,
 };
-use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+use erpx_commercial_server::public::purchases::{
+    PackageEnforcementMode, lock_purchase_read_sources,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
@@ -151,10 +154,21 @@ async fn composed_target(
     );
     run(pool, move |connection| {
         Box::pin(async move {
-            let mut delegate = CustomerInboxTargets::new(branch_id.as_deref(), None);
-            if let Some(mode) = mode {
-                delegate = delegate.enforcement_mode(mode);
-            }
+            let mode = mode.unwrap_or(PackageEnforcementMode::Disabled);
+            let _locks = if mode == PackageEnforcementMode::Disabled {
+                None
+            } else {
+                Some(
+                    lock_purchase_read_sources(&mut *connection)
+                        .await
+                        .map_err(pivot)?
+                        .bind()
+                        .await
+                        .map_err(pivot)?,
+                )
+            };
+            let delegate = CustomerInboxTargets::new(branch_id.as_deref(), None)
+                .enforcement_mode(mode);
             let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
             targets
                 .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
@@ -177,6 +191,17 @@ fn visible(
     }
 }
 
+fn pivot(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => BusinessError::new(
+            erpx_platform_shared_server::public::FailureKind::Unavailable,
+            "INBOX_TARGET_QUERY_FAILED",
+            "The Inbox destination is unavailable.",
+        ),
+    }
+}
+
 fn denied(
     result: &Result<Option<InboxTarget>, PgTransactionError<BusinessError>>,
 ) -> (&'static str, &'static str) {
@@ -184,6 +209,34 @@ fn denied(
         Err(PgTransactionError::Business(error)) => (error.code, error.message),
         _ => panic!("expected an oracle denial, got {result:?}"),
     }
+}
+
+async fn pinned_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let delegate = CustomerInboxTargets::new(None, None)
+                .assignment(assignment_id.as_deref())
+                .enforcement_mode(PackageEnforcementMode::Disabled);
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
 }
 
 #[tokio::test]
@@ -210,6 +263,72 @@ async fn duplicate_visible_with_exact_href_and_no_source() {
             .expect("permitted reader resolves the review");
         assert_eq!(target.href.as_deref(), Some("/customer-duplicates/dup-1"));
         assert_eq!(target.source, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn duplicate_hides_foreign_party_and_revoked_reader() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = visible(pool.clone(), "user-1", "customer_duplicate", "dup-1")
+            .await
+            .expect("same-company parties resolve");
+        assert_eq!(target.href.as_deref(), Some("/customer-duplicates/dup-1"));
+        sqlx::raw_sql(
+            "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES \
+             ('cust-0','other','customer','CUST-0','Foreign left','USD',1,1), \
+             ('cust-X','other','customer','CUST-X','Foreign right','USD',1,1); \
+             INSERT INTO customer_duplicate_reviews(id,company_id,left_customer_id,right_customer_id,evidence,created_by,created_at,updated_at) VALUES \
+             ('dup-left','co','cust-0','cust-A','review','user-2',1,1), \
+             ('dup-right','co','cust-A','cust-X','review','user-2',1,1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for source_id in ["dup-left", "dup-right"] {
+            assert_eq!(
+                denied(
+                    &composed_target(
+                        pool.clone(),
+                        "co",
+                        "user-1",
+                        "customer_duplicate",
+                        source_id,
+                        None,
+                        None,
+                    )
+                    .await
+                ),
+                (
+                    "CUSTOMER_DUPLICATE_NOT_FOUND",
+                    "Duplicate review not found in this Company."
+                ),
+                "{source_id}"
+            );
+        }
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "customer_duplicate",
+                    "dup-1",
+                    None,
+                    None,
+                )
+                .await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
     })
     .await;
 }
@@ -405,7 +524,8 @@ async fn enforced_mode_with_history_grant_stays_visible() {
 async fn unknown_sources_fail_closed_without_inventing_links() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
-        let mut delegate = CustomerInboxTargets::new(None, None);
+        let mut delegate = CustomerInboxTargets::new(None, None)
+            .enforcement_mode(PackageEnforcementMode::Disabled);
         let code = run(pool.clone(), |connection| {
             Box::pin(async move {
                 let error = delegate
@@ -418,8 +538,12 @@ async fn unknown_sources_fail_closed_without_inventing_links() {
         .await
         .unwrap();
         assert_eq!(code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
-        let mut targets =
-            PgInboxTargets::with_delegate(None, None, CustomerInboxTargets::new(None, None));
+        let mut targets = PgInboxTargets::with_delegate(
+            None,
+            None,
+            CustomerInboxTargets::new(None, None)
+                .enforcement_mode(PackageEnforcementMode::Disabled),
+        );
         let code = run(pool.clone(), |connection| {
             Box::pin(async move {
                 let error = targets
@@ -437,6 +561,55 @@ async fn unknown_sources_fail_closed_without_inventing_links() {
 }
 
 #[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','cust_reader','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let scoped = [
+            ("customer_identity", "idc-1", "/customer-identity/idc-1"),
+            ("customer_duplicate", "dup-1", "/customer-duplicates/dup-1"),
+            ("customer_access", "acc-1", "/customer-access/acc-1"),
+        ];
+        for (source_type, source_id, href) in scoped {
+            let target = pinned_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("pinned grant-1 must resolve {source_type} before revocation"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+            assert_eq!(target.source, None, "{source_type}");
+        }
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        for (source_type, source_id, _) in scoped {
+            assert!(
+                pinned_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "revoked pinned grant-1 must drop {source_type} despite active grant-1b"
+            );
+        }
+        for (source_type, source_id, href) in scoped {
+            let target = pinned_target(pool.clone(), "user-1", source_type, source_id, None)
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("unpinned resolution must fall back to grant-1b for {source_type}"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+            assert_eq!(target.source, None, "{source_type}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn port_commits_nothing_and_rolls_back_with_the_caller() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
@@ -447,7 +620,8 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
                         let mut targets = PgInboxTargets::with_delegate(
                             None,
                             None,
-                            CustomerInboxTargets::new(None, None),
+                            CustomerInboxTargets::new(None, None)
+                                .enforcement_mode(PackageEnforcementMode::Disabled),
                         );
                         let resolved = targets
                             .target(connection, "co", "user-1", "customer_identity", "idc-1", 0)

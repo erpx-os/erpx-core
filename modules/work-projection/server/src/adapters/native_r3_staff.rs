@@ -544,7 +544,7 @@ fn slug_header(
     for name in names {
         if let Some(value) = unique_request_header(headers, name)? {
             if value.is_empty()
-                || value.len() > 128
+                || value.chars().count() > 128
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -636,7 +636,7 @@ impl StaffApiAuthority for PgStaffApiAuthority {
         Box::pin(async move {
             let authorizer = authorizer.ok_or_else(authority_missing)?;
             let host = unique_request_header(&headers, "host")?
-                .filter(|host| !host.is_empty() && host.len() <= 253)
+                .filter(|host| !host.is_empty() && host.chars().count() <= 253)
                 .ok_or_else(authority_missing)?
                 .to_owned();
             let inbound = parse_inbound_account_request(&policy, &headers)?;
@@ -690,7 +690,7 @@ mod tests {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
             map.insert(
-                HeaderName::from_static(name),
+                name.parse::<HeaderName>().unwrap(),
                 HeaderValue::from_str(value).unwrap(),
             );
         }
@@ -699,7 +699,10 @@ mod tests {
 
     #[test]
     fn holdings_map_rejects_empty_set() {
-        let err = staff_holdings_map(Vec::new()).unwrap_err();
+        let err = match staff_holdings_map(Vec::new()) {
+            Ok(_) => panic!("empty holdings must be rejected"),
+            Err(err) => err,
+        };
         assert_eq!(err.code, "STAFF_API_AUTHORITY_CONFIGURATION_INVALID");
     }
 

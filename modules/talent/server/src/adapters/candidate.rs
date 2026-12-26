@@ -292,7 +292,7 @@ impl<'c> PgTalentCandidates<'c> {
         let Some(row) = self.row(actor, &plan.id, false).await? else {
             return Err(readback_invalid().into());
         };
-        let erased_name = "Erased recruitment contact";
+        let erased_name = crate::domain::candidate::ERASED_NAME;
         if row.status != plan.status
             || row.version != plan.version
             || row.privacy_hold != plan.privacy_hold

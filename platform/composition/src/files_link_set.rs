@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use erpx_files_server::public::native_r3_link_set::{
-    LinkRow, LinkSetFuture, LinkSetRead, LinkSetRequest,
+    LinkRow, LinkSetFuture, LinkSetRead, LinkSetRequest, handle, valid_set_id, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
@@ -32,7 +32,7 @@ impl ProjectLinkSetReader {
         let mut configured = BTreeMap::new();
         for target in targets {
             if target.host.is_empty()
-                || !erpx_files_server::public::native_r3_link_set::valid_slug(&target.holding_slug)
+                || !valid_slug(&target.holding_slug)
                 || configured
                     .insert((target.host, target.holding_slug), target.backend)
                     .is_some()
@@ -58,6 +58,9 @@ impl ProjectLinkSetReader {
 impl LinkSetRead for ProjectLinkSetReader {
     fn links<'a>(&'a self, request: LinkSetRequest<'a>) -> LinkSetFuture<'a, Vec<LinkRow>> {
         Box::pin(async move {
+            if !valid_slug(request.holding_slug) || !valid_set_id(request.set_id) {
+                return Err(not_found());
+            }
             let backend = self
                 .targets
                 .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
@@ -74,13 +77,14 @@ impl LinkSetRead for ProjectLinkSetReader {
                     "ATTACHMENT_SET_NOT_FOUND" | "ATTACHMENT_LINK_NOT_FOUND" => not_found(),
                     _ => error,
                 })?;
-            serde_json::from_value(reply.data).map_err(|_| {
+            let rows: Vec<LinkRow> = serde_json::from_value(reply.data).map_err(|_| {
                 BusinessError::new(
                     FailureKind::Unavailable,
                     "ATTACHMENT_READ_INVALID",
                     "The file metadata could not be read safely.",
                 )
-            })
+            })?;
+            Ok(handle(rows)?.data)
         })
     }
 }
@@ -104,7 +108,7 @@ async fn links(
     let result = async {
         let headers = request.headers().clone();
         let host = one_host(&headers)?;
-        if !erpx_files_server::public::native_r3_link_set::valid_set_id(&set_id) {
+        if !valid_set_id(&set_id) {
             return Err(not_found());
         }
         if request.uri().query().is_some_and(|query| !query.is_empty())
@@ -123,16 +127,21 @@ async fn links(
                 set_id: &set_id,
             })
             .await?;
-        erpx_files_server::public::native_r3_link_set::handle(rows)
+        handle(rows)
     }
     .await;
     match result {
         Ok(body) => {
             let mut response = Json(body).into_response();
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-store"),
-            );
+            for (name, value) in [
+                (header::CACHE_CONTROL, "private, no-store"),
+                (header::REFERRER_POLICY, "no-referrer"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ] {
+                response
+                    .headers_mut()
+                    .insert(name, HeaderValue::from_static(value));
+            }
             response
         }
         Err(error) => {
@@ -229,6 +238,32 @@ mod tests {
                         "hidden",
                     ));
                 }
+                if request.set_id == "huge" {
+                    let data = serde_json::Value::Array(
+                        (0..101)
+                            .map(|i| {
+                                serde_json::json!({
+                                    "id": format!("l{i}"),
+                                    "sourceId": null,
+                                    "filename": "a.pdf",
+                                    "mediaType": "application/pdf",
+                                    "bytes": null,
+                                    "sourceState": null,
+                                    "linkState": "draft",
+                                    "caption": null,
+                                    "previewAvailable": false,
+                                    "createdAt": 1,
+                                    "expiresAt": 2,
+                                    "boundAt": null
+                                })
+                            })
+                            .collect(),
+                    );
+                    return Ok(ProjectAttachmentReadHttpResponse {
+                        data,
+                        context: serde_json::json!({}),
+                    });
+                }
                 Ok(ProjectAttachmentReadHttpResponse {
                     data: serde_json::json!([]),
                     context: serde_json::json!({}),
@@ -277,6 +312,30 @@ mod tests {
                 .code,
             "NOT_FOUND"
         );
-        assert_eq!(backend.0.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            reader
+                .links(request("acme.example", "ACME", "ok"))
+                .await
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            reader
+                .links(request("acme.example", "acme", "bad/id"))
+                .await
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            reader
+                .links(request("acme.example", "acme", "huge"))
+                .await
+                .unwrap_err()
+                .code,
+            "ATTACHMENT_READ_INVALID"
+        );
+        assert_eq!(backend.0.load(Ordering::SeqCst), 3);
     }
 }

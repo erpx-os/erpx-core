@@ -81,18 +81,32 @@ fn attachment_changed() -> BusinessError {
     )
 }
 
+pub(crate) struct BrandLinkRead<'a, C> {
+    pub(crate) connection: &'a mut PgConnection,
+    pub(crate) current: &'a AuthorizedWorkContext,
+    pub(crate) company: &'a CompanyId,
+    pub(crate) config: &'a BrandAttachmentContentConfiguration,
+    pub(crate) clock: &'a C,
+    pub(crate) link_id: &'a str,
+    pub(crate) variant: ContentVariant,
+    pub(crate) expected_attachment: Option<&'a RecordId>,
+}
+
 /// The reply, audit row and final selected/owner witness all come from the same
 /// Holding transaction. A stable denial commits its audit before being returned.
-pub(crate) async fn read_brand_link_content(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: &CompanyId,
-    config: &BrandAttachmentContentConfiguration,
-    clock: &impl Clock,
-    link_id: &str,
-    variant: ContentVariant,
-    expected_attachment: Option<&RecordId>,
+pub(crate) async fn read_brand_link_content<C: Clock>(
+    read: BrandLinkRead<'_, C>,
 ) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    let BrandLinkRead {
+        connection,
+        current,
+        company,
+        config,
+        clock,
+        link_id,
+        variant,
+        expected_attachment,
+    } = read;
     let id = RecordId::new(link_id)?;
     lock_company_purchase_advisory_sources(connection, company).await?;
     let Some(witness) = read_private_attachment_source(connection, company, &id).await? else {

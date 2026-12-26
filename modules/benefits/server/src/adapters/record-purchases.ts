@@ -3,7 +3,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {benefitPurchaseControls} from "@erpx/benefits-server/adapters/purchases";
 

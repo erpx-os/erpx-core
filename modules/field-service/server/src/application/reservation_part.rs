@@ -22,7 +22,7 @@ pub struct FieldPartReservationQuery {
 }
 
 fn bounded(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max && !value.contains('/') && !value.contains('\\')
+    !value.is_empty() && value.chars().count() <= max && !value.contains('/') && !value.contains('\\')
 }
 
 fn invalid() -> BusinessError {
@@ -123,6 +123,23 @@ mod tests {
         let mut bad = query();
         bad.company_id.clear();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        let mut q = query();
+        q.holding_id = "ก".repeat(200);
+        q.order_id = "😀".repeat(1024);
+        q.reservation_id = "ก".repeat(1024);
+        assert!(q.validate().is_ok());
+        q.reservation_id = "ก".repeat(1025);
+        assert_eq!(
+            q.validate().unwrap_err().code,
+            "FIELD_SERVICE_PART_RESERVATION_INVALID"
+        );
+        q.reservation_id = "reservation".into();
+        q.holding_id = "ก".repeat(201);
+        assert!(q.validate().is_err());
     }
 
     #[test]

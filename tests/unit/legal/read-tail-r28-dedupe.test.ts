@@ -34,7 +34,7 @@ describe('legal read-tail r28 parameterized family dedupe', () => {
     const names = [      'legal-read-tail-r29-sources.ts',  
        'legal/law-corpus.ts', 'legal/citations.ts', 'legal/access.ts',];
     const texts = await Promise.all(names.map(src));
-    const symbols = [        
+    const symbols: string[] = [
        ];
     for (const symbol of symbols) {
       expect(texts.slice(0, 4).join('\n')).toContain(`export const ${symbol}`);

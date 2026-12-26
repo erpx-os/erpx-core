@@ -15,7 +15,7 @@ import { collaborationMessageSource } from '@erpx/files-server/public/collaborat
 import {withMessagingUploadRollback} from '@erpx/files-server/public/messaging-upload-rollback';
 import { metadata } from '@erpx/collaboration-server/domain/messaging-files';
 import {withMessagingPurchasedCommand} from '@erpx/collaboration-server/adapters/messaging-purchases';
-import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import { createMessagingFileApplication,type MessagingFilePorts } from '@erpx/collaboration-server/application/messaging-files';
 import { nativeOwnerWriteSystem } from '@erpx/collaboration-server/adapters/native-owner-write';
 async function inward<T>(run: () => Promise<T>) { try {

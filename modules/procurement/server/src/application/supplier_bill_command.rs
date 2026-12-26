@@ -185,6 +185,17 @@ pub struct PolicyHead {
     pub matching_mode: String,
 }
 
+pub struct SupplierBillInsertReceipt<'a> {
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub actor: &'a SupplierBillCommandActor,
+    pub request_fingerprint: &'a str,
+    pub record_id: &'a str,
+    pub result_json: &'a str,
+    pub authority_json: &'a str,
+    pub now: TimestampMillis,
+}
+
 /// Owner persistence plus the explicit cross-owner staging hooks. The hooks
 /// must be supplied by the owning crates (Commerce receipt-version and
 /// invoice links, Finance draft-void, Collaboration notifications) and must
@@ -217,6 +228,8 @@ pub trait SupplierBillCommandRepository: Send {
     fn posting_config<'a>(
         &'a mut self,
         actor: &'a SupplierBillCommandActor,
+        journal_chart_id: &'a str,
+        currency: &'a str,
     ) -> SupplierBillCommandFuture<'a, Option<PostingConfig>, Self::Error>;
 
     /// Journal posting lines for one receipt journal, ordered.
@@ -366,14 +379,7 @@ pub trait SupplierBillCommandRepository: Send {
 
     fn insert_receipt<'a>(
         &'a mut self,
-        key: &'a str,
-        operation: &'a str,
-        actor: &'a SupplierBillCommandActor,
-        request_fingerprint: &'a str,
-        record_id: &'a str,
-        result_json: &'a str,
-        authority_json: &'a str,
-        now: TimestampMillis,
+        receipt: &'a SupplierBillInsertReceipt<'a>,
     ) -> SupplierBillCommandFuture<'a, bool, Self::Error>;
 
     fn audit<'a>(
@@ -492,17 +498,18 @@ async fn commit_evidence<R: SupplierBillCommandRepository>(
     request_fingerprint: &str,
     authority_json: &str,
 ) -> Result<(), R::Error> {
+    let result_json = serde_json::to_string(receipt).map_err(|_| invalid_receipt())?;
     if !repository
-        .insert_receipt(
-            plan.key.as_str(),
-            &plan.operation,
+        .insert_receipt(&SupplierBillInsertReceipt {
+            key: plan.key.as_str(),
+            operation: &plan.operation,
             actor,
             request_fingerprint,
-            &receipt.id,
-            &serde_json::to_string(receipt).map_err(|_| invalid_receipt())?,
+            record_id: &receipt.id,
+            result_json: &result_json,
             authority_json,
-            plan.now,
-        )
+            now: plan.now,
+        })
         .await?
     {
         return Err(idempotency_conflict().into());
@@ -540,17 +547,16 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
     key: &str,
     now: TimestampMillis,
 ) -> Result<SupplierBillRecordReceipt, R::Error> {
-    actor.require_capture(now).map_err(Into::into)?;
-    let command = CaptureSupplierBillCommand::parse(input).map_err(Into::into)?;
-    let validated = command.validate().map_err(Into::into)?;
+    actor.require_capture(now)?;
+    let command = CaptureSupplierBillCommand::parse(input)?;
+    let validated = command.validate()?;
     let match_id = format!("bill-match-{key}");
     let requested = requested_bill_receipts(
         validated.legacy_fulfillment_id.as_deref(),
         validated.legacy_expected_version,
         &validated.receipts,
         &validated.lines,
-    )
-    .map_err(Into::into)?;
+    )?;
     let request_fingerprint = fingerprint(OPERATION_CAPTURE, &match_id, input);
     if let Some(receipt) = replay(
         repository.receipt(key).await?,
@@ -646,15 +652,55 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
         )
         .into());
     }
-    let config = repository.posting_config(actor).await?.ok_or_else(|| {
+    let mut journal_chart: Option<String> = None;
+    for fact in ordered.iter() {
+        let chart_id = fact.journal_chart_id.as_deref().ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "BILL_POSTING_PROFILE_REQUIRED",
+                "Post every selected receipt GL with a compatible Company posting profile first.",
+            )
+        })?;
+        if fact.journal_status.as_deref() != Some("posted")
+            || fact.journal_currency.as_deref() != Some(primary_order.currency.as_str())
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "BILL_POSTING_PROFILE_REQUIRED",
+                "Post every selected receipt GL with a compatible Company posting profile first.",
+            )
+            .into());
+        }
+        match (&journal_chart, chart_id) {
+            (None, chart) => journal_chart = Some(chart.to_owned()),
+            (Some(held), chart) if held == chart => {}
+            _ => {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "BILL_POSTING_PROFILE_REQUIRED",
+                    "Post every selected receipt GL with a compatible Company posting profile first.",
+                )
+                .into());
+            }
+        }
+    }
+    let journal_chart = journal_chart.ok_or_else(|| {
         BusinessError::new(
             FailureKind::Conflict,
             "BILL_POSTING_PROFILE_REQUIRED",
-            "Review the Company posting profile before matching supplier invoices.",
+            "Post every selected receipt GL with a compatible Company posting profile first.",
         )
     })?;
-    // Clearing source: every selected receipt posts through the same
-    // reviewed clearing account.
+    let config = repository
+        .posting_config(actor, &journal_chart, &primary_order.currency)
+        .await?
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "BILL_POSTING_PROFILE_REQUIRED",
+                "Review the Company posting profile before matching supplier invoices.",
+            )
+        })?;
     let mut clearing: Option<String> = None;
     for fact in ordered.iter() {
         let journal_id = fact.journal_id.as_deref().ok_or_else(|| {
@@ -665,17 +711,6 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
             )
         })?;
         let postings = repository.receipt_postings(journal_id).await?;
-        if fact.journal_status.as_deref() != Some("posted")
-            || fact.journal_currency.as_deref() != Some(primary_order.currency.as_str())
-            || fact.journal_chart_id.as_deref() != Some(config.chart_id.as_str())
-        {
-            return Err(BusinessError::new(
-                FailureKind::Conflict,
-                "BILL_POSTING_PROFILE_REQUIRED",
-                "Post every selected receipt GL with a compatible Company posting profile first.",
-            )
-            .into());
-        }
         let candidate = postings
             .iter()
             .find(|posting| posting.credit_minor > 0)
@@ -736,14 +771,14 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
                     "Use selected receipt lines and positive invoiced quantities.",
                 )
             })?;
-        let quantity = quantity_milli(&line.quantity).map_err(|_| {
+        let quantity = quantity_milli(&line.quantity).ok_or_else(|| {
             BusinessError::new(
                 FailureKind::InvalidInput,
                 "BILL_LINE_INVALID",
                 "Use selected receipt lines and positive invoiced quantities.",
             )
         })?;
-        let price = decimal_to_minor(&line.price, 2).map_err(|_| {
+        let price = decimal_to_minor(&line.price, 2).ok_or_else(|| {
             BusinessError::new(
                 FailureKind::InvalidInput,
                 "BILL_LINE_INVALID",
@@ -752,7 +787,7 @@ pub async fn capture_supplier_bill<R: SupplierBillCommandRepository, S: Supplier
         })?;
         let (subtotal, tax) =
             crate::domain::supplier_bill_command::line_amounts(quantity, price, line.tax_bps)
-                .map_err(|_| {
+                .ok_or_else(|| {
                     BusinessError::new(
                         FailureKind::InvalidInput,
                         "BILL_AMOUNT_INVALID",
@@ -905,9 +940,9 @@ pub async fn decide_supplier_bill<R: SupplierBillCommandRepository, S: SupplierB
     key: &str,
     now: TimestampMillis,
 ) -> Result<SupplierBillRecordReceipt, R::Error> {
-    actor.require_decide(now).map_err(Into::into)?;
-    let command = DecideSupplierBillCommand::parse(input).map_err(Into::into)?;
-    command.validate().map_err(Into::into)?;
+    actor.require_decide(now)?;
+    let command = DecideSupplierBillCommand::parse(input)?;
+    command.validate()?;
     let operation = if command.action == "approve" {
         crate::domain::supplier_bill_command::OPERATION_APPROVE
     } else {
@@ -924,12 +959,11 @@ pub async fn decide_supplier_bill<R: SupplierBillCommandRepository, S: SupplierB
         return Ok(receipt);
     }
     let bill = repository.bill(actor, match_id).await?.ok_or_else(detail_not_found)?;
-    assert_independent_review(actor, &bill.created_by, bill.invoice_created_by.as_deref())
-        .map_err(Into::into)?;
+    assert_independent_review(actor, &bill.created_by, bill.invoice_created_by.as_deref())?;
     let return_draft = command.action == "return"
         && bill.status == "invoiced"
         && bill.invoice_status.as_deref() == Some("draft");
-    assert_bill_state(&command.action, &bill.status, return_draft).map_err(Into::into)?;
+    assert_bill_state(&command.action, &bill.status, return_draft)?;
     let variance = if command.action == "approve" {
         repository.bill_variance(match_id).await?
     } else {
@@ -1005,7 +1039,7 @@ pub async fn decide_supplier_bill<R: SupplierBillCommandRepository, S: SupplierB
     repository
         .insert_event(
             &plan.commit,
-            &match_id,
+            match_id,
             command.expected_version + 1,
             event_action,
             &command.reason,
@@ -1050,9 +1084,9 @@ pub async fn save_supplier_bill_policy<R: SupplierBillCommandRepository>(
     key: &str,
     now: TimestampMillis,
 ) -> Result<SupplierBillRecordReceipt, R::Error> {
-    actor.require_policy(now).map_err(Into::into)?;
-    let command = SaveSupplierBillPolicyCommand::parse(input).map_err(Into::into)?;
-    command.validate().map_err(Into::into)?;
+    actor.require_policy(now)?;
+    let command = SaveSupplierBillPolicyCommand::parse(input)?;
+    command.validate()?;
     let record_id = actor.company_id.as_str().to_owned();
     let request_fingerprint = fingerprint(OPERATION_POLICY, &record_id, input);
     if let Some(receipt) = replay(

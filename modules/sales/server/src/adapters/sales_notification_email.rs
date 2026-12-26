@@ -26,11 +26,11 @@ pub struct ResendEmailDispatch {
 
 impl ResendEmailDispatch {
     fn build(from: String, key: String) -> Result<Self, BusinessError> {
-        if from.trim().is_empty() || from.len() > 998 || from.chars().any(char::is_control) {
+        if from.trim().is_empty() || from.chars().count() > 998 || from.chars().any(char::is_control) {
             return Err(not_configured());
         }
-        if key.len() < 16
-            || key.len() > 4096
+        if key.chars().count() < 16
+            || key.chars().count() > 4096
             || !key.is_ascii()
             || key
                 .chars()

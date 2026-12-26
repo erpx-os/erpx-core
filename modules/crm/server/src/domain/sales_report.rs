@@ -18,7 +18,7 @@ impl SalesReportQuery {
     pub fn validate(&self) -> Result<(), BusinessError> {
         for date in [&self.from, &self.to].into_iter().flatten() {
             let bytes = date.as_bytes();
-            if bytes.len() != 10
+            if date.chars().count() != 10
                 || bytes.iter().enumerate().any(|(i, byte)| {
                     if matches!(i, 4 | 7) {
                         *byte != b'-'
@@ -39,7 +39,7 @@ impl SalesReportQuery {
         .into_iter()
         .flatten()
         {
-            if id.len() > 200 || id.chars().any(char::is_control) {
+            if id.chars().count() > 200 || id.chars().any(char::is_control) {
                 return Err(request_invalid());
             }
         }

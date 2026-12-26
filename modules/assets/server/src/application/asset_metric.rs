@@ -48,15 +48,16 @@ impl AssetMetricActor {
     fn validate(&self, enforced: bool) -> Result<(), BusinessError> {
         if self.company_id.is_empty()
             || self.company_id.chars().any(char::is_control)
-            || self.company_id.len() > 200
+            || self.company_id.chars().count() > 200
         {
             return Err(invalid_request());
         }
-        for value in [&self.branch_id, &self.department_id] {
-            if let Some(value) = value {
-                if value.is_empty() || value.len() > 200 || value.chars().any(char::is_control) {
-                    return Err(invalid_request());
-                }
+        for value in [&self.branch_id, &self.department_id].into_iter().flatten() {
+            if value.is_empty()
+                || value.chars().count() > 200
+                || value.chars().any(char::is_control)
+            {
+                return Err(invalid_request());
             }
         }
         if enforced {
@@ -64,7 +65,10 @@ impl AssetMetricActor {
                 let Some(value) = value else {
                     return Err(invalid_request());
                 };
-                if value.is_empty() || value.len() > 200 || value.chars().any(char::is_control) {
+                if value.is_empty()
+                    || value.chars().count() > 200
+                    || value.chars().any(char::is_control)
+                {
                     return Err(invalid_request());
                 }
             }
@@ -429,6 +433,17 @@ mod tests {
         let mut empty_company = actor();
         empty_company.company_id = String::new();
         let error = handler.history_access(&empty_company).await.unwrap_err();
+        assert_eq!(error.code, "ASSETS_METRIC_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn actor_bound_counts_unicode_scalars() {
+        let (handler, _) = build_handler(EnforcementMode::Enforced, true, all_purchased());
+        let mut wide = actor();
+        wide.company_id = "é".repeat(200);
+        assert!(handler.history_access(&wide).await.is_ok());
+        wide.company_id = "é".repeat(201);
+        let error = handler.history_access(&wide).await.unwrap_err();
         assert_eq!(error.code, "ASSETS_METRIC_REQUEST_INVALID");
     }
 }

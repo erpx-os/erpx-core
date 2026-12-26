@@ -7,7 +7,8 @@ use crate::application::project_attachment::{
     ProjectAttachmentReceiptPlan, StoredProjectAttachmentReceipt,
 };
 use crate::domain::project_attachment::{
-    ProjectAttachmentActor, ProjectAttachmentTargetFacts, attachment_not_found,
+    ProjectAttachmentActor, ProjectAttachmentGrant, ProjectAttachmentTargetFacts,
+    ProjectAttachmentTargetType, attachment_changed, attachment_invalid, attachment_not_found,
     authorize_read, authorize_staging, idempotency_conflict,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -157,6 +158,72 @@ pub async fn authorize_project_attachment_stage_with_connection(
         target_id: facts.target_id,
         version: facts.version,
     })
+}
+
+fn next_version(grant: &ProjectAttachmentGrant, now: i64) -> Result<i64, BusinessError> {
+    if grant.target_type != ProjectAttachmentTargetType::Project
+        || grant.expected_version < 1
+        || grant.actor_id.is_empty()
+        || grant.company_id.as_str().is_empty()
+        || grant.witness.is_empty()
+        || RecordId::new(grant.target_id.as_str()).is_err()
+        || !(0..=9_007_199_254_740_991).contains(&now)
+    {
+        return Err(attachment_invalid());
+    }
+    let witness: serde_json::Value =
+        serde_json::from_str(&grant.witness).map_err(|_| attachment_changed())?;
+    if witness
+        != serde_json::json!({
+            "companyId": grant.company_id.as_str(),
+            "targetType": grant.target_type.as_str(),
+            "targetId": grant.target_id,
+            "ownerUserId": grant.actor_id,
+            "lifecycleStatus": "active",
+            "version": grant.expected_version,
+        })
+    {
+        return Err(attachment_changed());
+    }
+    grant
+        .expected_version
+        .checked_add(1)
+        .ok_or_else(attachment_changed)
+}
+
+pub async fn advance_project_attachment_target_with_connection(
+    connection: &mut PgConnection,
+    grant: &ProjectAttachmentGrant,
+    now: i64,
+) -> Result<i64, Error> {
+    let next = next_version(grant, now)?;
+    serializable_checked(&mut *connection)?;
+    if sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
+        .fetch_one(&mut *connection)
+        .await?
+        != "serializable"
+    {
+        return Err(PersistenceError::new("PROJECT_ATTACHMENT_TRANSACTION_REQUIRED").into());
+    }
+    let version: Option<i64> = sqlx::query_scalar(
+        "UPDATE staff_projects SET version=version+1,updated_at=$1 \
+         WHERE id=$2 AND company_id=$3 AND version=$4 AND lifecycle_status='active' \
+         AND iam_same_person(owner_user_id,$5,company_id) RETURNING version",
+    )
+    .bind(now)
+    .bind(&grant.target_id)
+    .bind(grant.company_id.as_str())
+    .bind(grant.expected_version)
+    .bind(&grant.actor_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(version) = version else {
+        return Err(attachment_changed().into());
+    };
+    if version != next {
+        return Err(attachment_changed().into());
+    }
+    Ok(version)
 }
 
 pub struct PgProjectAttachmentFacts<'a> {
@@ -320,5 +387,154 @@ impl ProjectAttachmentFactsRepository for PgProjectAttachmentFacts<'_> {
                 },
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::project_attachment::{ProjectAttachmentPurpose, witness};
+
+    fn grant() -> ProjectAttachmentGrant {
+        ProjectAttachmentGrant {
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            target_type: ProjectAttachmentTargetType::Project,
+            target_id: "project".into(),
+            expected_version: 3,
+            actor_id: "owner".into(),
+            capability: "projects.wbs",
+            purpose: ProjectAttachmentPurpose::NewWork,
+            witness: witness(&ProjectAttachmentTargetFacts {
+                company_id: "company".into(),
+                target_id: "project".into(),
+                owner_user_id: "owner".into(),
+                lifecycle_status: "active".into(),
+                version: 3,
+                is_owner: true,
+                is_member: true,
+            }),
+        }
+    }
+
+    #[test]
+    fn valid_grant_steps_exactly_once() {
+        assert_eq!(next_version(&grant(), 1_000).unwrap(), 4);
+    }
+
+    #[test]
+    fn forged_grants_are_invalid() {
+        let mut empty_witness = grant();
+        empty_witness.witness.clear();
+        assert_eq!(
+            next_version(&empty_witness, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_INVALID"
+        );
+        let mut empty_actor = grant();
+        empty_actor.actor_id.clear();
+        assert_eq!(
+            next_version(&empty_actor, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_INVALID"
+        );
+        let mut stale = grant();
+        stale.expected_version = 0;
+        assert_eq!(
+            next_version(&stale, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_INVALID"
+        );
+        let mut forged_target = grant();
+        forged_target.target_id.clear();
+        assert_eq!(
+            next_version(&forged_target, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_INVALID"
+        );
+        assert_eq!(
+            next_version(&grant(), -1).unwrap_err().code,
+            "PROJECT_ATTACHMENT_INVALID"
+        );
+    }
+
+    #[test]
+    fn version_overflow_is_changed() {
+        let mut grant = grant();
+        grant.expected_version = i64::MAX;
+        grant.witness = witness(&ProjectAttachmentTargetFacts {
+            version: i64::MAX,
+            ..ProjectAttachmentTargetFacts {
+                company_id: "company".into(),
+                target_id: "project".into(),
+                owner_user_id: "owner".into(),
+                lifecycle_status: "active".into(),
+                version: 3,
+                is_owner: true,
+                is_member: true,
+            }
+        });
+        assert_eq!(
+            next_version(&grant, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_CHANGED"
+        );
+    }
+
+    #[test]
+    fn mismatched_witness_is_changed() {
+        let mut foreign_owner = grant();
+        foreign_owner.witness = witness(&ProjectAttachmentTargetFacts {
+            owner_user_id: "other".into(),
+            ..ProjectAttachmentTargetFacts {
+                company_id: "company".into(),
+                target_id: "project".into(),
+                owner_user_id: "owner".into(),
+                lifecycle_status: "active".into(),
+                version: 3,
+                is_owner: true,
+                is_member: true,
+            }
+        });
+        assert_eq!(
+            next_version(&foreign_owner, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_CHANGED"
+        );
+        let mut stale_version = grant();
+        stale_version.witness = witness(&ProjectAttachmentTargetFacts {
+            version: 2,
+            ..ProjectAttachmentTargetFacts {
+                company_id: "company".into(),
+                target_id: "project".into(),
+                owner_user_id: "owner".into(),
+                lifecycle_status: "active".into(),
+                version: 3,
+                is_owner: true,
+                is_member: true,
+            }
+        });
+        assert_eq!(
+            next_version(&stale_version, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_CHANGED"
+        );
+        let mut frozen = grant();
+        frozen.witness = witness(&ProjectAttachmentTargetFacts {
+            lifecycle_status: "closed".into(),
+            ..ProjectAttachmentTargetFacts {
+                company_id: "company".into(),
+                target_id: "project".into(),
+                owner_user_id: "owner".into(),
+                lifecycle_status: "active".into(),
+                version: 3,
+                is_owner: true,
+                is_member: true,
+            }
+        });
+        assert_eq!(
+            next_version(&frozen, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_CHANGED"
+        );
+        let mut malformed = grant();
+        malformed.witness = "forged".into();
+        assert_eq!(
+            next_version(&malformed, 1_000).unwrap_err().code,
+            "PROJECT_ATTACHMENT_CHANGED"
+        );
     }
 }

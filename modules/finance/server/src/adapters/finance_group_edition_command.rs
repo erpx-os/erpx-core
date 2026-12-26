@@ -69,7 +69,7 @@ use super::money_snapshot::money_snapshot_scale;
 use super::native_finance_read_sql::{
     read_statement, FINANCE_RD_COMPANY_TOOL_ENABLED, FINANCE_RD_GROUP_EDITION_CONTENT,
     FINANCE_RD_GROUP_EDITION_OWNERSHIP, FINANCE_RD_GROUP_EDITION_POINT,
-    FINANCE_RD_GROUP_EDITION_SOURCE_ACQUISITION, FINANCE_RD_GROUP_EDITION_SOURCE_EFFECT,
+    FINANCE_RD_GROUP_EDITION_SOURCE_ACQUISITION,
     FINANCE_RD_GROUP_EDITION_SOURCE_LINES, FINANCE_RD_GROUP_EDITION_SOURCE_PAIR,
     FINANCE_RD_GROUP_EDITION_SOURCE_PERIODS, FINANCE_RD_GROUP_ENTITY_HOLDING_COMPANY,
     FINANCE_RD_INTERCOMPANY_PAIR_LINES, RD_GROUP_EDITION_SOURCE_CALC,
@@ -406,7 +406,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -435,7 +435,7 @@ fn valid_group_code(value: &str) -> bool {
         Some(first) if first.is_ascii_alphanumeric() => {}
         _ => return false,
     }
-    value.len() <= 80
+    value.chars().count() <= 80
         && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
@@ -448,14 +448,13 @@ fn valid_rate(value: &str) -> bool {
     if whole.is_empty() || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
-    if let Some(fraction) = fraction {
-        if fraction.is_empty()
-            || fraction.len() > 6
-            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    if let Some(fraction) = fraction
+        && (fraction.is_empty()
+            || fraction.chars().count() > 6
+            || !fraction.bytes().all(|byte| byte.is_ascii_digit()))
         {
             return false;
         }
-    }
     decimal_to_units(value, 6).is_ok_and(|units| units > BigInt::from(0))
 }
 
@@ -473,7 +472,7 @@ fn valid_existing_balance(value: &str) -> bool {
         None => true,
         Some(fraction) => {
             !fraction.is_empty()
-                && fraction.len() <= 2
+                && fraction.chars().count() <= 2
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }
     }
@@ -538,11 +537,10 @@ pub fn validate_edition_input(
     }
     let currency = validate_currency(&input.currency)?;
     let parent_id = optional_id(&input.parent_id)?;
-    if let Some(version) = input.parent_version {
-        if version < 1 {
+    if let Some(version) = input.parent_version
+        && version < 1 {
             return Err(validation_failed());
         }
-    }
     if !(2..=20).contains(&input.entities.len()) {
         return Err(validation_failed());
     }
@@ -577,11 +575,10 @@ pub fn validate_edition_input(
         {
             return Err(validation_failed());
         }
-        if let Some(rate) = &mapping.historical_rate {
-            if !valid_rate(rate) {
+        if let Some(rate) = &mapping.historical_rate
+            && !valid_rate(rate) {
                 return Err(validation_failed());
             }
-        }
         mappings.push(GroupMappingInput {
             account_id: mapping.account_id.clone(),
             group: validate_account(&mapping.group)?,
@@ -645,11 +642,10 @@ pub fn validate_edition_input(
         {
             return Err(validation_failed());
         }
-        if let Some(acquisition_id) = &adjustment.acquisition_id {
-            if acquisition_id.is_empty() {
+        if let Some(acquisition_id) = &adjustment.acquisition_id
+            && acquisition_id.is_empty() {
                 return Err(validation_failed());
             }
-        }
         if !valid_existing_balance(&adjustment.existing_debit_balance) {
             return Err(validation_failed());
         }
@@ -767,7 +763,7 @@ fn account_json(account: &GroupAccountInput) -> String {
 /// `JSON.stringify` over the Zod output; defaults materialized).
 fn edition_input_json(prepared: &PreparedEdition) -> String {
     let mut out = String::from("{");
-    let mut push = |out: &mut String, first: &mut bool, key: &str, raw: String| {
+    let push = |out: &mut String, first: &mut bool, key: &str, raw: String| {
         if !*first {
             out.push(',');
         }
@@ -1100,6 +1096,16 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct Receipt<'a, T> {
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 /// Commit the workflow receipt envelope on the caller's unit
 /// through the admitted `finance_command_receipt` kind, with the
 /// retained TS `nativeFinanceCommit` values. The business writes
@@ -1108,17 +1114,20 @@ async fn replay_decide(
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &FinanceGroupEditionCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    receipt: Receipt<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Receipt {
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = receipt;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1457,7 +1466,6 @@ struct EditionRow {
 }
 
 struct CalcRow {
-    id: String,
     input_json: String,
     result_json: String,
     source_hash: String,
@@ -1634,7 +1642,6 @@ async fn get_edition(
 
 fn calc_row(value: &Value) -> Result<CalcRow, Error> {
     Ok(CalcRow {
-        id: vstr(value, "id")?,
         input_json: vstr(value, "input_json")?,
         result_json: vstr(value, "result_json")?,
         source_hash: vstr(value, "source_hash")?,
@@ -1690,7 +1697,7 @@ fn evaluate_consolidation(
     let input: ConsolidationInput =
         serde_json::from_value(data).map_err(|_| unavailable())?;
     let result = consolidation(&input, 2).map_err(|_| unavailable())?;
-    let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
+    let _result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
     let hash = sha256_hex(&format!(
         "{{\"kind\":\"consolidation\",\"input\":{},\"policyId\":{},\"policyVersion\":{},\"currency\":{},\"scale\":{}}}",
         strip_json_ws(&calc.input_json),
@@ -1739,7 +1746,7 @@ fn validate_pair_definition(definition: &PairDefinition) -> Result<(), Error> {
         !whole.is_empty()
             && whole.bytes().all(|b| b.is_ascii_digit())
             && fraction
-                .is_none_or(|f| !f.is_empty() && f.len() <= 2 && f.bytes().all(|b| b.is_ascii_digit()))
+                .is_none_or(|f| !f.is_empty() && f.chars().count() <= 2 && f.bytes().all(|b| b.is_ascii_digit()))
             && decimal_to_units(body, 2).is_ok_and(|units| units > BigInt::from(0))
     };
     if reference.is_none()
@@ -2012,14 +2019,13 @@ impl SourceState {
     ) -> Result<(), Error> {
         // Register inline so the borrow checker keeps the TS
         // `add` (= register + accumulate) order per call site.
-        if let Some(old) = definitions.get(&account.code) {
-            if old != account {
+        if let Some(old) = definitions.get(&account.code)
+            && old != account {
                 return Err(invalid(
                     "GROUP_ACCOUNT_CONFLICT",
                     "Every group code must retain the same name and category.",
                 ));
             }
-        }
         definitions.insert(account.code.clone(), account.clone());
         let entry = map.entry(account.code.clone()).or_insert_with(|| BigInt::from(0));
         *entry += amount;
@@ -2141,7 +2147,7 @@ async fn compute_source(
         .iter()
         .map(|mapping| (mapping.account_id.as_str(), mapping))
         .collect();
-    let mut nci_profit_attribution = BigInt::from(0);
+    let nci_profit_attribution = BigInt::from(0);
     for entity in &input.entities {
         let registration =
             read_registration(c, facts, &actor.holding_id, &entity.company_id, &entity.chart_id)
@@ -2299,10 +2305,12 @@ async fn compute_source(
         actor,
         facts,
         input,
-        state,
-        entities_evidence,
-        account_mappings,
-        nci_profit_attribution,
+        SourceTail {
+            state,
+            entities_evidence,
+            account_mappings,
+            nci_profit_attribution,
+        },
     )
     .await
 }
@@ -2316,6 +2324,13 @@ fn entity_evidence<'a>(
         .find(|entity| entity.definition.company_id == company_id)
 }
 
+struct SourceTail<'a> {
+    state: SourceState,
+    entities_evidence: Vec<EntityEvidence>,
+    account_mappings: BTreeMap<&'a str, &'a GroupMappingInput>,
+    nci_profit_attribution: BigInt,
+}
+
 /// Continuation of `compute_source`: intercompany eliminations,
 /// acquisition eliminations, owned adjustments, the balance
 /// proof, the retained result and the source hash.
@@ -2324,14 +2339,17 @@ async fn compute_source_tail(
     actor: &FinanceGroupEditionCommandActor,
     facts: &FinanceGroupEditionCommandFacts,
     input: &PreparedEdition,
-    mut state: SourceState,
-    mut entities_evidence: Vec<EntityEvidence>,
-    account_mappings: BTreeMap<&str, &GroupMappingInput>,
-    mut nci_profit_attribution: BigInt,
+    tail: SourceTail<'_>,
 ) -> Result<SourceOutcome, Error> {
-    let mut adjustments_evidence: Vec<AdjustmentEvidence> = Vec::new();
+    let SourceTail {
+        mut state,
+        entities_evidence,
+        account_mappings,
+        nci_profit_attribution,
+    } = tail;
+    let adjustments_evidence: Vec<AdjustmentEvidence> = Vec::new();
     let mut eliminations_evidence: Vec<EliminationEvidence> = Vec::new();
-    let mut acquisitions_evidence: Vec<AcquisitionEvidence> = Vec::new();
+    let acquisitions_evidence: Vec<AcquisitionEvidence> = Vec::new();
     // Intercompany eliminations (schema duplicates already fail
     // at validation; the retained application check is kept).
     {
@@ -2475,8 +2493,8 @@ async fn compute_source_acquisitions(
     mut state: SourceState,
     entities_evidence: Vec<EntityEvidence>,
     account_mappings: BTreeMap<&str, &GroupMappingInput>,
-    mut nci_profit_attribution: BigInt,
-    mut adjustments_evidence: Vec<AdjustmentEvidence>,
+    nci_profit_attribution: BigInt,
+    adjustments_evidence: Vec<AdjustmentEvidence>,
     eliminations_evidence: Vec<EliminationEvidence>,
     mut acquisitions_evidence: Vec<AcquisitionEvidence>,
 ) -> Result<SourceOutcome, Error> {
@@ -2632,8 +2650,7 @@ async fn compute_source_acquisitions(
         let net = minor_bigint(&acquisition, "identifiable_net_assets_minor")?
             - minor_bigint(&acquisition, "deferred_tax_minor")?;
         let source_net: BigInt = equity_at_acquisition
-            .values()
-            .map(|amount| amount.clone())
+            .values().cloned()
             .sum();
         if -source_net != net {
             return Err(conflict(
@@ -2968,14 +2985,14 @@ async fn compute_source_adjustments(
             ));
         }
     }
-    let cumulative_total: BigInt = state.cumulative.values().map(|v| v.clone()).sum();
+    let cumulative_total: BigInt = state.cumulative.values().cloned().sum();
     if cumulative_total != BigInt::from(0) {
         return Err(conflict(
             "GROUP_BALANCE_SHEET_UNBALANCED",
             "Group balance-sheet sources and reviewed adjustments must balance.",
         ));
     }
-    let profit: BigInt = -(state.interval.values().map(|v| v.clone()).sum::<BigInt>());
+    let profit: BigInt = -(state.interval.values().cloned().sum::<BigInt>());
     let result = SourceResult {
         currency: input.currency.clone(),
         start_date: input.start_date.clone(),
@@ -3014,6 +3031,14 @@ async fn expect_one(result: sqlx::postgres::PgQueryResult) -> Result<(), Error> 
     Ok(())
 }
 
+struct EditionInsert<'a> {
+    csv: &'a str,
+    export_hash: &'a str,
+    parent: Option<&'a EditionRow>,
+    id: &'a str,
+    now: i64,
+}
+
 /// `finance_group_edition_prepare` statement SQL with typed
 /// binds (notification_statement.rs). The evidence/result/CSV
 /// values cross the owner-write validator's per-value bound, so
@@ -3024,12 +3049,15 @@ async fn insert_edition_row(
     actor: &FinanceGroupEditionCommandActor,
     prepared: &PreparedEdition,
     outcome: &SourceOutcome,
-    csv: &str,
-    export_hash: &str,
-    parent: Option<&EditionRow>,
-    id: &str,
-    now: i64,
+    insert: EditionInsert<'_>,
 ) -> Result<(), Error> {
+    let EditionInsert {
+        csv,
+        export_hash,
+        parent,
+        id,
+        now,
+    } = insert;
     let parent_id = parent.map(|parent| parent.id.as_str());
     let root_id = parent.map_or(id, |parent| parent.root_id.as_str());
     let edition = parent.map_or(1, |parent| parent.edition + 1);
@@ -3248,11 +3276,13 @@ pub async fn prepare_group_edition(
         actor,
         &prepared,
         &outcome,
-        &csv,
-        &export_hash,
-        parent.as_ref(),
-        &id,
-        now,
+        EditionInsert {
+            csv: &csv,
+            export_hash: &export_hash,
+            parent: parent.as_ref(),
+            id: &id,
+            now,
+        },
     )
     .await?;
     let result = PreparedGroupEditionResult {
@@ -3262,7 +3292,28 @@ pub async fn prepare_group_edition(
         source_hash: outcome.hash.clone(),
     };
     let hash = fingerprint(actor, PREPARE_OPERATION, &id, &input_json);
-    commit_receipt(c, actor, PREPARE_OPERATION, &id, 1, &hash, command, now, &result).await
+    commit_receipt(
+        c,
+        actor,
+        Receipt {
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            version: 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await
+}
+
+pub struct Decision<'a> {
+    pub command: &'a CommandKey,
+    pub edition_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a GroupEditionDecisionInput,
+    pub now: i64,
 }
 
 /// `decideGroupReportEdition` successor: authorize, replay,
@@ -3273,12 +3324,15 @@ pub async fn decide_group_edition(
     c: &mut PgConnection,
     actor: &FinanceGroupEditionCommandActor,
     facts: &FinanceGroupEditionCommandFacts,
-    command: &CommandKey,
-    edition_id: &str,
-    action: &str,
-    input: &GroupEditionDecisionInput,
-    now: i64,
+    args: Decision<'_>,
 ) -> Result<DecidedGroupEditionResult, Error> {
+    let Decision {
+        command,
+        edition_id,
+        action,
+        input,
+        now,
+    } = args;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3358,13 +3412,15 @@ pub async fn decide_group_edition(
     commit_receipt(
         c,
         actor,
-        operation,
-        edition_id,
-        decision.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        Receipt {
+            operation,
+            record_id: edition_id,
+            version: decision.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }

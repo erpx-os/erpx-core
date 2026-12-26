@@ -335,14 +335,14 @@ pub fn next_action(
 /// `NaN`/unset for the native snapshot.
 pub fn due_at_millis(needed_date: Option<&str>) -> Option<i64> {
     let due = needed_date.filter(|text| !text.is_empty())?;
-    let bytes = due.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    let chars: Vec<char> = due.chars().collect();
+    if chars.len() != 10 || chars[4] != '-' || chars[7] != '-' {
         return None;
     }
-    if bytes
+    if chars
         .iter()
         .enumerate()
-        .any(|(index, byte)| !matches!(index, 4 | 7) && !byte.is_ascii_digit())
+        .any(|(index, c)| !matches!(index, 4 | 7) && !c.is_ascii_digit())
     {
         return None;
     }
@@ -666,6 +666,8 @@ mod tests {
         assert_eq!(due_at_millis(Some("")), None);
         assert_eq!(due_at_millis(Some("2026-13-01")), None);
         assert_eq!(due_at_millis(Some("10/11/2026")), None);
+        assert_eq!(due_at_millis(Some("2026-1\u{00e9}-10")), None);
+        assert_eq!(due_at_millis(Some("\u{1f600}026-11-10")), None);
 
         let mut untitled = facts("draft");
         untitled.title = String::new();

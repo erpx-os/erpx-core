@@ -29,6 +29,13 @@ fn admin() -> PlatformActor {
 fn auditor() -> PlatformActor {
     actor("platform_auditor")
 }
+fn other_admin() -> PlatformActor {
+    PlatformActor {
+        user_id: "platform-operator-2".into(),
+        assignment_id: "platform-assignment-2".into(),
+        role: "platform_admin".into(),
+    }
+}
 fn resource_slot(id: &str) -> PlatformResourceSlot {
     let upper = id.to_ascii_uppercase();
     PlatformResourceSlot {
@@ -184,6 +191,44 @@ async fn provisioning_activates_once_retains_history_and_rolls_back_a_failed_bin
                 )
                 .await,
                 3
+            );
+            let denied_replay = provision_holding(
+                &auditor(),
+                &store,
+                &slot,
+                &input(&slot, "northstar"),
+                "platform-provisioning-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied_replay.code, "FORBIDDEN");
+            let other_replay = provision_holding(
+                &other_admin(),
+                &store,
+                &slot,
+                &input(&slot, "northstar"),
+                "platform-provisioning-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(other_replay.code, "IDEMPOTENCY_CONFLICT");
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT count(*)::bigint FROM platform_holding_provisioning_events WHERE holding_id='h004'"
+                )
+                .await,
+                3
+            );
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT count(*)::bigint FROM holding_bindings WHERE holding_id='h004'"
+                )
+                .await,
+                1
             );
             let after = provisioning_snapshot(&admin(), &store, std::slice::from_ref(&slot))
                 .await
@@ -436,6 +481,44 @@ async fn operations_summary_reads_real_queues_and_recovery_is_reviewed_idempoten
                 .await,
                 1
             );
+            let denied_replay = recover_dead_letter_job(
+                &auditor(),
+                &store,
+                &holding_identity("h001", "acme"),
+                &recovery,
+                "platform-recovery-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied_replay.code, "FORBIDDEN");
+            let other_replay = recover_dead_letter_job(
+                &other_admin(),
+                &store,
+                &holding_identity("h001", "acme"),
+                &recovery,
+                "platform-recovery-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(other_replay.code, "IDEMPOTENCY_CONFLICT");
+            assert_eq!(
+                count(
+                    &holding,
+                    "SELECT count(*)::bigint FROM command_receipts WHERE command_id='platform-recovery-key-1'"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(
+                    &holding,
+                    "SELECT count(*)::bigint FROM audit_events WHERE command_id='platform-recovery-key-1'"
+                )
+                .await,
+                1
+            );
             sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at,next_attempt_at,attempts,last_error,dead_letter_at) VALUES('platform-test-native-dead','command-native','field.order.created','field_order','order-native',1,'{}',$1,$1,6,'NATIVE_TIMEOUT',$2)").bind(NOW-500).bind(NOW-500).execute(holding.raw()).await.unwrap();
             let native_recovery=recover_dead_letter_job(&admin(),&store,&holding_identity("h001","acme"),&RecoverDeadLetterInput{event_id:"platform-test-native-dead".into(),expected_attempts:6,expected_last_error:Some("NATIVE_TIMEOUT".into()),reason:"Native projector is healthy; replay the owned event.".into()},"platform-recovery-key-native",NOW).await.unwrap();
             assert_eq!(native_recovery.status,"queued");
@@ -666,6 +749,41 @@ async fn holding_migrations_run_once_with_control_receipt_and_holdings_isolation
                     )
                     .await,
                     2
+                );
+                let denied_replay = run_holding_migration(
+                    &auditor(),
+                    &store,
+                    &holding_identity("h001", "acme"),
+                    &migration_input("h001"),
+                    "platform-migration-key-1",
+                    NOW + 1,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(denied_replay.code, "FORBIDDEN");
+                let other_replay = run_holding_migration(
+                    &other_admin(),
+                    &store,
+                    &holding_identity("h001", "acme"),
+                    &migration_input("h001"),
+                    "platform-migration-key-1",
+                    NOW + 1,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(other_replay.code, "IDEMPOTENCY_CONFLICT");
+                assert_eq!(
+                    count(
+                        &control,
+                        "SELECT count(*)::bigint FROM platform_migration_runs \
+                         WHERE idempotency_key='platform-migration-key-1'"
+                    )
+                    .await,
+                    1
+                );
+                assert_eq!(
+                    count(&h001, "SELECT count(*)::bigint FROM erpx_migrations").await,
+                    h001_applied
                 );
 
                 let conflict = run_holding_migration(

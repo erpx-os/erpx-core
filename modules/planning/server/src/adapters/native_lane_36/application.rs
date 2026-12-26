@@ -5,6 +5,7 @@
 //! only validates the envelope and applies the response bound.
 
 use super::domain::{LaneData, LaneScope};
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
@@ -14,13 +15,34 @@ use std::{future::Future, pin::Pin};
 /// cross the port.
 pub const MAX_ROWS: usize = 500;
 
+pub const MAX_PLAN_ROWS: usize = 5000;
+
 pub type LaneReadFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+pub struct LanePlanRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+}
 
 /// Composition injects the owner reader behind this port. The owner owns the
 /// statement, the projection and the authorization-safe scope; the router only
 /// transports the validated facts.
 pub trait LaneRead: Send + Sync {
     fn read<'a>(&'a self, scope: &'a LaneScope) -> LaneReadFuture<'a, LaneData>;
+
+    fn execute_plan<'a>(&'a self, _request: LanePlanRequest<'a>) -> LaneReadFuture<'a, Value> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PLANNING_LANE36_PLAN_UNAVAILABLE",
+                "The native Planning plan execution is unavailable.",
+            ))
+        })
+    }
 }
 
 fn unavailable() -> BusinessError {
@@ -44,6 +66,35 @@ pub async fn handle(reader: &dyn LaneRead, scope: LaneScope) -> Result<Value, Bu
         "companyId": scope.company_id,
         "branchId": scope.branch,
     }))
+}
+
+pub fn plan_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PLANNING_LANE36_PLAN_UNAVAILABLE",
+        "The native Planning plan execution is unavailable.",
+    )
+}
+
+pub async fn handle_plan(
+    reader: &dyn LaneRead,
+    request: LanePlanRequest<'_>,
+) -> Result<Value, BusinessError> {
+    let executed = reader.execute_plan(request).await?;
+    let object = executed.as_object().ok_or_else(plan_unavailable)?;
+    if let Some(rows) = object.get("rows") {
+        let rows = rows.as_array().ok_or_else(plan_unavailable)?;
+        if rows.len() > MAX_PLAN_ROWS || !rows.iter().all(Value::is_object) {
+            return Err(plan_unavailable());
+        }
+    }
+    if ["rows", "affected", "value"]
+        .iter()
+        .all(|key| !object.contains_key(*key))
+    {
+        return Err(plan_unavailable());
+    }
+    Ok(executed)
 }
 
 #[cfg(test)]

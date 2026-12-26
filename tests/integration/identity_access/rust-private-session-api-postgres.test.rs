@@ -19,6 +19,452 @@ async fn document(system: &account::System) -> serde_json::Value {
 use std::sync::Arc;
 use tower::ServiceExt;
 
+#[cfg(feature = "existing-business")]
+pub const FINANCE_WORKFLOW_MANIFEST_ENV: &str = "ERPX_FINANCE_WORKFLOW_MANIFEST";
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub fn finance_workflow_manifest() -> String {
+    anchor().0.clone()
+}
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub fn finance_workflow_trust() -> String {
+    anchor().1.clone()
+}
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub const FINANCE_REEXEC_ENV: &str = "ERPX_PRIVATE_SESSION_FINANCE_REEXEC";
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub fn ensure_finance_reexec(test: &str) -> bool {
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    let trust = std::env::var(trust_env).unwrap_or_default();
+    let manifest = std::env::var(FINANCE_WORKFLOW_MANIFEST_ENV).unwrap_or_default();
+    if std::env::var(FINANCE_REEXEC_ENV).as_deref() == Ok(test) {
+        assert!(
+            !trust.is_empty() && !manifest.is_empty(),
+            "finance re-exec child missing verified trust pair"
+        );
+        assert_eq!(finance_workflow_manifest(), manifest);
+        assert_eq!(finance_workflow_trust(), trust);
+        return false;
+    }
+    if !trust.is_empty() || !manifest.is_empty() {
+        assert_eq!(finance_workflow_manifest(), manifest);
+        assert_eq!(finance_workflow_trust(), trust);
+        return false;
+    }
+    let manifest = finance_workflow_manifest();
+    let trust = finance_workflow_trust();
+    assert!(
+        !manifest.is_empty() && !trust.is_empty(),
+        "finance re-exec verified trust pair unavailable"
+    );
+    let mut child = std::process::Command::new(
+        std::env::current_exe().expect("finance re-exec test binary path"),
+    );
+    child.env_clear();
+    for name in ["PATH", "HOME", "TMPDIR", "ERPX_TEST_ADMIN_URL", "ERPX_TEST_PG_BIN"] {
+        if let Some(value) = std::env::var_os(name) {
+            child.env(name, value);
+        }
+    }
+    let output = child
+        .env(trust_env, &trust)
+        .env(FINANCE_WORKFLOW_MANIFEST_ENV, &manifest)
+        .env(FINANCE_REEXEC_ENV, test)
+        .args([test, "--exact"])
+        .output()
+        .expect("finance re-exec child run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "finance re-exec child {test} failed ({}):\n{stdout}\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains(&format!("test {test} ... ok")),
+        "finance re-exec child {test} did not execute:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "finance re-exec child {test} did not execute:\n{stdout}\n{stderr}"
+    );
+    true
+}
+#[cfg(feature = "existing-business")]
+fn anchor() -> &'static (String, String) {
+    use std::sync::OnceLock;
+    static ANCHOR: OnceLock<(String, String)> = OnceLock::new();
+    ANCHOR.get_or_init(|| {
+    use erpx_catalog::{
+        Ed25519Trust, Manifest, Migration, ProductId, RingSeal, SealPort, Surface, TrustSnapshot,
+        TrustedEntry, Version, WorkflowRef, sign,
+    };
+    use erpx_platform_composition::workflow_install::{
+        MandatoryWorkflowAdmission, SignedManifestTrust, load_trust,
+    };
+    use erpx_platform_shared_server::public::CompanyId;
+    let company = CompanyId::new("company").unwrap();
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    let trust_path = std::env::var(trust_env).unwrap_or_default();
+    let manifest_env = std::env::var(FINANCE_WORKFLOW_MANIFEST_ENV).unwrap_or_default();
+    if trust_path.is_empty() != manifest_env.is_empty() {
+        panic!(
+            "ARCH-05 canonical signer absent: ERPX_CATALOG_TRUST_CONFIG and ERPX_FINANCE_WORKFLOW_MANIFEST must be set together or both unset; partial trust configuration refused"
+        );
+    }
+    if !trust_path.is_empty() {
+        let trust = load_trust(std::path::Path::new(&trust_path)).unwrap_or_else(|error| {
+            panic!(
+                "ARCH-05 canonical signer absent: ERPX_CATALOG_TRUST_CONFIG snapshot rejected: {}",
+                error.code
+            )
+        });
+        let raw = std::fs::read_to_string(&manifest_env).unwrap_or_else(|_| {
+            panic!("ARCH-05 canonical signer absent: signed finance manifest unreadable at ERPX_FINANCE_WORKFLOW_MANIFEST")
+        });
+        let manifest = Manifest::from_json(&raw).unwrap_or_else(|_| {
+            panic!("ARCH-05 canonical signer absent: signed finance manifest invalid at ERPX_FINANCE_WORKFLOW_MANIFEST")
+        });
+        MandatoryWorkflowAdmission::from_verified_manifest(&trust, &manifest, &company)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "ARCH-05 canonical signer absent: signed finance manifest rejected for company company: {}",
+                    error.code
+                )
+            });
+        return (manifest_env, trust_path);
+    }
+    let key = RingSeal.generate().unwrap();
+    let mut manifest = Manifest {
+        schema: 1,
+        product_id: ProductId::new("finance").unwrap(),
+        owner: "finance-team".into(),
+        publisher: "ERPX".into(),
+        version: Version::new(1, 0, 0),
+        digest: "a".repeat(64),
+        signature: None,
+        provides_api_major: 3,
+        requires_api_major_min: 2,
+        surfaces: vec![Surface::Standalone],
+        permissions: Vec::new(),
+        routes: vec!["/finance".into()],
+        entrypoint: "/finance".into(),
+        depends_on: Vec::new(),
+        companies: vec![company.as_str().to_owned()],
+        migration: Migration {
+            id: "m1".into(),
+            reversible: true,
+        },
+        default_workflow: Some(WorkflowRef::new("approve", 3).unwrap()),
+    };
+    manifest.signature = Some(sign(key.pkcs8(), &manifest).unwrap());
+    let entry = TrustedEntry::new(
+        manifest.publisher.clone(),
+        manifest.owner.clone(),
+        manifest.product_id.clone(),
+        &hex::encode(key.public_key()),
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let snapshot = TrustSnapshot::new(vec![entry], now, 86_400);
+    let trust =
+        SignedManifestTrust::new(Ed25519Trust::from_snapshot(snapshot.clone(), now).unwrap());
+    MandatoryWorkflowAdmission::from_verified_manifest(&trust, &manifest, &company).unwrap_or_else(
+        |error| {
+            panic!(
+                "ARCH-05 signed finance workflow admission rejected for company company: {}",
+                error.code
+            )
+        },
+    );
+    let dir = anchor_dir();
+    let manifest_file = dir.join("finance-workflow-manifest.json");
+    let trust_file = dir.join("finance-workflow-trust.json");
+    write_anchor_file(
+        &manifest_file,
+        &serde_json::to_string(&manifest).unwrap(),
+        "ARCH-05 signed finance workflow manifest unwritable",
+    );
+    let trust_json = serde_json::json!({
+        "issued_at_unix": snapshot.issued_at_unix,
+        "max_age_secs": snapshot.max_age_secs,
+        "entries": snapshot.entries.iter().map(|entry| serde_json::json!({
+            "publisher": entry.publisher,
+            "owner": entry.owner,
+            "product_id": entry.product_id.as_str(),
+            "public_key_hex": hex::encode(entry.public_key),
+        })).collect::<Vec<_>>(),
+    });
+    write_anchor_file(
+        &trust_file,
+        &serde_json::to_string(&trust_json).unwrap(),
+        "ARCH-05 signed finance workflow trust unwritable",
+    );
+    let file_trust = load_trust(&trust_file).unwrap_or_else(|error| {
+        panic!(
+            "ARCH-05 signed finance workflow trust unwritable: {}",
+            error.code
+        )
+    });
+    let raw = std::fs::read_to_string(&manifest_file)
+        .unwrap_or_else(|_| panic!("ARCH-05 signed finance workflow manifest unwritable"));
+    let verified = Manifest::from_json(&raw)
+        .unwrap_or_else(|_| panic!("ARCH-05 signed finance workflow manifest unwritable"));
+    MandatoryWorkflowAdmission::from_verified_manifest(&file_trust, &verified, &company)
+        .unwrap_or_else(|error| {
+            panic!(
+                "ARCH-05 signed finance workflow admission rejected for company company: {}",
+                error.code
+            )
+        });
+    (
+        manifest_file.display().to_string(),
+        trust_file.display().to_string(),
+    )
+    })
+}
+#[cfg(feature = "existing-business")]
+fn anchor_token() -> String {
+    use std::io::Read as _;
+    let mut bytes = [0u8; 16];
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        if file.read_exact(&mut bytes).is_ok() {
+            return hex::encode(bytes);
+        }
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let mixed = now
+        ^ (u64::from(std::process::id()) << 32)
+        ^ COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    hex::encode(mixed.to_be_bytes())
+}
+#[cfg(feature = "existing-business")]
+fn anchor_dir() -> std::path::PathBuf {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    for _ in 0..64 {
+        let candidate =
+            std::env::temp_dir().join(format!("erpx-finance-workflow-anchor-{}", anchor_token()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => {
+                let meta = std::fs::symlink_metadata(&candidate).unwrap_or_else(|_| {
+                    panic!("ARCH-05 signed finance workflow anchor directory unavailable")
+                });
+                assert!(
+                    meta.is_dir()
+                        && !meta.file_type().is_symlink()
+                        && meta.permissions().mode() & 0o077 == 0,
+                    "ARCH-05 signed finance workflow anchor directory unavailable"
+                );
+                return candidate.canonicalize().unwrap_or_else(|_| {
+                    panic!("ARCH-05 signed finance workflow anchor directory unavailable")
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => panic!("ARCH-05 signed finance workflow anchor directory unavailable"),
+        }
+    }
+    panic!("ARCH-05 signed finance workflow anchor directory unavailable")
+}
+#[cfg(feature = "existing-business")]
+fn write_anchor_file(path: &std::path::Path, contents: &str, message: &'static str) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap_or_else(|_| panic!("{}", message));
+    file.write_all(contents.as_bytes())
+        .unwrap_or_else(|_| panic!("{}", message));
+}
+#[cfg(feature = "existing-business")]
+pub const ADMISSION_CASE_ENV: &str = "ERPX_PRIVATE_SESSION_ADMISSION_CASE";
+#[cfg(feature = "existing-business")]
+pub const ADMISSION_MANIFEST_ENV: &str = "ERPX_PRIVATE_SESSION_ADMISSION_MANIFEST";
+#[cfg(feature = "existing-business")]
+fn admission_files() -> (String, String, String, String, String) {
+    use erpx_catalog::{
+        Manifest, Migration, ProductId, RingSeal, SealPort, Surface, TrustSnapshot, TrustedEntry,
+        Version, WorkflowRef, sign,
+    };
+    use erpx_platform_composition::workflow_install::{MandatoryWorkflowAdmission, load_trust};
+    use erpx_platform_shared_server::public::CompanyId;
+    let key = RingSeal.generate().unwrap();
+    let signed = |companies: Vec<String>| {
+        let mut manifest = Manifest {
+            schema: 1,
+            product_id: ProductId::new("finance").unwrap(),
+            owner: "finance-team".into(),
+            publisher: "ERPX".into(),
+            version: Version::new(1, 0, 0),
+            digest: "a".repeat(64),
+            signature: None,
+            provides_api_major: 3,
+            requires_api_major_min: 2,
+            surfaces: vec![Surface::Standalone],
+            permissions: Vec::new(),
+            routes: vec!["/finance".into()],
+            entrypoint: "/finance".into(),
+            depends_on: Vec::new(),
+            companies,
+            migration: Migration {
+                id: "m1".into(),
+                reversible: true,
+            },
+            default_workflow: Some(WorkflowRef::new("approve", 3).unwrap()),
+        };
+        manifest.signature = Some(sign(key.pkcs8(), &manifest).unwrap());
+        manifest
+    };
+    let valid = signed(vec!["company".into()]);
+    let foreign = signed(vec!["foreign-company".into()]);
+    let entry = TrustedEntry::new(
+        valid.publisher.clone(),
+        valid.owner.clone(),
+        valid.product_id.clone(),
+        &hex::encode(key.public_key()),
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let snapshot = TrustSnapshot::new(vec![entry], now, 86_400);
+    let dir = anchor_dir();
+    let valid_file = dir.join("admission-manifest.json");
+    let foreign_file = dir.join("admission-foreign-manifest.json");
+    let bogus_file = dir.join("admission-bogus-manifest.json");
+    let trust_file = dir.join("admission-trust.json");
+    write_anchor_file(
+        &valid_file,
+        &serde_json::to_string(&valid).unwrap(),
+        "site-a admission manifest unwritable",
+    );
+    write_anchor_file(
+        &foreign_file,
+        &serde_json::to_string(&foreign).unwrap(),
+        "site-a admission manifest unwritable",
+    );
+    write_anchor_file(
+        &bogus_file,
+        "not-json",
+        "site-a admission manifest unwritable",
+    );
+    let trust_json = serde_json::json!({
+        "issued_at_unix": snapshot.issued_at_unix,
+        "max_age_secs": snapshot.max_age_secs,
+        "entries": snapshot.entries.iter().map(|entry| serde_json::json!({
+            "publisher": entry.publisher,
+            "owner": entry.owner,
+            "product_id": entry.product_id.as_str(),
+            "public_key_hex": hex::encode(entry.public_key),
+        })).collect::<Vec<_>>(),
+    });
+    write_anchor_file(
+        &trust_file,
+        &serde_json::to_string(&trust_json).unwrap(),
+        "site-a admission trust unwritable",
+    );
+    let file_trust = load_trust(&trust_file).unwrap_or_else(|error| {
+        panic!("site-a admission trust unwritable: {}", error.code)
+    });
+    let raw = std::fs::read_to_string(&valid_file)
+        .unwrap_or_else(|_| panic!("site-a admission manifest unwritable"));
+    let verified = Manifest::from_json(&raw)
+        .unwrap_or_else(|_| panic!("site-a admission manifest unwritable"));
+    MandatoryWorkflowAdmission::from_verified_manifest(
+        &file_trust,
+        &verified,
+        &CompanyId::new("company").unwrap(),
+    )
+    .unwrap_or_else(|error| {
+        panic!(
+            "site-a admission ephemeral pair rejected for company company: {}",
+            error.code
+        )
+    });
+    (
+        dir.display().to_string(),
+        valid_file.display().to_string(),
+        foreign_file.display().to_string(),
+        bogus_file.display().to_string(),
+        trust_file.display().to_string(),
+    )
+}
+#[cfg(feature = "existing-business")]
+fn ensure_admission_case(test: &str) -> bool {
+    if std::env::var(ADMISSION_CASE_ENV).is_ok() {
+        assert!(
+            std::env::var("ERPX_TEST_ADMIN_URL").is_ok_and(|value| !value.is_empty()),
+            "site-a admission child requires ERPX_TEST_ADMIN_URL"
+        );
+        return false;
+    }
+    let (dir, valid, foreign, bogus, trust) = admission_files();
+    let absent_manifest = format!("{dir}/absent-manifest.json");
+    let absent_trust = format!("{dir}/absent-trust.json");
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    for (case, manifest, case_trust) in [
+        ("trust-absent", valid.as_str(), None),
+        ("trust-empty", valid.as_str(), Some("")),
+        ("trust-invalid", valid.as_str(), Some(absent_trust.as_str())),
+        ("manifest-absent", absent_manifest.as_str(), Some(trust.as_str())),
+        ("manifest-invalid", bogus.as_str(), Some(trust.as_str())),
+        ("admission-invalid", foreign.as_str(), Some(trust.as_str())),
+        ("positive", valid.as_str(), Some(trust.as_str())),
+    ] {
+        let mut child = std::process::Command::new(
+            std::env::current_exe().expect("site-a admission test binary path"),
+        );
+        child.env_clear();
+        for name in ["PATH", "HOME", "TMPDIR", "ERPX_TEST_ADMIN_URL", "ERPX_TEST_PG_BIN"] {
+            if let Some(value) = std::env::var_os(name) {
+                child.env(name, value);
+            }
+        }
+        child
+            .env(ADMISSION_CASE_ENV, case)
+            .env(ADMISSION_MANIFEST_ENV, manifest);
+        if let Some(value) = case_trust {
+            child.env(trust_env, value);
+        }
+        let output = child
+            .args([test, "--exact"])
+            .output()
+            .expect("site-a admission child run");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "site-a admission child {case} failed ({}):\n{stdout}\n{stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains(&format!("test {test} ... ok")),
+            "site-a admission child {case} did not execute:\n{stdout}\n{stderr}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "site-a admission child {case} did not execute:\n{stdout}\n{stderr}"
+        );
+    }
+    true
+}
+
 async fn check_and_close(runtime: DevelopmentApiRuntime, checks: impl Future<Output = ()>) {
     let result = {
         let mut checks = std::pin::pin!(checks);
@@ -350,15 +796,36 @@ async fn session_only_router_keeps_anonymous_null_and_closed_host_proxy_method_c
 async fn assembly_refuses_wrong_tracks_missing_changed_extra_receipts_and_stale_registry_without_auto_repair()
  {
     account::with_system(|system|async move{
-  let original=document(&system).await;let mut swapped=original.clone();swapped["control"]=original["holdings"][0]["database"].clone();swapped["holdings"][0]["database"]=original["control"].clone();
-  let config=DevelopmentApiConfiguration::parse(&swapped.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_SCHEMA_MISMATCH")));
-  let (name,checksum):(String,String)=sqlx::query_as("SELECT name,checksum FROM erpx_migration_receipts() ORDER BY name LIMIT 1").fetch_one(system.control.raw()).await.unwrap();
-  // These metadata mutations touch only the exact leased disposable fixture.
-  // They are restored explicitly by the test, never by bootstrap.
+  async fn admin_connection(pool:&erpx_platform_runtime_server::public::postgres::DatabasePool,slot:&str)->sqlx::postgres::PgConnection{
+   use sqlx::{Connection,postgres::PgConnectOptions};
+   use std::str::FromStr;
+   let leased=fixture::scoped(pool,slot).await;
+   sqlx::postgres::PgConnection::connect_with(&PgConnectOptions::from_str(leased["url"].as_str().unwrap()).unwrap()).await.unwrap()
+  }
+  async fn replace_receipts(connection:&mut sqlx::postgres::PgConnection,receipts:&[(String,String)]){
+   use sqlx::Connection;
+   let mut tx=connection.begin().await.unwrap();
+   sqlx::query("DELETE FROM erpx_migrations").execute(&mut *tx).await.unwrap();
+   for (name,checksum) in receipts{sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES($1,$2)").bind(name).bind(checksum).execute(&mut *tx).await.unwrap();}
+   tx.commit().await.unwrap();
+  }
+  let mut original=document(&system).await;original["financeJournalReads"]=serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+  let mut swapped=original.clone();swapped["control"]=original["holdings"][0]["database"].clone();swapped["holdings"][0]["database"]=original["control"].clone();
+  let config=DevelopmentApiConfiguration::parse(&swapped.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_DATABASE_UNAVAILABLE")));
+  let mut control_admin=admin_connection(&system.control,"control_db").await;
+  let mut holding_admin=admin_connection(&system.holdings[0],"h001_db").await;
+  let control_receipts:Vec<(String,String)>=sqlx::query_as("SELECT name,checksum FROM erpx_migrations ORDER BY name").fetch_all(&mut control_admin).await.unwrap();
+  let holding_receipts:Vec<(String,String)>=sqlx::query_as("SELECT name,checksum FROM erpx_migrations ORDER BY name").fetch_all(&mut holding_admin).await.unwrap();
+  replace_receipts(&mut control_admin,&holding_receipts).await;
+  replace_receipts(&mut holding_admin,&control_receipts).await;
+  let config=DevelopmentApiConfiguration::parse(&original.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_SCHEMA_MISMATCH")));
+  replace_receipts(&mut control_admin,&control_receipts).await;
+  replace_receipts(&mut holding_admin,&holding_receipts).await;
+  let (name,checksum):(String,String)=sqlx::query_as("SELECT name,checksum FROM erpx_migration_receipts() ORDER BY name LIMIT 1").fetch_one(&mut control_admin).await.unwrap();
   for mode in ["missing","checksum","extra"]{
-   match mode{"missing"=>{sqlx::query("DELETE FROM erpx_migrations WHERE name=$1").bind(&name).execute(system.control.raw()).await.unwrap();},"checksum"=>{sqlx::query("UPDATE erpx_migrations SET checksum=repeat('a',64)WHERE name=$1").bind(&name).execute(system.control.raw()).await.unwrap();},_=>{sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES('unknown-test.sql',repeat('b',64))").execute(system.control.raw()).await.unwrap();}}
+   match mode{"missing"=>{sqlx::query("DELETE FROM erpx_migrations WHERE name=$1").bind(&name).execute(&mut control_admin).await.unwrap();},"checksum"=>{sqlx::query("UPDATE erpx_migrations SET checksum=repeat('a',64)WHERE name=$1").bind(&name).execute(&mut control_admin).await.unwrap();},_=>{sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES('unknown-test.sql',repeat('b',64))").execute(&mut control_admin).await.unwrap();}}
    let config=DevelopmentApiConfiguration::parse(&original.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_SCHEMA_MISMATCH")),"{mode}");
-   match mode{"missing"=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(system.control.raw()).await.unwrap(),0);sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES($1,$2)").bind(&name).bind(&checksum).execute(system.control.raw()).await.unwrap();},"checksum"=>{assert_eq!(sqlx::query_scalar::<_,String>("SELECT checksum FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(system.control.raw()).await.unwrap(),"a".repeat(64));sqlx::query("UPDATE erpx_migrations SET checksum=$1 WHERE name=$2").bind(&checksum).bind(&name).execute(system.control.raw()).await.unwrap();},_=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name='unknown-test.sql'").fetch_one(system.control.raw()).await.unwrap(),1);sqlx::query("DELETE FROM erpx_migrations WHERE name='unknown-test.sql'").execute(system.control.raw()).await.unwrap();}}
+   match mode{"missing"=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(&mut control_admin).await.unwrap(),0);sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES($1,$2)").bind(&name).bind(&checksum).execute(&mut control_admin).await.unwrap();},"checksum"=>{assert_eq!(sqlx::query_scalar::<_,String>("SELECT checksum FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(&mut control_admin).await.unwrap(),"a".repeat(64));sqlx::query("UPDATE erpx_migrations SET checksum=$1 WHERE name=$2").bind(&checksum).bind(&name).execute(&mut control_admin).await.unwrap();},_=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name='unknown-test.sql'").fetch_one(&mut control_admin).await.unwrap(),1);sqlx::query("DELETE FROM erpx_migrations WHERE name='unknown-test.sql'").execute(&mut control_admin).await.unwrap();}}
   }
   sqlx::query("UPDATE holding_bindings SET write_binding='MOVED_H001_DB'WHERE holding_id='h001'").execute(system.control.raw()).await.unwrap();let config=DevelopmentApiConfiguration::parse(&original.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_BINDINGS_MISMATCH")));
  }).await;
@@ -374,10 +841,10 @@ async fn optional_finance_workspace_uses_real_account_and_holding_authority() {
             "version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117",
             "accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,
             "maximumRequests":8,"requestTimeoutMs":5000,
-            "control":fixture::database(&system.control).await,
+            "control":fixture::scoped(&system.control,"control_db").await,
             "holdings":[
-                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":fixture::database(&system.holdings[0]).await},
-                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":fixture::database(&system.holdings[1]).await}
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":fixture::scoped(&system.holdings[0],"h001_db").await},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":fixture::scoped(&system.holdings[1],"h002_db").await}
             ]
         });
         let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
@@ -478,6 +945,7 @@ async fn opt_in_account_bootstrap_performs_real_http_sign_in_and_sso_with_closed
 
 #[tokio::test]
 async fn opt_in_journal_post_enforces_current_workflow_and_replays_once() {
+    if ensure_finance_reexec("opt_in_journal_post_enforces_current_workflow_and_replays_once") { return; }
     finance_facts::account::with_system(|system| async move {
         let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
         system.scenario.clock.0.store(wall, std::sync::atomic::Ordering::SeqCst);
@@ -490,6 +958,7 @@ async fn opt_in_journal_post_enforces_current_workflow_and_replays_once() {
         let mut doc=fixture::document(&system.control,&system.holdings).await;
         doc["financeJournalReads"]=serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);
         doc["financeJournalPosts"]=serde_json::json!(["h001"]);
+        doc["financeWorkflowManifest"]=finance_workflow_manifest().into();
         let runtime=assemble_development_api(DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap(), system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
         let path="/api/v1/holdings/acme/finance/journals/journal-private-post/post";
         for (host, path) in [("northstar.example.test",path),("acme.example.test","/api/v1/holdings/acme/finance/journals/journal-private-post/reverse")] {
@@ -551,6 +1020,7 @@ async fn opt_in_journal_post_enforces_current_workflow_and_replays_once() {
 
 #[tokio::test]
 async fn manual_root_reversal_is_explicit_current_and_replays_without_flow_effects() {
+    if ensure_finance_reexec("manual_root_reversal_is_explicit_current_and_replays_without_flow_effects") { return; }
     finance_facts::account::with_system(|system| async move {
         let p = finance_facts::setup(system).await;
         p.create("reverse-private", false).await.unwrap();
@@ -564,6 +1034,7 @@ async fn manual_root_reversal_is_explicit_current_and_replays_without_flow_effec
             .bind(&maker.result.session_id).bind(now+3_600_000).bind(now).execute(db.raw()).await.unwrap();
         let mut doc = fixture::document(&system.control, &system.holdings).await;
         doc["financeJournalReads"] = serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);
+        doc["financeWorkflowManifest"] = finance_workflow_manifest().into();
         let reverse_path = "/api/v1/holdings/acme/finance/journals/journal-reverse-private/reverse";
         let build = |key: &str, revision: &str, date: &str| Request::builder().method("POST").uri(reverse_path).header("host","acme.example.test").header("origin","https://acme.example.test")
             .header("cookie",format!("__Host-erpx-product={}",maker.token.expose()))
@@ -623,6 +1094,7 @@ async fn manual_root_reversal_is_explicit_current_and_replays_without_flow_effec
 
 #[tokio::test]
 async fn manual_journal_create_is_opt_in_retained_and_postable() {
+    if ensure_finance_reexec("manual_journal_create_is_opt_in_retained_and_postable") { return; }
     finance_facts::account::with_system(|system| async move {
         let wall=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
         system.scenario.clock.0.store(wall,std::sync::atomic::Ordering::SeqCst);
@@ -630,13 +1102,18 @@ async fn manual_journal_create_is_opt_in_retained_and_postable() {
         sqlx::raw_sql("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','journal_create_reviewer','Journal workflow reviewer',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','journal_create_reviewer',1,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"workflow.finance_approver\"]','[]','[\"holding\"]','fixture',0);UPDATE assignments SET role='journal_create_reviewer' WHERE id='finance-fixture-b';INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)VALUES('create-reviewer','fixture-b','company','Reviewer','TH','active','fixture',0,0);INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at)VALUES('create-engagement','create-reviewer','company','employee','salaried','active','2020-01-01','Reviewer','THB','fixture',0,0)").execute(db.raw()).await.unwrap();
         let maker=finance_facts::account::login(system,"a@example.test",None).await;let maker=finance_facts::account::child(system,&maker,finance_facts::account::ACME).await;
         sqlx::query("INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at)VALUES($1,'fixture-a','company','finance-fixture-a',3,7,$2,$3)").bind(&maker.result.session_id).bind(wall+3_600_000).bind(wall).execute(db.raw()).await.unwrap();
-        let mut doc=fixture::document(&system.control,&system.holdings).await;doc["financeJournalReads"]=serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);
+        let mut doc=fixture::document(&system.control,&system.holdings).await;doc["financeJournalReads"]=serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);doc["financeJournalCreates"]=serde_json::json!([]);
         let path="/api/v1/holdings/acme/finance/journals";
         let payload=serde_json::json!({"chartId":"chart","periodId":"period","entryDate":"2026-01-05","currency":"thb","memo":"Actual create","sourceType":"other","sourceId":"ignored","isOpening":true,"lines":[{"accountId":"cash","debit":"100.00","credit":"0","dimensions":{"z":"one","a":"two"}},{"accountId":"sales","debit":"0","credit":"100.00"}]}).to_string();
         let request=|key:&str,body:&str,revision:&str|Request::builder().method("POST").uri(path).header("host","acme.example.test").header("origin","https://acme.example.test").header("cookie",format!("__Host-erpx-product={}",maker.token.expose())).header("x-erpx-context-company","company").header("x-erpx-context-assignment","finance-fixture-a").header("x-erpx-context-revision",revision).header("x-erpx-context-assignment-version","3").header("idempotency-key",key).body(Body::from(body.to_owned())).unwrap();
         let config=DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();let runtime=assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
-        assert_eq!(runtime.router().oneshot(request("create-off",&payload,"7")).await.unwrap().status(),StatusCode::NOT_FOUND);
-        let edit_off=Request::builder().method("POST").uri("/api/v1/holdings/acme/finance/journals/journal-native-create/edit").header("host","acme.example.test").body(Body::empty()).unwrap();assert_eq!(runtime.router().oneshot(edit_off).await.unwrap().status(),StatusCode::NOT_FOUND);runtime.close().await;
+        let create_off=runtime.router().oneshot(request("create-off",&payload,"7")).await.unwrap().status();assert_eq!(create_off,StatusCode::NOT_FOUND,"create-off status={create_off}");
+        let edit_off=Request::builder().method("POST").uri("/api/v1/holdings/acme/finance/journals/journal-native-create/edit").header("host","acme.example.test").body(Body::empty()).unwrap();let edit_off_status=runtime.router().oneshot(edit_off).await.unwrap().status();assert_eq!(edit_off_status,StatusCode::NOT_FOUND,"edit-off status={edit_off_status}");runtime.close().await;
+        doc["financeJournalCreates"]=serde_json::json!(["h001"]);
+        let config=DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();let runtime=assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
+        let absent=runtime.router().oneshot(request("absent-create",&payload,"7")).await.unwrap();assert_eq!(absent.status(),StatusCode::SERVICE_UNAVAILABLE);let absent_body=to_bytes(absent.into_body(),65536).await.unwrap();assert!(String::from_utf8_lossy(&absent_body).contains("DEFAULT_WORKFLOW_ABSENT"),"{}",String::from_utf8_lossy(&absent_body));
+        let absent_counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM finance_journals WHERE id='journal-absent-create'),(SELECT count(*) FROM command_receipts WHERE command_id='absent-create'),(SELECT count(*) FROM audit_events WHERE command_id='absent-create')").fetch_one(db.raw()).await.unwrap();assert_eq!(absent_counts,(0,0,0));runtime.close().await;
+        doc["financeWorkflowManifest"]=finance_workflow_manifest().into();
         doc["financeJournalCreates"]=serde_json::json!(["h001"]);doc["financeJournalPosts"]=serde_json::json!(["h001"]);doc["financeJournalEdits"]=serde_json::json!(["h001"]);doc["financeJournalReversals"]=serde_json::json!(["h001"]);
         let config=DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();let runtime=assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
         let anon=Request::builder().method("POST").uri(path).header("host","acme.example.test").body(Body::empty()).unwrap();assert_eq!(runtime.router().oneshot(anon).await.unwrap().status(),StatusCode::UNAUTHORIZED);
@@ -724,6 +1201,69 @@ async fn manual_journal_create_is_opt_in_retained_and_postable() {
         assert_eq!(runtime.router().oneshot(request("new-after-withdrawal",&payload,"7")).await.unwrap().status(),StatusCode::FORBIDDEN);
         runtime.close().await;
     }).await;
+}
+
+#[tokio::test]
+async fn finance_admission_assembly_refuses_bad_trust_manifest_and_company() {
+    if ensure_admission_case("finance_admission_assembly_refuses_bad_trust_manifest_and_company") { return; }
+    let case = std::env::var(ADMISSION_CASE_ENV).expect("site-a admission case env");
+    let manifest = std::env::var(ADMISSION_MANIFEST_ENV).expect("site-a admission manifest env");
+    assert!(
+        std::path::Path::new(&manifest).is_absolute(),
+        "site-a admission manifest path must be absolute: {manifest}"
+    );
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    if case != "trust-absent" && case != "trust-empty" {
+        assert!(
+            std::env::var(trust_env).is_ok_and(|value| !value.is_empty()),
+            "site-a admission child {case} requires trust env path"
+        );
+    }
+    let expected: Option<&'static str> = match case.as_str() {
+        "trust-absent" => {
+            assert!(
+                std::env::var(trust_env).is_err(),
+                "trust-absent child must not carry trust env"
+            );
+            Some("PRIVATE_API_FINANCE_WORKFLOW_TRUST_REQUIRED")
+        }
+        "trust-empty" => {
+            assert_eq!(std::env::var(trust_env).as_deref(), Ok(""));
+            Some("PRIVATE_API_FINANCE_WORKFLOW_TRUST_REQUIRED")
+        }
+        "trust-invalid" => Some("PRIVATE_API_FINANCE_WORKFLOW_TRUST_INVALID"),
+        "manifest-absent" | "manifest-invalid" => {
+            Some("PRIVATE_API_FINANCE_WORKFLOW_MANIFEST_INVALID")
+        }
+        "admission-invalid" => Some("PRIVATE_API_FINANCE_WORKFLOW_ADMISSION_INVALID"),
+        "positive" => None,
+        other => panic!("unknown site-a admission case {other}"),
+    };
+    account::with_system(move |system| async move {
+        let mut doc = fixture::document(&system.control, &system.holdings).await;
+        doc["financeJournalReads"] = serde_json::json!([{ "holdingId": "h001", "companyId": "company" }]);
+        doc["financeJournalPosts"] = serde_json::json!(["h001"]);
+        doc["financeJournalCreates"] = serde_json::json!(["h001"]);
+        doc["financeJournalEdits"] = serde_json::json!(["h001"]);
+        doc["financeJournalReversals"] = serde_json::json!(["h001"]);
+        doc["financeWorkflowManifest"] = manifest.into();
+        let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
+        let assembled = assemble_development_api(
+            config,
+            system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await;
+        match expected {
+            Some(code) => assert_eq!(assembled.map(|_| ()), Err(code), "site-a admission case {case}"),
+            None => {
+                let runtime = assembled
+                    .unwrap_or_else(|code| panic!("site-a positive admission assembly refused: {code}"));
+                runtime.close().await;
+            }
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -858,6 +1398,8 @@ async fn signed_holding_company_selection_persists_only_authorized_company() {
         assert_eq!(status, StatusCode::OK, "{data}");
         assert_eq!(data["data"]["valid"], true);
         assert_eq!(data["data"]["assignmentId"], id);
+        drop(router);
+        runtime.close().await;
     })
     .await;
 }
@@ -2293,7 +2835,7 @@ async fn mounted_customer_access_browser_ingress_preserves_source_and_command_co
             assert_eq!(response.headers()["cache-control"], "private, no-store");
             let (status, body) = wire(response).await;
             assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body, json!({"data":{"sources":[
+            assert_eq!(body, json!({"data":{"rows":[],"sources":[
                 {"id":"customer-browser-order","number":"QT-APPROVED","name":"Local Customer","version":3}
             ]}}));
             let head = get("HEAD", PATH, Some(false), true).await.unwrap();
@@ -7280,17 +7822,18 @@ async fn exercise_mounted_files_withdraw(finance_provider: bool) {
                 use erpx_platform_shared_server::public::{CompanyId, HoldingId};
                 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-                let lease = |database: &Value| {
-                    LeasedDevelopmentDatabase::parse(
+                let lease = |database: &Value, slot: &str| {
+                    LeasedDevelopmentDatabase::parse_scoped(
                         database["url"].as_str().unwrap(),
                         database["leaseToken"].as_str().unwrap(),
+                        slot,
                     ).unwrap()
                 };
                 let databases = DevelopmentFilesScanConfiguration::new(
-                    lease(&config["control"]),
-                    config["holdings"].as_array().unwrap().iter().map(|holding| (
+                    lease(&config["control"], "control_db"),
+                    config["holdings"].as_array().unwrap().iter().zip(["h001_db", "h002_db"]).map(|(holding, slot)| (
                         holding["writeBinding"].as_str().unwrap().to_owned(),
-                        lease(&holding["database"]),
+                        lease(&holding["database"], slot),
                     )).collect(),
                     files_field_facts::account::fixture::account::holding_registry(),
                     AttachmentScanScope {
@@ -7500,7 +8043,7 @@ async fn mounted_platform_provision_requires_the_current_holding_and_platform_as
     use serde_json::{Value, json};
 
     account::with_system(|system| async move {
-        account::database::with_database(3, move |internal| async move {
+        account::database::with_database_scoped(3, "h003_db", move |internal| async move {
             const HOST: &str = "admin.jesadakorn.com";
             const ORIGIN: &str = "https://admin.jesadakorn.com";
             const AUDIENCE: &str = "holding:development:h003:admin.jesadakorn.com";
@@ -7513,7 +8056,7 @@ async fn mounted_platform_provision_requires_the_current_holding_and_platform_as
             config["holdings"].as_array_mut().unwrap().push(json!({
                 "holdingId":"h003","slug":"erpx","host":HOST,
                 "writeBinding":"HOLDING_H003_DB","readBinding":"HOLDING_H003_READ_DB",
-                "filesBinding":"HOLDING_H003_FILES","database":fixture::database(&internal).await,
+                "filesBinding":"HOLDING_H003_FILES","database":fixture::scoped(&internal,"h003_db").await,
             }));
             config["platformAdministrationCompanies"] = json!([
                 {"holdingId":"h003","companyId":"erpx"},
@@ -7976,7 +8519,8 @@ async fn selected_brand_publication_binds_and_replays_without_bumping_owner() {
         HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     };
     use erpx_platform_composition::generic_attachment_bind::{
-        PmsAttachmentPurchases, SharedGenericBindOutcome, bind_ready_shared_generic_in_unit,
+        BindReadyShared, PmsAttachmentPurchases, SharedGenericBindOutcome,
+        bind_ready_shared_generic_in_unit,
     };
     use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
     use erpx_platform_shared_server::public::{BusinessError, IdentifierSource, RecordId};
@@ -8048,11 +8592,11 @@ async fn selected_brand_publication_binds_and_replays_without_bumping_owner() {
                     let clock = clock.clone();
                     Box::pin(async move {
                         let catalogue = current_package_catalogue().unwrap();
-                        bind_ready_shared_generic_in_unit(
-                            c, actor, clock.as_ref(), &mut Ids,
-                            PmsAttachmentPurchases { catalogue: &catalogue, mode: PackageEnforcementMode::Disabled },
-                            "brand-files-set", "bind-brand-files-fixture", 1,
-                        ).await
+                        bind_ready_shared_generic_in_unit(BindReadyShared {
+                            connection: c, current: actor, clock: clock.as_ref(), identifiers: &mut Ids,
+                            purchases: PmsAttachmentPurchases { catalogue: &catalogue, mode: PackageEnforcementMode::Disabled },
+                            set_id: "brand-files-set", key: "bind-brand-files-fixture", expected: 1,
+                        }).await
                     })
                 },
             ).await.unwrap().unwrap();
@@ -8096,7 +8640,8 @@ async fn selected_pms_record_bind_checks_purchase_and_retains_one_version_step()
         HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     };
     use erpx_platform_composition::generic_attachment_bind::{
-        PmsAttachmentPurchases, SharedGenericBindOutcome, bind_ready_shared_generic_in_unit,
+        BindReadyShared, PmsAttachmentPurchases, SharedGenericBindOutcome,
+        bind_ready_shared_generic_in_unit,
     };
     use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
     use erpx_platform_shared_server::public::{BusinessError, IdentifierSource, RecordId};
@@ -8172,10 +8717,10 @@ async fn selected_pms_record_bind_checks_purchase_and_retains_one_version_step()
                     let clock = clock.clone();
                     let catalogue = catalogue.clone();
                     Box::pin(async move {
-                        bind_ready_shared_generic_in_unit(
-                            c, actor, clock.as_ref(), &mut Ids, PmsAttachmentPurchases { catalogue: &catalogue, mode },
-                            "pms-files-set", "pms-files-reservation-bind", 1,
-                        ).await
+                        bind_ready_shared_generic_in_unit(BindReadyShared {
+                            connection: c, current: actor, clock: clock.as_ref(), identifiers: &mut Ids, purchases: PmsAttachmentPurchases { catalogue: &catalogue, mode },
+                            set_id: "pms-files-set", key: "pms-files-reservation-bind", expected: 1,
+                        }).await
                     })
                 },
             ).await;
@@ -8465,6 +9010,170 @@ async fn mounted_staff_work_requires_signed_holding_session_and_serves_workspace
             let reroute = format!("{path}/approval/approval-1/reroute");
             let refused = browser("POST", &reroute, "8", "{}").await.unwrap();
             assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn mounted_admin_private_project_task_approval_reroute_replays_and_public_stays_hidden() {
+    use serde_json::{Value, json};
+
+    account::with_system(|system| async move {
+        let prepared = finance_facts::setup_without_finance_references(system).await;
+        let pool = &prepared.system.holdings[0];
+        sqlx::raw_sql(
+            r#"INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)
+               VALUES ('*','custom_reroute_admin','Reroute admin',false,1,'active'),
+                      ('*','custom_reroute_writer','Reroute writer',false,1,'active');
+               INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)
+               VALUES ('*','custom_reroute_admin',1,'["organization.manage","module.operations.read","records.read","records.write"]','[]','["holding"]','fixture',0),
+                      ('*','custom_reroute_writer',1,'["module.operations.read","records.read","records.write"]','[]','["holding"]','fixture',0);
+               UPDATE assignments SET role='custom_reroute_admin', modules_json='["operations"]', valid_from=0, valid_until=4102444800000
+               WHERE id='finance-fixture-a';
+               UPDATE assignments SET role='custom_reroute_writer', modules_json='["operations"]', valid_from=0, valid_until=4102444800000
+               WHERE id='finance-fixture-b';
+               INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)
+               VALUES ('reroute-approver-person','reroute-approver','company','Reroute approver','TH','active','fixture-a',0,0);
+               INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,created_by,created_at,updated_at)
+               VALUES ('reroute-approver-engagement','reroute-approver-person','company','employee','salaried','active','2020-01-01','2999-12-31','Staff','THB','fixture-a',0,0);
+               INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)
+               VALUES ('reroute-approver-a','reroute-approver','custom_reroute_writer','[]','company',0,9000000000000,1,'holding');
+               INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,version,reason,evidence,updated_at)
+               VALUES ('company','projects',1,'active',0,1,'Project reroute fixture','synthetic evidence',0);
+               INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)
+               SELECT 'reroute-project-grant',company_id,package_id,'fixture-a','fixture',NULL,
+                 jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0
+               FROM company_package_grants WHERE company_id='company' AND package_id='projects';
+               INSERT INTO staff_projects(id,company_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status)
+               VALUES ('reroute-project','company','Project reroute project','Fixture project','fixture-a',1,0,0,'active');
+               INSERT INTO staff_tasks(id,company_id,project_id,title,creator_user_id,assignee_user_id,due_at,state,version,created_at,updated_at)
+               VALUES ('reroute-task','company','reroute-project','Project reroute task','fixture-b','fixture-b',4102444800000,'start_approval',3,1,1);
+               INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,assignee_user_id,state,current_step,version,created_at,updated_at)
+               VALUES ('reroute-approval','company','task','reroute-task','start',1,'fixture-b','fixture-b','pending',0,2,1,1);
+               INSERT INTO approval_steps(id,instance_id,ordinal,approver_user_id,authority,state)
+               VALUES ('reroute-step','reroute-approval',0,'fixture-b','named','pending');
+               INSERT INTO flow_routes(company_id,kind,record_id,version,defaults_revision,steps_json,created_at)
+               VALUES ('company','staff_task','reroute-task',1,1,'{"start_0":{"primaryUserId":"fixture-b"}}',1);"#,
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut config = document(&prepared.system).await;
+        config["operationsCompanies"] = json!([{"holdingId":"h001","companyId":"company"}]);
+        let runtime = assemble_development_api(
+            DevelopmentApiConfiguration::parse(&config.to_string()).unwrap(),
+            prepared.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let router = runtime.router();
+        check_and_close(runtime, async {
+            let route = "/api/v1/holdings/acme/staff-tasks/approval/reroute-approval/reroute";
+            let body = r#"{"approverUserId":"reroute-approver","reason":"Current approver is unavailable","expectedVersion":3,"instanceVersion":2}"#;
+            let call = |cookie: Option<String>, assignment: &str, revision: &str, public: bool| {
+                let mut request = Request::builder()
+                    .method("POST")
+                    .uri(route)
+                    .header("host", "acme.example.test")
+                    .header("origin", "https://acme.example.test")
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", "reroute-admin-private-key")
+                    .header("x-erpx-context-company", "company")
+                    .header("x-erpx-context-assignment", assignment)
+                    .header("x-erpx-context-assignment-version", "3")
+                    .header("x-erpx-context-revision", revision);
+                if let Some(cookie) = cookie {
+                    request = request.header("cookie", cookie);
+                }
+                if public {
+                    request = request.header("x-erpx-api-transport", "public");
+                }
+                let request = request.body(Body::from(body)).unwrap();
+                let router = router.clone();
+                async move {
+                    let response = router.oneshot(request).await.unwrap();
+                    let status = response.status();
+                    let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+                    (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+                }
+            };
+            let counts = || {
+                sqlx::query_as::<_, (i64, i64, i64, i64)>(
+                    "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='reroute-admin-private-key'),
+                            (SELECT count(*) FROM approval_decisions WHERE command_id='reroute-admin-private-key'),
+                            (SELECT count(*) FROM audit_events WHERE command_id='reroute-admin-private-key'),
+                            (SELECT count(*) FROM outbox_events WHERE command_id='reroute-admin-private-key')",
+                )
+                .fetch_one(pool.raw())
+            };
+            let state = || {
+                sqlx::query_as::<_, (String, i64, i64)>(
+                    "SELECT (SELECT approver_user_id FROM approval_steps WHERE id='reroute-step'),
+                            (SELECT version FROM staff_tasks WHERE id='reroute-task'),
+                            (SELECT version FROM approval_instances WHERE id='reroute-approval')",
+                )
+                .fetch_one(pool.raw())
+            };
+            let admin = Some(format!("__Host-erpx-product={}", prepared.maker_token.expose()));
+            let writer = Some(format!("__Host-erpx-product={}", prepared.reviewer_token.expose()));
+            assert_eq!(state().await.unwrap(), ("fixture-b".to_owned(), 3, 2));
+            let (status, denied) = call(admin.clone(), "finance-fixture-a", "7", true).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+            let (status, denied) = call(None, "finance-fixture-a", "7", false).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{denied}");
+            let (status, denied) = call(writer, "finance-fixture-b", "7", false).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+            assert_eq!(denied["error"]["code"], "TASK_REROUTE_FORBIDDEN");
+            let (status, denied) = call(admin.clone(), "finance-fixture-a", "6", false).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+            assert_eq!(counts().await.unwrap(), (0, 0, 0, 0));
+            assert_eq!(state().await.unwrap(), ("fixture-b".to_owned(), 3, 2));
+            let (status, first) = call(admin.clone(), "finance-fixture-a", "7", false).await;
+            assert_eq!(status, StatusCode::OK, "{first}");
+            assert_eq!(
+                first["data"],
+                json!({"id":"reroute-task","instanceId":"reroute-approval","version":4})
+            );
+            assert_eq!(first["context"]["companyId"], "company");
+            assert_eq!(first["context"]["assignmentId"], "finance-fixture-a");
+            assert_eq!(
+                call(admin, "finance-fixture-a", "7", false).await,
+                (StatusCode::OK, first)
+            );
+            assert_eq!(state().await.unwrap(), ("reroute-approver".to_owned(), 4, 3));
+            assert_eq!(counts().await.unwrap(), (1, 1, 1, 1));
+            let decision: (String, String, String, String) = sqlx::query_as(
+                "SELECT action,previous_approver_user_id,approver_user_id,reason FROM approval_decisions WHERE command_id='reroute-admin-private-key'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                decision,
+                (
+                    "reroute".into(),
+                    "fixture-b".into(),
+                    "reroute-approver".into(),
+                    "Current approver is unavailable".into()
+                )
+            );
+            let steps: String = sqlx::query_scalar(
+                "SELECT steps_json FROM flow_routes WHERE company_id='company' AND kind='staff_task' AND record_id='reroute-task'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert!(steps.contains("reroute-approver"), "{steps}");
+            let notification: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM staff_notifications WHERE record_type='task' AND record_id='reroute-task' AND user_id='reroute-approver' AND message='Approval rerouted to you'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(notification, 1);
         })
         .await;
     })
@@ -9211,4 +9920,308 @@ async fn native_social_draft_commands_require_new_work_and_preserve_native_histo
         let (status, _) = call(legacy_path, "legacy-hidden-retry", json!({"version":1})).await;
         assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND));
     }).await;
+}
+#[tokio::test]
+async fn workspace_query_route_fails_closed_unconfigured_and_without_workspace_grants() {
+    account::with_system(|system| async move {
+        let central = account::login(&system, "a@example.test", None).await;
+        let issued = account::child(&system, &central, account::ACME).await;
+        let tenant = &system.holdings[0];
+        sqlx::query("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)VALUES('workspace-query-tenant','fixture-a','company','WorkspaceQueryTenantMarker','TH','active','fixture',0,0)")
+            .execute(tenant.raw())
+            .await
+            .unwrap();
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM hr_people WHERE id='workspace-query-tenant' AND company_id='company'",
+        )
+        .fetch_one(tenant.raw())
+        .await
+        .unwrap();
+        assert_eq!(seeded, 1);
+        let query = |cookie: Option<String>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/workspace/query")
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("content-type", "application/json");
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            request
+                .body(Body::from(
+                    serde_json::json!({"target":{"app":"ops","module":"people","recordType":"person"},"fields":["id","legalName"],"limit":10})
+                        .to_string(),
+                ))
+                .unwrap()
+        };
+        let holding_cookie = format!("__Host-erpx-product={}", issued.token.expose());
+        let mut doc = document(&system).await;
+        doc["financeJournalReads"] = serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+        let assemble = |doc: &serde_json::Value| {
+            let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
+            let clock = system.scenario.clock.clone();
+            async move {
+                assemble_development_api(config, clock, Arc::new(SystemAuthenticationSecrets))
+                    .await
+                    .unwrap()
+            }
+        };
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(query(Some(holding_cookie.clone())))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        runtime.close().await;
+        doc["supplementaryMenuExtensionFields"] = serde_json::json!([{"holdingId":"h001","companyId":"company","extensionFields":["shift.note"]}]);
+        doc["workspaceQueryBindings"] = serde_json::json!([{"holdingId":"h001","companyId":"company","workspaceId":"workspace-query-test","bindings":[{"app":"ops","module":"people","recordType":"person","menuId":"people-directory"}]}]);
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(query(Some(holding_cookie.clone())))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        runtime.close().await;
+        doc["supplementaryMenuExtensionFields"] = serde_json::json!([{"holdingId":"h001","companyId":"company","extensionFields":["shift.note"]}]);
+        let runtime = assemble(&doc).await;
+        let denied = runtime
+            .router()
+            .oneshot(query(Some(holding_cookie.clone())))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let denied_body = to_bytes(denied.into_body(), 32768).await.unwrap();
+        let denied_text = String::from_utf8_lossy(&denied_body);
+        assert!(
+            !denied_text.contains("WorkspaceQueryTenantMarker"),
+            "{denied_text}"
+        );
+        assert!(!denied_text.contains("workspace-query-tenant"), "{denied_text}");
+        let denied_json: serde_json::Value = serde_json::from_slice(&denied_body).unwrap();
+        assert!(denied_json.get("rows").is_none());
+        assert!(denied_json.get("cells").is_none());
+        let anonymous = runtime
+            .router()
+            .oneshot(query(None))
+            .await
+            .unwrap()
+            .status();
+        assert_ne!(anonymous, StatusCode::OK);
+        assert_ne!(anonymous, StatusCode::NOT_FOUND);
+        runtime.close().await;
+    })
+    .await;
+}
+#[tokio::test]
+async fn workspace_submission_route_fails_closed_unconfigured_forged_and_without_rights() {
+    finance_facts::account::with_system(|system| async move {
+        use erpx_agent_server::public::workspace_revision::WorkspaceDocument;
+        async fn submission_count(
+            tenant: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+        ) -> i64 {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM erpx_menu_form_submissions")
+                .fetch_one(tenant.raw())
+                .await
+                .unwrap()
+        }
+        let prepared = finance_facts::setup(system).await;
+        let system = &prepared.system;
+        let tenant = &system.holdings[0];
+        assert_eq!(submission_count(tenant).await, 0);
+        let path = "/api/v1/holdings/acme/workspaces/workspace-submission-test/forms/form-shift/submissions";
+        let submit = |company: &str, assignment: &str, key: &str, cookie: Option<String>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("content-type", "application/json")
+                .header("x-erpx-context-company", company)
+                .header("x-erpx-context-assignment", assignment)
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "3")
+                .header("idempotency-key", key);
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            request
+                .body(Body::from(
+                    serde_json::json!({"expectedMenuVersion":1,"expectedDocumentVersion":1,"values":{"note":"negative-proof"}})
+                        .to_string(),
+                ))
+                .unwrap()
+        };
+        let holding_cookie = format!("__Host-erpx-product={}", prepared.maker_token.expose());
+        let mut doc = fixture::document(&system.control, &system.holdings).await;
+        doc["financeJournalReads"] = serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+        let assemble = |doc: &serde_json::Value| {
+            let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
+            let clock = system.scenario.clock.clone();
+            async move {
+                assemble_development_api(config, clock, Arc::new(SystemAuthenticationSecrets))
+                    .await
+                    .unwrap()
+            }
+        };
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "company",
+                    "finance-fixture-a",
+                    "ws-submission-unregistered-01",
+                    Some(holding_cookie.clone()),
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(submission_count(tenant).await, 0);
+        runtime.close().await;
+        doc["supplementaryMenuExtensionFields"] = serde_json::json!([{"holdingId":"h001","companyId":"company","extensionFields":["shift.note"]}]);
+        doc["workspaceSubmissionTargets"] = serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "forged-company",
+                    "finance-fixture-a",
+                    "ws-submission-forged-company-01",
+                    Some(holding_cookie.clone()),
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let forged_actor = runtime
+            .router()
+            .oneshot(submit(
+                "company",
+                "finance-fixture-b",
+                "ws-submission-forged-actor-01",
+                Some(holding_cookie.clone()),
+            ))
+            .await
+            .unwrap()
+            .status();
+        assert!(
+            matches!(forged_actor, StatusCode::FORBIDDEN | StatusCode::CONFLICT),
+            "{forged_actor}"
+        );
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "company",
+                    "finance-fixture-a",
+                    "ws-submission-missing-rights-01",
+                    Some(holding_cookie.clone()),
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        sqlx::raw_sql("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"workspace.submission.write\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review'")
+            .execute(tenant.raw()).await.unwrap();
+        sqlx::query("INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version)VALUES('company','fixture-a','local:fixture-a',NULL,'active','local',1)")
+            .execute(tenant.raw()).await.unwrap();
+        let menu_definition = serde_json::json!({"id":"menu-shift-note","companyId":"company","title":"Shift note","version":1,"state":"published","storage":{"collection":"ext_shift_notes"},"fields":[{"name":"note","label":"Note","kind":"text","required":false,"extensionField":"shift.note"}]});
+        sqlx::query("INSERT INTO supplementary_menu_published(company_id,menu_id,version,state,definition_json,created_at,updated_at)VALUES('company','menu-shift-note',1,'published',$1::jsonb,1700000000,1700000000)")
+            .bind(menu_definition.to_string()).execute(tenant.raw()).await.unwrap();
+        let document_json = serde_json::json!({"id":"workspace-submission-test","companyId":"company","title":"Shift workspace","version":1,"state":"published","menuId":"menu-shift-note","pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","children":[{"id":"node-main","component":"section","children":[{"id":"form-shift","component":"menu_form","children":[{"id":"node-note","component":"menu_field_value","field":"note","label":"Note","props":{"show_empty":false}}]}]}]}]});
+        let content_hash = WorkspaceDocument::parse(&document_json).unwrap().content_hash();
+        sqlx::query("INSERT INTO workspace_document_revisions(company_id,workspace_id,menu_id,version,state,content_hash,document_json,created_by,created_at)VALUES('company','workspace-submission-test','menu-shift-note',1,'published',$1,$2::jsonb,'fixture-a',1700000000)")
+            .bind(&content_hash).bind(document_json.to_string()).execute(tenant.raw()).await.unwrap();
+        sqlx::query("INSERT INTO workspace_document_active(company_id,workspace_id,menu_id,version,pointer_version,created_at,updated_at)VALUES('company','workspace-submission-test','menu-shift-note',1,1,1700000000,1700000000)")
+            .execute(tenant.raw()).await.unwrap();
+        let mut forged_user_request = submit(
+            "company",
+            "finance-fixture-a",
+            "ws-submission-forged-user-receipt-01",
+            Some(holding_cookie.clone()),
+        );
+        forged_user_request
+            .headers_mut()
+            .insert("x-erpx-context-user", "fixture-b".parse().unwrap());
+        let forged_user = runtime.router().oneshot(forged_user_request).await.unwrap();
+        assert_eq!(forged_user.status(), StatusCode::FORBIDDEN);
+        let forged_user_body = to_bytes(forged_user.into_body(), 32768).await.unwrap();
+        let forged_user_json: serde_json::Value =
+            serde_json::from_slice(&forged_user_body).unwrap();
+        assert_eq!(
+            forged_user_json["error"]["code"],
+            "WORKSPACE_SUBMISSION_ACTOR_FORBIDDEN"
+        );
+        let mut unsupported_request = submit(
+            "company",
+            "finance-fixture-a",
+            "ws-submission-unsupported-version-01",
+            Some(holding_cookie.clone()),
+        );
+        unsupported_request
+            .headers_mut()
+            .insert("x-erpx-receipt-version", "3".parse().unwrap());
+        let unsupported = runtime.router().oneshot(unsupported_request).await.unwrap();
+        assert_eq!(unsupported.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let unsupported_body = to_bytes(unsupported.into_body(), 32768).await.unwrap();
+        let unsupported_json: serde_json::Value =
+            serde_json::from_slice(&unsupported_body).unwrap();
+        assert_eq!(
+            unsupported_json["error"]["code"],
+            "WORKSPACE_SUBMISSION_HTTP_INVALID"
+        );
+        assert_eq!(submission_count(tenant).await, 0);
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "company",
+                    "finance-fixture-a",
+                    "ws-submission-anonymous-01",
+                    None,
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(submission_count(tenant).await, 0);
+        let authorized = runtime
+            .router()
+            .oneshot(submit(
+                "company",
+                "finance-fixture-a",
+                "ws-submission-authorized-01",
+                Some(holding_cookie.clone()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(authorized.status(), StatusCode::CREATED);
+        let authorized_body = to_bytes(authorized.into_body(), 32768).await.unwrap();
+        let authorized_json: serde_json::Value =
+            serde_json::from_slice(&authorized_body).unwrap();
+        assert_eq!(
+            authorized_json["data"]["workspaceId"],
+            "workspace-submission-test"
+        );
+        assert_eq!(authorized_json["data"]["formId"], "form-shift");
+        assert_eq!(authorized_json["data"]["companyId"], "company");
+        assert_eq!(submission_count(tenant).await, 1);
+        runtime.close().await;
+    })
+    .await;
 }

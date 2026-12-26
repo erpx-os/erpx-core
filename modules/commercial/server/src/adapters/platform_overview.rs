@@ -20,17 +20,26 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, HoldingId, TimestampMillis,
+};
 use serde::Serialize;
 use sqlx::Row;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::adapters::native_lane_37::domain::{valid_id, valid_slug};
+use crate::adapters::package_catalogue::current_package_catalogue;
+use crate::adapters::postgres_purchases::PgCompanyPurchaseReader;
+use crate::application::purchases::company_package_overview;
 
 const CONTEXT_HOLDING: HeaderName = HeaderName::from_static("x-erpx-context-holding");
 
 /// Bounded companies statement, byte-identical in shape to the Organization
 /// owner read (`organization_nodes`, active companies only, label limit).
-pub const SQL_COMPANIES_PG: &str = "SELECT CASE WHEN octet_length(id)<=128 THEN id END id,CASE WHEN octet_length(slug)<=128 THEN slug END slug,CASE WHEN octet_length(display_name)<=8192 THEN display_name END name FROM organization_nodes WHERE kind='company' AND status='active' ORDER BY display_name,id LIMIT 1001";
+pub const SQL_COMPANIES_PG: &str = "SELECT CASE WHEN char_length(id)<=128 THEN id END id,CASE WHEN char_length(slug)<=128 THEN slug END slug,CASE WHEN char_length(display_name)<=8192 THEN display_name END name FROM organization_nodes WHERE kind='company' AND status='active' ORDER BY display_name,id LIMIT 1001";
+
+pub const SQL_COMPANY_PG: &str =
+    "SELECT 1 FROM organization_nodes WHERE id=$1 AND kind='company' LIMIT 1";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,7 +56,6 @@ pub type PlatformOverviewFuture<'a, T> =
 
 /// Composition injects the overview backend (current authority scope,
 /// catalogue and owner unit). The owner Postgres reader below implements
-/// only the companies read and fails the overview closed.
 pub trait PlatformOverviewRead: Send + Sync {
     fn companies<'a>(
         &'a self,
@@ -66,6 +74,26 @@ fn unavailable(code: &'static str) -> BusinessError {
         code,
         "The native Commercial platform read is unavailable.",
     )
+}
+
+fn overview_scope(
+    holding_id: &str,
+    company_id: &str,
+) -> Result<(HoldingId, CompanyId), BusinessError> {
+    if !valid_id(holding_id) || !valid_id(company_id) {
+        return Err(invalid(
+            "COMPANY_REQUIRED",
+            "Select one Company and Holding.",
+        ));
+    }
+    Ok((HoldingId::new(holding_id)?, CompanyId::new(company_id)?))
+}
+
+fn system_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Owner Postgres companies reader: one Holding pool, serializable unit via
@@ -139,10 +167,70 @@ impl PlatformOverviewRead for PgPlatformCompaniesRead {
 
     fn overview<'a>(
         &'a self,
-        _holding_id: &'a str,
-        _company_id: &'a str,
+        holding_id: &'a str,
+        company_id: &'a str,
     ) -> PlatformOverviewFuture<'a, serde_json::Value> {
-        Box::pin(async move { Err(unavailable("PLATFORM_OVERVIEW_BACKEND_REQUIRED")) })
+        let (holding, company) = match overview_scope(holding_id, company_id) {
+            Ok(scope) => scope,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let catalogue = match current_package_catalogue() {
+            Ok(catalogue) => Arc::new(catalogue),
+            Err(_) => {
+                return Box::pin(
+                    async move { Err(unavailable("PLATFORM_OVERVIEW_READ_UNAVAILABLE")) },
+                );
+            }
+        };
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let holding = holding.clone();
+                let company = company.clone();
+                let catalogue = catalogue.clone();
+                Box::pin(async move {
+                    let exists: Option<i64> = sqlx::query_scalar(SQL_COMPANY_PG)
+                        .bind(company.as_str())
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable("PLATFORM_OVERVIEW_READ_UNAVAILABLE"))?;
+                    if exists.is_none() {
+                        return Err(PgTransactionError::Business(missing()));
+                    }
+                    let mut reader = PgCompanyPurchaseReader::new(
+                        holding,
+                        company.clone(),
+                        &mut *connection,
+                        &catalogue,
+                    );
+                    let overview = company_package_overview(
+                        &mut reader,
+                        &catalogue,
+                        &company,
+                        TimestampMillis::new(system_now_ms()),
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        PgTransactionError::Business(error) => PgTransactionError::Business(error),
+                        PgTransactionError::Persistence(_) => PgTransactionError::Business(
+                            unavailable("PLATFORM_OVERVIEW_READ_UNAVAILABLE"),
+                        ),
+                    })?;
+                    serde_json::to_value(overview).map_err(|_| {
+                        PgTransactionError::Business(unavailable(
+                            "PLATFORM_OVERVIEW_READ_UNAVAILABLE",
+                        ))
+                    })
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => {
+                    unavailable("PLATFORM_OVERVIEW_READ_UNAVAILABLE")
+                }
+            })
+        })
     }
 }
 
@@ -272,7 +360,7 @@ fn packages_query(query: Option<&str>) -> Result<(String, String), BusinessError
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Err(required());
     };
-    if query.len() > 512 {
+    if query.chars().count() > 512 {
         return Err(required());
     }
     let (mut holding, mut company) = (None, None);
@@ -406,6 +494,18 @@ mod tests {
     }
 
     #[test]
+    fn companies_sql_counts_bounds_in_unicode_scalars() {
+        for column in ["id", "slug"] {
+            assert!(
+                SQL_COMPANIES_PG.contains(&format!("char_length({column})<=128")),
+                "{column}"
+            );
+        }
+        assert!(SQL_COMPANIES_PG.contains("char_length(display_name)<=8192"));
+        assert!(!SQL_COMPANIES_PG.contains("octet_length"));
+    }
+
+    #[test]
     fn configuration_requires_exact_distinct_targets() {
         assert!(router_with_readers(vec![target("h-1", false)]).is_ok());
         assert_eq!(
@@ -458,6 +558,76 @@ mod tests {
         assert!(!SQL_COMPANIES_PG.contains('$'));
     }
 
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::time::Duration;
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn overview_scope_requires_valid_tenant_ids() {
+        let (holding, company) = overview_scope("h-1", "c-1").expect("scope");
+        assert_eq!(holding.as_str(), "h-1");
+        assert_eq!(company.as_str(), "c-1");
+        for (holding, company) in [
+            ("", "c-1"),
+            ("h-1", ""),
+            ("bad holding", "c-1"),
+            ("h-1", "bad/company"),
+            ("h-1", "é"),
+            ("h-1", "a\tb"),
+        ] {
+            let error = overview_scope(holding, company).unwrap_err();
+            assert_eq!(error.code, "COMPANY_REQUIRED", "{holding} {company}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{holding} {company}");
+        }
+        let long = "a".repeat(201);
+        assert_eq!(
+            overview_scope(&long, "c-1").unwrap_err().code,
+            "COMPANY_REQUIRED"
+        );
+        assert_eq!(
+            overview_scope("h-1", &long).unwrap_err().code,
+            "COMPANY_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn company_statement_stays_bounded_and_tenant_scoped() {
+        assert!(SQL_COMPANY_PG.starts_with("SELECT "));
+        assert!(SQL_COMPANY_PG.contains("kind='company'"));
+        assert_eq!(SQL_COMPANY_PG.matches("$1").count(), 1);
+        assert!(!SQL_COMPANY_PG.contains("$2"));
+        assert!(!SQL_COMPANY_PG.contains("INSERT"));
+        assert!(!SQL_COMPANY_PG.contains("FOR UPDATE"));
+        assert!(!SQL_COMPANY_PG.contains("FOR SHARE"));
+    }
+
+    #[tokio::test]
+    async fn pg_overview_rejects_invalid_tenant_ids_without_a_database_hit() {
+        let reader = PgPlatformCompaniesRead::new(lazy_pool(), "Acme".to_owned());
+        for (holding, company) in [
+            ("", "c-1"),
+            ("h-1", ""),
+            ("bad holding", "c-1"),
+            ("h-1", "bad/company"),
+        ] {
+            let error = futures_block(reader.overview(holding, company));
+            assert_eq!(error.code, "COMPANY_REQUIRED", "{holding} {company}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{holding} {company}");
+        }
+    }
+
     #[test]
     fn missing_overview_backend_fails_closed() {
         let reader = StubRead {
@@ -474,7 +644,7 @@ mod tests {
         use std::task::{Context, Poll};
         let mut future = Box::pin(future);
         let waker = std::task::Waker::noop();
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(waker);
         match future.as_mut().poll(&mut context) {
             Poll::Ready(Err(error)) => error,
             _other => panic!("expected ready error, got pending/other"),

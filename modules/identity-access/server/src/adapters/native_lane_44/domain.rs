@@ -1,5 +1,3 @@
-//! Domain facts for the native execution of the shared IAM, active assignment
-//! and active Company routes. Every operation is allow-listed here; an unknown
 //! path can never reach a backend and can never fall back to TypeScript SQL.
 
 use serde_json::Value;
@@ -23,7 +21,6 @@ pub enum RouteMethod {
 pub enum RouteFamily {
     Iam,
     AssignmentsActive,
-    CompaniesActive,
 }
 
 /// Allow-listed IAM catch-all operations. Each maps to an owner port already
@@ -77,7 +74,7 @@ pub fn iam_operation(method: RouteMethod, path: &[String]) -> Option<IamOperatio
     let post = method == RouteMethod::Post;
     let id = |value: &str| {
         (!value.is_empty()
-            && value.len() <= 200
+            && value.chars().count() <= 200
             && !value.contains('/')
             && !value.contains('\\')
             && value.bytes().all(|byte| !byte.is_ascii_control()))
@@ -209,7 +206,7 @@ pub struct RouteCookie {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -217,8 +214,8 @@ pub fn valid_slug(slug: &str) -> bool {
 
 pub fn valid_cookie(cookie: &RouteCookie) -> bool {
     !cookie.name.is_empty()
-        && cookie.name.len() <= 200
-        && cookie.value.len() <= 4096
+        && cookie.name.chars().count() <= 200
+        && cookie.value.chars().count() <= 4096
         && cookie
             .name
             .bytes()

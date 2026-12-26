@@ -241,6 +241,7 @@ pub async fn read_field_service_order_base<'a>(
             observed_at: now.get(),
         }))
 }
+const SQL: &str = "SELECT b.bounded,CASE WHEN b.bounded THEN o.branch_id END branch_id,CASE WHEN b.bounded THEN o.department_id END department_id,CASE WHEN b.bounded THEN o.ticket_id END ticket_id,o.ticket_version::bigint ticket_version,CASE WHEN b.bounded THEN o.agreement_id END agreement_id,o.agreement_version::bigint agreement_version,CASE WHEN b.bounded THEN g.customer_id END customer_id,CASE WHEN b.bounded THEN o.asset_id END asset_id,g.asset_id IS NOT NULL agreement_has_asset,CASE WHEN char_length(o.created_by)<=200 THEN o.created_by END created_by,o.version::bigint version,CASE WHEN char_length(o.status)<=32 THEN o.status END state,CASE WHEN b.bounded THEN o.technician_id END technician_id,o.scheduled_at::bigint scheduled_at,encode(sha256(convert_to(jsonb_build_array(o.id,o.company_id,o.branch_id,o.department_id,o.ticket_id,o.ticket_version,o.agreement_id,o.agreement_version,o.asset_id,o.created_by,o.created_at)::text,'UTF8')),'hex') identity,encode(sha256(convert_to(to_jsonb(o)::text,'UTF8')),'hex') order_image,encode(sha256(convert_to(to_jsonb(g)::text,'UTF8')),'hex') agreement_image FROM field_service_orders o JOIN field_service_agreements g ON g.id=o.agreement_id AND g.company_id=o.company_id AND g.branch_id=o.branch_id AND g.department_id IS NOT DISTINCT FROM o.department_id CROSS JOIN LATERAL (SELECT octet_length(o.branch_id)::bigint+coalesce(octet_length(o.department_id),0)::bigint+octet_length(g.customer_id)::bigint+octet_length(o.ticket_id)::bigint+octet_length(o.agreement_id)::bigint+coalesce(octet_length(o.asset_id),0)::bigint+octet_length(o.technician_id)::bigint<=2097152 AS bounded) b WHERE o.id=$1 AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) AND ($4::text IS NULL OR o.department_id=$4) FOR UPDATE OF o FOR SHARE OF g";
 pub(super) async fn read(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -249,7 +250,7 @@ pub(super) async fn read(
     let w = current.selection().workspace();
     // Source identity is the exact original immutable record/reference selection.
     // Full Work/agreement rows are hashed inside PostgreSQL, never transferred.
-    let row=sqlx::query("SELECT b.bounded,CASE WHEN b.bounded THEN o.branch_id END branch_id,CASE WHEN b.bounded THEN o.department_id END department_id,CASE WHEN b.bounded THEN o.ticket_id END ticket_id,o.ticket_version::bigint ticket_version,CASE WHEN b.bounded THEN o.agreement_id END agreement_id,o.agreement_version::bigint agreement_version,CASE WHEN b.bounded THEN g.customer_id END customer_id,CASE WHEN b.bounded THEN o.asset_id END asset_id,g.asset_id IS NOT NULL agreement_has_asset,CASE WHEN octet_length(o.created_by)<=200 THEN o.created_by END created_by,o.version::bigint version,CASE WHEN octet_length(o.status)<=32 THEN o.status END state,CASE WHEN b.bounded THEN o.technician_id END technician_id,o.scheduled_at::bigint scheduled_at,encode(sha256(convert_to(jsonb_build_array(o.id,o.company_id,o.branch_id,o.department_id,o.ticket_id,o.ticket_version,o.agreement_id,o.agreement_version,o.asset_id,o.created_by,o.created_at)::text,'UTF8')),'hex') identity,encode(sha256(convert_to(to_jsonb(o)::text,'UTF8')),'hex') order_image,encode(sha256(convert_to(to_jsonb(g)::text,'UTF8')),'hex') agreement_image FROM field_service_orders o JOIN field_service_agreements g ON g.id=o.agreement_id AND g.company_id=o.company_id AND g.branch_id=o.branch_id AND g.department_id IS NOT DISTINCT FROM o.department_id CROSS JOIN LATERAL (SELECT octet_length(o.branch_id)::bigint+coalesce(octet_length(o.department_id),0)::bigint+octet_length(g.customer_id)::bigint+octet_length(o.ticket_id)::bigint+octet_length(o.agreement_id)::bigint+coalesce(octet_length(o.asset_id),0)::bigint+octet_length(o.technician_id)::bigint<=2097152 AS bounded) b WHERE o.id=$1 AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) AND ($4::text IS NULL OR o.department_id=$4) FOR UPDATE OF o FOR SHARE OF g")
+    let row=sqlx::query(SQL)
   .bind(id.as_str()).bind(w.company_id.as_str()).bind(w.branch_id.as_ref().map(RecordId::as_str)).bind(w.department_id.as_ref().map(RecordId::as_str)).fetch_optional(c).await?;
     let Some(row) = row else { return Ok(None) };
     if !row.try_get::<bool, _>("bounded")? {
@@ -415,4 +416,17 @@ pub(super) fn changed() -> Error {
         "The original Field Service source changed.",
     )
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_bounds_count_unicode_scalars() {
+        assert!(SQL.contains("char_length(o.created_by)<=200"));
+        assert!(SQL.contains("char_length(o.status)<=32"));
+        assert!(!SQL.contains("octet_length(o.created_by)"));
+        assert!(!SQL.contains("octet_length(o.status)"));
+    }
 }

@@ -466,7 +466,7 @@ fn opt_text(body: &Value, key: &str) -> Result<Option<String>, BusinessError> {
     }
 }
 
-fn enum_text<'a>(value: Option<&'a str>, allowed: &[&str]) -> Result<String, BusinessError> {
+fn enum_text(value: Option<&str>, allowed: &[&str]) -> Result<String, BusinessError> {
     value
         .filter(|value| allowed.contains(value))
         .map(str::to_owned)

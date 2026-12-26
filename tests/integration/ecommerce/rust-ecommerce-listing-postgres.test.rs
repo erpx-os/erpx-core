@@ -87,9 +87,8 @@ impl PgEcommerceListingCommerceSource for CommerceSource {
         connection: &'a mut PgConnection,
         company: &'a CompanyId,
         product_id: &'a str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<bool, BusinessError>> + Send + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, BusinessError>> + Send + 'a>>
+    {
         Box::pin(async move {
             let active = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM commerce_products \
@@ -142,9 +141,8 @@ impl PgEcommerceListingCommerceSource for UsdCommerceSource {
         connection: &'a mut PgConnection,
         company: &'a CompanyId,
         product_id: &'a str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<bool, BusinessError>> + Send + 'a>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, BusinessError>> + Send + 'a>>
+    {
         CommerceSource.active_product(connection, company, product_id)
     }
 
@@ -226,7 +224,8 @@ static USD_COMMERCE: UsdCommerceSource = UsdCommerceSource;
 static MONEY: MoneyCapture = MoneyCapture;
 
 async fn migrate(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -366,8 +365,7 @@ async fn run_create(
             let actor = actor.clone();
             let command = command.clone();
             Box::pin(async move {
-                let mut repository =
-                    PgEcommerceListing::with_sources(connection, commerce, &MONEY);
+                let mut repository = PgEcommerceListing::with_sources(connection, commerce, &MONEY);
                 create_listing(&actor, &command, &mut repository, NOW).await
             })
         })
@@ -528,7 +526,12 @@ fn create_listing_persists_draft_receipt_audit_outbox_and_money() {
                 1
             );
             assert_eq!(
-                count(&pool, "money_transaction_snapshots", &format!("source_id='{id}'")).await,
+                count(
+                    &pool,
+                    "money_transaction_snapshots",
+                    &format!("source_id='{id}'")
+                )
+                .await,
                 1
             );
             assert_eq!(
@@ -559,27 +562,47 @@ fn create_listing_keeps_company_scope_and_source_guards() {
             setup(&pool).await;
             for (command, commerce, code) in [
                 (
-                    create("ecommerce-listing-command-0002", "channel-draft", "product-3"),
+                    create(
+                        "ecommerce-listing-command-0002",
+                        "channel-draft",
+                        "product-3",
+                    ),
                     &COMMERCE as &'static dyn PgEcommerceListingCommerceSource,
                     "ECOMMERCE_CHANNEL_NOT_ACTIVE",
                 ),
                 (
-                    create("ecommerce-listing-command-0003", "channel-foreign", "product-f"),
+                    create(
+                        "ecommerce-listing-command-0003",
+                        "channel-foreign",
+                        "product-f",
+                    ),
                     &COMMERCE,
                     "ECOMMERCE_CHANNEL_NOT_ACTIVE",
                 ),
                 (
-                    create("ecommerce-listing-command-0004", "channel-active", "product-off"),
+                    create(
+                        "ecommerce-listing-command-0004",
+                        "channel-active",
+                        "product-off",
+                    ),
                     &COMMERCE,
                     "ECOMMERCE_PRODUCT_NOT_ACTIVE",
                 ),
                 (
-                    create("ecommerce-listing-command-0005", "channel-active", "product-f"),
+                    create(
+                        "ecommerce-listing-command-0005",
+                        "channel-active",
+                        "product-f",
+                    ),
                     &COMMERCE,
                     "ECOMMERCE_PRODUCT_NOT_ACTIVE",
                 ),
                 (
-                    create("ecommerce-listing-command-0006", "channel-active", "product-3"),
+                    create(
+                        "ecommerce-listing-command-0006",
+                        "channel-active",
+                        "product-3",
+                    ),
                     &USD_COMMERCE,
                     "ECOMMERCE_CURRENCY_MAPPING_REQUIRED",
                 ),
@@ -602,7 +625,11 @@ fn create_listing_keeps_company_scope_and_source_guards() {
             let closed = run_create_without_sources(
                 &pool,
                 actor("company"),
-                create("ecommerce-listing-command-0007", "channel-active", "product-3"),
+                create(
+                    "ecommerce-listing-command-0007",
+                    "channel-active",
+                    "product-3",
+                ),
             )
             .await
             .unwrap_err();
@@ -614,7 +641,11 @@ fn create_listing_keeps_company_scope_and_source_guards() {
             let duplicate = run_create(
                 &pool,
                 actor("company"),
-                create("ecommerce-listing-command-0008", "channel-active", "product-1"),
+                create(
+                    "ecommerce-listing-command-0008",
+                    "channel-active",
+                    "product-1",
+                ),
                 &COMMERCE,
             )
             .await
@@ -710,7 +741,12 @@ fn change_listing_cas_author_and_immutable_terms() {
                     "ECOMMERCE_SOURCE_CHANGED",
                 ),
                 (
-                    change("ecommerce-listing-change-0003", "listing-own", 2, "Other author"),
+                    change(
+                        "ecommerce-listing-change-0003",
+                        "listing-own",
+                        2,
+                        "Other author",
+                    ),
                     "someone",
                     "ECOMMERCE_LISTING_AUTHOR_REQUIRED",
                 ),
@@ -725,7 +761,12 @@ fn change_listing_cas_author_and_immutable_terms() {
                     "ECOMMERCE_SOURCE_CHANGED",
                 ),
                 (
-                    change("ecommerce-listing-change-0005", "listing-foreign", 2, "Foreign"),
+                    change(
+                        "ecommerce-listing-change-0005",
+                        "listing-foreign",
+                        2,
+                        "Foreign",
+                    ),
                     "owner",
                     "ECOMMERCE_RECORD_NOT_FOUND",
                 ),
@@ -740,17 +781,17 @@ fn change_listing_cas_author_and_immutable_terms() {
                 );
             }
 
-            let guard = sqlx::raw_sql(
-                "UPDATE ecommerce_listings SET price_minor=1 WHERE id='listing-own'",
-            )
-            .execute(pool.raw())
-            .await;
+            let guard =
+                sqlx::raw_sql("UPDATE ecommerce_listings SET price_minor=1 WHERE id='listing-own'")
+                    .execute(pool.raw())
+                    .await;
             assert!(guard.is_err());
-            let row =
-                sqlx::query("SELECT price_minor,version FROM ecommerce_listings WHERE id='listing-own'")
-                    .fetch_one(pool.raw())
-                    .await
-                    .unwrap();
+            let row = sqlx::query(
+                "SELECT price_minor,version FROM ecommerce_listings WHERE id='listing-own'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
             assert_eq!(row.get::<i64, _>("price_minor"), 1_000);
             assert_eq!(row.get::<i64, _>("version"), 2);
         })
@@ -767,7 +808,11 @@ fn listing_commands_require_a_serializable_transaction() {
                 PgEcommerceListing::with_sources(&mut connection, &COMMERCE, &MONEY);
             let error = create_listing(
                 &actor("company"),
-                &create("ecommerce-listing-command-0009", "channel-active", "product-3"),
+                &create(
+                    "ecommerce-listing-command-0009",
+                    "channel-active",
+                    "product-3",
+                ),
                 &mut repository,
                 NOW,
             )
@@ -782,7 +827,12 @@ fn listing_commands_require_a_serializable_transaction() {
             let mut repository = PgEcommerceListing::new(&mut connection);
             let error = change_listing(
                 &actor("company"),
-                &change("ecommerce-listing-change-0006", "listing-own", 1, "Committed"),
+                &change(
+                    "ecommerce-listing-change-0006",
+                    "listing-own",
+                    1,
+                    "Committed",
+                ),
                 &mut repository,
                 NOW,
             )

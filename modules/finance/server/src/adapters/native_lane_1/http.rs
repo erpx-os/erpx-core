@@ -5,6 +5,9 @@
 //! an explicit error envelope. The router never accepts SQL or a caller-chosen
 //! Company; the SQL is owned in `postgres` and executed by the owner pool.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_company_header, resolve_actor, scope_mismatch,
+};
 use super::application::{ExpenseProjectionReader, ExpenseProjectionService};
 use super::domain::{CompanyScope, ProjectionKind, valid_identifier};
 use super::postgres::PgExpenseProjectionReader;
@@ -18,7 +21,6 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const MAX_BODY: usize = 16 * 1024;
 
 /// One owner reader instance. A trait object lets the state map hold a distinct
@@ -50,6 +52,7 @@ struct LaneBinding {
 
 struct LaneState {
     targets: BTreeMap<(String, String), LaneBinding>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 fn missing() -> BusinessError {
@@ -72,7 +75,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -130,6 +133,7 @@ fn bounded(body: serde_json::Value) -> Response {
 /// exact `(host, holding_slug)` identity; no reader is shared across Holdings.
 fn state_with_readers(
     entries: Vec<(LaneTarget, LaneReader)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Arc<LaneState>, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
@@ -154,16 +158,22 @@ fn state_with_readers(
     }
     Ok(Arc::new(LaneState {
         targets: configured,
+        actor,
     }))
 }
 
 /// Shared-reader variant retained for single-pool callers and tests.
-fn state(targets: Vec<LaneTarget>, reader: LaneReader) -> Result<Arc<LaneState>, BusinessError> {
+fn state(
+    targets: Vec<LaneTarget>,
+    reader: LaneReader,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Arc<LaneState>, BusinessError> {
     state_with_readers(
         targets
             .into_iter()
             .map(|target| (target, reader.clone()))
             .collect(),
+        actor,
     )
 }
 
@@ -179,13 +189,28 @@ fn mount(lane: Arc<LaneState>) -> Router {
 /// Single-pool owner-local router. The lead mounts it; no composition, ledger
 /// or shared module is edited here.
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
-    router_with_reader(Arc::new(PgExpenseProjectionReader::new(pool)), targets)
+    router_with_actor(pool, targets, deny_actor())
+}
+
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(Arc::new(PgExpenseProjectionReader::new(pool)), targets, actor)
 }
 
 /// Per-Holding mount: composition pairs each exact registered target with that
 /// Holding's own pool, so each reader executes against its own database.
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Router, BusinessError> {
     let entries = targets
         .into_iter()
@@ -194,7 +219,7 @@ pub fn router_for_holdings(
             (target, reader)
         })
         .collect();
-    Ok(mount(state_with_readers(entries)?))
+    Ok(mount(state_with_readers(entries, actor)?))
 }
 
 /// Injectable reader variant retained for the owner's own tests.
@@ -202,7 +227,15 @@ pub fn router_with_reader(
     reader: LaneReader,
     targets: Vec<LaneTarget>,
 ) -> Result<Router, BusinessError> {
-    Ok(mount(state(targets, reader)?))
+    router_with_reader_and_actor(reader, targets, deny_actor())
+}
+
+pub fn router_with_reader_and_actor(
+    reader: LaneReader,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    Ok(mount(state(targets, reader, actor)?))
 }
 
 async fn project(
@@ -215,20 +248,18 @@ async fn project(
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let context = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|company| valid_id(company))
-            .ok_or_else(invalid)?
-            .to_owned();
         let binding = state
             .targets
-            .get(&(host, slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(missing)?;
-        // The routing target is the Company authority. A header Company that
-        // differs cannot query another Company's Finance data, and the bound
-        // reader is the one created from that Holding's own pool.
-        if context != binding.company_id {
-            return Err(invalid());
+        let headers = request.headers().clone();
+        let actor = resolve_actor(state.actor.as_ref(), &host, &slug, &headers, "finance.read")
+            .await?;
+        require_company_header(&actor, &headers)?;
+        if actor.company_id != binding.company_id {
+            return Err(scope_mismatch());
         }
+        let context = actor.company_id.clone();
         let bytes = to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid())?;
@@ -288,24 +319,32 @@ mod tests {
     fn two_targets_route_to_two_distinct_readers() {
         let acme: LaneReader = Arc::new(Probe);
         let northstar: LaneReader = Arc::new(Probe);
-        let lane = state_with_readers(vec![
-            (
-                LaneTarget {
-                    host: "acme.example.test".into(),
-                    holding_slug: "acme".into(),
-                    company_id: "company-1".into(),
-                },
-                acme.clone(),
+        let lane = state_with_readers(
+            vec![
+                (
+                    LaneTarget {
+                        host: "acme.example.test".into(),
+                        holding_slug: "acme".into(),
+                        company_id: "company-1".into(),
+                    },
+                    acme.clone(),
+                ),
+                (
+                    LaneTarget {
+                        host: "northstar.example.test".into(),
+                        holding_slug: "northstar".into(),
+                        company_id: "company-2".into(),
+                    },
+                    northstar.clone(),
+                ),
+            ],
+            crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
             ),
-            (
-                LaneTarget {
-                    host: "northstar.example.test".into(),
-                    holding_slug: "northstar".into(),
-                    company_id: "company-2".into(),
-                },
-                northstar.clone(),
-            ),
-        ])
+        )
         .expect("two-target state");
 
         assert_eq!(lane.targets.len(), 2);
@@ -360,6 +399,57 @@ mod tests {
             unique_header(&headers, header::HOST).unwrap_err().code,
             "LANE_01_READ_REQUEST_INVALID"
         );
+    }
+
+    #[tokio::test]
+    async fn project_requires_validated_actor_with_finance_read() {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        let target = LaneTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: "company-1".into(),
+        };
+        let request = |company_header: Option<&str>| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/finance/expense-posting-projection")
+                .header("host", "acme.example.test")
+                .header("content-type", "application/json");
+            if let Some(company) = company_header {
+                builder = builder.header("x-erpx-context-company", company);
+            }
+            builder
+                .body(Body::from(r#"{"kind":"posting-accounts"}"#.to_owned()))
+                .unwrap()
+        };
+        let denied = state(
+            vec![target.clone()],
+            Arc::new(Probe),
+            crate::adapters::finance_actor_context::deny_actor(),
+        )
+        .unwrap();
+        let response = project(State(denied), Path("acme".into()), request(Some("company-1"))).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let granted = state(
+            vec![target],
+            Arc::new(Probe),
+            crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
+            ),
+        )
+        .unwrap();
+        let response = project(
+            State(granted.clone()),
+            Path("acme".into()),
+            request(Some("company-2")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = project(State(granted), Path("acme".into()), request(None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[test]

@@ -171,7 +171,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SequentialLdap<S> {
     pub(super) async fn bind(&mut self, dn: String, password: String) -> Result<(), LdapFailure> {
         let deadline = self.operation_deadline()?;
         let result = async {
-            if dn.is_empty() || dn.len() > 16_384 || password.is_empty() || password.len() > 65_536
+            if dn.is_empty() || dn.chars().count() > 16_384 || password.is_empty() || password.chars().count() > 65_536
             {
                 return Err(LdapFailure::Credentials);
             }
@@ -231,9 +231,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> SequentialLdap<S> {
     ) -> Result<Vec<LdapSearchResultEntry>, LdapFailure> {
         if max_rows == 0
             || max_rows > MAX_SEARCH_ROWS
-            || request.base.len() > 16_384
+            || request.base.chars().count() > 16_384
             || request.attrs.len() > 128
-            || request.attrs.iter().any(|attribute| attribute.len() > 4096)
+            || request.attrs.iter().any(|attribute| attribute.chars().count() > 4096)
         {
             return Err(LdapFailure::Limit);
         }

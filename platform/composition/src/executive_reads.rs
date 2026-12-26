@@ -382,7 +382,7 @@ impl MetricSourceResolver for MetricSourcesResolver {
                         BindValue::Int(number) => json!(*number),
                     })
                     .collect::<Vec<Value>>();
-                (values == self.values).then(|| (spec.sql, values))
+                (values == self.values).then_some((spec.sql, values))
             }
             #[cfg(feature = "existing-business")]
             "collaboration"
@@ -412,7 +412,33 @@ impl MetricSourceResolver for MetricSourcesResolver {
     }
 }
 
-type Targets = Arc<BTreeMap<(String, String), ExecutiveReadsTarget>>;
+type Targets = Arc<BTreeMap<(String, String, String), ExecutiveReadsTarget>>;
+
+fn pick<'a, V>(
+    targets: &'a BTreeMap<(String, String, String), V>,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<&'a V, BusinessError> {
+    let host = unique_request_header(headers, "host")?.ok_or_else(missing)?;
+    if let Some(company) = unique_request_header(headers, "x-erpx-context-company")? {
+        targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+            .ok_or_else(missing)
+    } else {
+        let mut candidates = targets
+            .iter()
+            .filter(|((h, s, _), _)| h == host && s == slug);
+        let (_, value) = candidates.next().ok_or_else(missing)?;
+        if candidates.next().is_some() {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            ));
+        }
+        Ok(value)
+    }
+}
 
 /// Build the owner router bound to the configured Holding targets. Lead
 /// mounts the returned Router into the private gateway.
@@ -425,7 +451,14 @@ pub fn executive_reads_router(
         if target.host.is_empty()
             || target.holding_slug.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company.as_str().to_owned(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(unavailable());
@@ -476,12 +509,10 @@ async fn read_ezze_access(
 ) -> Response {
     let result = async {
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = targets
-            .get(&(host.to_string(), holding_slug))
-            .ok_or_else(missing)?;
+        let target = pick(&targets, &headers, &holding_slug)?;
         let (actor, context) = authorize(target, &headers, "executive/ezze-demo").await?;
         let dev = std::env::var("NODE_ENV").as_deref() == Ok("development");
-        if !can_view_ezze_demo(&actor, Some(&host), dev) {
+        if !can_view_ezze_demo(&actor, Some(host), dev) {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
                 "EZZE_DEMO_ACCESS_REQUIRED",
@@ -501,10 +532,7 @@ async fn read_sources(
     body: Body,
 ) -> Response {
     let result = async {
-        let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = targets
-            .get(&(host.to_string(), holding_slug))
-            .ok_or_else(missing)?;
+        let target = pick(&targets, &headers, &holding_slug)?;
         let bytes = axum::body::to_bytes(body, MAX_BODY)
             .await
             .map_err(|_| BusinessError::invalid("BODY_TOO_LARGE", "This report request is too large."))?;
@@ -562,6 +590,7 @@ pub fn ezze_http_targets(
             Ok(ExecutiveReadsHttpTarget {
                 host: target.host.clone(),
                 holding_slug: target.holding_slug.clone(),
+                company: target.company.as_str().to_owned(),
                 backend: Arc::new(EzzeReadsBackend::new(target.clone())?),
             })
         })
@@ -642,7 +671,7 @@ struct EzzeDemoEntry {
 }
 
 pub struct EzzeDemoBackend {
-    targets: BTreeMap<(String, String), ExecutiveReadsTarget>,
+    targets: BTreeMap<(String, String, String), ExecutiveReadsTarget>,
     narrative: Arc<EzzeNarrativeHttpTransport>,
     cache: std::sync::Mutex<std::collections::HashMap<(String, String, i64), EzzeDemoEntry>>,
 }
@@ -655,7 +684,14 @@ pub fn executive_ezze_backend(
         if target.host.is_empty()
             || target.holding_slug.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company.as_str().to_owned(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(unavailable());
@@ -798,10 +834,7 @@ impl ExecutiveEzzeBackend for EzzeDemoBackend {
     ) -> ExecutiveEzzeFuture<'a, EzzeActor> {
         Box::pin(async move {
             let host = unique_request_header(headers, "host")?.ok_or_else(missing)?;
-            let target = self
-                .targets
-                .get(&(host.to_owned(), holding_slug.to_owned()))
-                .ok_or_else(missing)?;
+            let target = pick(&self.targets, headers, holding_slug)?;
             let (runtime_actor, context) =
                 authorize(target, headers, "executive/ezze-demo").await?;
             let actor = ezze_actor(&runtime_actor, &context);
@@ -822,5 +855,77 @@ impl ExecutiveEzzeBackend for EzzeDemoBackend {
                 .insert(key, entry);
             Ok(actor)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderName;
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "acme.example.test".parse().unwrap());
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                company.parse().unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn targets() -> BTreeMap<(String, String, String), &'static str> {
+        BTreeMap::from([
+            (
+                (
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "company-1".to_owned(),
+                ),
+                "company-1",
+            ),
+            (
+                (
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "company-2".to_owned(),
+                ),
+                "company-2",
+            ),
+        ])
+    }
+
+    #[test]
+    fn pick_selects_company_and_rejects_wrong_or_missing_selection() {
+        let targets = targets();
+        assert_eq!(
+            pick(&targets, &headers(Some("company-2")), "acme").unwrap(),
+            &"company-2"
+        );
+        assert_eq!(
+            pick(&targets, &headers(Some("company-1")), "acme").unwrap(),
+            &"company-1"
+        );
+        let wrong = match pick(&targets, &headers(Some("company-9")), "acme") {
+            Ok(_) => panic!("wrong company must not resolve"),
+            Err(error) => error,
+        };
+        assert_eq!(wrong.code, "NOT_FOUND");
+        let missing = match pick(&targets, &headers(None), "acme") {
+            Ok(_) => panic!("missing company must not resolve"),
+            Err(error) => error,
+        };
+        assert_eq!(missing.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing.kind, FailureKind::Conflict);
+        let single = BTreeMap::from([(
+            (
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+                "company-1".to_owned(),
+            ),
+            "company-1",
+        )]);
+        assert_eq!(pick(&single, &headers(None), "acme").unwrap(), &"company-1");
     }
 }

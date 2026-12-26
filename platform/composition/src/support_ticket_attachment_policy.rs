@@ -210,13 +210,15 @@ async fn origin_visible(
             } else {
                 erpx_pms_server::public::record_source::pms_record_source_visible(
                     connection,
-                    &workspace.company_id,
-                    id,
-                    workspace.branch_id.as_ref().map(|id| id.as_str()),
-                    None,
-                    current.user_id(),
-                    Some(&assignment.id),
-                    |permission| current.has_permission(permission),
+                    erpx_pms_server::public::record_source::PmsRecordVisible {
+                        company: &workspace.company_id,
+                        id,
+                        branch: workspace.branch_id.as_ref().map(|id| id.as_str()),
+                        department: None,
+                        user: current.user_id(),
+                        assignment: Some(&assignment.id),
+                        can: |permission: &str| current.has_permission(permission),
+                    },
                 )
                 .await
             }

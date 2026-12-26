@@ -26,7 +26,7 @@
 //! composition handlers; this executor is the remaining Generic
 //! owner handler behind [`bind_generic_record_in_unit`].
 use crate::adapters::field_visit_bind::{CurrentGenericBindSet, read_generic_bind_set};
-use crate::adapters::finance_attachment_command::execute_on_unit;
+use crate::adapters::finance_attachment_command::bind_finance_attachment;
 use crate::application::attachment_bind_assembly::is_finance_version_target;
 use crate::application::attachment_dispatcher::AttachmentDispatchActor;
 use crate::application::finance_attachment_command::{
@@ -365,6 +365,11 @@ where
                 company_id: actor.company_id.clone(),
                 role: actor.role.clone(),
                 scope_kind: actor.scope_kind.clone(),
+                permissions: catalogue
+                    .iter()
+                    .filter(|id| actor.permissions.iter().any(|value| value == *id))
+                    .map(|id| (*id).to_owned())
+                    .collect(),
             };
             let command = FinanceAttachmentCommand {
                 actor: &finance_actor,
@@ -376,9 +381,7 @@ where
                 link_ids: &link_ids,
                 now,
             };
-            let bound = execute_on_unit(connection, finance, &command)
-                .await
-                .map_err(PgTransactionError::from)?;
+            let bound = bind_finance_attachment(connection, finance, &command).await?;
             if bound.set_id != set.id || bound.version != next_version {
                 return Err(changed_error());
             }
@@ -458,10 +461,10 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::finance_attachment_command::FinanceVersionStep;
+    use crate::application::finance_attachment_command::{BumpVersion, FinanceVersionStep};
     use erpx_platform_runtime_server::public::postgres::{
-        DatabasePool, MigrationTrack, PgUnitOfWork, PgWorkFuture, TransactionOptions,
-        load_migrations, migrate_database,
+        DatabasePool, MigrationTrack, PersistenceError, PgUnitOfWork, PgWorkFuture,
+        TransactionOptions, load_migrations, migrate_database,
     };
     use erpx_platform_shared_server::public::{AssignmentId, RecordId, TimestampMillis, UserId};
     use erpx_workflow_server::public::commands::CommandDisposition;
@@ -567,6 +570,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct StubFinance {
         calls: Arc<Mutex<Vec<&'static str>>>,
+        permissions: Arc<Mutex<Vec<String>>>,
+        bump_error: Arc<Mutex<Option<Error>>>,
     }
 
     impl FinanceAttachmentVersionPort for StubFinance {
@@ -584,25 +589,25 @@ mod tests {
             })
         }
 
-        #[allow(clippy::too_many_arguments)]
         fn bump_version<'a>(
             &'a self,
             _: &'a mut PgConnection,
-            _: &'a FinanceAttachmentActor,
+            actor: &'a FinanceAttachmentActor,
             command: &'a CommandKey,
-            target_type: &'a str,
-            target_id: &'a str,
-            expected_version: i64,
-            _: i64,
+            call: BumpVersion<'a>,
         ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError> {
             let _ = command;
             Box::pin(async move {
+                *self.permissions.lock().unwrap() = actor.permissions.clone();
                 self.calls.lock().unwrap().push("bump");
+                if let Some(error) = self.bump_error.lock().unwrap().take() {
+                    return Err(error);
+                }
                 Ok(FinanceVersionStep {
-                    target_type: target_type.to_owned(),
-                    target_id: target_id.to_owned(),
+                    target_type: call.target_type.to_owned(),
+                    target_id: call.target_id.to_owned(),
                     changed: true,
-                    version: expected_version + 1,
+                    version: call.expected_version + 1,
                 })
             })
         }
@@ -1034,7 +1039,11 @@ mod tests {
             .await;
             let authorize = StubAuthorize::default();
             let versions = StubVersions::default();
-            let finance = StubFinance::default();
+            let finance = StubFinance {
+                calls: authorize.calls.clone(),
+                permissions: Arc::new(Mutex::new(Vec::new())),
+                bump_error: Arc::new(Mutex::new(None)),
+            };
             let financed = {
                 let authorize = authorize.clone();
                 let versions = versions.clone();
@@ -1058,11 +1067,14 @@ mod tests {
             }
             .unwrap();
             assert_eq!(financed.version, 4);
-            assert_eq!(authorize.calls.lock().unwrap().as_slice(), ["bind"]);
+            assert_eq!(
+                authorize.calls.lock().unwrap().as_slice(),
+                ["bind", "assert", "bump"]
+            );
             assert!(versions.calls.lock().unwrap().is_empty());
             assert_eq!(
-                finance.calls.lock().unwrap().as_slice(),
-                ["assert", "bump"]
+                finance.permissions.lock().unwrap().as_slice(),
+                ["records.write"]
             );
             let finance_state: String =
                 sqlx::query_scalar("SELECT state FROM attachment_sets WHERE id=$1")
@@ -1378,6 +1390,99 @@ mod tests {
                 finance.calls.lock().unwrap().as_slice(),
                 ["assert", "bump"]
             );
+
+            let retry_set = seed(
+                &mut connection,
+                "fin-retry",
+                "supplier_bill",
+                "bill-3",
+                "invoice_document",
+                "record",
+                1,
+            )
+            .await;
+            let retry_finance = StubFinance {
+                bump_error: Arc::new(Mutex::new(Some(PgTransactionError::Persistence(
+                    PersistenceError::serialization_failure("FINANCE_BUMP_SERIALIZATION"),
+                )))),
+                ..StubFinance::default()
+            };
+            let retry_result = {
+                let finance = retry_finance.clone();
+                let set_id = retry_set.clone();
+                run(&pool, move |c| {
+                    Box::pin(async move {
+                        call(
+                            c,
+                            &StubAuthorize::default(),
+                            &StubVersions::default(),
+                            &finance,
+                            &set_id,
+                            "generic-bind-key-0006",
+                            3,
+                        )
+                        .await
+                    })
+                })
+                .await
+            };
+            assert!(matches!(
+                &retry_result,
+                Err(PgTransactionError::Persistence(error))
+                    if error.retryable() && error.code == "FINANCE_BUMP_SERIALIZATION"
+            ));
+            assert_eq!(
+                retry_finance.calls.lock().unwrap().as_slice(),
+                ["assert", "bump"]
+            );
+            let retry_state: String =
+                sqlx::query_scalar("SELECT state FROM attachment_sets WHERE id=$1")
+                    .bind(&retry_set)
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(retry_state, "draft");
+
+            let denied_set = seed(
+                &mut connection,
+                "fin-denied",
+                "supplier_bill",
+                "bill-4",
+                "invoice_document",
+                "record",
+                1,
+            )
+            .await;
+            let denied_finance = StubFinance {
+                bump_error: Arc::new(Mutex::new(Some(PgTransactionError::Business(
+                    BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PERMISSION_REQUIRED",
+                        "Your selected role does not grant this permission.",
+                    ),
+                )))),
+                ..StubFinance::default()
+            };
+            let denied_result = {
+                let finance = denied_finance.clone();
+                let set_id = denied_set.clone();
+                run(&pool, move |c| {
+                    Box::pin(async move {
+                        call(
+                            c,
+                            &StubAuthorize::default(),
+                            &StubVersions::default(),
+                            &finance,
+                            &set_id,
+                            "generic-bind-key-0007",
+                            3,
+                        )
+                        .await
+                    })
+                })
+                .await
+            };
+            assert_eq!(error_code(&denied_result), "PERMISSION_REQUIRED");
         })
         .await;
     }

@@ -42,7 +42,7 @@ const unavailable = (code = "LEARNING_EVIDENCE_READ_UNAVAILABLE"): never => {
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, max = 8192): value is string =>
-  typeof value === "string" && new TextEncoder().encode(value).length <= max;
+  typeof value === "string" && [...value].length <= max;
 const integer = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value);
 
@@ -232,7 +232,7 @@ export async function nativeLearningEvidenceRow(
     from: range?.from ?? null,
     toExclusive: range?.toExclusive ?? null,
   });
-  if (new TextEncoder().encode(body).length > 16 * 1024)
+  if ([...body].length > 16 * 1024)
     throw new ApiError(422, "LEARNING_EVIDENCE_READ_REQUEST_INVALID", "Use one bounded Learning evidence read.");
 
   const url = new URL(
@@ -308,7 +308,7 @@ export async function nativeLearningEvidenceSearch(
     limit: input.limit,
     cursor: cursor ?? null,
   });
-  if (new TextEncoder().encode(body).length > 16 * 1024)
+  if ([...body].length > 16 * 1024)
     throw new ApiError(422, "LEARNING_EVIDENCE_READ_REQUEST_INVALID", "Use one bounded Learning evidence search.");
 
   const url = new URL(

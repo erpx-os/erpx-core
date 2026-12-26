@@ -117,8 +117,14 @@ pub const KINDS: &[&str] = &[
     "pms_w099", // pos-stripe-facts.ts
 ];
 
+pub const PLANNED_ONLY: &[&str] = &["pms_w090", "pms_w097"];
+
 pub fn supported(kind: &str) -> bool {
     KINDS.contains(&kind)
+}
+
+pub fn planned_only(kind: &str) -> bool {
+    PLANNED_ONLY.contains(&kind)
 }
 
 pub fn invalid() -> BusinessError {
@@ -441,6 +447,17 @@ mod tests {
         assert!(statement("not_a_pms_write", vec![Value::Null]).is_err());
         let kind = KINDS[0];
         assert!(statement(kind, vec![]).is_err());
+    }
+    #[test]
+    fn planned_only_registry_is_exactly_the_property_config_and_record_batch_writes() {
+        assert!(planned_only("pms_w090"));
+        assert!(planned_only("pms_w097"));
+        for kind in KINDS {
+            if *kind != "pms_w090" && *kind != "pms_w097" {
+                assert!(!planned_only(kind), "{kind}");
+            }
+        }
+        assert!(!planned_only("not_a_pms_write"));
     }
     #[test]
     fn exact_arity_builds_statement() {

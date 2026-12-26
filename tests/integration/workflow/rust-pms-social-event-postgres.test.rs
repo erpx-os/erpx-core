@@ -307,7 +307,7 @@ async fn original_joins_the_outbox_event_to_its_command_receipt() {
         assert_eq!(original.actor_id, "creator");
         assert_eq!(
             original.result_json,
-            r#"{"id":"reservation","propertyId":"property"}"#
+            Some(r#"{"id":"reservation","propertyId":"property"}"#.to_string())
         );
         assert!(
             pms_social_original(&mut tx, "event-1", "pms.refund.pay")

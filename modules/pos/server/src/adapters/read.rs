@@ -15,7 +15,7 @@ use crate::domain::read::{
     PosWorkspaceSource, SALES_PAGE_SIZE, decode_sales_cursor, sales_page_scope,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
@@ -163,6 +163,62 @@ impl<'c> PgPosWorkspaceRead<'c> {
             .collect()
     }
 
+    async fn shift(
+        &mut self,
+        actor: &PosReadActor,
+        shift_id: &str,
+    ) -> Result<Option<PosShiftRow>, Error> {
+        let rows = sqlx::query(
+            "SELECT s.id,s.register_id,r.name register_name,s.company_id,s.branch_id,\
+             s.business_date,s.opened_by,s.opened_at,s.opening_minor,s.state,s.counted_minor,\
+             s.expected_minor,s.variance_minor,s.closed_by,s.closed_at,s.version,\
+             (s.opening_minor \
+             +COALESCE((SELECT SUM(p.amount_minor) FROM pos_payments p \
+               JOIN pos_sales b ON b.id=p.sale_id \
+               WHERE b.shift_id=s.id AND p.method='cash' AND p.state='succeeded'),0) \
+             -COALESCE((SELECT SUM(rp.amount_minor) FROM pos_refund_payments rp \
+               JOIN pos_refunds rf ON rf.id=rp.refund_id \
+               JOIN pos_payments p ON p.id=rp.payment_id \
+               WHERE rf.payout_shift_id=s.id AND p.method='cash' AND rp.state='succeeded'),0) \
+             +COALESCE((SELECT SUM(m.amount_minor) FROM pos_cash_movements m \
+               WHERE m.shift_id=s.id AND m.approved_by IS NOT NULL),0))::bigint cash_expected_minor \
+             FROM pos_shifts s JOIN pos_registers r ON r.id=s.register_id \
+             WHERE s.id=$1 AND s.company_id=$2 AND ($3::text IS NULL OR s.branch_id=$3) LIMIT 2",
+        )
+        .bind(shift_id)
+        .bind(actor.company_id().as_str())
+        .bind(actor.branch_id().map(|value| value.as_str()))
+        .fetch_all(&mut *self.connection)
+        .await?;
+        if rows.len() > 1 {
+            return Err(PersistenceError::new("POS_WORKSPACE_SHIFT_DUPLICATE").into());
+        }
+        rows.into_iter()
+            .next()
+            .map(|row| {
+                Ok::<_, Error>(PosShiftRow {
+                    id: row.try_get("id")?,
+                    register_id: row.try_get("register_id")?,
+                    register_name: row.try_get("register_name")?,
+                    company_id: row.try_get("company_id")?,
+                    branch_id: row.try_get("branch_id")?,
+                    business_date: row.try_get("business_date")?,
+                    opened_by: row.try_get("opened_by")?,
+                    opened_at: row.try_get("opened_at")?,
+                    opening_minor: row.try_get("opening_minor")?,
+                    state: row.try_get("state")?,
+                    counted_minor: row.try_get("counted_minor")?,
+                    expected_minor: row.try_get("expected_minor")?,
+                    variance_minor: row.try_get("variance_minor")?,
+                    closed_by: row.try_get("closed_by")?,
+                    closed_at: row.try_get("closed_at")?,
+                    version: row.try_get("version")?,
+                    cash_expected_minor: row.try_get("cash_expected_minor")?,
+                })
+            })
+            .transpose()
+    }
+
     async fn cash_movements(
         &mut self,
         actor: &PosReadActor,
@@ -174,6 +230,40 @@ impl<'c> PgPosWorkspaceRead<'c> {
              WHERE s.company_id=$1 AND ($2::text IS NULL OR s.branch_id=$2) \
              ORDER BY m.created_at DESC,m.id LIMIT $3",
         )
+        .bind(actor.company_id().as_str())
+        .bind(actor.branch_id().map(|value| value.as_str()))
+        .bind(MAX_CASH_MOVEMENTS as i64 + 1)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok::<_, Error>(PosCashMovementRow {
+                    id: row.try_get("id")?,
+                    shift_id: row.try_get("shift_id")?,
+                    register_id: row.try_get("register_id")?,
+                    amount_minor: row.try_get("amount_minor")?,
+                    reason: row.try_get("reason")?,
+                    created_by: row.try_get("created_by")?,
+                    approved_by: row.try_get("approved_by")?,
+                    created_at: row.try_get("created_at")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn cash_movements_for_shift(
+        &mut self,
+        actor: &PosReadActor,
+        shift_id: &str,
+    ) -> Result<Vec<PosCashMovementRow>, Error> {
+        let rows = sqlx::query(
+            "SELECT m.id,m.shift_id,s.register_id,m.amount_minor,m.reason,m.created_by,\
+             m.approved_by,m.created_at \
+             FROM pos_cash_movements m JOIN pos_shifts s ON s.id=m.shift_id \
+             WHERE m.shift_id=$1 AND s.company_id=$2 AND ($3::text IS NULL OR s.branch_id=$3) \
+             ORDER BY m.created_at DESC,m.id LIMIT $4",
+        )
+        .bind(shift_id)
         .bind(actor.company_id().as_str())
         .bind(actor.branch_id().map(|value| value.as_str()))
         .bind(MAX_CASH_MOVEMENTS as i64 + 1)
@@ -525,6 +615,38 @@ fn pos_sale_row(row: &sqlx::postgres::PgRow) -> Result<PosSaleRow, Error> {
     })
 }
 
+const SALE_FOR_UPDATE_SQL: &str = "SELECT id,company_id,branch_id,register_id,shift_id,number,business_date,state,currency,party_id,subtotal_minor,tax_minor,discount_minor,total_minor,created_by,created_at,version FROM pos_sales WHERE id=$1 AND company_id=$2 AND branch_id=$3 FOR UPDATE";
+
+fn require_sale_scope(company_id: &str, branch_id: &str, sale_id: &str) -> Result<(), BusinessError> {
+    if company_id.trim().is_empty() || branch_id.trim().is_empty() || sale_id.trim().is_empty() {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "POS_SETTLED_SALE_INCOMPLETE",
+            "settled sale scope is required",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn lock_sale_for_effect(
+    connection: &mut PgConnection,
+    company_id: &CompanyId,
+    branch_id: &str,
+    sale_id: &str,
+) -> Result<PosSaleRow, Error> {
+    if !connection.is_in_transaction() {
+        return Err(PersistenceError::new("POS_SALE_TRANSACTION_REQUIRED").into());
+    }
+    require_sale_scope(company_id.as_str(), branch_id, sale_id)?;
+    let row = sqlx::query(SALE_FOR_UPDATE_SQL)
+        .bind(sale_id)
+        .bind(company_id.as_str())
+        .bind(branch_id)
+        .fetch_one(&mut *connection)
+        .await?;
+    pos_sale_row(&row)
+}
+
 impl PosWorkspaceRepository for PgPosWorkspaceRead<'_> {
     type Error = Error;
 
@@ -549,16 +671,17 @@ impl PosWorkspaceRepository for PgPosWorkspaceRead<'_> {
             serializable(&mut *self.connection).await?;
             let registers = self.registers(actor).await?;
             let settings = self.settings(actor).await?;
-            let shifts = if query.reads_shifts() {
-                self.shifts(actor).await?
-            } else {
-                Vec::new()
+            let shifts = match query.shift_id.as_deref() {
+                Some(shift_id) => self.shift(actor, shift_id).await?.into_iter().collect(),
+                None if query.reads_shifts() => self.shifts(actor).await?,
+                None => Vec::new(),
             };
             let (cash_movements, cash_summary) = if query.reads_cash() {
-                (
-                    self.cash_movements(actor).await?,
-                    self.cash_summary(actor).await?,
-                )
+                let movements = match query.shift_id.as_deref() {
+                    Some(shift_id) => self.cash_movements_for_shift(actor, shift_id).await?,
+                    None => self.cash_movements(actor).await?,
+                };
+                (movements, self.cash_summary(actor).await?)
             } else {
                 // The retained `wants('shifts')` gate skipped both the list and
                 // its aggregate; the payload stays internally consistent.
@@ -607,6 +730,57 @@ impl PosWorkspaceRepository for PgPosWorkspaceRead<'_> {
     }
 }
 
+pub struct PosRegisterHotelFact {
+    pub property_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub hotel_name: Option<String>,
+    pub hotel_state: Option<String>,
+    pub business_date: Option<String>,
+    pub finance_approved: bool,
+}
+
+fn merge_register_hotels(
+    registers: &[(String, String, String, Option<String>)],
+    facts: &[PosRegisterHotelFact],
+) -> Result<Vec<serde_json::Value>, Error> {
+    let mut by_property: std::collections::BTreeMap<&str, &PosRegisterHotelFact> =
+        std::collections::BTreeMap::new();
+    for fact in facts {
+        if fact.property_id.is_empty()
+            || by_property.insert(fact.property_id.as_str(), fact).is_some()
+        {
+            return Err(crate::domain::read::source_invalid().into());
+        }
+    }
+    registers
+        .iter()
+        .map(|(register_id, company_id, branch_id, property_id)| {
+            let fact = match property_id {
+                Some(property_id) => match by_property.get(property_id.as_str()) {
+                    Some(fact) => {
+                        if fact.company_id != *company_id
+                            || fact.branch_id.as_deref() != Some(branch_id.as_str())
+                        {
+                            return Err(crate::domain::read::source_invalid().into());
+                        }
+                        Some(*fact)
+                    }
+                    None => None,
+                },
+                None => None,
+            };
+            Ok(serde_json::json!({
+                "register_id": register_id,
+                "hotel_name": fact.and_then(|fact| fact.hotel_name.clone()),
+                "hotel_state": fact.and_then(|fact| fact.hotel_state.clone()),
+                "business_date": fact.and_then(|fact| fact.business_date.clone()),
+                "finance_approved": fact.map_or(false, |fact| fact.finance_approved),
+            }))
+        })
+        .collect()
+}
+
 impl PgPosWorkspaceRead<'_> {
     pub async fn catalogue_settings(
         &mut self,
@@ -623,8 +797,6 @@ impl PgPosWorkspaceRead<'_> {
             catalogue,
         })
     }
-    /// POS-owned standalone front facts. Cross-owner labels, prices, stock and
-    /// customers are supplied separately by composition on this transaction.
     pub async fn front_owned(
         &mut self,
         actor: &PosReadActor,
@@ -632,6 +804,39 @@ impl PgPosWorkspaceRead<'_> {
         allow_provider: bool,
         allow_live_provider: bool,
         now: TimestampMillis,
+    ) -> Result<crate::domain::read::PosFrontOwnedSource, Error> {
+        self.front_owned_inner(actor, query, allow_provider, allow_live_provider, now, None)
+            .await
+    }
+
+    pub async fn front_owned_with_register_hotels(
+        &mut self,
+        actor: &PosReadActor,
+        query: &PosWorkspaceQuery,
+        allow_provider: bool,
+        allow_live_provider: bool,
+        now: TimestampMillis,
+        register_hotels: &[PosRegisterHotelFact],
+    ) -> Result<crate::domain::read::PosFrontOwnedSource, Error> {
+        self.front_owned_inner(
+            actor,
+            query,
+            allow_provider,
+            allow_live_provider,
+            now,
+            Some(register_hotels),
+        )
+        .await
+    }
+
+    async fn front_owned_inner(
+        &mut self,
+        actor: &PosReadActor,
+        query: &PosWorkspaceQuery,
+        allow_provider: bool,
+        allow_live_provider: bool,
+        now: TimestampMillis,
+        register_hotels: Option<&[PosRegisterHotelFact]>,
     ) -> Result<crate::domain::read::PosFrontOwnedSource, Error> {
         use crate::domain::read::{PosFrontCatalogRow, PosFrontOwnedSource, PosWorkspaceTab};
         use serde_json::Value;
@@ -653,8 +858,11 @@ impl PgPosWorkspaceRead<'_> {
                     .await?,
             );
         }
-        source.has_linked_property=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) AND property_id IS NOT NULL)")
-            .bind(company).bind(branch).fetch_one(&mut *self.connection).await?;
+        source.register_hotels = match register_hotels {
+            Some(facts) => self.register_hotel_facts(actor, facts).await?,
+            None => sqlx::query_scalar::<_,Value>("SELECT to_jsonb(row) FROM(SELECT r.id register_id,p.name hotel_name,p.state hotel_state,p.business_date,(p.config_json::jsonb->>'approvedBy' IS NOT NULL) finance_approved FROM pos_registers r LEFT JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"name\",\"business_date\",\"state\",\"config_json\" FROM pms_properties) p ON p.id=r.property_id AND p.company_id=r.company_id AND p.branch_id=r.branch_id WHERE r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2) AND r.active=true ORDER BY r.id LIMIT 1001) row")
+            .bind(company).bind(branch).fetch_all(&mut *self.connection).await?,
+        };
         let raw: Option<String> =
             sqlx::query_scalar("SELECT service_policy_json FROM pos_settings WHERE company_id=$1")
                 .bind(company)
@@ -736,7 +944,7 @@ impl PgPosWorkspaceRead<'_> {
             source.available_tender_methods.push("edc".into());
         }
         if allow_provider {
-            let connection:Option<(String,bool,String,String)>=sqlx::query_as("SELECT c.account_id,c.livemode,c.native_profile_json,s.currency FROM pos_connections c JOIN pos_settings s ON s.company_id=c.company_id WHERE c.company_id=$1 AND c.state='ready' AND c.native_profile_json IS NOT NULL AND c.native_profile_verified_at IS NOT NULL")
+            let connection:Option<(Option<String>,bool,String,String)>=sqlx::query_as("SELECT c.account_id,c.livemode,c.native_profile_json,s.currency FROM pos_connections c JOIN pos_settings s ON s.company_id=c.company_id WHERE c.company_id=$1 AND c.state='ready' AND c.native_profile_json IS NOT NULL AND c.native_profile_verified_at IS NOT NULL")
                 .bind(company).fetch_optional(&mut *self.connection).await?;
             if let Some((account, live, bytes, company_currency)) = connection {
                 let profile: crate::domain::stripe::StripeAccountProfile =
@@ -752,13 +960,13 @@ impl PgPosWorkspaceRead<'_> {
                 // the verified profile supports for this currency; PromptPay
                 // additionally requires TH/THB/active capability (domain).
                 if !live
-                    && profile.account_id == account
+                    && account.as_deref() == Some(profile.account_id.as_str())
                     && profile.require_tender(currency, "stripe_card").is_ok()
                 {
                     source.available_tender_methods.push("stripe_card".into());
                 }
                 if !live
-                    && profile.account_id == account
+                    && account.as_deref() == Some(profile.account_id.as_str())
                     && profile.require_tender(currency, "stripe_promptpay").is_ok()
                 {
                     source.available_tender_methods.push("stripe_promptpay".into());
@@ -767,6 +975,34 @@ impl PgPosWorkspaceRead<'_> {
             }
         }
         Ok(source)
+    }
+
+    async fn register_hotel_facts(
+        &mut self,
+        actor: &PosReadActor,
+        facts: &[PosRegisterHotelFact],
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let rows = sqlx::query(
+            "SELECT r.id,r.company_id,r.branch_id,r.property_id FROM pos_registers r \
+             WHERE r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2) AND r.active=true \
+             ORDER BY r.id LIMIT 1001",
+        )
+        .bind(actor.company_id().as_str())
+        .bind(actor.branch_id().map(|b| b.as_str()))
+        .fetch_all(&mut *self.connection)
+        .await?;
+        let registers = rows
+            .iter()
+            .map(|row| {
+                Ok::<_, Error>((
+                    row.try_get::<String, _>("id")?,
+                    row.try_get::<String, _>("company_id")?,
+                    row.try_get::<String, _>("branch_id")?,
+                    row.try_get::<Option<String>, _>("property_id")?,
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        merge_register_hotels(&registers, facts)
     }
 }
 
@@ -794,14 +1030,14 @@ impl PgPosWorkspaceRead<'_> {
         serializable(self.connection).await?;
         let company = actor.company_id().as_str();
         let branch = actor.branch_id().map(|b| b.as_str());
-        let mut s = PosBackofficeOwnedSource::default();
-        s.settings=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps,catalogue_schedules_json,service_policy_json,accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id=$1) r")
+        let settings=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT company_id,enabled,currency,timezone,accounts_json,cashier_discount_bps,catalogue_schedules_json,service_policy_json,accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id=$1) r")
             .bind(company).fetch_optional(&mut *self.connection).await?;
-        s.registers=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,warehouse_id,name,mode,active,version,property_id FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) ORDER BY name,id LIMIT 201) r")
+        let registers=sqlx::query_scalar("SELECT to_jsonb(r) FROM (SELECT id,company_id,branch_id,warehouse_id,name,mode,active,version,property_id FROM pos_registers WHERE company_id=$1 AND ($2::text IS NULL OR branch_id=$2) ORDER BY name,id LIMIT 201) r")
             .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;
-        if s.registers.len() > MAX_REGISTERS {
+        if registers.len() > MAX_REGISTERS {
             return Err(crate::domain::read::limit_exceeded().into());
         }
+        let mut s = PosBackofficeOwnedSource { settings, registers, ..Default::default() };
         if tab == PosWorkspaceTab::Settings {
             s.catalogue=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('product_id',c.product_id,'barcode',c.barcode,'category',c.category,'kind',c.kind,'station',c.station,'recipe_json',c.recipe_json,'modifiers_json',c.modifiers_json,'tax_inclusive',c.tax_inclusive,'version',c.version,'enabled',c.enabled,'image_id',c.image_id,'schedule_json',c.schedule_json,'register_ids_json',COALESCE((SELECT jsonb_agg(rc.register_id ORDER BY rc.register_id) FROM pos_register_catalog rc JOIN pos_registers r ON r.id=rc.register_id WHERE rc.product_id=c.product_id AND rc.enabled=true AND r.active=true AND r.company_id=$1 AND ($2::text IS NULL OR r.branch_id=$2)),'[]'::jsonb)::text) FROM pos_catalog c WHERE c.company_id=$1 ORDER BY c.product_id LIMIT 1001")
                 .bind(company).bind(branch).fetch_all(&mut *self.connection).await?;
@@ -869,7 +1105,7 @@ impl PgPosWorkspaceRead<'_> {
             if let Some(value) = map.get(key) {
                 let value = value
                     .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 200)
+                    .filter(|s| !s.is_empty() && s.chars().count() <= 200)
                     .ok_or_else(crate::domain::read::source_invalid)?;
                 result.insert(key.into(), value.into());
             }
@@ -929,5 +1165,108 @@ mod tests {
         for sql in [&first, &forward, &backward] {
             assert!(!sql.contains(';'), "{sql}");
         }
+    }
+
+    fn hotel_fact(property_id: &str, approved: bool) -> PosRegisterHotelFact {
+        PosRegisterHotelFact {
+            property_id: property_id.into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            hotel_name: Some("Grand".into()),
+            hotel_state: Some("open".into()),
+            business_date: Some("2026-12-21".into()),
+            finance_approved: approved,
+        }
+    }
+
+    fn hotel_registers() -> Vec<(String, String, String, Option<String>)> {
+        vec![
+            (
+                "reg".to_string(),
+                "company".to_string(),
+                "branch".to_string(),
+                Some("prop".to_string()),
+            ),
+            (
+                "plain".to_string(),
+                "company".to_string(),
+                "branch".to_string(),
+                None,
+            ),
+        ]
+    }
+
+    #[test]
+    fn register_hotel_merge_matches_scoped_fact() {
+        let rows = match merge_register_hotels(&hotel_registers(), &[hotel_fact("prop", true)]) {
+            Ok(rows) => rows,
+            Err(_) => panic!("merge failed"),
+        };
+        assert_eq!(rows[0]["hotel_name"], "Grand");
+        assert_eq!(rows[0]["hotel_state"], "open");
+        assert_eq!(rows[0]["finance_approved"], true);
+        assert!(rows[1]["hotel_name"].is_null());
+        assert_eq!(rows[1]["finance_approved"], false);
+    }
+
+    #[test]
+    fn register_hotel_merge_unmatched_defaults_finance_approved_false() {
+        let rows = match merge_register_hotels(&hotel_registers(), &[]) {
+            Ok(rows) => rows,
+            Err(_) => panic!("merge failed"),
+        };
+        assert!(rows[0]["hotel_name"].is_null());
+        assert!(rows[0]["hotel_state"].is_null());
+        assert!(rows[0]["business_date"].is_null());
+        assert_eq!(rows[0]["finance_approved"], false);
+        assert!(rows[1]["hotel_name"].is_null());
+        assert_eq!(rows[1]["finance_approved"], false);
+        let rows = match merge_register_hotels(&hotel_registers(), &[hotel_fact("prop", false)]) {
+            Ok(rows) => rows,
+            Err(_) => panic!("merge failed"),
+        };
+        assert_eq!(rows[0]["hotel_name"], "Grand");
+        assert_eq!(rows[0]["finance_approved"], false);
+        assert!(rows[1]["hotel_name"].is_null());
+        assert_eq!(rows[1]["finance_approved"], false);
+    }
+
+    #[test]
+    fn register_hotel_merge_rejects_foreign_or_duplicate_fact() {
+        let mut foreign = hotel_fact("prop", false);
+        foreign.company_id = "other".into();
+        assert!(merge_register_hotels(&hotel_registers(), &[foreign]).is_err());
+        assert!(
+            merge_register_hotels(
+                &hotel_registers(),
+                &[hotel_fact("prop", false), hotel_fact("prop", false)],
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sale_scope_rejects_blank_company_branch_or_sale() {
+        for (company, branch, sale) in [
+            ("", "b1", "sale-1"),
+            ("c1", "", "sale-1"),
+            ("c1", "b1", ""),
+            ("c1", " ", "sale-1"),
+            ("c1", "b1", "  "),
+        ] {
+            assert_eq!(
+                require_sale_scope(company, branch, sale).unwrap_err().code,
+                "POS_SETTLED_SALE_INCOMPLETE",
+                "{company}/{branch}/{sale}"
+            );
+        }
+        assert!(require_sale_scope("c1", "b1", "sale-1").is_ok());
+    }
+
+    #[test]
+    fn sale_lock_sql_is_exactly_scoped_for_update() {
+        assert!(SALE_FOR_UPDATE_SQL
+            .contains("FROM pos_sales WHERE id=$1 AND company_id=$2 AND branch_id=$3 FOR UPDATE"));
+        assert!(!SALE_FOR_UPDATE_SQL.contains(';'));
     }
 }

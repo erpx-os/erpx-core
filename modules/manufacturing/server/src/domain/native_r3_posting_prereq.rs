@@ -27,9 +27,15 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, BusinessErro
 /// characters of the SQL date and `version` is `close_version`.
 fn period(row: &Value) -> Result<Value, BusinessError> {
     let object = row.as_object().ok_or_else(data_invalid)?;
-    let start = object.get("startDate").and_then(Value::as_str).ok_or_else(data_invalid)?;
-    let end = object.get("endDate").and_then(Value::as_str).ok_or_else(data_invalid)?;
-    if start.len() < 10 || end.len() < 10 {
+    let start = object
+        .get("startDate")
+        .and_then(Value::as_str)
+        .ok_or_else(data_invalid)?;
+    let end = object
+        .get("endDate")
+        .and_then(Value::as_str)
+        .ok_or_else(data_invalid)?;
+    if start.chars().count() < 10 || end.chars().count() < 10 {
         return Err(data_invalid());
     }
     Ok(serde_json::json!({
@@ -55,11 +61,17 @@ fn currency_per_usd(raw: &str) -> String {
 
 fn rate(row: &Value) -> Result<Value, BusinessError> {
     let object = row.as_object().ok_or_else(data_invalid)?;
-    let effective = object.get("effectiveDate").and_then(Value::as_str).ok_or_else(data_invalid)?;
-    if effective.len() < 10 {
+    let effective = object
+        .get("effectiveDate")
+        .and_then(Value::as_str)
+        .ok_or_else(data_invalid)?;
+    if effective.chars().count() < 10 {
         return Err(data_invalid());
     }
-    let raw = object.get("currencyPerUsd").and_then(Value::as_str).ok_or_else(data_invalid)?;
+    let raw = object
+        .get("currencyPerUsd")
+        .and_then(Value::as_str)
+        .ok_or_else(data_invalid)?;
     Ok(serde_json::json!({
         "id": object.get("id").ok_or_else(data_invalid)?,
         "currency": object.get("currency").ok_or_else(data_invalid)?,
@@ -73,8 +85,15 @@ fn rate(row: &Value) -> Result<Value, BusinessError> {
 /// `periods`/`rates` rows the retained GET returned. `base` is the output of
 /// the existing native posting-setup read (`configuration`, `charts`,
 /// `accounts`); the `configuration` key is required but not emitted here.
-pub fn project_prerequisites(base: &Value, periods: &Value, rates: &Value) -> Result<Value, BusinessError> {
-    if !base.as_object().is_some_and(|object| object.contains_key("configuration")) {
+pub fn project_prerequisites(
+    base: &Value,
+    periods: &Value,
+    rates: &Value,
+) -> Result<Value, BusinessError> {
+    if !base
+        .as_object()
+        .is_some_and(|object| object.contains_key("configuration"))
+    {
         return Err(data_invalid());
     }
     let periods = array(periods, "periods")?
@@ -123,8 +142,19 @@ mod tests {
 
     #[test]
     fn malformed_rows_are_rejected_without_inventing_fields() {
-        assert_eq!(project_prerequisites(&json!({"charts":[]}), &json!({"periods":[]}), &json!({"rates":[]})).unwrap_err().code, "MANUFACTURING_POSTING_PREREQUISITES_UNAVAILABLE");
-        assert!(project_prerequisites(&base(), &json!({"periods":[{}]}), &json!({"rates":[]})).is_err());
+        assert_eq!(
+            project_prerequisites(
+                &json!({"charts":[]}),
+                &json!({"periods":[]}),
+                &json!({"rates":[]})
+            )
+            .unwrap_err()
+            .code,
+            "MANUFACTURING_POSTING_PREREQUISITES_UNAVAILABLE"
+        );
+        assert!(
+            project_prerequisites(&base(), &json!({"periods":[{}]}), &json!({"rates":[]})).is_err()
+        );
         assert!(project_prerequisites(&base(), &json!({"periods":[]}), &json!({"rates":[{"id":"r","currency":"USD","effectiveDate":"x","currencyPerUsd":"1","confirmedAt":1}]})).is_err());
     }
 }

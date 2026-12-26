@@ -9,8 +9,9 @@
 //! replay, purchased-command wrapper and ledger commit stay
 //! composition duties.
 pub use crate::adapters::expense_payment::{
-    ExpensePaymentConfirmDecision, ExpensePaymentConfirmInput, ExpensePaymentConfirmOutcome,
-    ExpensePaymentPorts, ExpensePaymentPrepareDecision, ExpensePaymentPrepareOutcome,
+    ExpenseInvoiceSettlementRequest, ExpensePaymentConfirmDecision, ExpensePaymentConfirmInput,
+    ExpensePaymentConfirmOutcome, ExpensePaymentPorts, ExpensePaymentPrepareDecision,
+    ExpensePaymentPrepareOutcome,
     PlannedExpensePaymentStep, PreparedExpensePaymentEvidence, PreparedExpensePaymentSettlement,
     confirm_expense_payment, expense_payment_confirm_decision, expense_payment_prepare_decision,
     prepare_expense_payment,

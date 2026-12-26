@@ -12,7 +12,9 @@ use crate::domain::specification::{
     specification_not_found,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value, json};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
 use std::future::Future;
 use std::pin::Pin;
@@ -81,7 +83,7 @@ async fn current<R: SpecificationCommandRepository>(
 }
 
 fn hash_valid(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn replay(

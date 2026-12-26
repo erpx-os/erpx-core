@@ -11,7 +11,7 @@ use erpx_records_server::public::native_command::{
     PgNativeCommandRepository, admit, execute_native_command,
 };
 use erpx_records_server::public::native_command_http::{
-    NativeCommand, NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
+    NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
     NativeCommandHttpTarget, native_command_router, native_company_command_router,
 };
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
@@ -190,7 +190,6 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for RecordsNativ
                             execute_native_command(&write_command, &write_key, &mut repository)
                                 .await
                                 .map_err(PgTransactionError::Business)?;
-                        drop(repository);
                         ledger(connection, &caller, &kind, &write_key, now, outcome.rows).await?;
                         Ok(outcome.rows)
                     })

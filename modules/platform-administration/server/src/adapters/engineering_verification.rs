@@ -309,7 +309,7 @@ fn native_engineering_identity_predicate(roster: &NativeEngineeringRoster) -> St
 fn is_write_binding(binding: &str) -> bool {
     // /^H00[1-3]_DB$/
     let bytes = binding.as_bytes();
-    bytes.len() == 7
+    binding.chars().count() == 7
         && binding.starts_with("H00")
         && matches!(bytes.get(3), Some(b'1' | b'2' | b'3'))
         && binding.ends_with("_DB")
@@ -411,7 +411,7 @@ pub fn is_engineering_verification_origin(url: &str, has_context: bool) -> bool 
 }
 
 fn hexadecimal(value: &str, length: usize) -> bool {
-    value.len() == length
+    value.chars().count() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

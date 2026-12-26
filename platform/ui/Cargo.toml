@@ -1,0 +1,45 @@
+[package]
+name = "erpx-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+dioxus = { workspace = true, default-features = false }
+erpx-client = { path = "../client" }
+erpx-forms-product-ui = { path = "../../products/forms/ui" }
+erpx-contracts.workspace = true
+erpx-finance-product-ui = { path = "../../products/finance/ui" }
+erpx-sales-product-ui = { path = "../../products/sales/ui" }
+erpx-assets-product-ui = { path = "../../products/assets/ui" }
+erpx-pos-product-ui = { path = "../../products/pos/ui" }
+erpx-projects-product-ui = { path = "../../products/projects/ui" }
+erpx-support-product-ui = { path = "../../products/support/ui" }
+erpx-manufacturing-product-ui = { path = "../../products/manufacturing/ui" }
+erpx-pms-product-ui = { path = "../../products/pms/ui" }
+erpx-crm-product-ui = { path = "../../products/crm/ui" }
+erpx-customer-product-ui = { path = "../../products/customer/ui" }
+erpx-legal-product-ui = { path = "../../products/legal/ui" }
+erpx-legal-portal-product-ui = { path = "../../products/legal-portal/ui-dioxus" }
+erpx-it-product-ui = { path = "../../products/it/ui" }
+erpx-people-product-ui = { path = "../../products/people/ui-dioxus" }
+erpx-supply-product-ui = { path = "../../products/supply/ui-dioxus" }
+erpx-learn-product-ui = { path = "../../products/learn/ui-dioxus" }
+erpx-recruit-product-ui = { path = "../../products/recruit/ui-dioxus" }
+erpx-service-product-ui = { path = "../../products/service/ui-dioxus" }
+erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
+erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
+erpx-portal-product-ui = { path = "../../products/portal/ui-dioxus" }
+erpx-booking-product-ui = { path = "../../products/booking/ui" }
+erpx-quality-product-ui = { path = "../../products/quality/ui" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { workspace = true, features = ["Location", "Performance", "Storage", "Window", "Document", "Element", "HtmlElement"] }
+
+[lints]
+workspace = true

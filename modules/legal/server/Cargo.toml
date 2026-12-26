@@ -138,6 +138,10 @@ name = "legal_records_postgres"
 path = "../../../tests/integration/legal/rust-legal-records-postgres.test.rs"
 
 [[test]]
+name = "legal_live_trips_postgres"
+path = "../../../tests/integration/legal/rust-legal-live-trips-postgres.test.rs"
+
+[[test]]
 name = "document_processing"
 path = "../../../tests/unit/legal/rust-document-processing.test.rs"
 

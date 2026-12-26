@@ -10,6 +10,7 @@ use crate::public::portal_read::RD_SUPPORT_LATEST_RESPONSE;
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -71,6 +72,16 @@ pub struct PgPortalSupportCommands<'c> {
     mode: PackageEnforcementMode,
     production: bool,
 }
+struct LedgerParams<'a> {
+    key: &'a str,
+    operation: &'a str,
+    hash: &'a str,
+    record: &'a str,
+    receipt: &'a Receipt,
+    purpose: &'a str,
+    now: i64,
+}
+
 impl<'c> PgPortalSupportCommands<'c> {
     pub fn new(
         connection: &'c mut PgConnection,
@@ -119,8 +130,11 @@ impl<'c> PgPortalSupportCommands<'c> {
         .map_err(Into::into)
     }
     async fn response(&mut self, request_id: &str) -> Result<Option<ResponseRow>, Error> {
-        let sql=pg_sql(RD_SUPPORT_LATEST_RESPONSE).expect("registered portal read plan");
-        let row=sqlx::query(AssertSqlSafe(sql)).bind(request_id).fetch_optional(&mut *self.connection).await?;
+        let sql = pg_sql(RD_SUPPORT_LATEST_RESPONSE).expect("registered portal read plan");
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(request_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
         row.map(|r| {
             Ok::<_, sqlx::Error>(ResponseRow {
                 id: r.try_get("id")?,
@@ -169,6 +183,7 @@ impl<'c> PgPortalSupportCommands<'c> {
         if self.mode == PackageEnforcementMode::Disabled {
             return Ok(());
         }
+        lock_purchase_read_sources(&mut *self.connection).await?;
         let catalogue = current_package_catalogue()?;
         let company = CompanyId::new(company)?;
         PgCapabilityDecisionReader::new(company, self.connection, &catalogue)
@@ -203,12 +218,12 @@ impl<'c> PgPortalSupportCommands<'c> {
     async fn prior(
         &mut self,
         key: &str,
-    ) -> Result<Option<(String, String, String, String, String)>, Error> {
+    ) -> Result<Option<(String, Option<String>, String, String, String)>, Error> {
         let row=sqlx::query("SELECT request_hash,result_json,operation,actor_id,record_id FROM command_receipts WHERE command_id=$1").bind(key).fetch_optional(&mut *self.connection).await?;
         row.map(|r| {
             Ok::<_, sqlx::Error>((
                 r.try_get("request_hash")?,
-                r.try_get("result_json")?,
+                r.try_get::<Option<String>, _>("result_json")?,
                 r.try_get("operation")?,
                 r.try_get("actor_id")?,
                 r.try_get("record_id")?,
@@ -222,24 +237,18 @@ impl<'c> PgPortalSupportCommands<'c> {
         format!("{:x}", Sha256::digest(value.as_bytes()))
     }
     fn valid_hash(hash: &str) -> bool {
-        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        hash.chars().count() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
     }
     async fn ledger(
         &mut self,
         actor: &SupportActor,
-        key: &str,
-        operation: &str,
-        hash: &str,
-        record: &str,
-        receipt: &Receipt,
-        purpose: &str,
-        now: i64,
+        params: LedgerParams<'_>,
     ) -> Result<(), Error> {
-        let result = receipt.wire().to_string();
+        let result = params.receipt.wire().to_string();
         let authority = actor.authority_json();
-        sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(key).bind(operation).bind(&actor.user_id).bind(hash).bind(record).bind(&result).bind(now).bind(&authority).execute(&mut *self.connection).await?;
-        sqlx::query("INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES($1,$2,$3,$4,$5,'customer_portal_request',$6,$7,$8,$9,$10)").bind(format!("audit-portal-support-{key}")).bind(key).bind(&actor.user_id).bind(&actor.assignment_id).bind(operation).bind(record).bind(receipt.version).bind(purpose).bind(now).bind(&authority).execute(&mut *self.connection).await?;
-        sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES($1,$2,$3,'customer_portal_request',$4,$5,$6,$7)").bind(format!("outbox-portal-support-{key}")).bind(key).bind(operation).bind(record).bind(receipt.version).bind(&result).bind(now).execute(&mut *self.connection).await?;
+        sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(params.key).bind(params.operation).bind(&actor.user_id).bind(params.hash).bind(params.record).bind(&result).bind(params.now).bind(&authority).execute(&mut *self.connection).await?;
+        sqlx::query("INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES($1,$2,$3,$4,$5,'customer_portal_request',$6,$7,$8,$9,$10)").bind(format!("audit-portal-support-{}", params.key)).bind(params.key).bind(&actor.user_id).bind(&actor.assignment_id).bind(params.operation).bind(params.record).bind(params.receipt.version).bind(params.purpose).bind(params.now).bind(&authority).execute(&mut *self.connection).await?;
+        sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES($1,$2,$3,'customer_portal_request',$4,$5,$6,$7)").bind(format!("outbox-portal-support-{}", params.key)).bind(params.key).bind(params.operation).bind(params.record).bind(params.receipt.version).bind(&result).bind(params.now).execute(&mut *self.connection).await?;
         Ok(())
     }
     pub async fn publish(
@@ -277,7 +286,9 @@ impl<'c> PgPortalSupportCommands<'c> {
             if !self.authority(actor, now).await? {
                 return Err(access_changed().into());
             }
-            return Ok(crate::domain::portal_support_commands::replay(&result)?);
+            return Ok(crate::domain::portal_support_commands::replay(
+                result.as_deref().ok_or_else(readback_invalid)?,
+            )?);
         }
         if !self.feature(&source.company_id).await? {
             return Err(feature_unavailable().into());
@@ -320,13 +331,15 @@ impl<'c> PgPortalSupportCommands<'c> {
         let before = self.image(request).await?;
         self.ledger(
             actor,
-            key,
-            crate::domain::portal_support_commands::RESPOND,
-            &hash,
-            request,
-            &receipt,
-            &input.reason,
-            now,
+            LedgerParams {
+                key,
+                operation: crate::domain::portal_support_commands::RESPOND,
+                hash: &hash,
+                record: request,
+                receipt: &receipt,
+                purpose: &input.reason,
+                now,
+            },
         )
         .await?;
         self.flush().await?;
@@ -523,7 +536,9 @@ impl<'c> PgPortalSupportCommands<'c> {
             if !self.authority(actor, now).await? {
                 return Err(access_changed().into());
             }
-            return Ok(crate::domain::portal_support_commands::replay(&result)?);
+            return Ok(crate::domain::portal_support_commands::replay(
+                result.as_deref().ok_or_else(readback_invalid)?,
+            )?);
         }
         if !self.feature(&source.company_id).await? {
             return Err(feature_unavailable().into());
@@ -554,13 +569,15 @@ impl<'c> PgPortalSupportCommands<'c> {
         let before = self.image(request).await?;
         self.ledger(
             actor,
-            key,
-            crate::domain::portal_support_commands::CLOSE,
-            &hash,
-            request,
-            &receipt,
-            &input.reason,
-            now,
+            LedgerParams {
+                key,
+                operation: crate::domain::portal_support_commands::CLOSE,
+                hash: &hash,
+                record: request,
+                receipt: &receipt,
+                purpose: &input.reason,
+                now,
+            },
         )
         .await?;
         self.flush().await?;

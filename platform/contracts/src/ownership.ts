@@ -1,6 +1,6 @@
 import inventory from "@erpx/platform-contracts/ownership.json";
 
-export const moduleIds = ["brand", "commercial", "identity_access", "organization", "platform_administration", "customer_360", "customer_authority", "support", "finance", "pos", "sales", "assets", "inventory", "maintenance", "operations", "procurement", "quality", "legal", "people_payroll", "crm", "marketing", "manufacturing", "planning", "projects", "ecommerce", "benefits", "learning", "talent", "field_service", "agent", "collaboration", "pms", "manage_erpx"] as const;
+export const moduleIds = ["brand", "commercial", "identity_access", "organization", "platform_administration", "customer_360", "customer_authority", "support", "finance", "pos", "sales", "assets", "inventory", "maintenance", "operations", "procurement", "quality", "legal", "people_payroll", "crm", "marketing", "manufacturing", "planning", "projects", "ecommerce", "benefits", "learning", "talent", "field_service", "agent", "collaboration", "pms", "manage_erpx", "catalogue"] as const;
 export type ModuleId = (typeof moduleIds)[number];
 export type CapabilityMigration={id:string;migration:"legacy"|"partial"|"clean";source:string[];regression:string[]};
 export type ServiceOwner = {

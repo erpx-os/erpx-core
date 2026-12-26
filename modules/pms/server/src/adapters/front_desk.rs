@@ -42,6 +42,20 @@ async fn bounded_kind(
     rows.iter().map(record_row).collect()
 }
 
+const PAGE_STAYS_SQL: &str = "SELECT s.id,s.kind,s.version,s.updated_at,s.data_json \
+         FROM pms_records s \
+         LEFT JOIN pms_records g ON g.property_id=s.property_id AND g.kind='guest' AND g.id=s.data_json::jsonb->>'guestId' \
+         LEFT JOIN pms_records r ON r.property_id=s.property_id AND r.kind='reservation' AND r.id=s.data_json::jsonb->>'reservationId' \
+         WHERE s.property_id=$1 AND s.kind='stay' AND (\
+           ($2='' AND s.data_json::jsonb->>'state' IN ('reserved','in_house') AND ((s.data_json::jsonb->>'arrival'<=$4 AND s.data_json::jsonb->>'departure'>=$3) OR s.data_json::jsonb->>'state'='in_house')) \
+           OR ($2='arrivals' AND s.data_json::jsonb->>'state'='reserved' AND s.data_json::jsonb->>'arrival'=$5 AND s.data_json::jsonb->>'arrival'<=$4 AND s.data_json::jsonb->>'departure'>=$3) \
+           OR ($2='departures' AND s.data_json::jsonb->>'state'='in_house' AND s.data_json::jsonb->>'departure'<=$5) \
+           OR ($2 NOT IN ('','arrivals','departures') AND s.data_json::jsonb->>'state'=$2 \
+             AND ((s.data_json::jsonb->>'arrival'<=$4 AND s.data_json::jsonb->>'departure'>=$3) OR s.data_json::jsonb->>'state'='in_house'))) \
+         AND ($6='' OR position(lower($6) in lower(concat_ws(' ',g.data_json::jsonb->>'name',s.id,r.data_json::jsonb->>'number')))>0) \
+         ORDER BY COALESCE(s.data_json::jsonb->>'arrival',s.updated_at::text),s.id \
+         LIMIT 51 OFFSET $7";
+
 async fn page_stays(
     c: &mut PgConnection,
     property_id: &str,
@@ -50,21 +64,7 @@ async fn page_stays(
     to: &str,
     business_date: &str,
 ) -> Result<Vec<PmsRecord>, Error> {
-    let rows = sqlx::query(
-        "SELECT s.id,s.kind,s.version,s.updated_at,s.data_json \
-         FROM pms_records s \
-         LEFT JOIN pms_records g ON g.property_id=s.property_id AND g.kind='guest' AND g.id=s.data_json::jsonb->>'guestId' \
-         LEFT JOIN pms_records r ON r.property_id=s.property_id AND r.kind='reservation' AND r.id=s.data_json::jsonb->>'reservationId' \
-         WHERE s.property_id=$1 AND s.kind='stay' AND (\
-           ($2='' AND ((s.data_json::jsonb->>'arrival'<=$4 AND s.data_json::jsonb->>'departure'>=$3) OR s.data_json::jsonb->>'state'='in_house')) \
-           OR ($2='arrivals' AND s.data_json::jsonb->>'state'='reserved' AND s.data_json::jsonb->>'arrival'=$5) \
-           OR ($2='departures' AND s.data_json::jsonb->>'state'='in_house' AND s.data_json::jsonb->>'departure'<=$5) \
-           OR ($2 NOT IN ('','arrivals','departures') AND s.data_json::jsonb->>'state'=$2 \
-             AND ((s.data_json::jsonb->>'arrival'<=$4 AND s.data_json::jsonb->>'departure'>=$3) OR s.data_json::jsonb->>'state'='in_house'))) \
-         AND ($6='' OR position(lower($6) in lower(concat_ws(' ',g.data_json::jsonb->>'name',s.id,r.data_json::jsonb->>'number')))>0) \
-         ORDER BY COALESCE(s.data_json::jsonb->>'arrival',s.updated_at::text),s.id \
-         LIMIT 51 OFFSET $7",
-    )
+    let rows = sqlx::query(PAGE_STAYS_SQL)
     .bind(property_id)
     .bind(&selection.status)
     .bind(from)
@@ -307,5 +307,24 @@ impl PmsFrontDeskRepository for PgPmsFrontDeskRead<'_> {
         Box::pin(async move {
             read_front_desk(self.connection, property_id, selection, visibility).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PAGE_STAYS_SQL;
+
+    #[test]
+    fn default_queue_is_reserved_or_in_house_only() {
+        assert!(PAGE_STAYS_SQL.contains(
+            "$2='' AND s.data_json::jsonb->>'state' IN ('reserved','in_house')"
+        ));
+    }
+
+    #[test]
+    fn arrivals_queue_stays_inside_requested_range() {
+        assert!(PAGE_STAYS_SQL.contains(
+            "$2='arrivals' AND s.data_json::jsonb->>'state'='reserved' AND s.data_json::jsonb->>'arrival'=$5 AND s.data_json::jsonb->>'arrival'<=$4 AND s.data_json::jsonb->>'departure'>=$3"
+        ));
     }
 }

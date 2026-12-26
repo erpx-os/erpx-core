@@ -198,7 +198,7 @@ pub fn plan_dynamic(
     }
     for id in &values[1..] {
         let id = id.as_str()?;
-        if id.is_empty() || id.len() > 200 {
+        if id.is_empty() || id.chars().count() > 200 {
             return None;
         }
     }
@@ -236,7 +236,7 @@ fn valid_sql_identifier(expr: &str) -> bool {
             && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
     }
     !expr.is_empty()
-        && expr.len() <= 200
+        && expr.chars().count() <= 200
         && match expr.split_once('.') {
             Some((head, tail)) => !tail.contains('.') && segment(head) && segment(tail),
             None => segment(expr),
@@ -407,7 +407,7 @@ fn plan_capability_predicate(
     if !valid_sql_identifier(company) || !valid_sql_identifier(now) {
         return None;
     }
-    if capability.is_empty() || capability.len() > 200 {
+    if capability.is_empty() || capability.chars().count() > 200 {
         return None;
     }
     if !matches!(purpose, "history" | "new-work" | "settle-existing") {

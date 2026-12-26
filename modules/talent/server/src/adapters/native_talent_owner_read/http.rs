@@ -12,7 +12,7 @@
 
 use crate::adapters::native_talent_owner_read::postgres::PgTalentOwnerRead;
 use crate::application::native_talent_owner_read::{OwnerReadQuery, TalentOwnerRead};
-use crate::domain::native_talent_owner_read::invalid;
+use crate::domain::native_talent_owner_read::{OwnerReadActor, invalid};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, post, serde_json,
@@ -25,6 +25,12 @@ use std::sync::Arc;
 
 const BODY_LIMIT: usize = 16 * 1024;
 const MAX_VALUES: usize = 64;
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_ACTOR: HeaderName = HeaderName::from_static("x-erpx-context-actor");
+const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const CONTEXT_ROLE: HeaderName = HeaderName::from_static("x-erpx-context-role");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
+const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-context-department");
 
 /// Exact registered Holding target for this owner route.
 pub struct TalentOwnerReadTarget {
@@ -49,7 +55,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -203,9 +209,24 @@ async fn strict_body(request: Request) -> Result<Value, BusinessError> {
     Ok(value)
 }
 
+fn actor_from(headers: &HeaderMap) -> Result<OwnerReadActor, BusinessError> {
+    let company = unique_header(headers, CONTEXT_COMPANY)?.ok_or_else(invalid)?;
+    let actor = unique_header(headers, CONTEXT_ACTOR)?.ok_or_else(invalid)?;
+    let assignment = unique_header(headers, CONTEXT_ASSIGNMENT)?.ok_or_else(invalid)?;
+    let role = unique_header(headers, CONTEXT_ROLE)?.ok_or_else(invalid)?;
+    OwnerReadActor::new(
+        company,
+        actor,
+        assignment,
+        role,
+        unique_header(headers, CONTEXT_BRANCH)?,
+        unique_header(headers, CONTEXT_DEPARTMENT)?,
+    )
+}
+
 /// Strict `{kind, values}` body: no other field (in particular no
 /// `guard`/`write` discriminator and no SQL key) is accepted.
-fn body_query(body: &Value) -> Result<OwnerReadQuery, BusinessError> {
+fn body_query(body: &Value, headers: &HeaderMap) -> Result<OwnerReadQuery, BusinessError> {
     let object = body.as_object().ok_or_else(invalid)?;
     if object.len() != 2 || !object.contains_key("kind") || !object.contains_key("values") {
         return Err(invalid());
@@ -221,7 +242,7 @@ fn body_query(body: &Value) -> Result<OwnerReadQuery, BusinessError> {
     if values.len() > MAX_VALUES {
         return Err(invalid());
     }
-    OwnerReadQuery::new(kind, values.clone())
+    OwnerReadQuery::with_actor(kind, values.clone(), actor_from(headers)?)
 }
 
 async fn read_owner(
@@ -237,7 +258,7 @@ async fn read_owner(
             return Err(invalid());
         }
         let body = strict_body(request).await?;
-        let query = body_query(&body)?;
+        let query = body_query(&body, &headers)?;
         let rows = reader.owner_read(&query).await?;
         Ok::<_, BusinessError>(serde_json::json!({"data": {"rows": rows}}))
     }
@@ -313,6 +334,10 @@ mod tests {
         format!(
             "POST /api/v1/holdings/acme/talent/owner-read HTTP/1.1\r\n\
              Host: {host}\r\nAccept: application/json\r\nConnection: close\r\n\
+             x-erpx-context-company: company-1\r\n\
+             x-erpx-context-actor: user-1\r\n\
+             x-erpx-context-assignment: assignment-1\r\n\
+             x-erpx-context-role: role-1\r\n\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n\
              {body}",
             body.len()
@@ -347,6 +372,9 @@ mod tests {
             "{\"kind\":\"talent_gd_candidate_source_image_file\",\"values\":[]}",
             // Registered but not in the W1 allow-list.
             "{\"kind\":\"talent_rd_candidate_source_image\",\"values\":[\"c\",\"co\"]}",
+            "{\"kind\":\"talent_rd_candidate_source_image_file\",\"values\":[\"c\",\"company-1\"]}",
+            "{\"kind\":\"talent_rd_offer_source_image_file\",\"values\":[\"o\",\"company-1\",null,null,null,null]}",
+            "{\"kind\":\"talent_rd_assignment_version\",\"values\":[\"assignment-1\",\"user-1\",\"company-2\",\"role-1\"]}",
             // Wrong bind count for an allow-listed kind.
             "{\"kind\":\"talent_rd_assignment_version\",\"values\":[\"assignment-1\"]}",
             // Composite/float binds are not scalar wire values.
@@ -385,6 +413,24 @@ mod tests {
         server.abort();
         assert_eq!(status, 404);
         assert_eq!(reply["error"]["code"], "NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn missing_actor_context_fails_closed() {
+        let (port, server) = serve_probe().await;
+        let body = "{\"kind\":\"talent_rd_assignment_version\",\"values\":\
+            [\"assignment-1\",\"user-1\",\"company-1\",\"role-1\"]}";
+        let raw = format!(
+            "POST /api/v1/holdings/acme/talent/owner-read HTTP/1.1\r\n\
+             Host: acme.example.test\r\nAccept: application/json\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        let (status, reply) = http(std::net::SocketAddr::from(([127, 0, 0, 1], port)), raw).await;
+        server.abort();
+        assert_eq!(status, 422);
+        assert_eq!(reply["error"]["code"], "TALENT_OWNER_READ_INVALID");
     }
 
     #[test]

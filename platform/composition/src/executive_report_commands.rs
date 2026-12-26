@@ -750,12 +750,12 @@ async fn eligible_current(
     {
         return Ok(true);
     }
-    Ok(active_executive_engagement(
+    active_executive_engagement(
         connection,
         company_id(current),
         current.user_id().as_str(),
     )
-    .await?)
+    .await
 }
 
 pub async fn can_author_current(
@@ -793,7 +793,7 @@ async fn eligible_for(
     if role == "holding_owner" && permissions.iter().any(|p| p == "company.owner") {
         return Ok(true);
     }
-    Ok(active_executive_engagement(connection, company, user).await?)
+    active_executive_engagement(connection, company, user).await
 }
 
 fn json_string_list(value: Option<&Value>) -> Vec<String> {
@@ -1568,16 +1568,13 @@ pub async fn catalog_available_ids(
     for spec in SPECS {
         let access = catalog_access_available(spec, view);
         let mut ok = access && (!spec.acceptance_pending || !production);
-        if production {
-            if spec.acceptance_pending {
-                ok = false;
-            } else if ok
-                && !enabled
-                    .as_ref()
-                    .is_some_and(|set| set.iter().any(|module| module == spec.module_id))
-            {
-                ok = false;
-            }
+        if production
+            && ok
+            && !enabled
+                .as_ref()
+                .is_some_and(|set| set.iter().any(|module| module == spec.module_id))
+        {
+            ok = false;
         }
         if ok {
             available.insert(spec.id);

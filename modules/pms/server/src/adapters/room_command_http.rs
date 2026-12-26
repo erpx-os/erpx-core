@@ -138,7 +138,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -255,7 +255,7 @@ fn context(
     let assignment_version = whole(&header(CONTEXT[3])?, 1)?;
     let (branch_slug, department_slug) = match query {
         Some(query) if !query.is_empty() => {
-            if query.len() > QUERY_LIMIT {
+            if query.chars().count() > QUERY_LIMIT {
                 return Err(malformed());
             }
             let mut branch = None;

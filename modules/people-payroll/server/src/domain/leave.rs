@@ -959,7 +959,7 @@ fn note(
         None | Some(Value::Null) if !required => Ok(String::new()),
         Some(Value::String(value)) => {
             let trimmed = value.trim();
-            let length = trimmed.encode_utf16().count();
+            let length = trimmed.chars().count();
             if length < min || length > max {
                 return Err(request_invalid());
             }
@@ -974,7 +974,7 @@ fn optional_identifier(raw: &Value, field: &'static str) -> Result<Option<String
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => {
             let trimmed = value.trim();
-            if trimmed.is_empty() || trimmed.encode_utf16().count() > 200 {
+            if trimmed.is_empty() || trimmed.chars().count() > 200 {
                 return Err(request_invalid());
             }
             Ok(Some(trimmed.to_owned()))
@@ -1086,7 +1086,7 @@ pub fn valid_date(value: &str) -> bool {
     let year = value[..4].parse::<i32>().unwrap_or(0);
     let month = value[5..7].parse::<u32>().unwrap_or(0);
     let day = value[8..].parse::<u32>().unwrap_or(0);
-    month >= 1 && month <= 12 && day >= 1 && day <= days_in_month(year, month)
+    (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)
 }
 
 fn leap(year: i32) -> bool {
@@ -1296,6 +1296,33 @@ mod tests {
             })))
             .is_none()
         );
+    }
+
+    #[test]
+    fn note_and_identifier_bounds_count_unicode_scalars() {
+        let input =
+            LeaveDecisionInput::parse(&json!({"expectedVersion": 1, "note": "\u{1F600}".repeat(2_048)}))
+                .unwrap();
+        assert_eq!(input.note.chars().count(), 2_048);
+        assert!(
+            LeaveDecisionInput::parse(&json!({"expectedVersion": 1, "note": "\u{1F600}".repeat(2_049)}))
+                .is_err()
+        );
+        let create = LeaveCreateInput::parse(&json!({
+            "startDate": "2026-01-01",
+            "days": 1,
+            "handoverNote": "\u{1F600}".repeat(2_048),
+            "leaveTypeId": "\u{1F600}".repeat(200)
+        }))
+        .unwrap();
+        assert_eq!(create.handover_note.chars().count(), 2_048);
+        assert_eq!(create.leave_type_id.unwrap().chars().count(), 200);
+        assert!(LeaveCreateInput::parse(&json!({
+            "startDate": "2026-01-01",
+            "days": 1,
+            "leaveTypeId": "\u{1F600}".repeat(201)
+        }))
+        .is_err());
     }
 
     #[test]

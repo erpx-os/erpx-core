@@ -1,0 +1,160 @@
+task,owner,goal,baseline_status,review_by,depends_on,related_task,related_status,review_action
+cutover.collaboration.inbox-test-writers,collaboration,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.collaboration.purchase-boundary-wave-c3,collaboration,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.commerce.purchase-boundary-wave-c2,commerce,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.commercial.purchase-boundary-wave-c2,commercial,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.commercial.wave-d-census,commercial,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.customer_authority.ssr-workspace,customer_authority,G4,blocked,2026-12-23,cutover.customer_authority.ssr-merged-detail,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.files.purchase-boundary-adopt,files,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.files.talent-sensitive-policy,files,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.finance.inbox-test-writers,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.identity_access.inbox-test-writers,identity_access,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.identity_access.legal-portal-quick-access,identity_access,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.inventory.purchase-boundary-wave-c3,inventory,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.lead.work_intake_mount,work,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.operations.inbox-test-writers,operations,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.people_payroll.mount-prep,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.pms.purchase-boundary-wave-c3,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.records.mount-prep,records,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.runtime.talent-evidence-metrics,runtime,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.shared.inbox-test-writers,collaboration,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.work_projection.feed-navigation-runtime,work_projection,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.work_projection.inbox-writers,work_projection,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.work_projection.mount-prep,work-projection,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+cutover.workflow.mount-prep,workflow,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+fixup.pms.accepted-release-await,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r12i08.routing-ports,workflow,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r12i09.front-catalogue,work-projection,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r12i10.executive-evidence,executive,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r12i11.marketing-backend,marketing,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r12i16.legal-lawcorpus,legal,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r12i17.finance-workspaces,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r12i21.people-access-port,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r15w22.staff,collaboration,G4,blocked,2026-12-23,,impl.r15w35.staff,migrated,Verify the successor and inherited checks
+impl.r16w01.overtime-files,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w101.dailyplan-tier2,workplace,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w102.workctxt-prep,identity-access,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w103.finance-get-next,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w105.executive-seams-verify,runtime,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w106.authiam-prep,identity-access,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w107.marketing-inspector,marketing,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w110.finance-assets-statements,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w113.finance-compile-fix,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w114.payroll-compile-fix,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w115.billing-code-verify,billing,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w116.legal-downloads-verify,legal,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w121.evaluation-externals,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w122.workerstartups-p1213,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w124.finance-company-mount,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w125.uploads-factory,files,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w126.catalogue-regen-prep,platform,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w130.finance-company-backend,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w131.overtime-sliced-prep,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w28.beta-posts-bindings,operations,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w29.flows-special-helpers,workflow,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w30.authority-executor-owner,records,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w31.executive-backends-owner,runtime,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w32.daily-plan-ports-owner,work-projection,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w33.work-summary-ports-owner,work-projection,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w34.stripe-payments-owner,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w35.attachment-create-binding,files,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w36.uploads-bindings-owner,files,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w37.explorer-ports-owner,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w38.self-service-ports-owner,records,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w39.work-context-ports-owner,identity-access,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w40.evaluation-ports-owner,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w41.hr-settings-cross-owner,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w44.staff-beta-verify,collaboration,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w48.pms-post-families,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w49.legal-blockers-owner,legal,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w50.people-post-writes-b,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w51.finance-get-workspaces,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w52.pms-post-families-b,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w53.legal-blockers-567,legal,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w54.staff-ports-wiring,work-projection,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w55.commerce-overview-pricing,commerce,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w56.people-access-draft,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w59.executive-seams-draft,runtime,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w73.pms-post-rest,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w74.hosptax-impl,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w75.hrsettings-rest,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w77.pos-stripe-patch,pos,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w78.executive-anchors,runtime,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w81.finance-get-rest,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w82.pms-rate-item,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w84.uploads-seam,files,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w86.peopleaccess-anchors,people-payroll,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w87.attachment-seams,files,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w88.dailyplan-anchors,workplace,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+impl.r16w97.pms-property,pms,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+integrate.pms.refunds,pms,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+integrate.workflow.dev-my-day-payroll,workflow,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+integration.final,shared.integration,G5,pending,2026-12-23,migrate.brand migrate.commercial migrate.identity_access migrate.organization migrate.platform_administration migrate.customer_360 migrate.customer_authority migrate.support migrate.finance migrate.pos migrate.sales migrate.assets migrate.inventory migrate.maintenance migrate.operations migrate.procurement migrate.quality migrate.legal migrate.people_payroll migrate.crm migrate.marketing migrate.manufacturing migrate.planning migrate.projects migrate.ecommerce migrate.benefits migrate.learning migrate.talent migrate.field_service migrate.agent migrate.collaboration migrate.pms migrate.manage_erpx migrate.commerce migrate.billing migrate.records migrate.workflow migrate.files migrate.work_projection migrate.runtime migrate.shared migrate.surface.account migrate.surface.admin migrate.surface.apps migrate.surface.booking migrate.surface.portal migrate.surface.legal-portal migrate.surface.forms audit.runtime ports.common ports.authority ports.trade ports.people ports.growth ports.agent,,,Check all non-acceptance prerequisites
+migrate.collaboration.inbox-owner-targets,collaboration,G3,blocked,2026-12-23,inventory.collaboration ports.common,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.collaboration.messaging-attachment-upload,collaboration,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.identity_access.people-relationships-account-iam,identity_access,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.inventory.sales-reservation-writer,inventory,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.manufacturing.native-order-cancel,manufacturing,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.manufacturing.native-order-scrap,manufacturing,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.manufacturing.production-oracles,manufacturing,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.operations.handover-publish,operations,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.people_payroll.calculate-post-native-observation,people_payroll,G3,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.records.employee-request-slice-c,records,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.records.server-caller-detail-list,records,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.surface.account,account,G4,blocked,2026-12-23,inventory.surface.account migrate.identity_access,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.surface.admin,admin,G4,blocked,2026-12-23,inventory.surface.admin migrate.identity_access migrate.platform_administration migrate.commercial migrate.brand,,,Reproduce owner checks and inspect outstanding dependencies
+migrate.surface.apps,apps,G4,blocked,2026-12-23,inventory.surface.apps migrate.platform_administration migrate.customer_360,,,Reproduce owner checks and inspect outstanding dependencies
+mount.platform.page_layouts_account,platform-administration,G4,blocked,2026-12-23,,mount.platform.page_layouts_pda,migrated,Verify the successor and inherited checks
+ports.identity-account-link-control-pool,identity_access,G2,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+ports.people-account-link,people_payroll,G2,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+retire.billing.actions-round-5,billing,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.billing.actions-round-6,billing,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.collaboration.native-inbox-read,collaboration,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.collaboration.plan-followup-source-scope,collaboration,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.commercial.purchase-boundary,commercial,G3,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.commercial.read-tail-r10,commercial,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.files.non-field-attachment-scan,files,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.identity_access.actor-scope-files,identity_access,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.legal.residual,legal,G3,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.planning.evidence-sources,planning,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.planning.production-command-sources,planning,G3,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.pms.stripe-payments-feature,pms,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.pos.startup-handler,pos,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.procurement,procurement,G3,blocked,2026-12-23,retire.procurement.supplier-promise-evidence retire.procurement.rfq-writers retire.procurement.supplier-bill-writers retire.procurement.employee-request-links,,,Trace every TS consumer and test its Rust replacement
+retire.procurement.employee-request-links,procurement,G3,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.procurement.rfq-writers,procurement,G3,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.talent.owner-route-transports,talent,G4,blocked,2026-12-23,retire.talent.caller-unit-planned-reads,,,Trace every TS consumer and test its Rust replacement
+retire.talent.standing-delegation-residue,talent,G4,pending,2026-12-23,retire.talent.detail-page-composition retire.talent.owner-route-transports,,,Trace every TS consumer and test its Rust replacement
+retire.technology.next-read-family-20,technology,G4,pending,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+retire.work-projection.work-handlers,work_projection,G4,blocked,2026-12-23,,,,Trace every TS consumer and test its Rust replacement
+verify.finance.service-receipt-stale-confirmation,finance,G4,blocked,2026-12-23,,,,Reproduce owner checks and inspect outstanding dependencies
+zverify.cutover-customer-authority-ssr-workspace,customer_authority,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.cutover-identity-access-legal-portal-quick-acces,identity_access,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.cutover-work-projection-feed-navigation-runtime,work_projection,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.fixup-pms-accepted-release-await,pms,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.integrate-pms-refunds,pms,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-collaboration-inbox-owner-targets,collaboration,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-collaboration-messaging-attachment-uploa,collaboration,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-identity-access-people-relationships-acc,identity_access,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-inventory-sales-reservation-writer,inventory,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-manufacturing-native-order-cancel,manufacturing,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-manufacturing-native-order-scrap,manufacturing,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-manufacturing-production-oracles,manufacturing,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-operations-handover-publish,operations,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-people-payroll-calculate-post-native-obs,people_payroll,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-records-employee-request-slice-c,records,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.migrate-records-server-caller-detail-list,records,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.ports-identity-account-link-control-pool,identity_access,G2,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.ports-people-account-link,people_payroll,G2,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.recovery-noop-sql-20261116,shared,G3,blocked,2026-12-23,,recovery.noop-sql-20261116,migrated,Verify the successor and inherited checks
+zverify.retire-billing-actions-round-5,billing,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-billing-actions-round-6,billing,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-collaboration-native-inbox-read,collaboration,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-commercial-purchase-boundary,commercial,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-commercial-read-tail-r10,commercial,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-files-non-field-attachment-scan,files,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-legal-residual,legal,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-procurement-employee-request-links,procurement,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-procurement-rfq-writers,procurement,G3,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-talent-owner-route-transports,talent,G4,blocked,2026-12-23,,,,Compare the mirror with its original task
+zverify.retire-talent-standing-delegation-residue,talent,G4,blocked,2026-12-23,,,,Compare the mirror with its original task

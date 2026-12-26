@@ -233,7 +233,7 @@ impl erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFx
                                 (facts, Some(witness))
                             };
                             lock_finance_fx_revaluation_command_sources(c).await?;
-                            let actor = fx_revaluation_actor(&current);
+                            let actor = fx_revaluation_actor(current);
                             let result = prepare_fx_revaluation(
                                 c,
                                 &actor,
@@ -378,7 +378,7 @@ impl erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFx
                                 (facts, Some(witness))
                             };
                             lock_finance_fx_revaluation_command_sources(c).await?;
-                            let actor = fx_revaluation_actor(&current);
+                            let actor = fx_revaluation_actor(current);
                             let now = clock.now().get();
                             let result = if action == "approve" {
                                 erpx_finance_server::public::finance_fx_revaluation_command_http::FinanceFxRevaluationDecideResult::Posted(

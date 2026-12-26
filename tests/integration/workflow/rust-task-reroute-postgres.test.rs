@@ -123,17 +123,28 @@ async fn setup(pool: &DatabasePool) {
     .await
     .unwrap();
 }
-async fn execute(
-    pool: &DatabasePool,
-    user: &str,
-    instance: &str,
-    approver: &str,
-    reason: &str,
+struct ExecuteArgs<'a> {
+    user: &'a str,
+    instance: &'a str,
+    approver: &'a str,
+    reason: &'a str,
     task_version: i64,
     instance_version: i64,
     allow: bool,
     approver_ok: bool,
-) -> Result<CommandOutcome, Error> {
+}
+
+async fn execute(pool: &DatabasePool, args: ExecuteArgs<'_>) -> Result<CommandOutcome, Error> {
+    let ExecuteArgs {
+        user,
+        instance,
+        approver,
+        reason,
+        task_version,
+        instance_version,
+        allow,
+        approver_ok,
+    } = args;
     let input = serde_json::json!({
         "approverUserId": approver,
         "reason": reason,
@@ -175,17 +186,7 @@ async fn execute(
 async fn task_reroute_replaces_the_pending_approver_and_persists_flow_decision_and_notification() {
     fixture::with_database(3, |pool| async move {
         setup(&pool).await;
-        let first = execute(
-            &pool,
-            "creator",
-            "approval-1",
-            "new-approver",
-            "Current reviewer is unavailable",
-            3,
-            2,
-            true,
-            true,
-        )
+        let first = execute(&pool, ExecuteArgs { user: "creator", instance: "approval-1", approver: "new-approver", reason: "Current reviewer is unavailable", task_version: 3, instance_version: 2, allow: true, approver_ok: true })
         .await
         .unwrap();
         let result: serde_json::Value = serde_json::from_str(first.result.as_str()).unwrap();
@@ -251,21 +252,30 @@ async fn task_reroute_replaces_the_pending_approver_and_persists_flow_decision_a
         .await
         .unwrap();
         assert_eq!(counts, (1, 1, 1));
-        let replay = execute(
-            &pool,
-            "creator",
-            "approval-1",
-            "new-approver",
-            "Current reviewer is unavailable",
-            3,
-            2,
-            true,
-            true,
-        )
+        let replay = execute(&pool, ExecuteArgs { user: "creator", instance: "approval-1", approver: "new-approver", reason: "Current reviewer is unavailable", task_version: 3, instance_version: 2, allow: true, approver_ok: true })
         .await
         .unwrap();
         assert!(replay.replayed);
         assert_eq!(replay.result, first.result);
+        let denied = execute(&pool, ExecuteArgs { user: "other-user", instance: "approval-1", approver: "new-approver", reason: "Current reviewer is unavailable", task_version: 3, instance_version: 2, allow: true, approver_ok: true })
+        .await
+        .err()
+        .expect("receipt result is bound to the original actor");
+        assert_eq!(business(denied).code, "IDEMPOTENCY_CONFLICT");
+        let step: String =
+            sqlx::query_scalar("SELECT approver_user_id FROM approval_steps WHERE id='step-1-0'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(step, "new-approver");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
     })
     .await;
 }
@@ -276,14 +286,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         setup(&pool).await;
         let bad_reason = execute(
             &pool,
-            "creator",
-            "approval-1",
-            "new-approver",
-            "x",
-            3,
-            2,
-            true,
-            true,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "new-approver",
+                reason: "x",
+                task_version: 3,
+                instance_version: 2,
+                allow: true,
+                approver_ok: true,
+            },
         )
         .await
         .err()
@@ -291,14 +303,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         assert_eq!(business(bad_reason).code, "TASK_REROUTE_INPUT_INVALID");
         let self_assignee = execute(
             &pool,
-            "creator",
-            "approval-1",
-            "assignee",
-            "Self approval",
-            3,
-            2,
-            true,
-            true,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "assignee",
+                reason: "Self approval",
+                task_version: 3,
+                instance_version: 2,
+                allow: true,
+                approver_ok: true,
+            },
         )
         .await
         .err()
@@ -306,14 +320,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         assert_eq!(business(self_assignee).code, "APPROVER_INELIGIBLE");
         let self_requester = execute(
             &pool,
-            "creator",
-            "approval-1",
-            "creator",
-            "Requester cannot reroute to self",
-            3,
-            2,
-            true,
-            true,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "creator",
+                reason: "Requester cannot reroute to self",
+                task_version: 3,
+                instance_version: 2,
+                allow: true,
+                approver_ok: true,
+            },
         )
         .await
         .err()
@@ -321,14 +337,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         assert_eq!(business(self_requester).code, "APPROVER_INELIGIBLE");
         let denied = execute(
             &pool,
-            "creator",
-            "approval-1",
-            "new-approver",
-            "Not authorized",
-            3,
-            2,
-            false,
-            true,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "new-approver",
+                reason: "Not authorized",
+                task_version: 3,
+                instance_version: 2,
+                allow: false,
+                approver_ok: true,
+            },
         )
         .await
         .err()
@@ -336,14 +354,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         assert_eq!(business(denied).code, "TASK_REROUTE_FORBIDDEN");
         let ineligible = execute(
             &pool,
-            "creator",
-            "approval-1",
-            "new-approver",
-            "Inactive approver",
-            3,
-            2,
-            true,
-            false,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "new-approver",
+                reason: "Inactive approver",
+                task_version: 3,
+                instance_version: 2,
+                allow: true,
+                approver_ok: false,
+            },
         )
         .await
         .err()
@@ -351,14 +371,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         assert_eq!(business(ineligible).code, "APPROVER_INELIGIBLE");
         let stale_instance = execute(
             &pool,
-            "creator",
-            "approval-1",
-            "new-approver",
-            "Stale instance",
-            3,
-            9,
-            true,
-            true,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "new-approver",
+                reason: "Stale instance",
+                task_version: 3,
+                instance_version: 9,
+                allow: true,
+                approver_ok: true,
+            },
         )
         .await
         .err()
@@ -366,14 +388,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         assert_eq!(business(stale_instance).code, "TASK_NOT_REROUTABLE");
         let stale_task = execute(
             &pool,
-            "creator",
-            "approval-1",
-            "new-approver",
-            "Stale task",
-            9,
-            2,
-            true,
-            true,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "new-approver",
+                reason: "Stale task",
+                task_version: 9,
+                instance_version: 2,
+                allow: true,
+                approver_ok: true,
+            },
         )
         .await
         .err()
@@ -381,14 +405,16 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
         assert_eq!(business(stale_task).code, "TASK_NOT_REROUTABLE");
         let completed = execute(
             &pool,
-            "creator",
-            "approval-3",
-            "new-approver",
-            "Completed task",
-            1,
-            1,
-            true,
-            true,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-3",
+                approver: "new-approver",
+                reason: "Completed task",
+                task_version: 1,
+                instance_version: 1,
+                allow: true,
+                approver_ok: true,
+            },
         )
         .await
         .err()
@@ -406,6 +432,72 @@ async fn task_reroute_policy_failures_leave_no_receipt_or_decision() {
             .await
             .unwrap();
         assert_eq!(decisions, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn task_reroute_cannot_transfer_pending_approval_to_a_foreign_assignment() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','owner','Owner',true,1,'active');\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','owner',1,'[\"organization.manage\"]','[]','[\"holding\",\"branch\",\"department\"]','system',0);\
+             INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES \
+             ('p-foreign-approver','foreign-approver','other-company','Foreign Approver','TH','active',1,'system',0,0);\
+             INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at) VALUES \
+             ('e-foreign-approver','p-foreign-approver','other-company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+             ('a-foreign-approver','foreign-approver','owner','[]','other-company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let foreign = execute(
+            &pool,
+            ExecuteArgs {
+                user: "creator",
+                instance: "approval-1",
+                approver: "foreign-approver",
+                reason: "Foreign approver cannot receive this",
+                task_version: 3,
+                instance_version: 2,
+                allow: true,
+                approver_ok: true,
+            },
+        )
+        .await
+        .err()
+        .expect("a pending approval cannot be rerouted to a foreign assignment");
+        assert_eq!(business(foreign).code, "APPROVER_INELIGIBLE");
+        let step: String =
+            sqlx::query_scalar("SELECT approver_user_id FROM approval_steps WHERE id='step-1-0'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(step, "assignee");
+        let instance: (i64, String) = sqlx::query_as(
+            "SELECT version,state FROM approval_instances WHERE id='approval-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(instance, (2, "pending".into()));
+        let task: i64 = sqlx::query_scalar("SELECT version FROM staff_tasks WHERE id='task-1'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(task, 3);
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM approval_decisions)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0));
     })
     .await;
 }

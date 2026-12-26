@@ -134,15 +134,14 @@ fn text<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
 pub fn front_company_locations(company: &Value, holding_slug: &str) -> Vec<FrontLocationFact> {
     let mut locations: Vec<FrontLocationFact> = Vec::new();
     let mut add = |path: Option<String>, label: &str, key: String| {
-        if let Some(path) = path {
-            if !locations.iter().any(|item| item.path == path) {
+        if let Some(path) = path
+            && !locations.iter().any(|item| item.path == path) {
                 locations.push(FrontLocationFact {
                     key,
                     label: label.to_owned(),
                     path,
                 });
             }
-        }
     };
     if text(company, "destination").is_some() {
         add(

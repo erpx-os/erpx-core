@@ -22,6 +22,7 @@ use erpx_customer_authority_server::public::sales_review_counts::{
 use erpx_customer_authority_server::public::access_http::{
     CustomerAccessHttpBackend, CustomerAccessHttpCommand, CustomerAccessHttpFuture,
     CustomerAccessHttpRequest, CustomerAccessHttpResponse, CustomerAccessHttpTarget,
+    CustomerAccessReadRequest,
 };
 use erpx_customer_authority_server::public::duplicates::{
     DuplicateChange, DuplicateReviewRequest, PgCustomerDuplicateReview, change_duplicate_review,
@@ -29,7 +30,7 @@ use erpx_customer_authority_server::public::duplicates::{
 };
 use erpx_customer_authority_server::public::duplicates_http::{
     CustomerDuplicateHttpBackend, CustomerDuplicateHttpCommand, CustomerDuplicateHttpFuture,
-    CustomerDuplicateHttpRequest, CustomerDuplicateHttpResponse, CustomerDuplicateHttpTarget,
+    CustomerDuplicateHttpRequest, CustomerDuplicateHttpResponse,
 };
 use erpx_customer_authority_server::public::identity::{
     IdentityChange, IdentityRequest, PgCustomerIdentity, change_customer_identity, identity_detail,
@@ -37,7 +38,7 @@ use erpx_customer_authority_server::public::identity::{
 };
 use erpx_customer_authority_server::public::identity_http::{
     CustomerIdentityHttpBackend, CustomerIdentityHttpCommand, CustomerIdentityHttpFuture,
-    CustomerIdentityHttpRequest, CustomerIdentityHttpResponse, CustomerIdentityHttpTarget,
+    CustomerIdentityHttpRequest, CustomerIdentityHttpResponse,
 };
 use erpx_customer_authority_server::public::portal_invitations::{
     InvitationAction, InvitationCommand, PgPortalInvitation, invitation_history, issue_invitation,
@@ -52,12 +53,22 @@ use erpx_identity_access_server::public::{
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_customer_authority_server::public::customer_authority_wave3::{
+    CustomerAuthorityWave3Command, CustomerAuthorityWave3ExecuteFuture,
+    CustomerAuthorityWave3Future, execute_customer_authority_wave3, plan_customer_authority_wave3,
+};
+use erpx_customer_authority_server::public::read_execute::{
+    PgCustomerAuthorityReadExecute, is_execute_kind,
+};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -68,6 +79,13 @@ fn scope() -> BusinessError {
         "CUSTOMER_AUTHORITY_SCOPE_REQUIRED",
         "Choose the current authorized Company workspace.",
     )
+}
+
+fn require_company(configured: &CompanyId, selected: &CompanyId) -> Result<(), BusinessError> {
+    if configured != selected {
+        return Err(scope());
+    }
+    Ok(())
 }
 
 fn not_found() -> BusinessError {
@@ -206,9 +224,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
         let company = self.configuration.company.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
-                return Err(scope());
-            }
+            require_company(&company, &request.company_id)?;
             request.mutation = false;
             Ok(request)
         }
@@ -219,6 +235,19 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
+    ) -> Result<CustomerAccessHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        self.workspace_inner(host, proof, input, true).await
+    }
+
+    async fn workspace_inner<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        enforce_package: bool,
     ) -> Result<CustomerAccessHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
@@ -237,6 +266,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let enforce_package = enforce_package;
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -249,7 +279,11 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                         let now_ms = now.get();
                         let mut repository = PgCustomerAccess::new(connection);
                         let mut data = access_workspace(&mut repository, &actor, now_ms).await?;
-                        let mode = public_detail_package_mode()?;
+                        let mode = if enforce_package {
+                            public_detail_package_mode()?
+                        } else {
+                            PackageEnforcementMode::Disabled
+                        };
                         if mode != PackageEnforcementMode::Disabled {
                             require_public_detail_release(connection, &company).await?;
                             let catalogue = current_package_catalogue()?;
@@ -1058,10 +1092,51 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct CustomerAuthorityReadExecutor {
+    pool: Option<DatabasePool>,
+}
+
+impl CustomerAuthorityReadExecutor {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool: Some(pool) }
+    }
+
+    async fn execute(
+        &self,
+        kind: &str,
+        values: &[Value],
+    ) -> Result<Option<Value>, BusinessError> {
+        let Some(pool) = &self.pool else {
+            return Ok(None);
+        };
+        if !is_execute_kind(kind) {
+            return Ok(None);
+        }
+        let kind = kind.to_owned();
+        let values = values.to_vec();
+        PgUnitOfWork::new(pool.clone())
+            .run(TransactionOptions::default(), move |connection| {
+                let kind = kind.clone();
+                let values = values.clone();
+                Box::pin(async move {
+                    PgCustomerAuthorityReadExecute::new(connection)
+                        .execute_read(&kind, &values)
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map(|rows| Some(Value::Array(rows)))
+            .map_err(business)
+    }
+}
+
 pub struct CustomerAuthorityBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     service: Arc<CustomerAuthorityService<C>>,
+    read_executor: CustomerAuthorityReadExecutor,
 }
 
 impl<C: Clock + Send + Sync + 'static> CustomerAuthorityBackend<C> {
@@ -1074,7 +1149,13 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityBackend<C> {
             policy,
             scopes,
             service,
+            read_executor: CustomerAuthorityReadExecutor::default(),
         }
+    }
+
+    pub fn with_read_pool(mut self, pool: DatabasePool) -> Self {
+        self.read_executor = CustomerAuthorityReadExecutor::new(pool);
+        self
     }
 
     fn context(
@@ -1401,6 +1482,13 @@ async fn require_invitation_entitlement(
         })
 }
 
+pub struct InvitationArgs {
+    binding_id: String,
+    holding_slug: String,
+    command_input: InvitationCommand,
+    idempotency_key: String,
+}
+
 impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
     /// Portal invitation issue/resend for one approved binding.
     pub async fn invitation<Input>(
@@ -1408,14 +1496,17 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        binding_id: String,
-        holding_slug: String,
-        command_input: InvitationCommand,
-        idempotency_key: String,
+        args: InvitationArgs,
     ) -> Result<CustomerAccessHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let InvitationArgs {
+            binding_id,
+            holding_slug,
+            command_input,
+            idempotency_key,
+        } = args;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -1495,6 +1586,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
     {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -1505,6 +1597,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let clock = clock.clone();
                     let binding_id = binding_id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -1513,6 +1606,14 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("commerce.read")?;
+                        let actor = access_actor(current)?;
+                        let now = clock.now().get();
+                        actor.require_read(now)?;
+                        actor.require_sales(now)?;
+                        access_detail(
+                            &mut PgCustomerAccess::new(connection), &actor, &binding_id, now,
+                        )
+                        .await?;
                         let mut repository = PgPortalInvitation::new(connection);
                         let history = invitation_history(&mut repository, &binding_id).await?;
                         Ok(CustomerAccessHttpResponse {
@@ -1538,14 +1639,18 @@ impl<C: Clock + Send + Sync + 'static> CustomerAccessHttpBackend for CustomerAut
                     let selection = CapturedHoldingMutation::capture(
                         request.headers, selection.branch_slug, selection.department_slug,
                     );
-                    let sources = self.service
-                        .access_sources(request.host, proof, move || selection.resolve_rendered_read())
+                    let workspace = self
+                        .service
+                        .workspace_inner(
+                            request.host,
+                            proof,
+                            move || selection.resolve_rendered_read(),
+                            false,
+                        )
                         .await
                         .map_err(business)?;
                     Ok(CustomerAccessHttpResponse {
-                        data: serde_json::json!({
-                            "sources": sources.iter().map(AccessSourceRow::to_json).collect::<Vec<_>>()
-                        }),
+                        data: workspace.data,
                         context: Value::Null,
                     })
                 }
@@ -1629,10 +1734,12 @@ impl<C: Clock + Send + Sync + 'static> CustomerAccessHttpBackend for CustomerAut
                             request.host,
                             proof,
                             move || Ok(selection),
-                            binding_id,
-                            holding_slug,
-                            command_input,
-                            idempotency_key,
+                            InvitationArgs {
+                                binding_id,
+                                holding_slug,
+                                command_input,
+                                idempotency_key,
+                            },
                         )
                         .await
                         .map_err(business)
@@ -1644,6 +1751,13 @@ impl<C: Clock + Send + Sync + 'static> CustomerAccessHttpBackend for CustomerAut
                     .map_err(business),
             }
         })
+    }
+
+    fn execute_read<'a>(
+        &'a self,
+        request: CustomerAccessReadRequest<'a>,
+    ) -> CustomerAccessHttpFuture<'a, Option<Value>> {
+        Box::pin(async move { self.read_executor.execute(request.kind, request.values).await })
     }
 }
 
@@ -1713,11 +1827,10 @@ async fn require_browser_purchase(
     }
     require_public_detail_release(connection, &actor.company_id).await?;
     let (id, purpose) = command.purchase();
-    if let Some(id) = id {
-        if !PgCustomerAccess::new(connection).purchase_source_visible(actor, id).await? {
+    if let Some(id) = id
+        && !PgCustomerAccess::new(connection).purchase_source_visible(actor, id).await? {
             return Err(binding_not_found().into());
         }
-    }
     let catalogue = current_package_catalogue()?;
     let access = PgCapabilityDecisionReader::new(actor.company_id.clone(), connection, &catalogue)
         .access("sales.portal", mode, now)
@@ -1853,5 +1966,215 @@ impl<C: Clock + Send + Sync + 'static> SalesReviewCountsBackend for CustomerAuth
                 .await
                 .map_err(business)
         })
+    }
+}
+
+pub struct CustomerAuthorityWave3PgExecutor {
+    pools: BTreeMap<String, DatabasePool>,
+}
+
+impl CustomerAuthorityWave3PgExecutor {
+    pub fn new(pools: BTreeMap<String, DatabasePool>) -> Self {
+        Self { pools }
+    }
+
+    fn pool(&self, scope: &str) -> Result<DatabasePool, BusinessError> {
+        self.pools.get(scope).cloned().ok_or_else(wave3_unavailable)
+    }
+}
+
+fn wave3_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "CUSTOMER_AUTHORITY_WAVE3_UNAVAILABLE",
+        "The Customer Authority write is unavailable.",
+    )
+}
+
+impl crate::customer_authority_wave3::CustomerAuthorityWave3Executor
+    for CustomerAuthorityWave3PgExecutor
+{
+    fn execute<'a>(
+        &'a self,
+        _scope: &'a str,
+        kind: &'a str,
+        values: &'a [Value],
+        now: i64,
+        _key: &'a str,
+    ) -> CustomerAuthorityWave3Future<'a> {
+        Box::pin(async move {
+            plan_customer_authority_wave3(&CustomerAuthorityWave3Command {
+                kind: kind.to_owned(),
+                values: values.to_vec(),
+                now,
+            })
+        })
+    }
+
+    fn execute_plan<'a>(
+        &'a self,
+        scope: &'a str,
+        kind: &'a str,
+        values: &'a [Value],
+        now: i64,
+        _key: &'a str,
+    ) -> CustomerAuthorityWave3ExecuteFuture<'a> {
+        Box::pin(async move {
+            let command = CustomerAuthorityWave3Command {
+                kind: kind.to_owned(),
+                values: values.to_vec(),
+                now,
+            };
+            plan_customer_authority_wave3(&command)?;
+            let pool = self.pool(scope)?;
+            let value = PgUnitOfWork::new(pool)
+                .run_once(TransactionOptions::default(), move |connection| {
+                    let command = command.clone();
+                    Box::pin(async move {
+                        execute_customer_authority_wave3(connection, &command).await
+                    })
+                })
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => wave3_unavailable(),
+                })?;
+            Ok(Some(value))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn read_executor_without_pool_preserves_planner_fallback() {
+        let executor = CustomerAuthorityReadExecutor::default();
+        assert_eq!(
+            executor
+                .execute(
+                    "customer_authority_rd_access_events",
+                    &[serde_json::json!("binding-1")],
+                )
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(executor.execute("bogus.read", &[]).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn read_executor_with_pool_skips_non_execute_kinds() {
+        let executor = CustomerAuthorityReadExecutor::new(pool());
+        assert_eq!(executor.execute("bogus.read", &[]).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn wave3_executor_rejects_unsupported_kind_before_pool() {
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::from([(
+            "acme".to_owned(),
+            pool(),
+        )]));
+        let error = crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute(
+            &executor,
+            "acme",
+            "bogus.kind",
+            &[],
+            0,
+            "key-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_AUTHORITY_WAVE3_WRITE_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn wave3_execute_plans_without_pool() {
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
+        let statement = crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute(
+            &executor,
+            "unknown-tenant",
+            "portal_evidence_event",
+            &[
+                serde_json::json!("event-1"),
+                serde_json::json!("binding-1"),
+                serde_json::json!(1),
+                serde_json::json!("actor-1"),
+                serde_json::json!("bound"),
+                serde_json::json!(2),
+            ],
+            0,
+            "key-1",
+        )
+        .await
+        .unwrap();
+        assert!(statement.sql.contains("customer_access_events"));
+    }
+
+    #[tokio::test]
+    async fn wave3_execute_plan_rejects_unknown_kind_before_pool() {
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
+        let error =
+            crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute_plan(
+                &executor,
+                "unknown-tenant",
+                "bogus.kind",
+                &[],
+                0,
+                "key-1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_AUTHORITY_WAVE3_WRITE_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn wave3_execute_plan_fails_closed_for_unknown_scope() {
+        let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
+        let error =
+            crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute_plan(
+                &executor,
+                "unknown-tenant",
+                "portal_evidence_event",
+                &[
+                    serde_json::json!("event-1"),
+                    serde_json::json!("binding-1"),
+                    serde_json::json!(1),
+                    serde_json::json!("actor-1"),
+                    serde_json::json!("bound"),
+                    serde_json::json!(2),
+                ],
+                0,
+                "key-1",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_AUTHORITY_WAVE3_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn company_switch_invalidates_scope() {
+        let configured = CompanyId::new("company-a").unwrap();
+        let other = CompanyId::new("company-b").unwrap();
+        require_company(&configured, &configured).unwrap();
+        let error = require_company(&configured, &other).unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_AUTHORITY_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
     }
 }

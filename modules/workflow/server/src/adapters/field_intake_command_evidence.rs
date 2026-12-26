@@ -218,6 +218,17 @@ pub struct FieldIntakeReceiptAnchor {
     pub audit_id: String,
     pub outbox_id: String,
 }
+fn origin_anchor(
+    receipt_hash: Option<String>,
+    audit_id: &str,
+    outbox_id: &str,
+) -> Result<FieldIntakeReceiptAnchor, Error> {
+    Ok(FieldIntakeReceiptAnchor {
+        receipt_hash: receipt_hash.ok_or_else(changed)?,
+        audit_id: audit_id.to_owned(),
+        outbox_id: outbox_id.to_owned(),
+    })
+}
 pub struct FieldIntakeOriginFacts<'a> {
     pub key: &'a str,
     pub company: &'a str,
@@ -260,12 +271,8 @@ impl PlannedFieldIntakeCommandEvidence {
             return Err(changed());
         }
         let expected = serde_json::json!({"command_id":self.key,"operation":self.operation,"actor_id":self.actor,"request_hash":self.hash,"record_id":self.record,"result_json":self.result,"created_at":self.now,"authority_json":self.authority});
-        let receipt_hash: Option<String>=sqlx::query_scalar("SELECT CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') END FROM command_receipts r WHERE r.command_id=$1").bind(&self.key).bind(expected).fetch_optional(c).await?.flatten();
-        Ok(FieldIntakeReceiptAnchor {
-            receipt_hash: receipt_hash.ok_or_else(changed)?,
-            audit_id: self.audit_id.clone(),
-            outbox_id: self.outbox_id.clone(),
-        })
+        let receipt_hash: Option<String>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') END FROM command_receipts r WHERE r.command_id=$1").bind(&self.key).bind(expected).fetch_optional(&mut *c).await?.flatten();
+        origin_anchor(receipt_hash, &self.audit_id, &self.outbox_id)
     }
     /// Check all planned values and exact row counts before retaining any image.
     pub async fn retain(
@@ -300,10 +307,10 @@ impl PlannedFieldIntakeCommandEvidence {
         }
         let receipt = serde_json::json!({"command_id":self.key,"operation":self.operation,"actor_id":self.actor,"request_hash":self.hash,"record_id":self.record,"result_json":self.result,"created_at":self.now,"authority_json":self.authority});
         let audit_expected = serde_json::json!({"id":audit,"command_id":self.key,"actor_id":self.actor,"assignment_id":self.assignment,"action":self.operation,"record_type":self.aggregate,"record_id":self.record,"record_version":self.version,"purpose":self.operation,"created_at":self.now,"authority_json":self.authority});
-        let outbox_expected = serde_json::json!({"id":outbox,"command_id":self.key,"event_type":self.operation,"aggregate_type":self.aggregate,"aggregate_id":self.record,"aggregate_version":self.version,"payload_json":self.payload,"created_at":self.now,"published_at":null,"claim_until":null,"attempts":0,"processed_at":null,"next_attempt_at":0,"lease_token":null,"last_error":null,"dead_letter_at":null});
-        let r:Option<String>=sqlx::query_scalar("SELECT CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN to_jsonb(r)::text END FROM command_receipts r WHERE command_id=$1").bind(&self.key).bind(receipt).fetch_optional(&mut *c).await?.flatten();
-        let a:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN octet_length(to_jsonb(a)::text)<=2097152 AND to_jsonb(a)=$2::jsonb THEN to_jsonb(a)::text END FROM audit_events a WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(audit_expected).fetch_all(&mut *c).await?;
-        let o:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN octet_length(to_jsonb(o)::text)<=2097152 AND to_jsonb(o)=$2::jsonb THEN to_jsonb(o)::text END FROM outbox_events o WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(outbox_expected).fetch_all(c).await?;
+        let outbox_expected = serde_json::json!({"id":outbox,"command_id":self.key,"event_type":self.operation,"aggregate_type":self.aggregate,"aggregate_id":self.record,"aggregate_version":self.version,"payload_json":self.payload,"created_at":self.now,"published_at":null,"claim_until":null,"attempts":0,"processed_at":null,"next_attempt_at":0,"lease_token":null,"last_error":null,"dead_letter_at":null,"graph_claim_token":null,"graph_claim_until":null,"graph_claim_fence":0,"graph_uncertain_at":null});
+        let r:Option<String>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN to_jsonb(r)::text END FROM command_receipts r WHERE command_id=$1").bind(&self.key).bind(receipt).fetch_optional(&mut *c).await?.flatten();
+        let a:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(a)::text)<=2097152 AND to_jsonb(a)=$2::jsonb THEN to_jsonb(a)::text END FROM audit_events a WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(audit_expected).fetch_all(&mut *c).await?;
+        let o:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(o)::text)<=2097152 AND to_jsonb(o)=$2::jsonb THEN to_jsonb(o)::text END FROM outbox_events o WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(outbox_expected).fetch_all(c).await?;
         if a.len() != 1 || o.len() != 1 {
             return Err(changed());
         }
@@ -347,7 +354,7 @@ pub async fn verify_historical_field_intake_command(
         .bind(format!("workflow.command:{}", request.key))
         .execute(&mut *c)
         .await?;
-    let raw: Option<String> = sqlx::query_scalar("SELECT CASE WHEN octet_length(r.authority_json)<=2097152 AND encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')=$2 AND r.actor_id=$3 AND r.operation=$4 AND r.record_id=$5 THEN r.authority_json END FROM command_receipts r WHERE r.command_id=$1 FOR SHARE").bind(&request.key).bind(&anchor.receipt_hash).bind(actor.user_id.as_str()).bind(&request.operation).bind(&request.record_id).fetch_optional(&mut *c).await?.flatten();
+    let raw: Option<String> = sqlx::query_scalar("SELECT CASE WHEN char_length(r.authority_json)<=2097152 AND encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')=$2 AND r.actor_id=$3 AND r.operation=$4 AND r.record_id=$5 THEN r.authority_json END FROM command_receipts r WHERE r.command_id=$1 FOR SHARE").bind(&request.key).bind(&anchor.receipt_hash).bind(actor.user_id.as_str()).bind(&request.operation).bind(&request.record_id).fetch_optional(&mut *c).await?.flatten();
     let value: serde_json::Value =
         serde_json::from_str(&raw.ok_or_else(changed)?).map_err(|_| changed())?;
     if value["companyId"].as_str() != Some(actor.company_id.as_str()) {
@@ -418,9 +425,24 @@ pub async fn verify_historical_field_intake_command(
         None,
         &scope,
     )?;
-    let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM command_receipts r WHERE r.command_id=$1 AND octet_length(to_jsonb(r)::text)<=2097152 AND encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')=$11 AND r.operation=$2 AND r.record_id=$3 AND r.actor_id=$4 AND r.request_hash=$5 AND (r.authority_json::jsonb-'iam')=($6::text::jsonb-'iam') AND r.result_json::jsonb=$7::text::jsonb AND r.created_at BETWEEN 0 AND 9007199254740991 AND (SELECT count(*) FROM audit_events a WHERE a.command_id=$1)=1 AND EXISTS(SELECT 1 FROM audit_events a WHERE a.command_id=$1 AND octet_length(to_jsonb(a)::text)<=2097152 AND a.id=$12 AND a.actor_id=$4 AND a.assignment_id=$8 AND a.action=$2 AND a.record_type='attachment_set' AND a.record_id=$3 AND a.record_version=$9 AND a.purpose=$2 AND a.authority_json=r.authority_json AND a.created_at=r.created_at) AND (SELECT count(*) FROM outbox_events o WHERE o.command_id=$1)=1 AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.command_id=$1 AND octet_length(to_jsonb(o)::text)<=2097152 AND o.id=$13 AND o.event_type=$2 AND o.aggregate_type='attachment_set' AND o.aggregate_id=$3 AND o.aggregate_version=$9 AND o.payload_json::jsonb=jsonb_set($10::text::jsonb,'{authority}',r.authority_json::jsonb-ARRAY['companyId','branchId','departmentId','scopeKind','scopeNodeId']) AND o.created_at=r.created_at))").bind(&request.key).bind(&request.operation).bind(&request.record_id).bind(actor.user_id.as_str()).bind(hash).bind(authority.as_str()).bind(output.result.as_str()).bind(historical.assignment_id.as_str()).bind(output.version).bind(payload.as_str()).bind(&anchor.receipt_hash).bind(&anchor.audit_id).bind(&anchor.outbox_id).fetch_one(c).await?;
+    let ok: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM command_receipts r WHERE r.command_id=$1 AND char_length(to_jsonb(r)::text)<=2097152 AND encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')=$11 AND r.operation=$2 AND r.record_id=$3 AND r.actor_id=$4 AND r.request_hash=$5 AND (r.authority_json::jsonb-'iam')=($6::text::jsonb-'iam') AND r.result_json::jsonb=$7::text::jsonb AND r.created_at BETWEEN 0 AND 9007199254740991 AND (SELECT count(*) FROM audit_events a WHERE a.command_id=$1)=1 AND EXISTS(SELECT 1 FROM audit_events a WHERE a.command_id=$1 AND char_length(to_jsonb(a)::text)<=2097152 AND a.id=$12 AND a.actor_id=$4 AND a.assignment_id=$8 AND a.action=$2 AND a.record_type='attachment_set' AND a.record_id=$3 AND a.record_version=$9 AND a.purpose=$2 AND a.authority_json=r.authority_json AND a.created_at=r.created_at) AND (SELECT count(*) FROM outbox_events o WHERE o.command_id=$1)=1 AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.command_id=$1 AND char_length(to_jsonb(o)::text)<=2097152 AND o.id=$13 AND o.event_type=$2 AND o.aggregate_type='attachment_set' AND o.aggregate_id=$3 AND o.aggregate_version=$9 AND o.payload_json::jsonb=jsonb_set($10::text::jsonb,'{authority}',r.authority_json::jsonb-ARRAY['companyId','branchId','departmentId','scopeKind','scopeNodeId']) AND o.created_at=r.created_at))").bind(&request.key).bind(&request.operation).bind(&request.record_id).bind(actor.user_id.as_str()).bind(hash).bind(authority.as_str()).bind(output.result.as_str()).bind(historical.assignment_id.as_str()).bind(output.version).bind(payload.as_str()).bind(&anchor.receipt_hash).bind(&anchor.audit_id).bind(&anchor.outbox_id).fetch_one(c).await?;
     if !ok {
         return Err(changed());
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_receipt_issues_no_anchor() {
+        assert!(origin_anchor(None, "audit", "outbox").is_err());
+    }
+    #[test]
+    fn current_evidence_issues_planned_anchor() {
+        let anchor = origin_anchor(Some("h".to_owned()), "audit", "outbox").unwrap();
+        assert_eq!(anchor.receipt_hash, "h");
+        assert_eq!(anchor.audit_id, "audit");
+        assert_eq!(anchor.outbox_id, "outbox");
+    }
 }

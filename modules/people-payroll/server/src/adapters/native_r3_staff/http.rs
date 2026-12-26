@@ -5,10 +5,10 @@
 //! `{data: {topic, levels, defaults}}` and sends `Cache-Control:
 //! private, no-store`; all three are reproduced here.
 
-use super::application::{StaffDefaultsPort, StaffFuture, StaffLevelsRead};
+use super::application::{StaffDefaultsPort, StaffLevelsRead};
 use super::domain::{
-    StaffActor, StaffTarget, configuration_invalid, forbidden, invalid, not_found, unavailable,
-    valid_id, valid_slug,
+    StaffActor, StaffTarget, configuration_invalid, forbidden, invalid, not_found, valid_id,
+    valid_slug,
 };
 use super::postgres::PgStaffLevelsRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -163,10 +163,9 @@ fn ports_for<'a>(
 fn topic(query: Option<&str>) -> Option<String> {
     let query = query?;
     for pair in query.split('&') {
-        if let Some((key, value)) = pair.split_once('=') {
-            if key == "topic" {
-                return Some(value.replace('+', " ").replace("%20", " "));
-            }
+        if let Some((key, value)) = pair.split_once('=')
+            && key == "topic" {
+            return Some(value.replace('+', " ").replace("%20", " "));
         }
     }
     None
@@ -217,6 +216,8 @@ async fn levels_topic(
 
 #[cfg(test)]
 mod tests {
+    use super::super::application::StaffFuture;
+    use super::super::domain::unavailable;
     use super::*;
 
     struct FakeLevels;

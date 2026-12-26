@@ -40,7 +40,9 @@ use erpx_finance_server::public::finance_setup::lock_finance_setup_sources;
 use erpx_finance_server::public::native_r3_posting_prereq::{
     PostingPrereqPurchasePort, PostingPrereqSession, PostingPrereqSessionPort, PurchaseVerdict,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::AccountPolicy;
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
 use erpx_manufacturing_server::public::native_r3_posting_prereq::{
     PrereqHttpBackend, PrereqHttpFuture, PrereqHttpRequest, project_prerequisites,
@@ -49,7 +51,7 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use erpx_pms_server::public::feature_availability::assert_production_module_enabled_pg;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1173,12 +1175,13 @@ impl PrereqHttpBackend for ManufacturingPostingPrereqBackend {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) fn manufacturing_posting_prereq_backend(
     pool: DatabasePool,
     clock: Arc<dyn Clock + Send + Sync>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     policy: Arc<AccountPolicy>,
-    holding: HoldingId,
+    holding: erpx_platform_shared_server::public::HoldingId,
 ) -> Arc<ManufacturingPostingPrereqBackend> {
     Arc::new(ManufacturingPostingPrereqBackend::new(
         pool,
@@ -1579,5 +1582,115 @@ mod tests {
                 "finance.production-costing"
             ]
         );
+    }
+
+    struct FixedClock(erpx_platform_shared_server::public::TimestampMillis);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> erpx_platform_shared_server::public::TimestampMillis {
+            self.0
+        }
+    }
+
+    struct FakeSessions(Result<PostingPrereqSession, BusinessError>);
+
+    impl PostingPrereqSessionPort for FakeSessions {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> erpx_finance_server::public::native_r3_posting_prereq::PostingPrereqHttpFuture<
+            'a,
+            PostingPrereqSession,
+        > {
+            let result = self.0.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    struct FakePurchases;
+
+    impl PostingPrereqPurchasePort for FakePurchases {
+        fn read_purchased_accesses<'a>(
+            &'a self,
+            _connection: &'a mut PgConnection,
+            _mode: FinanceEnforcementMode,
+            _company_id: &'a str,
+            _capabilities: &'a [&'static str],
+        ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<
+            'a,
+            BTreeMap<String, FinancePurchasedAccess>,
+            BusinessError,
+        > {
+            panic!("purchases must not be read before database access")
+        }
+    }
+
+    fn make_backend(
+        sessions: Arc<dyn PostingPrereqSessionPort>,
+    ) -> ManufacturingPostingPrereqBackend {
+        let config =
+            erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://unused.invalid/erpx",
+            )
+            .unwrap();
+        let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &config,
+            erpx_platform_runtime_server::public::postgres::PoolLimits {
+                max_connections: 1,
+                acquire_timeout: std::time::Duration::from_secs(1),
+            },
+        )
+        .unwrap();
+        ManufacturingPostingPrereqBackend::new(
+            pool,
+            Arc::new(FixedClock(
+                erpx_platform_shared_server::public::TimestampMillis::new(1_800_000_000_000),
+            )),
+            sessions,
+            Arc::new(FakePurchases),
+        )
+    }
+
+    #[tokio::test]
+    async fn prerequisites_denies_without_permission_before_database() {
+        let mut denied = session();
+        denied.permissions = vec!["finance.read".into()];
+        let backend = make_backend(Arc::new(FakeSessions(Ok(denied))));
+        let headers = HeaderMap::new();
+        let view = backend
+            .prerequisites(PrereqHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+            })
+            .await
+            .unwrap();
+        assert_eq!(view["companyId"], "c1");
+        assert_eq!(view["available"], false);
+        assert_eq!(view["configured"], Value::Null);
+        assert_eq!(view["contextKey"], Value::Null);
+        assert_eq!(view["unavailableReason"], "authority-required");
+    }
+
+    #[tokio::test]
+    async fn prerequisites_propagates_failed_session_before_database() {
+        let backend = make_backend(Arc::new(FakeSessions(Err(BusinessError::new(
+            FailureKind::Unauthenticated,
+            "FINANCE_POSTING_PREREQUISITES_SESSION_REQUIRED",
+            "Your session could not be confirmed for posting prerequisites.",
+        )))));
+        let headers = HeaderMap::new();
+        let error = backend
+            .prerequisites(PrereqHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FINANCE_POSTING_PREREQUISITES_SESSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
     }
 }

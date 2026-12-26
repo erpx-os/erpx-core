@@ -60,7 +60,7 @@ fn scope_requires(scope: ScopeRequirement, field: BindField) -> bool {
     }
 }
 
-fn bind_value<'a>(field: BindField, scope: &'a ReadScope<'_>) -> Option<String> {
+fn bind_value(field: BindField, scope: &ReadScope<'_>) -> Option<String> {
     match field {
         BindField::BindingId => scope.binding_id.map(str::to_owned),
         BindField::RequestId => scope.request_id.map(str::to_owned),
@@ -267,7 +267,9 @@ mod tests {
             ..binding_email
         };
         assert_eq!(
-            bind(kinds::RD_SUPPORT_REQUEST_ID, &with_user).unwrap().binds,
+            bind(kinds::RD_SUPPORT_REQUEST_ID, &with_user)
+                .unwrap()
+                .binds,
             vec![Some("binding-1".to_owned()), Some("customer".to_owned())]
         );
         assert_eq!(

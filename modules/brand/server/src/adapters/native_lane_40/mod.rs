@@ -15,7 +15,7 @@ pub use application::{
     ManagementGuardRead,
 };
 pub use domain::{
-    project_branch, valid_id, validate_target, ActiveBranch, MAX_ID_LEN, MAX_NAME_BYTES,
+    project_branch, valid_id, validate_target, ActiveBranch, MAX_ID_LEN, MAX_NAME_LEN,
 };
 pub use http::{router, router_for_holdings, ManagementGuardTarget};
 pub use postgres::{PgManagementGuardRead, BRANCH_GUARD_SQL, COMPANY_GUARD_SQL};

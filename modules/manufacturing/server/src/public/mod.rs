@@ -21,6 +21,8 @@ pub mod planning;
 pub mod planning_http;
 pub mod posting_setup_family;
 pub mod production_order_command;
+pub mod production_order_read;
+pub mod production_order_read_http;
 pub mod production_profiles;
 pub mod production_profiles_http;
 pub mod production_root;

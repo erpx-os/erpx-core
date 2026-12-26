@@ -72,14 +72,14 @@ pub enum EzzeNarrative {
 
 /// `Number.isSafeInteger` over a parsed JSON value.
 pub fn safe_integer(value: &Value) -> Option<i64> {
-    if let Some(v) = value.as_i64() {
-        if v.abs() <= MAX_SAFE {
-            return Some(v);
-        }
-    } else if let Some(v) = value.as_u64() {
-        if v <= MAX_SAFE as u64 {
-            return Some(v as i64);
-        }
+    if let Some(v) = value.as_i64()
+        && v.abs() <= MAX_SAFE
+    {
+        return Some(v);
+    } else if let Some(v) = value.as_u64()
+        && v <= MAX_SAFE as u64
+    {
+        return Some(v as i64);
     }
     None
 }

@@ -53,7 +53,7 @@ use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc};
 /// Bounded owner-scope identifier, identical shape to the Work reads.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -83,13 +83,13 @@ pub struct MeLayoutQuery {
 /// unknown page first (`404 PAGE_LAYOUT_UNKNOWN`), then bounded scope
 /// identifiers, then the role widget fence (`403 PAGE_LAYOUT_FORBIDDEN`).
 pub fn validate(query: &MeLayoutQuery) -> Result<(), BusinessError> {
-    if !is_configurable_page(&query.page_key) || query.page_key.len() > 128 {
+    if !is_configurable_page(&query.page_key) || query.page_key.chars().count() > 128 {
         return Err(unknown_page());
     }
     if !valid_id(&query.company)
         || !valid_id(&query.user)
         || query.base.is_empty()
-        || query.base.len() > 200
+        || query.base.chars().count() > 200
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
     {
         return Err(invalid());
@@ -180,13 +180,13 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 /// order: role widget fence, publish authority, required layout, widget
 /// availability. Scope identifiers use the same bounds as the read fence.
 pub fn validate_command(query: &MeLayoutCommandQuery) -> Result<(), BusinessError> {
-    if !is_configurable_page(&query.page_key) || query.page_key.len() > 128 {
+    if !is_configurable_page(&query.page_key) || query.page_key.chars().count() > 128 {
         return Err(unknown_page());
     }
     if !valid_id(&query.company)
         || !valid_id(&query.user)
         || query.base.is_empty()
-        || query.base.len() > 200
+        || query.base.chars().count() > 200
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
         // The retained account branch always carries a verified session;
         // without its id the in-transaction recheck cannot run.
@@ -740,7 +740,7 @@ fn input_too_large() -> BusinessError {
 
 /// `serviceCommandBody` accepts exactly `[A-Za-z0-9:_.-]`, 8..=180 characters.
 fn valid_command_key(key: &str) -> bool {
-    (8..=180).contains(&key.len())
+    (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -754,10 +754,10 @@ struct MeLayoutState {
     command_authority: Arc<dyn MeLayoutCommandAuthority>,
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -854,7 +854,7 @@ impl MeLayoutState {
         if query.is_some() {
             return Err(invalid());
         }
-        if !is_configurable_page(page_key) || page_key.len() > 128 {
+        if !is_configurable_page(page_key) || page_key.chars().count() > 128 {
             return Err(unknown_page());
         }
         let host = host_of(self, headers)?;
@@ -886,7 +886,7 @@ impl MeLayoutState {
         if query.is_some() {
             return Err(command_invalid());
         }
-        if !is_configurable_page(page_key) || page_key.len() > 128 {
+        if !is_configurable_page(page_key) || page_key.chars().count() > 128 {
             return Err(unknown_page());
         }
         let host = host_of(self, headers)?;

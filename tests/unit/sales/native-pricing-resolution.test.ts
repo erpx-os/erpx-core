@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { describe, expect, test, vi } from 'vitest';
+import { afterAll, describe, expect, test, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
@@ -15,10 +16,56 @@ const pricing = read('pricing.ts');
 const transport = read('native-sales-read.ts');
 const obligations = read('package-obligations.ts');
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+const commercePlans = readFileSync(resolve(srcRoot, '../../../commerce/server/src/adapters/native_commerce_read_sql.rs'), 'utf8');
+const projection = readFileSync(resolve(srcRoot, '../../../commerce/server/src/adapters/commercial-owner-projection-sources.ts'), 'utf8');
+const rustRaw = (constant: string) => {
+  const marker = `const ${constant}: &str = r#"`;
+  const start = commercePlans.indexOf(marker);
+  if (start < 0) throw new Error(`missing ${constant}`);
+  const valueStart = start + marker.length;
+  const end = commercePlans.indexOf('"#;', valueStart);
+  if (end < 0) throw new Error(`unterminated ${constant}`);
+  return commercePlans.slice(valueStart, end);
+};
+const sqlByKind: Record<string, string> = {
+  commerce_rd_dedupe_fulfillments: rustRaw('SQL_DEDUPE_FULFILLMENTS'),
+  commerce_rd_dedupe_orders: rustRaw('SQL_DEDUPE_ORDERS'),
+  commerce_rd_dedupe_products: rustRaw('SQL_DEDUPE_PRODUCTS'),
+  commerce_rd_dedupe_returns: rustRaw('SQL_DEDUPE_RETURNS'),
+  commerce_rd_dedupe_settings: rustRaw('SQL_DEDUPE_SETTINGS'),
+  commerce_rd_dedupe_warehouses: rustRaw('SQL_DEDUPE_WAREHOUSES'),
+};
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const planServer = createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on('data', (chunk: Buffer) => chunks.push(chunk));
+  req.on('end', () => {
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const kind = isRecord(parsed) && typeof parsed.kind === 'string' ? parsed.kind : undefined;
+    const sql = kind === undefined ? undefined : sqlByKind[kind];
+    if (sql === undefined || !req.url?.endsWith('/commerce/command-plan')) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'COMMERCE_READ_FAILED', message: 'unknown kind' } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: { statements: [{ sql, values: [] }] } }));
+  });
+});
+await new Promise<void>((done) => planServer.listen(0, '127.0.0.1', () => done()));
+const address = planServer.address();
+if (address === null || typeof address === 'string') throw new Error('commerce plan stub has no port');
+process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${address.port}`, host: 'acme.example.com', holdingSlug: 'acme', origin: 'https://acme.example.com', timeoutMs: 1000 });
+afterAll(async () => {
+  delete process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG;
+  await new Promise<void>((done) => planServer.close(() => done()));
+});
 
 /** Pre-cut rendered TypeScript statements, recomputed from the owner-local
  * Commerce settings projection. No column, bind or order may drift. */
-const currency = `(SELECT currency FROM (${commerce.commerce_settings}) commerce_settings WHERE company_id=?)`;
+const settings = (await commerce()).commerce_settings;
+const currency = `(SELECT currency FROM (${settings}) commerce_settings WHERE company_id=?)`;
 const head = (tail: string) => `SELECT * FROM sales_price_lists ${tail}`;
 const byId = head('WHERE id=? AND company_id=?');
 const byIdActive = `${byId} AND status='active' AND currency=${currency} AND valid_from<=? AND valid_until>=? AND (customer_id IS NULL OR customer_id=?) LIMIT 1`;
@@ -77,6 +124,10 @@ describe('native Sales pricing resolution reads', () => {
     expect(pricing).not.toContain('priceListSelect');
     expect(pricing).not.toContain('activeCurrencySql');
     expect(pricing).not.toContain('byKey(');
+    expect(projection).toContain('planCached("commerce_rd_dedupe_settings")');
+    expect(projection).toContain('commerce_settings: settings,');
+    expect(commercePlans).toContain('pub const RD_DEDUPE_SETTINGS: &str = "commerce_rd_dedupe_settings";');
+    expect(commercePlans).toContain('sql: SQL_DEDUPE_SETTINGS,');
     expect(() => read('pricing-source-sql.ts')).toThrow();
   });
 

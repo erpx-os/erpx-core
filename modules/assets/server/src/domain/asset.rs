@@ -69,7 +69,7 @@ pub fn validate_date(value: &str) -> Result<String, BusinessError> {
     let invalid =
         || BusinessError::invalid("VALIDATION_FAILED", "Enter a real date in YYYY-MM-DD form.");
     if !value.is_ascii()
-        || value.len() != 10
+        || value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || value.bytes().enumerate().any(|(index, byte)| {
@@ -124,7 +124,7 @@ pub(crate) fn parse_asset_cost(raw: &serde_json::Value) -> Result<AssetCostInput
             let whole = parts.next().unwrap_or_default();
             let fractional = parts.next();
             if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit())
-                || fractional.is_some_and(|v| v.is_empty() || v.len() > 12 || !v.bytes().all(|b| b.is_ascii_digit()))
+                || fractional.is_some_and(|v| v.is_empty() || v.chars().count() > 12 || !v.bytes().all(|b| b.is_ascii_digit()))
                 || parts.next().is_some() { return Err(invalid()); }
             Ok(AssetCostInput::Decimal(value.clone()))
         }
@@ -325,7 +325,7 @@ impl AssetChange {
                 "Use a current bounded command time.",
             ));
         }
-        if self.command_key.is_empty() || self.command_key.len() > 180 {
+        if self.command_key.is_empty() || self.command_key.chars().count() > 180 {
             return Err(BusinessError::invalid(
                 "VALIDATION_FAILED",
                 "Use a valid command key for this action.",
@@ -622,6 +622,24 @@ impl NewAsset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_key_bound_counts_unicode_scalars() {
+        let change = |command_key: String| AssetChange {
+            expected_version: 1,
+            action: AssetAction::RetireRequest,
+            actor_id: UserId::new("user-1").unwrap(),
+            command_key,
+            reason: "valid reason".to_owned(),
+            at: 1,
+        };
+        assert!(change("\u{00e9}".repeat(180)).validate().is_ok());
+        assert!(change("\u{1f600}".repeat(180)).validate().is_ok());
+        assert_eq!(
+            change("\u{00e9}".repeat(181)).validate().unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+    }
 
     #[test]
     fn trims_only_ecmascript_whitespace() {

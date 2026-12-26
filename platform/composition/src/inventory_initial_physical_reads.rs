@@ -43,11 +43,14 @@ use erpx_inventory_server::public::native_initial_physical_commands::{
 use erpx_inventory_server::public::native_initial_physical_reads::{
     CAPABILITIES, InitialFlowHttpRequest, InitialFlowReadPort, InitialHttpFuture,
     InitialSeedHttpRequest, InitialWorkspaceHttpRequest,
-    InitialPhysicalActor, InitialPhysicalSourcePort, InitialSelection,
+    InitialPhysicalActor, InitialSelection,
     InventoryInitialPhysicalReadHttpBackend, PgInitialPhysicalSourcePort, SeedInput,
-    capture_initial_physical_seed_pg, capture_pos_initial_physical_seed_pg,
-    read_initial_physical_flow_pg, read_initial_physical_workspace_pg,
-    read_pos_initial_physical_flow_pg, record_unavailable, unavailable as initial_unavailable,
+    WorkspacePorts, capture_initial_physical_seed_pg, read_initial_physical_flow_pg,
+    read_initial_physical_workspace_pg, record_unavailable, unavailable as initial_unavailable,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_inventory_server::public::native_initial_physical_reads::{
+    capture_pos_initial_physical_seed_pg, read_pos_initial_physical_flow_pg,
 };
 use erpx_organization_server::public::journal_flow_department::journal_flow_team_name;
 use erpx_people_payroll_server::public::service_count_flow_people::{
@@ -239,6 +242,16 @@ impl HoldingWorkSourcePreparation for InitialReadSources {
     }
 }
 
+type FlowRecordRow = (
+    String,
+    Option<String>,
+    String,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 /// Scoped count row as the Workflow flow record (sales path; mirrors the
 /// service record loader's field set from `inventory_counts`).
 pub(crate) async fn load_flow_record(
@@ -246,15 +259,7 @@ pub(crate) async fn load_flow_record(
     actor: &InitialPhysicalActor,
     count_id: &str,
 ) -> Result<StockCountFlowRecord, Error> {
-    let row: Option<(
-        String,
-        Option<String>,
-        String,
-        i64,
-        String,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let row: Option<FlowRecordRow> = sqlx::query_as(
         "SELECT company_id,branch_id,status,version,created_by,prepared_by,approved_by \
          FROM inventory_counts WHERE id=$1 AND company_id=$2 \
          AND ($3::text IS NULL OR branch_id=$3)",
@@ -581,7 +586,9 @@ enum InitialOp {
     Workspace(InitialSelection),
     Flow(String),
     SeedCapture(SeedInput, String),
+    #[cfg(feature = "private-field-api")]
     PosFlow(String),
+    #[cfg(feature = "private-field-api")]
     PosSeedCapture(SeedInput, String),
 }
 
@@ -591,7 +598,9 @@ impl InitialOp {
             InitialOp::Workspace(_) => "inventory.count.read",
             InitialOp::Flow(_) => "flow.read",
             InitialOp::SeedCapture(..) => "inventory.count.create",
+            #[cfg(feature = "private-field-api")]
             InitialOp::PosFlow(_) => "flow.read",
+            #[cfg(feature = "private-field-api")]
             InitialOp::PosSeedCapture(..) => "inventory.count.create",
         }
     }
@@ -724,10 +733,12 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
                                     selection,
                                     &today_utc(now),
                                     now,
-                                    &facts,
-                                    &marked,
-                                    &sources,
-                                    &flow_port,
+                                    WorkspacePorts {
+                                        facts: &facts,
+                                        authority: &marked,
+                                        sources: &sources,
+                                        flow_port: &flow_port,
+                                    },
                                 )
                                 .await
                             }
@@ -743,12 +754,14 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
                                 )
                                 .await
                             }
+                            #[cfg(feature = "private-field-api")]
                             InitialOp::PosFlow(count_id) => {
                                 read_pos_initial_physical_flow_pg(
                                     connection, &actor, count_id, now, &facts, &marked, &flow_port,
                                 )
                                 .await
                             }
+                            #[cfg(feature = "private-field-api")]
                             InitialOp::PosSeedCapture(input, key) => {
                                 capture_pos_initial_physical_seed_pg(
                                     connection, &actor, input, key, &sources,
@@ -803,7 +816,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         let outcome = command
             .save(
                 host,
-                inbound.into_proof(),
+                Some(inbound.into_proof()),
+                None,
                 move || captured_mutation.resolve(),
                 None,
                 chained,
@@ -820,6 +834,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
     /// POS workspace read: identical selection semantics and owner fn
     /// as the inventory workspace (TS `posInitialPhysicalStockCountWorkspace`
@@ -882,7 +897,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         let outcome = command
             .save(
                 host,
-                inbound.into_proof(),
+                Some(inbound.into_proof()),
+                None,
                 move || captured_mutation.resolve(),
                 None,
                 chained,

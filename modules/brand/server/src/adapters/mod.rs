@@ -1,4 +1,5 @@
 pub(crate) mod attachment_scope_head;
+pub(crate) mod brand_identity_backend;
 pub(crate) mod brand_identity_http;
 pub(crate) mod brand_attachment_read_witness;
 pub(crate) mod branding;

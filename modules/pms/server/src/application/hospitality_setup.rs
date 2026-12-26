@@ -79,8 +79,8 @@ impl Default for HospitalitySetupPorts {
         Self {
             now_ms: Arc::new(|| 0),
             today_bangkok: Arc::new(String::new),
-            account_code: Arc::new(|key| account_code(key)),
-            account_category: Arc::new(|key| account_category(key)),
+            account_code: Arc::new(account_code),
+            account_category: Arc::new(account_category),
             environment: Arc::new(|| None),
             room_charge_pilot: Arc::new(|| None),
         }
@@ -352,11 +352,11 @@ impl HospitalitySetup {
             missing_roles,
             independent,
             hotel_issues,
-            has_active_room: snapshot.as_ref().is_some_and(|s| has_active_room(s)),
-            current_price_missing: snapshot.as_ref().is_some_and(|s| current_price_missing(s)),
+            has_active_room: snapshot.as_ref().is_some_and(has_active_room),
+            current_price_missing: snapshot.as_ref().is_some_and(current_price_missing),
             room_inspection_pending: snapshot
                 .as_ref()
-                .is_some_and(|s| room_inspection_pending(s)),
+                .is_some_and(room_inspection_pending),
             charts: &charts,
             accounts: &accounts,
             can_pos_configure: can("pos.configure"),
@@ -577,8 +577,8 @@ impl HospitalitySetup {
             .unwrap_or_default();
         let hotel_value = snapshot.as_ref().map(|s| {
             let mut property = s.property.value();
-            if !finance {
-                if let Some(obj) = property
+            if !finance
+                && let Some(obj) = property
                     .as_object_mut()
                     .and_then(|p| p.get_mut("config"))
                     .and_then(Value::as_object_mut)
@@ -590,7 +590,6 @@ impl HospitalitySetup {
                     obj.insert("accounts".to_owned(), Value::Object(blank));
                     obj.insert("chartId".to_owned(), Value::String(String::new()));
                 }
-            }
             let records = s
                 .records
                 .iter()

@@ -440,6 +440,7 @@ describe('retired Support Next API routes', () => {
     const gatewayEntries = [
         `${host}|GET|/api/v1/holdings/{holdingSlug}/support`,
         `${host}|POST|/api/v1/holdings/{holdingSlug}/support`,
+        `${host}|GET|/api/v1/holdings/{holdingSlug}/support/evidence`,
         `${host}|POST|/api/v1/holdings/{holdingSlug}/support/evidence`,
         `${host}|GET|/api/v1/holdings/{holdingSlug}/support/sessions`,
         `${host}|POST|/api/v1/holdings/{holdingSlug}/support/sessions`,
@@ -447,6 +448,10 @@ describe('retired Support Next API routes', () => {
         `${host}|POST|/api/v1/holdings/{holdingSlug}/support/incidents`,
         `${host}|GET|/api/v1/holdings/{holdingSlug}/support/sla`,
         `${host}|POST|/api/v1/holdings/{holdingSlug}/support/sla`,
+        `${host}|GET|/api/v1/holdings/{holdingSlug}/support/sla/policies/work`,
+        `${host}|GET|/api/v1/holdings/{holdingSlug}/support/sla/policies/{id}`,
+        `${host}|GET|/api/v1/holdings/{holdingSlug}/support/tickets/{id}/events`,
+        `${host}|GET|/api/v1/holdings/{holdingSlug}/support/incidents/{id}/events`,
         `${host}|GET|/api/v1/holdings/{holdingSlug}/support/ticket-portal`,
         `${host}|POST|/api/v1/holdings/{holdingSlug}/support/ticket-portal`,
         `${host}|GET|/api/v1/holdings/{holdingSlug}/support/ticket-portal/{bindingId}`,
@@ -473,6 +478,7 @@ describe('retired Support Next API routes', () => {
             ['/api/v1/holdings/acme/support?id=ticket-1', 'GET'],
             ['/api/v1/holdings/acme/support?orderId=order-1', 'GET'],
             ['/api/v1/holdings/acme/support', 'POST'],
+            ['/api/v1/holdings/acme/support/evidence?id=ticket-1', 'GET'],
             ['/api/v1/holdings/acme/support/evidence', 'POST'],
             ['/api/v1/holdings/acme/support/sessions?id=session-1', 'GET'],
             ['/api/v1/holdings/acme/support/sessions', 'POST'],
@@ -480,6 +486,10 @@ describe('retired Support Next API routes', () => {
             ['/api/v1/holdings/acme/support/incidents', 'POST'],
             ['/api/v1/holdings/acme/support/sla', 'GET'],
             ['/api/v1/holdings/acme/support/sla', 'POST'],
+            ['/api/v1/holdings/acme/support/sla/policies/work', 'GET'],
+            ['/api/v1/holdings/acme/support/sla/policies/policy-1', 'GET'],
+            ['/api/v1/holdings/acme/support/tickets/ticket-1/events', 'GET'],
+            ['/api/v1/holdings/acme/support/incidents/incident-1/events', 'GET'],
             ['/api/v1/holdings/acme/support/ticket-portal?ticketId=ticket-1', 'GET'],
             ['/api/v1/holdings/acme/support/ticket-portal', 'POST'],
             ['/api/v1/holdings/acme/support/ticket-portal/binding-1', 'GET'],
@@ -498,7 +508,7 @@ describe('retired Support Next API routes', () => {
         expect(nativeApiPath(environment, '/api/v1/holdings/acme/support', host, 'DELETE')).toBe(false);
         expect(nativeApiPath(environment, '/api/v1/holdings/acme/support/extra', host, 'GET')).toBe(false);
         expect(nativeApiPath(environment, '/api/v1/holdings/acme/service-teams/team-1/preview', host, 'POST')).toBe(false);
-        expect(nativeApiPath(environment, '/api/v1/holdings/acme/support/evidence', host, 'GET')).toBe(false);
+        expect(nativeApiPath(environment, '/api/v1/holdings/acme/support/evidence', host, 'DELETE')).toBe(false);
     });
 
     it('publishes the checked-in Support templates without the broad support prefix', () => {
@@ -512,6 +522,7 @@ describe('retired Support Next API routes', () => {
         for (const [url, method] of [
             ['/api/v1/holdings/acme/support?id=ticket-1', 'GET'],
             ['/api/v1/holdings/acme/support', 'POST'],
+            ['/api/v1/holdings/acme/support/evidence?id=ticket-1', 'GET'],
             ['/api/v1/holdings/acme/support/evidence', 'POST'],
             ['/api/v1/holdings/acme/support/sessions?id=session-1', 'GET'],
             ['/api/v1/holdings/acme/support/sessions', 'POST'],
@@ -519,6 +530,10 @@ describe('retired Support Next API routes', () => {
             ['/api/v1/holdings/acme/support/incidents', 'POST'],
             ['/api/v1/holdings/acme/support/sla', 'GET'],
             ['/api/v1/holdings/acme/support/sla', 'POST'],
+            ['/api/v1/holdings/acme/support/sla/policies/work', 'GET'],
+            ['/api/v1/holdings/acme/support/sla/policies/policy-1', 'GET'],
+            ['/api/v1/holdings/acme/support/tickets/ticket-1/events', 'GET'],
+            ['/api/v1/holdings/acme/support/incidents/incident-1/events', 'GET'],
             ['/api/v1/holdings/acme/support/ticket-portal?ticketId=ticket-1', 'GET'],
             ['/api/v1/holdings/acme/support/ticket-portal', 'POST'],
             ['/api/v1/holdings/acme/support/ticket-portal/binding-1', 'GET'],
@@ -528,15 +543,11 @@ describe('retired Support Next API routes', () => {
             expect(nativeApiPath(checkedEnvironment, url, host, method), `${method} ${url}`).toBe(true);
         for (const [url, method] of [
             ['/api/v1/holdings/acme/support', 'DELETE'],
-            ['/api/v1/holdings/acme/support/evidence', 'GET'],
             ['/api/v1/holdings/acme/support/extra', 'GET'],
             ['/api/v1/holdings/acme/support/native-command', 'POST'],
             ['/api/v1/holdings/acme/support/command-plan', 'POST'],
             ['/api/v1/holdings/acme/support/lock-plan', 'POST'],
             ['/api/v1/holdings/acme/support/auxiliary/workspace', 'GET'],
-            ['/api/v1/holdings/acme/support/tickets/ticket-1/events', 'GET'],
-            ['/api/v1/holdings/acme/support/incidents/incident-1/events', 'GET'],
-            ['/api/v1/holdings/acme/support/sla/policies/work', 'GET'],
             ['/api/v1/holdings/acme/support/ticket-portal/binding-1/decisions', 'GET'],
             ['/api/v1/holdings/acme/support/ticket-portal/binding-1/extra', 'POST'],
         ] as const)

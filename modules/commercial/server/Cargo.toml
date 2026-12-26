@@ -115,3 +115,7 @@ path = "../../../tests/integration/commercial/rust-company-plugins-postgres.test
 
 [lints]
 workspace = true
+
+[[test]]
+name = "usage_routes"
+path = "../../../tests/unit/commercial/rust-usage-routes.test.rs"

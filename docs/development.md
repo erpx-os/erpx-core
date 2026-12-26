@@ -1,5 +1,7 @@
 # Work on ERPX locally
 
+Start with the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart) and the [environment guide](development/environment.md). Run development commands in Linux with the required tool layers. The host gateway instructions below describe the existing installation during migration. Do not start duplicate services. Only native Apple tasks require macOS.
+
 Use this guide to run the native development gateway and select checks for the app you changed. For a self-contained first run, use the [Service Count quickstart](start-here.md).
 
 The development gateway serves port3100 and starts apps lazily on owned ports3200–3299. Registered Holding hosts select independent apps by path; see [ADR-051](adr/ADR-051-holding-addresses-and-workspace-paths.md). Installed production and staging are outside this migration. Full acceptance is deferred to an explicitly frozen production candidate and never runs automatically in daily CI.

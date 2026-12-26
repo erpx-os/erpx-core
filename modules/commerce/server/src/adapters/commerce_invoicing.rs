@@ -92,17 +92,28 @@ async fn receipt(
     }
 }
 
-async fn write_receipt(
-    c: &mut PgConnection,
-    key: &str,
-    operation: &str,
-    actor_id: &str,
-    company_id: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &Value,
+struct ReceiptWrite<'a> {
+    key: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    company_id: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a Value,
     now: i64,
-) -> Result<(), Error> {
+}
+
+async fn write_receipt(c: &mut PgConnection, w: ReceiptWrite<'_>) -> Result<(), Error> {
+    let ReceiptWrite {
+        key,
+        operation,
+        actor_id,
+        company_id,
+        record_id,
+        request_hash,
+        result,
+        now,
+    } = w;
     let authority = json!({"companyId": company_id});
     let rows = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) \
@@ -272,14 +283,16 @@ pub async fn invoice_fulfillment(
     });
     write_receipt(
         c,
-        key,
-        INVOICE_OPERATION,
-        actor_id,
-        company_id,
-        fulfillment_id,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation: INVOICE_OPERATION,
+            actor_id,
+            company_id,
+            record_id: fulfillment_id,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)
@@ -288,16 +301,29 @@ pub async fn invoice_fulfillment(
 /// Settle an invoice (`POST invoices/{id}/settle`): guarded outstanding
 /// application. Journal/payment rows stay with the composition backend,
 /// which supplies `payment_id` (`payment-{key}`) inside the same unit.
+pub struct SettleInvoice<'a> {
+    pub company_id: &'a str,
+    pub actor_id: &'a str,
+    pub invoice_id: &'a str,
+    pub raw: &'a Value,
+    pub key: &'a str,
+    pub now: i64,
+    pub payment_id: &'a str,
+}
+
 pub async fn settle_invoice(
     c: &mut PgConnection,
-    company_id: &str,
-    actor_id: &str,
-    invoice_id: &str,
-    raw: &Value,
-    key: &str,
-    now: i64,
-    payment_id: &str,
+    args: SettleInvoice<'_>,
 ) -> Result<Value, Error> {
+    let SettleInvoice {
+        company_id,
+        actor_id,
+        invoice_id,
+        raw,
+        key,
+        now,
+        payment_id,
+    } = args;
     let input = parse_settlement(raw).map_err(Error::from)?;
     serializable(c).await?;
     let request_hash = hash(&raw.to_string());
@@ -383,16 +409,16 @@ pub async fn settle_invoice(
     let source_type: Option<String> = invoice.try_get("source_type").ok();
     let source_id: Option<String> = invoice.try_get("source_id").ok();
     let mut result_id = invoice_id.to_owned();
-    if source_type.as_deref() == Some("commerce_fulfillment") {
-        if let Some(source) = source_id.as_deref() {
-            let order: Option<String> =
-                sqlx::query_scalar("SELECT order_id FROM commerce_fulfillments WHERE id=$1")
-                    .bind(source)
-                    .fetch_optional(&mut *c)
-                    .await?;
-            if let Some(order_id) = order {
-                result_id = order_id;
-            }
+    if source_type.as_deref() == Some("commerce_fulfillment")
+        && let Some(source) = source_id.as_deref()
+    {
+        let order: Option<String> =
+            sqlx::query_scalar("SELECT order_id FROM commerce_fulfillments WHERE id=$1")
+                .bind(source)
+                .fetch_optional(&mut *c)
+                .await?;
+        if let Some(order_id) = order {
+            result_id = order_id;
         }
     }
     let result = json!({
@@ -402,14 +428,16 @@ pub async fn settle_invoice(
     });
     write_receipt(
         c,
-        key,
-        SETTLE_OPERATION,
-        actor_id,
-        company_id,
-        invoice_id,
-        &request_hash,
-        &result,
-        now,
+        ReceiptWrite {
+            key,
+            operation: SETTLE_OPERATION,
+            actor_id,
+            company_id,
+            record_id: invoice_id,
+            request_hash: &request_hash,
+            result: &result,
+            now,
+        },
     )
     .await?;
     Ok(result)

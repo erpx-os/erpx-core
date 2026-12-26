@@ -340,16 +340,14 @@ pub fn clean_draft(
         if value.is_empty() {
             continue;
         }
-        if ["startDate", "endDate", "expenseDate", "neededDate", "dueDate"].contains(key) {
-            if !valid_date_literal(value) || !message.contains(value) {
+        if ["startDate", "endDate", "expenseDate", "neededDate", "dueDate"].contains(key)
+            && (!valid_date_literal(value) || !message.contains(value)) {
                 continue;
             }
-        }
-        if ["amount", "quantity"].contains(key) {
-            if !valid_positive_decimal(value) || !standalone_number_in(message, value) {
+        if ["amount", "quantity"].contains(key)
+            && (!valid_positive_decimal(value) || !standalone_number_in(message, value)) {
                 continue;
             }
-        }
         if *key == "paymentIntent" && !["reimbursement", "company_payment"].contains(&value) {
             continue;
         }
@@ -462,7 +460,7 @@ fn digits_with_optional_fraction(value: &str, max_fraction: Option<usize>) -> bo
         Some(fraction) => {
             if fraction.is_empty()
                 || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-                || max_fraction.is_some_and(|max| fraction.len() > max)
+                || max_fraction.is_some_and(|max| fraction.chars().count() > max)
             {
                 return false;
             }
@@ -701,6 +699,17 @@ pub struct GuidedIntakeRequest {
     pub key: String,
 }
 
+pub struct CompleteGuidedIntake<'a> {
+    pub request: &'a GuidedIntakeRequest,
+    pub path: &'a str,
+    pub governance: &'a IntakeGovernance,
+    pub provider: &'a IntakeProvider,
+    pub result: &'a GuidedIntakeResult,
+    pub sources_json: &'a str,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+}
+
 /// Every side effect of one guided-intake request. The owner store binds all
 /// writes to the caller's serializable Holding unit; the application layer
 /// never opens a transaction or authors SQL.
@@ -734,14 +743,7 @@ pub trait GuidedIntakeRuntime: Send + Sync {
     ) -> impl Future<Output = Result<(), BusinessError>> + Send;
     fn complete(
         &self,
-        request: &GuidedIntakeRequest,
-        path: &str,
-        governance: &IntakeGovernance,
-        provider: &IntakeProvider,
-        result: &GuidedIntakeResult,
-        sources_json: &str,
-        input_tokens: i64,
-        output_tokens: i64,
+        completion: CompleteGuidedIntake<'_>,
     ) -> impl Future<Output = Result<(), BusinessError>> + Send;
     fn failed(
         &self,
@@ -979,16 +981,16 @@ pub async fn prepare_guided_intake<R: GuidedIntakeRuntime>(
         }
     };
     runtime
-        .complete(
+        .complete(CompleteGuidedIntake {
             request,
-            &path,
-            &governance,
-            &provider,
-            &result,
-            &sources_json,
-            generated.input_tokens,
-            generated.output_tokens,
-        )
+            path: &path,
+            governance: &governance,
+            provider: &provider,
+            result: &result,
+            sources_json: &sources_json,
+            input_tokens: generated.input_tokens,
+            output_tokens: generated.output_tokens,
+        })
         .await?;
     runtime
         .record_invocation(
@@ -1293,15 +1295,13 @@ mod tests {
         }
         async fn complete(
             &self,
-            _: &GuidedIntakeRequest,
-            _: &str,
-            _: &IntakeGovernance,
-            _: &IntakeProvider,
-            result: &GuidedIntakeResult,
-            sources_json: &str,
-            _: i64,
-            _: i64,
+            completion: CompleteGuidedIntake<'_>,
         ) -> Result<(), BusinessError> {
+            let CompleteGuidedIntake {
+                result,
+                sources_json,
+                ..
+            } = completion;
             self.event("complete");
             *self.previous.lock().unwrap() = Some(PreviousIntake {
                 user_id: "user".to_owned(),

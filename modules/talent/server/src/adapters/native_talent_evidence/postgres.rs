@@ -11,6 +11,7 @@ use crate::application::native_talent_evidence::{
 use crate::domain::native_talent_evidence::{
     EVIDENCE_APPLICATION_SQL, EVIDENCE_REQUISITION_SQL, EvidenceMetric, unavailable,
 };
+use crate::domain::native_talent_exec::{EVIDENCE_ACTOR_AUTHORITY_SQL, metric_source_unavailable};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -49,6 +50,9 @@ impl TalentEvidenceRead for PgTalentEvidenceRead {
         let company_id = query.company_id.clone();
         let branch_id = query.branch_id.clone();
         let department_id = query.department_id.clone();
+        let actor_id = query.actor_id.clone();
+        let assignment_id = query.assignment_id.clone();
+        let role = query.role.clone();
         let range = query.range;
         Box::pin(async move {
             let result = unit
@@ -57,7 +61,34 @@ impl TalentEvidenceRead for PgTalentEvidenceRead {
                     let company_id = company_id.clone();
                     let branch_id = branch_id.clone();
                     let department_id = department_id.clone();
+                    let actor_id = actor_id.clone();
+                    let assignment_id = assignment_id.clone();
+                    let role = role.clone();
                     Box::pin(async move {
+                        let (assignment, actor, role_name) =
+                            match (&assignment_id, &actor_id, &role) {
+                                (Some(assignment), Some(actor), Some(role_name))
+                                    if !assignment.is_empty()
+                                        && !actor.is_empty()
+                                        && !role_name.is_empty() =>
+                                {
+                                    (assignment.clone(), actor.clone(), role_name.clone())
+                                }
+                                _ => return Err(metric_source_unavailable().into()),
+                            };
+                        let allowed = sqlx::query_scalar::<_, bool>(EVIDENCE_ACTOR_AUTHORITY_SQL)
+                            .bind(assignment.as_str())
+                            .bind(actor.as_str())
+                            .bind(role_name.as_str())
+                            .bind(company_id.as_str())
+                            .bind(branch_id.clone())
+                            .bind(department_id.clone())
+                            .fetch_one(&mut *connection)
+                            .await
+                            .map_err(|_| unavailable_error())?;
+                        if !allowed {
+                            return Err(metric_source_unavailable().into());
+                        }
                         let text = match metric {
                             EvidenceMetric::OpenRequisitions => {
                                 sqlx::query_scalar::<_, Option<String>>(EVIDENCE_REQUISITION_SQL)

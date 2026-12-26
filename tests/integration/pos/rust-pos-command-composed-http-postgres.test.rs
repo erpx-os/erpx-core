@@ -1171,10 +1171,18 @@ async fn native_front_projects_operational_sources_and_redacts_finance_and_recip
         let response=app.clone().oneshot(read("sale")).await.unwrap();let value=json(response).await;
         assert_eq!(value["data"]["frontReady"],false);assert_eq!(value["data"]["products"].as_array().unwrap().len(),0);
         let response=app.clone().oneshot(read("settings")).await.unwrap();assert_eq!(response.status(),StatusCode::UNPROCESSABLE_ENTITY);
-        sqlx::raw_sql("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,config_json,created_by,updated_at) VALUES('hotel','company','branch','Linked property','2027-01-15','{}','fixture-a',0); UPDATE pos_registers SET mode='restaurant',property_id='hotel' WHERE id='register'")
+        sqlx::query("UPDATE pos_register_catalog SET enabled=true WHERE product_id='product'").execute(p.system.holdings[0].raw()).await.unwrap();
+        sqlx::raw_sql("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,created_by,updated_at) VALUES('hotel','company','branch','Linked property','2027-01-15','setup','{}','fixture-a',0); UPDATE pos_registers SET mode='restaurant',property_id='hotel' WHERE id='register'")
             .execute(p.system.holdings[0].raw()).await.unwrap();
+        let response=app.clone().oneshot(read("sale")).await.unwrap();let status=response.status();let value=json(response).await;
+        assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["data"]["frontReady"],false);
+        let blocked=value["data"]["frontSetup"]["blockedRegisters"].as_array().unwrap();
+        assert_eq!(blocked.len(),1);assert_eq!(blocked[0]["register_id"],"register");assert_eq!(blocked[0]["hotel_name"],"Linked property");assert_eq!(blocked[0]["hotel_state"],"setup");
+        let response=app.clone().oneshot(read("kitchen")).await.unwrap();let status=response.status();let value=json(response).await;
+        assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["data"]["frontSetup"]["blockedRegisters"].as_array().unwrap().len(),1);
+        sqlx::query("UPDATE pms_properties SET state='open',business_date=(SELECT business_date FROM pos_sales WHERE id=$1) WHERE id='hotel'").bind(id).execute(p.system.holdings[0].raw()).await.unwrap();
         let response=app.oneshot(read("sale")).await.unwrap();let status=response.status();let value=json(response).await;
-        assert_eq!(status,StatusCode::SERVICE_UNAVAILABLE);assert_eq!(value["error"]["code"],"POS_HOTEL_WORKSPACE_UNAVAILABLE");
+        assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value["data"]["frontReady"],true);assert_eq!(value["data"]["frontSetup"]["blockedRegisters"].as_array().unwrap().len(),0);
     }).await;
 }
 
@@ -1654,7 +1662,7 @@ async fn native_gratuity_policy_posts_real_invoice_receipt_partial_refund_and_pr
     let app=router(&p);
     let old=policy_command(&p,&app,"sale.create",json!({"shiftId":"shift","guests":6,"serviceMode":"retail"}),"policy-old-bill",false).await;
     let old=old["id"].as_str().unwrap().to_owned();
-    let mut policy=PosServicePolicy::default();policy.enabled=true;policy.dine_in_only=false;policy.revenue_account_id=Some("gratuity".into());
+    let policy=PosServicePolicy{enabled:true,dine_in_only:false,revenue_account_id:Some("gratuity".into()),..PosServicePolicy::default()};
     let input=json!({"expectedVersion":1,"policy":policy});
     let saved=policy_command(&p,&app,"settings.service_policy",input.clone(),"policy-prepare",false).await;assert_eq!(saved,json!({"id":"company","version":2,"state":"prepared"}));
     let again=policy_command(&p,&app,"settings.service_policy",input,"policy-prepare",false).await;assert_eq!(again,saved);
@@ -1745,8 +1753,8 @@ async fn finance_pos_invoice_port_refuses_overflow_before_creating_any_document(
 }
 
 async fn seed_kitchen(p: &review::Prepared) {
-    grant_pos(&p).await;
-    seed_pos(&p).await;
+    grant_pos(p).await;
+    seed_pos(p).await;
     sqlx::raw_sql(r#"
         INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at)
           VALUES('wip','company','chart','135','Kitchen work in progress','asset',0,0),('waste','company','chart','510','Kitchen waste','expense',0,0);
@@ -1970,5 +1978,88 @@ async fn native_kitchen_rejects_backdated_stock_from_actual_inventory_ledger_and
         let receipts:i64=sqlx::query_scalar("SELECT COUNT(*) FROM pos_receipts WHERE id='kitchen-backdate-start'").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(receipts,0);
         sqlx::query("UPDATE pos_stock_moves SET movement_date='2027-01-15' WHERE id='later-return'").execute(p.system.holdings[0].raw()).await.unwrap();
         policy_command(&p,&app,"kitchen.start",json!({"id":f,"expectedVersion":2,"reason":"Customer cancelled"}),"kitchen-backdate-start",false).await;
+    }).await;
+}
+
+fn split_router(p: &review::Prepared) -> axum::Router {
+    let service = PosService::new_split(
+        p.authorizer.clone(),
+        PosConfiguration::new(
+            erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+    );
+    let backend = Arc::new(PosBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FieldServiceReadScopeHeaders),
+        Arc::new(service),
+    ));
+    pos_command_router(vec![PosCommandHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend,
+    }])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn split_composition_http_denies_wrong_or_missing_product_binding_before_foreign_sql() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_pos(&p).await;
+        seed_pos(&p).await;
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,status) VALUES('company-two','company','company-two','Second Company',NULL,'company-two','active'),('branch-two','branch','branch-two','Second Branch','company-two','company-two','active');\
+            INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('warehouse-two','company-two','branch-two','TWO','Second warehouse');\
+            INSERT INTO pos_registers(id,company_id,branch_id,warehouse_id,name,mode,active,version) VALUES('register-two','company-two','branch-two','warehouse-two','Second register','restaurant',true,1);\
+            INSERT INTO pos_settings(company_id,enabled,currency,timezone,accounts_json,version) VALUES('company-two',true,'USD','America/Los_Angeles','{}',1)")
+            .execute(p.system.holdings[0].raw()).await.unwrap();
+        let app = split_router(&p);
+        let body = r#"{"shiftId":"shift","tableId":null,"guests":1,"partyId":null,"serviceMode":"retail","currency":"THB"}"#;
+        let sales: i64 = sqlx::query_scalar("SELECT count(*) FROM pos_sales")
+            .fetch_one(p.system.holdings[0].raw()).await.unwrap();
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM pos_receipts")
+            .fetch_one(p.system.holdings[0].raw()).await.unwrap();
+        let journals: i64 = sqlx::query_scalar("SELECT count(*) FROM finance_journals WHERE company_id='company' AND source_type='pos'")
+            .fetch_one(p.system.holdings[0].raw()).await.unwrap();
+
+        let denied = app.clone().oneshot(request(&p, body, "arch03-split-bound")).await.unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{denied}");
+        assert_eq!(denied["error"]["code"], "POS_SPLIT_PORT_REQUIRED");
+        assert!(denied.get("data").is_none());
+
+        let mut wrong = request(&p, body, "arch03-split-wrong-product");
+        wrong.headers_mut().insert("x-erpx-context-company", axum::http::HeaderValue::from_static("company-two"));
+        let denied = app.clone().oneshot(wrong).await.unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+        assert_eq!(denied["error"]["code"], "NOT_FOUND");
+        assert!(denied.get("data").is_none());
+
+        let mut missing = request(&p, body, "arch03-split-missing-product");
+        assert!(missing.headers_mut().remove("x-erpx-context-company").is_some());
+        let denied = app.oneshot(missing).await.unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{denied}");
+        assert_eq!(denied["error"]["code"], "POS_COMMAND_INVALID");
+        assert!(denied.get("data").is_none());
+
+        let after_sales: i64 = sqlx::query_scalar("SELECT count(*) FROM pos_sales")
+            .fetch_one(p.system.holdings[0].raw()).await.unwrap();
+        assert_eq!(after_sales, sales);
+        let after_receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM pos_receipts")
+            .fetch_one(p.system.holdings[0].raw()).await.unwrap();
+        assert_eq!(after_receipts, receipts);
+        let after_journals: i64 = sqlx::query_scalar("SELECT count(*) FROM finance_journals WHERE company_id='company' AND source_type='pos'")
+            .fetch_one(p.system.holdings[0].raw()).await.unwrap();
+        assert_eq!(after_journals, journals);
+        let versions: Vec<(String, i64)> = sqlx::query_as("SELECT company_id,version FROM pos_settings ORDER BY company_id")
+            .fetch_all(p.system.holdings[0].raw()).await.unwrap();
+        assert_eq!(versions, vec![("company".into(), 1), ("company-two".into(), 1)]);
     }).await;
 }

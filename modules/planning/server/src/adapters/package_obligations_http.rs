@@ -18,6 +18,10 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 8 * 1024;
+
+fn within_body_limit(body: &[u8]) -> bool {
+    std::str::from_utf8(body).is_ok_and(|text| text.chars().count() <= BODY_LIMIT)
+}
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 
 pub type PlanningPackageObligationsFuture<'a, T> =
@@ -115,7 +119,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -132,7 +136,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -173,7 +177,7 @@ fn parse_body(bytes: &[u8]) -> Result<BodyInput, BusinessError> {
     let package_id = object
         .get("packageId")
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(invalid)?
         .to_owned();
     let package_version = object
@@ -188,7 +192,7 @@ fn parse_body(bytes: &[u8]) -> Result<BodyInput, BusinessError> {
     let module_id = match object.get("moduleId") {
         Some(value) => value
             .as_str()
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?
             .to_owned(),
         None => crate::domain::package_obligations::MODULE_ID.to_owned(),
@@ -220,7 +224,7 @@ fn valid_report(
             .get("revision")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|revision| {
-                revision.len() == 64
+                revision.chars().count() == 64
                     && revision
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -241,7 +245,7 @@ impl PlanningPackageObligationsState {
                 || !valid_slug(&target.holding_slug)
                 || !valid_origin(&target.origin)
                 || target.company_id.is_empty()
-                || target.company_id.len() > 200
+                || target.company_id.chars().count() > 200
                 || configured
                     .insert((target.host.clone(), target.holding_slug.clone()), target)
                     .is_some()
@@ -278,7 +282,7 @@ impl PlanningPackageObligationsState {
         query: Option<&str>,
         body: &[u8],
     ) -> Result<serde_json::Value, BusinessError> {
-        if query.is_some() || body.len() > BODY_LIMIT {
+        if query.is_some() || !within_body_limit(body) {
             return Err(invalid());
         }
         let host = unique_header(headers, header::HOST.as_str())?
@@ -338,7 +342,7 @@ async fn read_obligations(
     let query = request.uri().query().map(ToOwned::to_owned);
     let result = async move {
         let headers = request.headers().clone();
-        let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        let bytes = to_bytes(request.into_body(), BODY_LIMIT * 4)
             .await
             .map_err(|_| invalid())?;
         state
@@ -455,6 +459,15 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    #[test]
+    fn body_limit_counts_unicode_scalars_not_bytes() {
+        let at_limit = "ก".repeat(BODY_LIMIT);
+        assert!(at_limit.len() > BODY_LIMIT);
+        assert!(within_body_limit(at_limit.as_bytes()));
+        assert!(!within_body_limit("ก".repeat(BODY_LIMIT + 1).as_bytes()));
+        assert!(!within_body_limit(&[0xff, 0xfe]));
     }
 
     #[tokio::test]

@@ -37,7 +37,7 @@ pub const POS_CAPABILITIES: [&str; 3] = ["pos.sales", "inventory.stock-core", "f
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -45,7 +45,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -639,10 +639,10 @@ fn decimal_text(value: &Value, digits: usize) -> bool {
         None => (text, None),
     };
     !whole.is_empty()
-        && whole.len() <= 12
+        && whole.chars().count() <= 12
         && whole.bytes().all(|b| b.is_ascii_digit())
         && fraction.is_none_or(|f| {
-            !f.is_empty() && f.len() <= digits && f.bytes().all(|b| b.is_ascii_digit())
+            !f.is_empty() && f.chars().count() <= digits && f.bytes().all(|b| b.is_ascii_digit())
         })
 }
 
@@ -669,7 +669,7 @@ pub fn parse_seed_input(value: &Value) -> Result<SeedInput, BusinessError> {
         .get("contextKey")
         .and_then(Value::as_str)
         .filter(|text| {
-            text.len() == 64
+            text.chars().count() == 64
                 && text
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -836,7 +836,7 @@ pub struct PosSeedProof {
 }
 
 impl PosSeedProof {
-    pub fn into_value(&self) -> Value {
+    pub fn into_value(self) -> Value {
         serde_json::json!({
             "kind": "pos-initial-physical-stock-count",
             "countId": self.count_id,

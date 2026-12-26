@@ -9242,7 +9242,7 @@
         "stage": 6,
         "status": "flow_accepted",
         "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/manage-erpx/executive/screen.tsx",
-        "api": "products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/executive/[[...path]]/route.ts",
+        "api": "platform/composition/src/executive_seams.rs",
         "service": "modules/platform-administration/server/src/public/platform_executive.rs",
         "schema": "migrations/postgres/control",
         "test": "tests/integration/platform_administration/rust-platform-administration-postgres.test.rs; tests/journeys/shared.workplace-journeys/demo-workplace-platform-lifecycle.spec.ts",

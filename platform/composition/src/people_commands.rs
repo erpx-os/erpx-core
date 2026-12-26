@@ -2,7 +2,7 @@
 //! route used by system workers. The owner crate owns the allow-list, SQL and
 //! adapter; this module only opens the caller Company's serializable unit.
 use erpx_people_payroll_server::public::native_command::{
-    NativeCommand, PgNativeCommandRepository, execute_native_command, guard_statement, lock_statement,
+    PgNativeCommandRepository, execute_native_command, guard_statement, lock_statement,
 };
 use erpx_people_payroll_server::public::native_command_http::{
     NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,

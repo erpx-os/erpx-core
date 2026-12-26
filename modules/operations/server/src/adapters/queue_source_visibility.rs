@@ -434,7 +434,7 @@ impl PgOperationsSourceVisibility {
     /// behave fail-closed — social-origin tasks hidden — until bound).
     pub fn with_readable_post(
         mut self,
-        delegate: impl OperationsReadablePost + Send + Sync + 'static,
+        delegate: impl OperationsReadablePost + 'static,
     ) -> Self {
         self.readable_post = Some(Box::new(delegate));
         self
@@ -448,7 +448,7 @@ impl PgOperationsSourceVisibility {
     /// [`OperationsPurchaseHistory`] for the per-kind loci.
     pub fn with_purchase_history(
         mut self,
-        delegate: impl OperationsPurchaseHistory + Send + Sync + 'static,
+        delegate: impl OperationsPurchaseHistory + 'static,
     ) -> Self {
         self.purchase_history = Some(Box::new(delegate));
         self
@@ -463,7 +463,7 @@ impl PgOperationsSourceVisibility {
     /// [`OperationsAssignmentGrant`] for the locus.
     pub fn with_assignment_grant(
         mut self,
-        delegate: impl OperationsAssignmentGrant + Send + Sync + 'static,
+        delegate: impl OperationsAssignmentGrant + 'static,
     ) -> Self {
         self.assignment_grant = Some(Box::new(delegate));
         self
@@ -1045,13 +1045,15 @@ impl OperationsSourceVisibility for PgOperationsSourceVisibility {
                         .map_err(PgTransactionError::Business)?;
                     let visible = erpx_pms_server::public::record_source::pms_record_source_visible(
                         connection,
-                        &company,
-                        &record,
-                        self.actor.branch_id.as_deref(),
-                        self.actor.department_id.as_deref(),
-                        &user,
-                        Some(&assignment),
-                        |permission| self.actor.has(permission),
+                        erpx_pms_server::public::record_source::PmsRecordVisible {
+                            company: &company,
+                            id: &record,
+                            branch: self.actor.branch_id.as_deref(),
+                            department: self.actor.department_id.as_deref(),
+                            user: &user,
+                            assignment: Some(&assignment),
+                            can: |permission: &str| self.actor.has(permission),
+                        },
                     )
                     .await?;
                     if !visible {

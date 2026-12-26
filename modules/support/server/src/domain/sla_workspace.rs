@@ -236,13 +236,13 @@ mod tests {
         scoped.new_work = false;
         scoped.settle_existing = false;
         let view = project(&scoped, vec![policy], vec![], vec![], 0).unwrap();
-        assert_eq!(view.can_create, false);
-        assert_eq!(view.can_manage, false);
-        assert_eq!(view.policies[0].can_approve, false);
+        assert!(!view.can_create);
+        assert!(!view.can_manage);
+        assert!(!view.policies[0].can_approve);
         let mut branch = scope();
         branch.branch_id = Some("branch".into());
         let view = project(&branch, vec![], vec![], vec![], 0).unwrap();
-        assert_eq!(view.can_create, false);
-        assert_eq!(view.can_manage, false);
+        assert!(!view.can_create);
+        assert!(!view.can_manage);
     }
 }

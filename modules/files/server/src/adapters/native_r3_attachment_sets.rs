@@ -1,33 +1,10 @@
-//! R3 native transport: bare attachment-sets collection (`GET` list +
-//! `POST` create) for the generic Files owner.
-//!
-//! Owner-local successor of the retained public route
-//! `/api/v1/holdings/[holdingSlug]/attachment-sets` (L04 register entry).
-//! The retained handler resolved a work context, dispatched
-//! `project`/`finance_journal`/`finance_payment`/`field_service_visit`
-//! targets to their owning native services, and served every other target
-//! from the generic Files ledger: the list through the native reader and
-//! the create through the retained TS `createAttachmentSet` writer. This
-//! module owns the exact transport of that generic arm on the bare path —
-//! registered-target resolution, bounded list query, empty GET body,
-//! same-origin POST, strict JSON body + zod-schema bounds, command-key
-//! shape, and the `{data, context}` reply envelope with the mounted
-//! handler's cache/response headers — and delegates execution to the
-//! composition [`AttachmentReadHttpBackend`], which resolves the current
-//! WorkContext and the owning-record authority. No TypeScript SQL, no
-//! fallback: an unbound create stays fail-closed behind the backend seam
-//! until composition mounts the owner-local create engine there.
-//!
-//! The module is standalone: a lead mounts it with the exact `pub mod`
-//! lines in the worker handoff. It changes no composition, gateway, Cargo,
-//! status or ledger file.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
-    State, StatusCode, body::to_bytes, header, routing::get, routing::post, serde_json,
+    State, StatusCode, body::to_bytes, header, routing::get,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
@@ -38,16 +15,10 @@ use super::attachment_http::{
 };
 use crate::domain::native_r3_attachment_sets as sets;
 
-// ---------------------------------------------------------------------------
-// target + router
-// ---------------------------------------------------------------------------
 
-/// One exact registered Holding target with its composition backend.
 pub struct AttachmentSetsTarget {
     pub host: String,
     pub holding_slug: String,
-    /// Exact browser origin for this registered Holding, for example
-    /// `https://acme.jesadakorn.com`.
     pub origin: String,
     pub backend: Arc<dyn AttachmentReadHttpBackend>,
 }
@@ -56,11 +27,6 @@ struct AttachmentSetsState {
     targets: BTreeMap<(String, String), AttachmentSetsTarget>,
 }
 
-/// Consolidated bare-path router: `GET` list and `POST` create on
-/// [`sets::PATH`]. Exact distinct `(host, holding_slug)` targets only; an
-/// empty, duplicate or malformed target set is a configuration error,
-/// never a wildcard. Composition mounts the returned router; this module
-/// never edits composition.
 pub fn router(targets: Vec<AttachmentSetsTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -71,11 +37,11 @@ pub fn router(targets: Vec<AttachmentSetsTarget>) -> Result<Router, BusinessErro
                 .insert((target.host.clone(), target.holding_slug.clone()), target)
                 .is_some()
         {
-            return Err(sets::configuration_invalid());
+            return Err(configuration_invalid());
         }
     }
     if configured.is_empty() {
-        return Err(sets::configuration_invalid());
+        return Err(configuration_invalid());
     }
     Ok(Router::new()
         .route(sets::PATH, get(list_sets).post(create_set))
@@ -84,9 +50,6 @@ pub fn router(targets: Vec<AttachmentSetsTarget>) -> Result<Router, BusinessErro
         })))
 }
 
-// ---------------------------------------------------------------------------
-// transport helpers (mirror of the mounted attachment_http transport)
-// ---------------------------------------------------------------------------
 
 fn status(kind: FailureKind) -> StatusCode {
     match kind {
@@ -135,6 +98,51 @@ fn created(body: serde_json::Value) -> Response {
     response
 }
 
+fn missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "FILES_ATTACHMENT_SETS_ROUTE_CONFIG_INVALID",
+        "Use exact distinct registered Holding targets.",
+    )
+}
+
+fn command_key_required() -> BusinessError {
+    BusinessError::invalid(
+        "COMMAND_KEY_REQUIRED",
+        "A valid Idempotency-Key is required.",
+    )
+}
+
+fn owner_unavailable(code: &'static str, message: &'static str) -> BusinessError {
+    BusinessError::new(FailureKind::Unavailable, code, message)
+}
+
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin.",
+    )
+}
+
+fn json_body_limit() -> BusinessError {
+    BusinessError::invalid("JSON_BODY_LIMIT", "The request body is too large.")
+}
+
+fn length_limit(error: &dyn std::error::Error) -> bool {
+    let mut source = error.source();
+    while let Some(current) = source {
+        if current.to_string() == "length limit exceeded" {
+            return true;
+        }
+        source = current.source();
+    }
+    false
+}
+
 fn unique_header(
     headers: &HeaderMap,
     name: HeaderName,
@@ -156,11 +164,11 @@ fn target<'a>(
 ) -> Result<&'a AttachmentSetsTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
-        .ok_or_else(sets::missing)?;
+        .ok_or_else(missing)?;
     state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(sets::missing)
+        .ok_or_else(missing)
 }
 
 fn json_content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -188,16 +196,13 @@ fn declared_body_too_large(headers: &HeaderMap, limit: usize) -> Result<bool, Bu
 
 fn command_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, HeaderName::from_static("idempotency-key"))?
-        .ok_or_else(sets::command_key_required)?;
+        .ok_or_else(command_key_required)?;
     if !sets::valid_key(key) {
-        return Err(sets::command_key_required());
+        return Err(command_key_required());
     }
     Ok(key.to_owned())
 }
 
-// ---------------------------------------------------------------------------
-// handlers
-// ---------------------------------------------------------------------------
 
 async fn list_sets(
     State(state): State<Arc<AttachmentSetsState>>,
@@ -228,8 +233,6 @@ async fn list_sets(
     }
 }
 
-/// Mirror of the retained route's zod `createSchema`: exact field set, no
-/// unknown fields, as the mounted transport handler enforces it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateBody {
@@ -253,22 +256,23 @@ async fn create_set(
         if request.uri().query().is_some_and(|value| !value.is_empty()) {
             return Err(sets::malformed());
         }
-        // Retained route: a present Origin must equal the public origin; an
-        // absent Origin is not rejected at the router (the backend still
-        // owns the current WorkContext resolution).
         let origin = unique_header(&headers, header::ORIGIN)?;
         if origin.is_some_and(|origin| origin != target.origin) {
-            return Err(sets::origin_forbidden());
+            return Err(origin_forbidden());
         }
         json_content_type(&headers)?;
-        // Retained route: `boundedJsonBody` rejects over-limit bodies with
-        // 413 JSON_BODY_LIMIT before parsing.
         if declared_body_too_large(&headers, sets::MAX_BODY_BYTES)? {
-            return Err(sets::json_body_limit());
+            return Err(json_body_limit());
         }
         let bytes = to_bytes(request.into_body(), sets::MAX_BODY_BYTES)
             .await
-            .map_err(|_| sets::validation_failed())?;
+            .map_err(|error| {
+                if length_limit(&error) {
+                    json_body_limit()
+                } else {
+                    sets::validation_failed()
+                }
+            })?;
         let body: CreateBody =
             serde_json::from_slice(&bytes).map_err(|_| sets::validation_failed())?;
         sets::validate_create(
@@ -280,6 +284,27 @@ async fn create_set(
             body.expected_target_version,
         )?;
         let key = command_key(&headers)?;
+        match sets::classify(&body.target_type) {
+            sets::SetsRoute::Generic => {}
+            sets::SetsRoute::Project => {
+                return Err(owner_unavailable(
+                    "NATIVE_PROJECT_FILES_REQUIRED",
+                    "Project files are served by the native project file service.",
+                ));
+            }
+            sets::SetsRoute::FieldServiceVisit => {
+                return Err(owner_unavailable(
+                    "FIELD_FILES_NATIVE_REQUIRED",
+                    "The native Field file service is required.",
+                ));
+            }
+            sets::SetsRoute::FinanceJournal | sets::SetsRoute::FinancePayment => {
+                return Err(owner_unavailable(
+                    "ATTACHMENT_OWNER_UNAVAILABLE",
+                    "File evidence ownership is unavailable.",
+                ));
+            }
+        }
         target
             .backend
             .create_set(AttachmentCreateSetHttpRequest {
@@ -349,14 +374,14 @@ mod tests {
             &'a self,
             _: AttachmentReadHttpStatusRequest<'a>,
         ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-            Box::pin(async { Err(sets::missing()) })
+            Box::pin(async { Err(missing()) })
         }
 
         fn withdraw<'a>(
             &'a self,
             _: AttachmentCommandHttpWithdrawRequest<'a>,
         ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
-            Box::pin(async { Err(sets::missing()) })
+            Box::pin(async { Err(missing()) })
         }
 
         fn create_set<'a>(
@@ -405,7 +430,6 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
         stream.write_all(raw.as_bytes()).await.expect("write");
-        let _ = stream.shutdown().await;
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.expect("read");
         let text = String::from_utf8_lossy(&bytes);
@@ -524,29 +548,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn post_delegates_project_target_without_transport_refusal() {
-        // The retained handler routes `project` to the Projects owner; the
-        // generic transport forwards the validated target intact and the
-        // composition backend (or the generic create gates) dispatch-refuses.
+    async fn post_refuses_cross_product_targets_before_backend() {
         let backend = Arc::new(FakeBackend {
             calls: Mutex::new(Vec::new()),
         });
         let (port, server) = serve(backend.clone()).await;
-        let body = CREATE_BODY.replace("record_doc", "project");
-        let raw = post(
-            Some("https://acme.example.test"),
-            Some("command-key-1"),
-            "application/json",
-            &body,
-            "",
-        );
-        let (status, _, _) = http(addr(port), raw).await;
+        for (target_type, code) in [
+            ("project", "NATIVE_PROJECT_FILES_REQUIRED"),
+            ("field_service_visit", "FIELD_FILES_NATIVE_REQUIRED"),
+            ("finance_journal", "ATTACHMENT_OWNER_UNAVAILABLE"),
+            ("finance_payment", "ATTACHMENT_OWNER_UNAVAILABLE"),
+        ] {
+            let body = CREATE_BODY.replace("record_doc", target_type);
+            let raw = post(
+                Some("https://acme.example.test"),
+                Some("command-key-1"),
+                "application/json",
+                &body,
+                "",
+            );
+            let (status, body, _) = http(addr(port), raw).await;
+            assert_eq!(status, 503, "target: {target_type}");
+            assert_eq!(body["error"]["code"], code, "target: {target_type}");
+        }
         server.abort();
-        assert_eq!(status, 201);
-        assert_eq!(
-            *backend.calls.lock().expect("mutex"),
-            vec!["create:project:doc-1:record:-:evidence:2:command-key-1".to_owned()]
-        );
+        assert!(backend.calls.lock().expect("mutex").is_empty());
     }
 
     #[tokio::test]
@@ -674,6 +700,49 @@ mod tests {
         server.abort();
         assert_eq!(status, 413);
         assert_eq!(body["error"]["code"], "JSON_BODY_LIMIT");
+        assert!(backend.calls.lock().expect("mutex").is_empty());
+    }
+
+    #[tokio::test]
+    async fn post_rejects_chunked_oversize_body_with_413() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let backend = Arc::new(FakeBackend {
+            calls: Mutex::new(Vec::new()),
+        });
+        let (port, server) = serve(backend.clone()).await;
+        let body = "a".repeat(sets::MAX_BODY_BYTES + 1);
+        let raw = format!(
+            "POST /api/v1/holdings/acme/attachment-sets HTTP/1.1\r\n\
+             Host: acme.example.test\r\nOrigin: https://acme.example.test\r\n\
+             Idempotency-Key: command-key-1\r\nContent-Type: application/json\r\n\
+             Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n\
+             {:x}\r\n{}\r\n0\r\n\r\n",
+            body.len(),
+            body
+        );
+        let mut stream = tokio::net::TcpStream::connect(addr(port))
+            .await
+            .expect("connect");
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let sent = tokio::spawn(async move {
+            let _ = writer.write_all(raw.as_bytes()).await;
+        });
+        let mut bytes = Vec::new();
+        let _ = reader.read_to_end(&mut bytes).await;
+        let _ = sent.await;
+        server.abort();
+        let text = String::from_utf8_lossy(&bytes);
+        let status: u16 = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .expect("status");
+        let (_, payload) = text.split_once("\r\n\r\n").unwrap_or(("", ""));
+        let payload: serde_json::Value =
+            serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+        assert_eq!(status, 413);
+        assert_eq!(payload["error"]["code"], "JSON_BODY_LIMIT");
         assert!(backend.calls.lock().expect("mutex").is_empty());
     }
 

@@ -617,13 +617,13 @@ pub fn comment_not_found() -> BusinessError {
     )
 }
 
-pub fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
+pub fn scalar_len(value: &str) -> usize {
+    value.chars().count()
 }
 
 pub fn text(value: &str, min: usize, max: usize) -> Result<String, BusinessError> {
     let value = js_trim(value);
-    let length = utf16_len(value);
+    let length = scalar_len(value);
     if length < min || length > max {
         return Err(invalid());
     }
@@ -728,7 +728,7 @@ pub fn validate_mentions(mentions: &[MentionInput]) -> Result<Vec<MentionInput>,
     }
     let mut unique: Vec<MentionInput> = Vec::new();
     for mention in mentions {
-        if mention.target_id.is_empty() || utf16_len(&mention.target_id) > 260 {
+        if mention.target_id.is_empty() || scalar_len(&mention.target_id) > 260 {
             return Err(invalid());
         }
         let key = format!("{}:{}", mention.kind.as_str(), mention.target_id);
@@ -800,7 +800,7 @@ pub fn parse_post_content(json: &str) -> Result<ContentFacts, BusinessError> {
                     .get("text")
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(invalid)?;
-                if utf16_len(text) > 30_000 {
+                if scalar_len(text) > 30_000 {
                     return Err(invalid());
                 }
                 texts.push(text.to_owned());
@@ -812,7 +812,7 @@ pub fn parse_post_content(json: &str) -> Result<ContentFacts, BusinessError> {
                         .get(key)
                         .and_then(serde_json::Value::as_str)
                         .ok_or_else(invalid)?;
-                    if raw.is_empty() || utf16_len(raw) > max {
+                    if raw.is_empty() || scalar_len(raw) > max {
                         return Err(invalid());
                     }
                     Ok(raw.to_owned())
@@ -821,7 +821,7 @@ pub fn parse_post_content(json: &str) -> Result<ContentFacts, BusinessError> {
                 let attachment_id = match object.get("attachmentId") {
                     Some(serde_json::Value::Null) => None,
                     Some(serde_json::Value::String(raw))
-                        if !raw.is_empty() && utf16_len(raw) <= 160 =>
+                        if !raw.is_empty() && scalar_len(raw) <= 160 =>
                     {
                         Some(raw.clone())
                     }
@@ -830,7 +830,7 @@ pub fn parse_post_content(json: &str) -> Result<ContentFacts, BusinessError> {
                 let name = bounded("name", 255)?;
                 let alt = match object.get("alt") {
                     None | Some(serde_json::Value::Null) => None,
-                    Some(serde_json::Value::String(raw)) if utf16_len(raw) <= 500 => {
+                    Some(serde_json::Value::String(raw)) if scalar_len(raw) <= 500 => {
                         Some(raw.clone())
                     }
                     _ => return Err(invalid()),
@@ -938,7 +938,7 @@ pub fn validate_post_sources(json: &str) -> Result<Vec<PostSource>, BusinessErro
             .get("id")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(invalid)?;
-        if id.is_empty() || utf16_len(id) > 160 {
+        if id.is_empty() || scalar_len(id) > 160 {
             return Err(invalid());
         }
         for key in ["version", "sourceVersion"] {
@@ -990,7 +990,10 @@ pub fn can_read_post(actor: &SocialActor, post: &PostSnapshot) -> bool {
         && match post.audience {
             Audience::Holding => true,
             Audience::Branch => {
-                post.branch_id == actor.branch_id
+                post.branch_id
+                    .as_deref()
+                    .zip(actor.branch_id.as_deref())
+                    .is_some_and(|(post, actor)| post == actor)
                     || post.department_id
                         .as_deref()
                         .zip(actor.department_id.as_deref())
@@ -1181,7 +1184,7 @@ impl FeedCursor {
     pub fn decode(value: &str) -> Result<Self, BusinessError> {
         let (at, id) = value.split_once(':').ok_or_else(cursor_invalid)?;
         let at = at.parse::<i64>().map_err(|_| cursor_invalid())?;
-        if !(0..=MAX_SAFE_VERSION).contains(&at) || id.is_empty() || id.len() > 512 {
+        if !(0..=MAX_SAFE_VERSION).contains(&at) || id.is_empty() || id.chars().count() > 512 {
             return Err(cursor_invalid());
         }
         Ok(Self { at, id: id.into() })
@@ -1218,6 +1221,31 @@ mod tests {
         );
         assert!(post_tags(&["bad tag".into()], "body").is_err());
         assert!(text("", 1, 10).is_err());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(text(&"😀".repeat(3000), 1, MAX_POST_BODY).is_ok());
+        assert!(text(&"😀".repeat(3001), 1, MAX_POST_BODY).is_err());
+        assert!(text(&"ก".repeat(3000), 1, MAX_POST_BODY).is_ok());
+        assert!(text(&"😀".repeat(10_000), 1, MAX_COMMENT_BODY).is_ok());
+        assert!(text(&"😀".repeat(10_001), 1, MAX_COMMENT_BODY).is_err());
+    }
+
+    #[test]
+    fn feed_cursor_bounds_count_unicode_scalars() {
+        for id in ["a".repeat(512), "ก".repeat(512), "😀".repeat(512)] {
+            let cursor = FeedCursor { at: 1, id };
+            assert_eq!(FeedCursor::decode(&cursor.encode()).unwrap(), cursor);
+        }
+        let invalid = FeedCursor {
+            at: 1,
+            id: "😀".repeat(513),
+        };
+        assert_eq!(
+            FeedCursor::decode(&invalid.encode()).unwrap_err().code,
+            "INVALID_CURSOR"
+        );
     }
 
     #[test]
@@ -1289,6 +1317,56 @@ mod tests {
         assert!(!can_read_post(&actor, &other));
         other.author_id = "user".into();
         assert!(can_read_post(&actor, &other));
+    }
+
+    #[test]
+    fn department_post_is_denied_without_branch_or_department() {
+        let mut actor = SocialActor {
+            user_id: "user".into(),
+            display_name: "User".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            can_share_company: false,
+            can_moderate: false,
+            can_hide_posts: false,
+        };
+        let post = PostSnapshot {
+            id: "post".into(),
+            author_id: "other".into(),
+            author_name: "Other".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: Some("dept".into()),
+            audience: Audience::Branch,
+            body: "Body".into(),
+            version: 1,
+            state: PostState::Published,
+            topics: vec![],
+            mentions: vec![],
+            linked_record: None,
+            content_json: None,
+            rich_content_json: None,
+            created_at: 1,
+        };
+        assert!(!can_read_post(&actor, &post));
+        assert_eq!(
+            require_published_post(&actor, &post).unwrap_err().code,
+            "POST_NOT_FOUND"
+        );
+        actor.department_id = Some("dept".into());
+        assert!(can_read_post(&actor, &post));
+        actor.department_id = Some("other".into());
+        assert!(!can_read_post(&actor, &post));
+        actor.branch_id = Some("branch".into());
+        actor.department_id = None;
+        assert!(!can_read_post(&actor, &post));
+        let mut own = post.clone();
+        own.department_id = None;
+        own.author_id = "user".into();
+        assert!(can_read_post(&actor, &own));
+        own.author_id = "other".into();
+        assert!(!can_read_post(&actor, &own));
     }
 
     #[test]

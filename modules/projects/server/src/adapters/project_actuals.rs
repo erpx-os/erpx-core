@@ -13,7 +13,7 @@ use crate::domain::project_actuals::{
     ExpenseLineFact, StoredActualReceipt, WorkLogFact, WorkLogPlan, WorkLogRow,
     cost_cap_exceeded, cost_not_editable, cost_not_found, cost_review_stale, cost_source_invalid,
     cost_source_stale, idempotency_conflict, missing_project, structure_frozen,
-    time_daily_limit, time_not_editable,
+    time_daily_limit, time_not_editable, time_review_stale,
 };
 use crate::domain::project_commands::ProjectCommandProject;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -139,16 +139,20 @@ async fn read_project(
         .map(|row| row.map(project_row))
 }
 
+struct ReceiptRequest<'a> {
+    command_id: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    request_fingerprint: &'a str,
+    record_id: &'a str,
+    authority_json: &'a str,
+    now: i64,
+}
+
 async fn write_receipt(
     connection: &mut PgConnection,
-    command_id: &str,
-    operation: &str,
-    actor_id: &str,
-    request_fingerprint: &str,
-    record_id: &str,
+    req: &ReceiptRequest<'_>,
     receipt: &ActualCommandReceipt,
-    authority_json: &str,
-    now: i64,
 ) -> Result<(), Error> {
     let result_json = serde_json::to_string(receipt).map_err(|_| {
         BusinessError::new(
@@ -161,14 +165,14 @@ async fn write_receipt(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,\
          result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
-    .bind(command_id)
-    .bind(operation)
-    .bind(actor_id)
-    .bind(request_fingerprint)
-    .bind(record_id)
+    .bind(req.command_id)
+    .bind(req.operation)
+    .bind(req.actor_id)
+    .bind(req.request_fingerprint)
+    .bind(req.record_id)
     .bind(result_json)
-    .bind(now)
-    .bind(authority_json)
+    .bind(req.now)
+    .bind(req.authority_json)
     .execute(&mut *connection)
     .await
     .map_err(sql_error)?;
@@ -613,7 +617,7 @@ impl ProjectActualsCommandRepository for PgProjectActualsCommands<'_> {
             if other + plan.minutes > 1_440 {
                 return Err(time_daily_limit().into());
             }
-            if plan.existing {
+            if plan.existing && plan.event_action == "revised" {
                 let updated = sqlx::query(
                     "UPDATE staff_project_work_logs \
                      SET minutes=$1,state='submitted',reviewed_by=NULL,reviewed_at=NULL,\
@@ -633,6 +637,30 @@ impl ProjectActualsCommandRepository for PgProjectActualsCommands<'_> {
                 .map_err(sql_error)?;
                 if updated.rows_affected() != 1 {
                     return Err(time_not_editable().into());
+                }
+            } else if plan.existing {
+                let approved = plan.result.state == "approved";
+                let updated = sqlx::query(
+                    "UPDATE staff_project_work_logs \
+                     SET state=$1,reviewed_by=$2,reviewed_at=$3,rejection_reason=$4,\
+                         version=version+1,updated_at=$5 \
+                     WHERE id=$6 AND company_id=$7 AND project_id=$8 AND version=$9 \
+                       AND state='submitted'",
+                )
+                .bind(&plan.result.state)
+                .bind(approved.then_some(plan.actor_id.as_str()))
+                .bind(approved.then_some(plan.now))
+                .bind(if approved { "" } else { plan.reason.as_str() })
+                .bind(plan.now)
+                .bind(&plan.log_id)
+                .bind(plan.company_id.as_str())
+                .bind(&plan.project_id)
+                .bind(plan.version - 1)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(sql_error)?;
+                if updated.rows_affected() != 1 {
+                    return Err(time_review_stale().into());
                 }
             } else {
                 sqlx::query(
@@ -685,14 +713,16 @@ impl ProjectActualsCommandRepository for PgProjectActualsCommands<'_> {
             .map_err(sql_error)?;
             write_receipt(
                 &mut *self.connection,
-                plan.key.as_str(),
-                &plan.operation,
-                &plan.actor_id,
-                &plan.request_fingerprint,
-                &plan.log_id,
+                &ReceiptRequest {
+                    command_id: plan.key.as_str(),
+                    operation: &plan.operation,
+                    actor_id: &plan.actor_id,
+                    request_fingerprint: &plan.request_fingerprint,
+                    record_id: &plan.log_id,
+                    authority_json: &plan.authority_json,
+                    now: plan.now,
+                },
                 &plan.result,
-                &plan.authority_json,
-                plan.now,
             )
             .await?;
             let payload = serde_json::json!({
@@ -882,14 +912,16 @@ impl ProjectActualsCommandRepository for PgProjectActualsCommands<'_> {
             .map_err(sql_error)?;
             write_receipt(
                 &mut *self.connection,
-                plan.key.as_str(),
-                &plan.operation,
-                &plan.actor_id,
-                &plan.request_fingerprint,
-                &plan.allocation_id,
+                &ReceiptRequest {
+                    command_id: plan.key.as_str(),
+                    operation: &plan.operation,
+                    actor_id: &plan.actor_id,
+                    request_fingerprint: &plan.request_fingerprint,
+                    record_id: &plan.allocation_id,
+                    authority_json: &plan.authority_json,
+                    now: plan.now,
+                },
                 &plan.result,
-                &plan.authority_json,
-                plan.now,
             )
             .await?;
             let payload = serde_json::json!({

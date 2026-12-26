@@ -12,7 +12,8 @@ use erpx_identity_access_server::public::{
     erpx_manage_authority::{ManageErpxRequest, ManageHeaders},
     platform_assignments_active::{
         PlatformAssignmentsActivePort, PlatformSelectFuture, PlatformSelectInput,
-        PlatformSelectedFuture, read_platform_assignment_selected, select_platform_assignment,
+        PlatformSelectRequest, PlatformSelectedFuture, read_platform_assignment_selected,
+        select_platform_assignment,
     },
     work_context::HoldingWorkContextInspector,
 };
@@ -315,11 +316,13 @@ impl PlatformAssignmentsActivePort for PlatformAssignmentsActiveBackend {
                                             control,
                                             &mut *holding,
                                             &input,
-                                            &body,
-                                            origin.as_deref(),
-                                            &expected_origin,
-                                            &key,
-                                            now,
+                                            PlatformSelectRequest {
+                                                body: &body,
+                                                origin: origin.as_deref(),
+                                                expected_origin: &expected_origin,
+                                                idempotency_key: &key,
+                                                now,
+                                            },
                                         )
                                         .await
                                         .map_err(PgTransactionError::Business)

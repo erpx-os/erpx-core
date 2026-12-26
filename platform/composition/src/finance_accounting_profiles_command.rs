@@ -27,7 +27,7 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::accounting_profiles_command::{
-    ProfileCommandActor, ProfileCommandFacts, decide_accounting_profile,
+    DecideProfile, ProfileCommandActor, ProfileCommandFacts, decide_accounting_profile,
     lock_accounting_profile_command_sources, prepare_accounting_profile,
 };
 use erpx_identity_access_server::public::{
@@ -38,7 +38,7 @@ use erpx_identity_access_server::public::{
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -138,35 +138,6 @@ fn profile_actor(current: &AuthorizedWorkContext) -> ProfileCommandActor {
     }
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    now: TimestampMillis,
-) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
-        return Ok((false, None));
-    }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
-    let witness = inspection.require_allowed()?.clone();
-    let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
-    Ok((purchased, Some(witness)))
-}
-
 async fn revalidate_allowed(
     c: &mut PgConnection,
     holding: &HoldingId,
@@ -182,17 +153,14 @@ async fn revalidate_allowed(
     Ok(())
 }
 
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
+struct CandidateInspection<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
+    mode: PackageEnforcementMode,
+    candidates: &'a [String],
+    purpose: CapabilityPurpose,
     now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
-    Ok(())
 }
 
 /// Shared-configuration / alternative-capability selection,
@@ -204,14 +172,15 @@ async fn revalidate_witnesses(
 /// witness (dimension precedent for Shadow).
 async fn inspect_candidates(
     c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
-    candidates: &[String],
-    purpose: CapabilityPurpose,
-    now: TimestampMillis,
+    inspection: &CandidateInspection<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
+    let holding = inspection.holding;
+    let company = inspection.company;
+    let catalogue = inspection.catalogue;
+    let mode = inspection.mode;
+    let candidates = inspection.candidates;
+    let purpose = inspection.purpose;
+    let now = inspection.now;
     if mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
@@ -274,13 +243,15 @@ async fn inspect_reference(
     let candidates = finance_reference_capabilities(catalogue);
     inspect_candidates(
         c,
-        holding,
-        company,
-        catalogue,
-        mode,
-        &candidates,
-        purpose,
-        now,
+        &CandidateInspection {
+            holding,
+            company,
+            catalogue,
+            mode,
+            candidates: &candidates,
+            purpose,
+            now,
+        },
     )
     .await
 }
@@ -372,11 +343,11 @@ impl erpx_finance_server::public::accounting_profiles_command_http::FinanceAccou
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_reference(c, &holding, &company, &catalogue, mode, CapabilityPurpose::NewWork, clock.now()).await?;
                             lock_accounting_profile_command_sources(c).await?;
-                            let actor = profile_actor(&current);
+                            let actor = profile_actor(current);
                             let facts = ProfileCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -453,19 +424,31 @@ impl erpx_finance_server::public::accounting_profiles_command_http::FinanceAccou
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_reference(c, &holding, &company, &catalogue, mode, CapabilityPurpose::SettleExisting, clock.now()).await?;
                             lock_accounting_profile_command_sources(c).await?;
-                            let actor = profile_actor(&current);
+                            let actor = profile_actor(current);
                             let facts = ProfileCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
-                            let result = decide_accounting_profile(c, &actor, &facts, &command_key, &profile_id, action, &input, clock.now().get()).await?;
+                            let result = decide_accounting_profile(
+                                c,
+                                DecideProfile {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    profile_id: &profile_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
+                            )
+                            .await?;
                             if let Some(witness) = &witness {
                                 revalidate_allowed(c, &holding, &company, &catalogue, witness, clock.now()).await?;
                             }

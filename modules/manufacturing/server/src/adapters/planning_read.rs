@@ -20,12 +20,29 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
-const MAX_STORED_JSON_BYTES: usize = 1_048_576;
+const MAX_STORED_JSON_SCALARS: usize = 1_048_576;
+
+const SCENARIO_BY_ID_SQL: &str = "SELECT id,company_id,branch_id,warehouse_id,specification_id,\
+ specification_version,demand_quantity_milli,due_date,capacity_minutes,\
+ shortages_json,context_json,status,created_by,version,created_at,updated_at \
+ FROM planning_scenarios \
+ WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) LIMIT 2";
+
+const RECOMMENDATION_BY_ID_SQL: &str = "SELECT recommendation.id,scenario.company_id,scenario.branch_id,\
+ recommendation.scenario_id,recommendation.scenario_version,\
+ recommendation.recommended_quantity_milli,recommendation.required_minutes,\
+ recommendation.feasible_date,recommendation.status,recommendation.created_by,\
+ recommendation.reviewed_by,recommendation.version,recommendation.created_at,\
+ recommendation.updated_at \
+ FROM planning_recommendations recommendation \
+ JOIN planning_scenarios scenario ON scenario.id=recommendation.scenario_id \
+   AND scenario.company_id=recommendation.company_id \
+ WHERE recommendation.id=$1 AND scenario.company_id=$2 AND ($3::text IS NULL OR scenario.branch_id=$3) LIMIT 2";
 
 /// Parse the owner-authored shortages JSON without accepting unknown fields,
 /// strings, unsafe numbers or a shortage that disagrees with its own inputs.
 pub fn parse_shortages(value: &str) -> Result<Vec<PlanningShortage>, BusinessError> {
-    if value.len() > MAX_STORED_JSON_BYTES {
+    if value.chars().count() > MAX_STORED_JSON_SCALARS {
         return Err(source_invalid());
     }
     let shortages: Vec<PlanningShortage> =
@@ -39,7 +56,7 @@ pub fn parse_shortages(value: &str) -> Result<Vec<PlanningShortage>, BusinessErr
 
 /// Parse the owner-authored scenario context into its exact typed shape.
 pub fn parse_context(value: &str) -> Result<PlanningContext, BusinessError> {
-    if value.len() > MAX_STORED_JSON_BYTES {
+    if value.chars().count() > MAX_STORED_JSON_SCALARS {
         return Err(source_invalid());
     }
     let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -50,7 +67,7 @@ pub fn parse_context(value: &str) -> Result<PlanningContext, BusinessError> {
 }
 
 pub fn parse_work_weekdays(value: &str) -> Result<Vec<i64>, BusinessError> {
-    if value.len() > MAX_STORED_JSON_BYTES {
+    if value.chars().count() > MAX_STORED_JSON_SCALARS {
         return Err(source_invalid());
     }
     serde_json::from_str(value).map_err(|_| source_invalid())
@@ -266,6 +283,90 @@ impl<'a> PgPlanningWorkspaceRead<'a> {
     }
 }
 
+impl<'a> PgPlanningWorkspaceRead<'a> {
+    pub async fn scenario_by_id(
+        &mut self,
+        actor: &PlanningActor,
+        id: &str,
+    ) -> Result<Option<PlanningScenario>, Error> {
+        serializable(&mut *self.connection).await?;
+        let branch = actor.branch_id.as_ref().map(|value| value.as_str());
+        let rows = sqlx::query(SCENARIO_BY_ID_SQL)
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .bind(branch)
+            .fetch_all(&mut *self.connection)
+            .await?;
+        if rows.len() > 1 {
+            return Err(PersistenceError::new("PLANNING_SCENARIO_DUPLICATE").into());
+        }
+        rows.into_iter()
+            .next()
+            .map(|row| {
+                let shortages_json: String = row.try_get("shortages_json")?;
+                let context_json: String = row.try_get("context_json")?;
+                Ok::<_, Error>(PlanningScenario {
+                    id: row.try_get("id")?,
+                    company_id: row.try_get("company_id")?,
+                    branch_id: row.try_get("branch_id")?,
+                    warehouse_id: row.try_get("warehouse_id")?,
+                    specification_id: row.try_get("specification_id")?,
+                    specification_version: row.try_get("specification_version")?,
+                    demand_quantity_milli: row.try_get("demand_quantity_milli")?,
+                    due_date: row.try_get("due_date")?,
+                    capacity_minutes: row.try_get("capacity_minutes")?,
+                    status: row.try_get("status")?,
+                    created_by: row.try_get("created_by")?,
+                    version: row.try_get("version")?,
+                    created_at: row.try_get("created_at")?,
+                    updated_at: row.try_get("updated_at")?,
+                    shortages: parse_shortages(&shortages_json)?,
+                    context: parse_context(&context_json)?,
+                })
+            })
+            .transpose()
+    }
+
+    pub async fn recommendation_by_id(
+        &mut self,
+        actor: &PlanningActor,
+        id: &str,
+    ) -> Result<Option<PlanningRecommendation>, Error> {
+        serializable(&mut *self.connection).await?;
+        let branch = actor.branch_id.as_ref().map(|value| value.as_str());
+        let rows = sqlx::query(RECOMMENDATION_BY_ID_SQL)
+            .bind(id)
+            .bind(actor.company_id.as_str())
+            .bind(branch)
+            .fetch_all(&mut *self.connection)
+            .await?;
+        if rows.len() > 1 {
+            return Err(PersistenceError::new("PLANNING_RECOMMENDATION_DUPLICATE").into());
+        }
+        rows.into_iter()
+            .next()
+            .map(|row| {
+                Ok::<_, Error>(PlanningRecommendation {
+                    id: row.try_get("id")?,
+                    company_id: row.try_get("company_id")?,
+                    branch_id: row.try_get("branch_id")?,
+                    scenario_id: row.try_get("scenario_id")?,
+                    scenario_version: row.try_get("scenario_version")?,
+                    recommended_quantity_milli: row.try_get("recommended_quantity_milli")?,
+                    required_minutes: row.try_get("required_minutes")?,
+                    feasible_date: row.try_get("feasible_date")?,
+                    status: row.try_get("status")?,
+                    created_by: row.try_get("created_by")?,
+                    reviewed_by: row.try_get("reviewed_by")?,
+                    version: row.try_get("version")?,
+                    created_at: row.try_get("created_at")?,
+                    updated_at: row.try_get("updated_at")?,
+                })
+            })
+            .transpose()
+    }
+}
+
 impl PlanningWorkspaceRepository for PgPlanningWorkspaceRead<'_> {
     type Error = Error;
 
@@ -274,5 +375,50 @@ impl PlanningWorkspaceRepository for PgPlanningWorkspaceRead<'_> {
         actor: &'a PlanningActor,
     ) -> PlanningReadFuture<'a, PlanningWorkspace, Self::Error> {
         Box::pin(async move { PgPlanningWorkspaceRead::workspace(self, actor).await })
+    }
+
+    fn scenario<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        id: &'a str,
+    ) -> PlanningReadFuture<'a, Option<PlanningScenario>, Self::Error> {
+        Box::pin(async move { PgPlanningWorkspaceRead::scenario_by_id(self, actor, id).await })
+    }
+
+    fn recommendation<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        id: &'a str,
+    ) -> PlanningReadFuture<'a, Option<PlanningRecommendation>, Self::Error> {
+        Box::pin(
+            async move { PgPlanningWorkspaceRead::recommendation_by_id(self, actor, id).await },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planning_by_id_queries_are_scoped_and_return_full_rows() {
+        assert!(SCENARIO_BY_ID_SQL.contains(
+            "WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) LIMIT 2"
+        ));
+        assert!(SCENARIO_BY_ID_SQL.contains("shortages_json,context_json"));
+        assert!(
+            RECOMMENDATION_BY_ID_SQL
+                .contains("WHERE recommendation.id=$1 AND scenario.company_id=$2")
+        );
+        assert!(
+            RECOMMENDATION_BY_ID_SQL.contains("AND scenario.company_id=recommendation.company_id")
+        );
+        assert!(RECOMMENDATION_BY_ID_SQL.contains("LIMIT 2"));
+        for sql in [SCENARIO_BY_ID_SQL, RECOMMENDATION_BY_ID_SQL] {
+            assert!(sql.starts_with("SELECT "), "{sql}");
+            for write in ["INSERT", "UPDATE", "DELETE"] {
+                assert!(!sql.contains(write), "{sql}");
+            }
+        }
     }
 }

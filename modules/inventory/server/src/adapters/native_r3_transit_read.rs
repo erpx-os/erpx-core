@@ -37,7 +37,7 @@ pub const DETAIL_PATH: &str = "/api/v1/holdings/{holding_slug}/stock-transit/{id
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -45,7 +45,7 @@ pub fn valid_slug(value: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')
         })
@@ -211,6 +211,7 @@ impl TransitRead for PgTransitRead {
 // public: DTO + router constructor
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 
@@ -331,15 +332,18 @@ async fn read(
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?
-            .to_owned();
-        let branch = filter
-            .branch
-            .as_deref()
-            .filter(|value| !value.is_empty() && valid_id(value))
-            .map(str::to_owned);
+        let scope = crate::domain::native_command::ActorScope::from_headers(
+            request.headers(),
+            CONTEXT_BRANCH,
+        )?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
+        let company = scope.company.clone();
+        let branch = scope.scope_branch(
+            filter
+                .branch
+                .as_deref()
+                .filter(|value| !value.is_empty()),
+        )?;
         let query = TransitQuery {
             company_id: company,
             branch_id: branch,
@@ -375,15 +379,18 @@ async fn list(
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?
-            .to_owned();
-        let branch = filter
-            .branch
-            .as_deref()
-            .filter(|value| !value.is_empty() && valid_id(value))
-            .map(str::to_owned);
+        let scope = crate::domain::native_command::ActorScope::from_headers(
+            request.headers(),
+            CONTEXT_BRANCH,
+        )?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
+        let company = scope.company.clone();
+        let branch = scope.scope_branch(
+            filter
+                .branch
+                .as_deref()
+                .filter(|value| !value.is_empty()),
+        )?;
         let query = TransitQuery {
             company_id: company,
             branch_id: branch,

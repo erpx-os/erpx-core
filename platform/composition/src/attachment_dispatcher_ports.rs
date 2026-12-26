@@ -91,14 +91,18 @@ use erpx_files_server::public::quality_hold_policy::{QualityHoldFacts, QualityHo
 use erpx_quality_server::public::attachment_descriptor::read_quality_attachment_descriptor;
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::remaining_operational_policy::{
-    EcommerceListingFactsPort, MarketingAssetFacts, MarketingAssetFactsPort,
-    OperationalTargetFacts,
+    EcommerceListingFactsPort, InventoryTransferFacts, InventoryTransferFactsPort,
+    MarketingAssetFacts, MarketingAssetFactsPort, OperationalTargetFacts,
 };
 #[cfg(feature = "existing-business")]
 use erpx_identity_access_server::public::effective_authority::effective_authority_permissions;
 #[cfg(feature = "existing-business")]
 use erpx_identity_access_server::public::work_context::{
     WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact, assignment_applies,
+};
+#[cfg(feature = "existing-business")]
+use erpx_inventory_server::public::native_command::{
+    RD_ATTACHMENT_OPERATIONAL_TRANSFER, read_statement as inventory_read,
 };
 #[cfg(feature = "existing-business")]
 use erpx_marketing_server::public::native_read::{
@@ -448,6 +452,66 @@ impl MarketingAssetFactsPort for StaffRemainingMarketingFacts {
     }
 }
 
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StaffRemainingTransferFacts;
+
+#[cfg(feature = "existing-business")]
+impl InventoryTransferFactsPort for StaffRemainingTransferFacts {
+    fn read_inventory_transfer<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        target_id: &'a str,
+        company_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<InventoryTransferFacts>, BusinessError> {
+        Box::pin(async move {
+            let statement =
+                inventory_read(RD_ATTACHMENT_OPERATIONAL_TRANSFER).ok_or_else(|| {
+                    PgTransactionError::Business(facts_unavailable())
+                })?;
+            let sql = renumber(statement.sql);
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(target_id)
+                .bind(company_id)
+                .fetch_optional(&mut *c)
+                .await
+                .map_err(|_| PgTransactionError::Business(facts_unavailable()))?;
+            row.map(|row| {
+                Ok::<InventoryTransferFacts, BusinessError>(InventoryTransferFacts {
+                    target: OperationalTargetFacts {
+                        company_id: row
+                            .try_get("company_id")
+                            .map_err(|_| facts_unavailable())?,
+                        branch_id: None,
+                        department_id: row
+                            .try_get("department_id")
+                            .map_err(|_| facts_unavailable())?,
+                        version: row.try_get("version").map_err(|_| facts_unavailable())?,
+                    },
+                    source_branch_id: row
+                        .try_get("source_branch_id")
+                        .map_err(|_| facts_unavailable())?,
+                    target_branch_id: row
+                        .try_get("target_branch_id")
+                        .map_err(|_| facts_unavailable())?,
+                    status: row.try_get("status").map_err(|_| facts_unavailable())?,
+                    created_by: row
+                        .try_get("created_by")
+                        .map_err(|_| facts_unavailable())?,
+                    prepared_by: row
+                        .try_get("prepared_by")
+                        .map_err(|_| facts_unavailable())?,
+                    delivery_mode: row
+                        .try_get("delivery_mode")
+                        .map_err(|_| facts_unavailable())?,
+                })
+            })
+            .transpose()
+            .map_err(PgTransactionError::from)
+        })
+    }
+}
+
 // PMS owner (`native_read_sql.rs` kinds `pms_rd_attachment_owner_fact`
 // and `pms_rd_attachment_property_owner`): the PMS registry is not
 // re-exported on its public surface, so the two statements are carried
@@ -563,6 +627,7 @@ pub struct StaffAttachmentDispatcherPorts {
     marketing: StaffMarketingCampaignFacts,
     remaining_ecommerce: StaffRemainingEcommerceFacts,
     remaining_marketing: StaffRemainingMarketingFacts,
+    remaining_transfer: StaffRemainingTransferFacts,
     finance_pms: StaffFinancePmsFacts,
     quality: StaffQualityHoldFacts,
     staff_task: StaffTaskFilesOwnerBind,
@@ -581,6 +646,7 @@ impl StaffAttachmentDispatcherPorts {
             marketing: StaffMarketingCampaignFacts,
             remaining_ecommerce: StaffRemainingEcommerceFacts,
             remaining_marketing: StaffRemainingMarketingFacts,
+            remaining_transfer: StaffRemainingTransferFacts,
             finance_pms: StaffFinancePmsFacts,
             quality: StaffQualityHoldFacts,
             staff_task: StaffTaskFilesOwnerBind,
@@ -636,7 +702,10 @@ impl AttachmentDispatcherPorts for StaffAttachmentDispatcherPorts {
     unavailable_port!(FinanceRelease, finance_release);
     unavailable_port!(FinanceProvision, finance_provision);
     unavailable_port!(FinanceProvisioning, finance_provisioning);
-    unavailable_port!(RemainingTransfer, remaining_transfer);
+    type RemainingTransfer = StaffRemainingTransferFacts;
+    fn remaining_transfer(&self) -> &Self::RemainingTransfer {
+        &self.remaining_transfer
+    }
     unavailable_port!(RemainingModuleScoped, remaining_module_scoped);
     unavailable_port!(RemainingCommerce, remaining_commerce);
     unavailable_port!(RemainingBillMatch, remaining_bill_match);
@@ -708,6 +777,18 @@ fn enrichment_unavailable() -> BusinessError {
         "MEDIA_PUBLICATION_ACTOR_ENRICHMENT_UNAVAILABLE",
         "The publication dispatch actor source is not bound.",
     )
+}
+
+#[cfg(feature = "existing-business")]
+fn require_bound_holding(
+    bound_holding_id: &HoldingId,
+    actor_holding_id: &HoldingId,
+) -> Result<(), BusinessError> {
+    if bound_holding_id == actor_holding_id {
+        Ok(())
+    } else {
+        Err(enrichment_unavailable())
+    }
 }
 
 /// Retained missing-assignment refusal (domain
@@ -911,16 +992,27 @@ pub(crate) async fn hr_appointment(
 /// `person_user_ids` from the member/person aliases; `email` stays
 /// empty for staff actors.
 #[cfg(feature = "existing-business")]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PublicationActorEnrichment;
+#[derive(Clone, Debug)]
+pub struct PublicationActorEnrichment {
+    holding_id: HoldingId,
+}
+
+#[cfg(feature = "existing-business")]
+impl PublicationActorEnrichment {
+    pub fn new(holding_id: HoldingId) -> Self {
+        Self { holding_id }
+    }
+}
 
 #[cfg(feature = "existing-business")]
 async fn enrich(
     c: &mut PgConnection,
+    bound_holding_id: &HoldingId,
     actor: &PublicationActor,
     now: i64,
 ) -> Result<AttachmentDispatchActor, BusinessError> {
     let holding = HoldingId::new(actor.holding_id.clone()).map_err(|_| enrichment_unavailable())?;
+    require_bound_holding(bound_holding_id, &holding)?;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| enrichment_unavailable())?;
     let user = UserId::new(actor.user_id.clone()).map_err(|_| enrichment_unavailable())?;
     let assignment_id =
@@ -1034,7 +1126,11 @@ impl PublicationDispatchActorPort for PublicationActorEnrichment {
         actor: &'a PublicationActor,
         now: i64,
     ) -> PgWorkFuture<'a, AttachmentDispatchActor, BusinessError> {
-        Box::pin(async move { enrich(c, actor, now).await.map_err(PgTransactionError::from) })
+        Box::pin(async move {
+            enrich(c, &self.holding_id, actor, now)
+                .await
+                .map_err(PgTransactionError::from)
+        })
     }
 }
 
@@ -1130,12 +1226,73 @@ mod tests {
             error.message,
             "The publication dispatch actor source is not bound."
         );
-        let _enrichment = PublicationActorEnrichment::default();
+        let _enrichment =
+            PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+    }
+
+    #[test]
+    fn bound_holding_refuses_a_foreign_actor_holding() {
+        let bound = HoldingId::new("holding-1".to_owned()).unwrap();
+        let same = HoldingId::new("holding-1".to_owned()).unwrap();
+        let foreign = HoldingId::new("holding-2".to_owned()).unwrap();
+        assert!(require_bound_holding(&bound, &same).is_ok());
+        let error = require_bound_holding(&bound, &foreign).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "MEDIA_PUBLICATION_ACTOR_ENRICHMENT_UNAVAILABLE");
     }
 
     #[test]
     fn aggregate_satisfies_the_dispatcher_ports_bound() {
         fn assert_ports<P: AttachmentDispatcherPorts>() {}
         assert_ports::<StaffAttachmentDispatcherPorts>();
+    }
+
+    #[test]
+    fn remaining_transfer_binds_inventory_port_and_denies_out_of_scope() {
+        use erpx_files_server::public::remaining_operational_policy::{
+            RemainingOperationalActor, RemainingOperationalOperation, inventory_transfer_scope,
+        };
+        fn assert_transfer<T: InventoryTransferFactsPort>() {}
+        assert_transfer::<StaffRemainingTransferFacts>();
+        let ports = StaffAttachmentDispatcherPorts::new();
+        let _transfer: &StaffRemainingTransferFacts = ports.remaining_transfer();
+        let actor = RemainingOperationalActor {
+            user_id: "reviewer".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            permissions: vec!["inventory.read".into()],
+            modules: Vec::new(),
+            person_user_ids: Vec::new(),
+        };
+        let missing =
+            inventory_transfer_scope(&actor, RemainingOperationalOperation::Read, None)
+                .unwrap_err();
+        assert_eq!(missing.kind, FailureKind::NotFound);
+        assert_eq!(missing.code, "ATTACHMENT_TARGET_NOT_FOUND");
+        let row = InventoryTransferFacts {
+            target: OperationalTargetFacts {
+                company_id: "company".into(),
+                branch_id: None,
+                department_id: None,
+                version: 3,
+            },
+            source_branch_id: "source".into(),
+            target_branch_id: "target".into(),
+            status: "submitted".into(),
+            created_by: "creator".into(),
+            prepared_by: "preparer".into(),
+            delivery_mode: "direct".into(),
+        };
+        let mut foreign = actor.clone();
+        foreign.branch_id = Some("elsewhere".into());
+        let denied = inventory_transfer_scope(
+            &foreign,
+            RemainingOperationalOperation::Read,
+            Some(&row),
+        )
+        .unwrap_err();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "ATTACHMENT_SCOPE_FORBIDDEN");
     }
 }

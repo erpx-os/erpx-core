@@ -73,6 +73,9 @@ pub(crate) fn invalid() -> BusinessError {
         "The Service workspace is unavailable or exceeds this bounded read.",
     )
 }
+fn req<T>(value: Option<T>) -> Result<T, BusinessError> {
+    value.ok_or_else(invalid)
+}
 fn string<'a>(row: &'a FieldWorkspaceRow, key: &str) -> Result<&'a str, BusinessError> {
     row.get(key).and_then(|v| v.as_str()).ok_or_else(invalid)
 }
@@ -98,6 +101,31 @@ fn json_row(row: FieldWorkspaceRow) -> serde_json::Value {
 }
 fn put(row: &mut FieldWorkspaceRow, key: &str, value: impl Into<serde_json::Value>) {
     row.insert(key.into(), value.into());
+}
+fn link_ok(
+    branch: Option<&str>,
+    dept: Option<&str>,
+    want_branch: &str,
+    want_dept: Option<&str>,
+) -> bool {
+    branch == Some(want_branch) && dept == want_dept
+}
+fn order_link_ok(
+    agreement_branch: Option<&str>,
+    agreement_dept: Option<&str>,
+    ticket_branch: Option<&str>,
+    ticket_dept: Option<&str>,
+    ticket_customer: Option<&str>,
+    agreement_customer: &str,
+    branch: &str,
+    dept: Option<&str>,
+) -> bool {
+    link_ok(agreement_branch, agreement_dept, branch, dept)
+        && link_ok(ticket_branch, ticket_dept, branch, dept)
+        && ticket_customer == Some(agreement_customer)
+}
+fn asset_code<'a>(entry: Option<(&'a str, &'a str)>, branch: &str) -> Option<&'a str> {
+    entry.and_then(|(code, b)| (b == branch).then_some(code))
 }
 #[derive(Clone)]
 pub(crate) struct WorkspaceSources;
@@ -387,7 +415,7 @@ pub(crate) async fn prepare_workspace<C: Clock>(
         .data()
         .display
         .iter()
-        .map(|x| (x.id.as_str(), x.code.as_str()))
+        .map(|x| (x.id.as_str(), (x.code.as_str(), x.branch_id.as_str())))
         .collect();
     let ticket_map: BTreeMap<_, _> = support
         .data()
@@ -414,20 +442,29 @@ pub(crate) async fn prepare_workspace<C: Clock>(
         parts_settle: rights.parts_settle,
     };
     let mut agreements = Vec::new();
-    let mut titles = BTreeMap::new();
-    for item in &field.data().linked_agreements {
-        titles.insert(item.id.clone(), item.title.clone());
-    }
+    let titles: BTreeMap<_, _> = field
+        .data()
+        .linked_agreements
+        .iter()
+        .map(|g| (g.id.as_str(), g))
+        .collect();
     for row in &field.data().agreements {
         let mut g = row.clone();
         let customer = string(row, "customer_id")?;
-        let customer_name = customer_names.get(customer).ok_or_else(invalid)?;
+        let Some(customer_name) = customer_names.get(customer) else {
+            continue;
+        };
         let b = string(row, "branch_id")?;
         let d = optional(row, "department_id")?;
         let asset = optional(row, "asset_id")?;
         let code = asset
-            .map(|id| asset_codes.get(id).copied().ok_or_else(invalid))
-            .transpose()?;
+            .and_then(|id| asset_codes.get(id).copied())
+            .and_then(|entry| asset_code(Some(entry), b));
+        let shown = if rights.parts_history {
+            asset.filter(|_| code.is_some())
+        } else {
+            None
+        };
         let flags = erpx_field_service_server::public::workspace::agreement_workspace_flags(
             policy,
             erpx_field_service_server::public::workspace::AgreementWorkspaceFacts {
@@ -447,11 +484,7 @@ pub(crate) async fn prepare_workspace<C: Clock>(
             "asset_code",
             if rights.parts_history { code } else { None },
         );
-        put(
-            &mut g,
-            "asset_id",
-            if rights.parts_history { asset } else { None },
-        );
+        put(&mut g, "asset_id", shown);
         put(
             &mut g,
             "requires_asset_capability",
@@ -468,25 +501,45 @@ pub(crate) async fn prepare_workspace<C: Clock>(
     for row in &field.data().orders {
         let mut o = row.clone();
         let id = string(row, "id")?;
-        let Some(ticket) = ticket_map.get(string(row, "ticket_id")?) else {
+        let ticket_id = string(row, "ticket_id")?;
+        let agreement_id = string(row, "agreement_id")?;
+        let Some(ticket) = ticket_map.get(ticket_id).copied() else {
             continue;
         };
-        let Some(customer) = ticket
-            .customer_id
-            .as_deref()
-            .and_then(|id| customer_names.get(id))
-        else {
+        let Some(linked) = titles.get(agreement_id).copied() else {
             continue;
         };
-        let agreement = titles
-            .get(string(row, "agreement_id")?)
-            .ok_or_else(invalid)?;
         let b = string(row, "branch_id")?;
         let d = optional(row, "department_id")?;
+        if !order_link_ok(
+            Some(linked.branch_id.as_str()),
+            linked.department_id.as_deref(),
+            ticket.branch_id.as_deref(),
+            ticket.department_id.as_deref(),
+            ticket.customer_id.as_deref(),
+            linked.customer_id.as_str(),
+            b,
+            d,
+        ) {
+            continue;
+        }
+        let customer = match req(ticket
+            .customer_id
+            .as_deref()
+            .and_then(|id| customer_names.get(id)))
+        {
+            Ok(customer) => customer,
+            Err(_) => continue,
+        };
         let asset = optional(row, "asset_id")?;
         let code = asset
-            .map(|id| asset_codes.get(id).copied().ok_or_else(invalid))
-            .transpose()?;
+            .and_then(|id| asset_codes.get(id).copied())
+            .and_then(|entry| asset_code(Some(entry), b));
+        let shown = if rights.parts_history {
+            asset.filter(|_| code.is_some())
+        } else {
+            None
+        };
         let tech = string(row, "technician_id")?;
         let tech_eligible = assigned(tech, b, d, false);
         let reviewer = assigned(actor, b, d, true);
@@ -522,17 +575,13 @@ pub(crate) async fn prepare_workspace<C: Clock>(
         );
         put(&mut o, "ticket_title", ticket.title.as_str());
         put(&mut o, "customer_name", *customer);
-        put(&mut o, "agreement_title", agreement.as_str());
+        put(&mut o, "agreement_title", linked.title.as_str());
         put(
             &mut o,
             "asset_code",
             if rights.parts_history { code } else { None },
         );
-        put(
-            &mut o,
-            "asset_id",
-            if rights.parts_history { asset } else { None },
-        );
+        put(&mut o, "asset_id", shown);
         put(
             &mut o,
             "requires_asset_capability",
@@ -819,4 +868,99 @@ pub(crate) async fn build_work<C: Clock>(
         .require_current(c, current, holding, company, catalogue, clock)
         .await?;
     Ok(reply)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn req_passes_present() {
+        assert_eq!(req(Some("x")).unwrap(), "x");
+    }
+    #[test]
+    fn req_fails_missing_ticket() {
+        let tickets: BTreeMap<&str, &str> = BTreeMap::new();
+        let err = req(tickets.get("missing")).unwrap_err();
+        assert_eq!(err.code, "FIELD_SERVICE_WORKSPACE_LIMIT");
+    }
+    #[test]
+    fn req_fails_null_customer() {
+        let names: BTreeMap<&str, &str> = BTreeMap::from([("c1", "Acme")]);
+        let customer: Option<&str> = None;
+        let err = req(customer.and_then(|id| names.get(id).copied())).unwrap_err();
+        assert_eq!(err.code, "FIELD_SERVICE_WORKSPACE_LIMIT");
+        assert_eq!(err.kind, FailureKind::Unavailable);
+    }
+    #[test]
+    fn req_fails_unknown_customer() {
+        let names: BTreeMap<&str, &str> = BTreeMap::from([("c1", "Acme")]);
+        let err = req(Some("c2").and_then(|id| names.get(id).copied())).unwrap_err();
+        assert_eq!(err.code, "FIELD_SERVICE_WORKSPACE_LIMIT");
+    }
+    #[test]
+    fn link_ok_requires_branch_and_department() {
+        assert!(link_ok(Some("b1"), Some("d1"), "b1", Some("d1")));
+        assert!(link_ok(Some("b1"), None, "b1", None));
+        assert!(!link_ok(Some("b2"), Some("d1"), "b1", Some("d1")));
+        assert!(!link_ok(Some("b1"), Some("d2"), "b1", Some("d1")));
+        assert!(!link_ok(None, None, "b1", None));
+    }
+    #[test]
+    fn order_link_ok_requires_agreement_ticket_and_customer() {
+        assert!(order_link_ok(
+            Some("b1"),
+            Some("d1"),
+            Some("b1"),
+            Some("d1"),
+            Some("c1"),
+            "c1",
+            "b1",
+            Some("d1")
+        ));
+        assert!(!order_link_ok(
+            Some("b2"),
+            Some("d1"),
+            Some("b1"),
+            Some("d1"),
+            Some("c1"),
+            "c1",
+            "b1",
+            Some("d1")
+        ));
+        assert!(!order_link_ok(
+            Some("b1"),
+            Some("d1"),
+            Some("b1"),
+            Some("d2"),
+            Some("c1"),
+            "c1",
+            "b1",
+            Some("d1")
+        ));
+        assert!(!order_link_ok(
+            Some("b1"),
+            Some("d1"),
+            Some("b1"),
+            Some("d1"),
+            Some("c2"),
+            "c1",
+            "b1",
+            Some("d1")
+        ));
+        assert!(!order_link_ok(
+            Some("b1"),
+            Some("d1"),
+            Some("b1"),
+            Some("d1"),
+            None,
+            "c1",
+            "b1",
+            Some("d1")
+        ));
+    }
+    #[test]
+    fn asset_code_hidden_outside_row_branch() {
+        assert_eq!(asset_code(Some(("A1", "b1")), "b1"), Some("A1"));
+        assert_eq!(asset_code(Some(("A1", "b2")), "b1"), None);
+        assert_eq!(asset_code(None, "b1"), None);
+    }
 }

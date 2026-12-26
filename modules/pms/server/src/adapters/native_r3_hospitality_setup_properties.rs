@@ -52,7 +52,7 @@ impl SetupProperty {
 /// Company/branch routing values. No whitespace, control chars or delimiters.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -60,7 +60,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -211,8 +211,10 @@ where
     }
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn SetupPropertiesRead>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn SetupPropertiesRead>>,
+    targets: Readers,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -269,7 +271,7 @@ pub struct PropertiesParams {
 
 fn reader_map(
     targets: Vec<(LaneTarget, Arc<dyn SetupPropertiesRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn SetupPropertiesRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()

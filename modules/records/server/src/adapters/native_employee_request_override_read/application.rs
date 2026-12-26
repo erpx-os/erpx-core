@@ -36,7 +36,7 @@ pub trait EmployeeRequestOverrideRead: Send + Sync {
         &'a self,
         request_id: &'a str,
         company_id: &'a str,
-        actor: Option<&'a OverrideActorFacts>,
+        actor: &'a OverrideActorFacts,
     ) -> OverrideReadFuture<'a>;
 }
 
@@ -84,7 +84,7 @@ impl EmployeeRequestOverrideHandler {
         &'a self,
         request_id: &'a str,
         company_id: &'a str,
-        actor: Option<&'a OverrideActorFacts>,
+        actor: &'a OverrideActorFacts,
     ) -> OverrideReadFuture<'a> {
         self.reader.read(request_id, company_id, actor)
     }

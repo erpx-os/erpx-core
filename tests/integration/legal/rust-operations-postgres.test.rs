@@ -242,3 +242,200 @@ async fn import_preview_classifies_rows_without_writing() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn view_save_isolates_same_name_and_key_across_companies() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let first = execute_saved_view(
+            &pool,
+            &manager(),
+            &key("view-save-key-company-a"),
+            "hash-a",
+            &view_body("acme"),
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first, json!({"id": "company-a", "version": 1}));
+
+        let mut foreign = manager();
+        foreign.company_id = CompanyId::new("company-b").unwrap();
+        let other = execute_saved_view(
+            &pool,
+            &foreign,
+            &key("view-save-key-company-b"),
+            "hash-b",
+            &view_body("beta"),
+            2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(other, json!({"id": "company-b", "version": 1}));
+        assert_eq!(saved_query(&pool).await.unwrap()["search"], "acme");
+        let foreign_query: Value = sqlx::query_scalar(
+            "SELECT query FROM legal_saved_views WHERE company_id='company-b' AND user_id='user-one' AND name='Open contracts'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_query["search"], "beta");
+
+        let denied = execute_saved_view(
+            &pool,
+            &foreign,
+            &key("view-save-key-company-a"),
+            "hash-other",
+            &view_body("gamma"),
+            3000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business_code(denied), "IDEMPOTENCY_CONFLICT");
+        assert_eq!(saved_query(&pool).await.unwrap()["search"], "acme");
+        let foreign_query: Value = sqlx::query_scalar(
+            "SELECT query FROM legal_saved_views WHERE company_id='company-b' AND user_id='user-one' AND name='Open contracts'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_query["search"], "beta");
+
+        let views: i64 = sqlx::query_scalar("SELECT count(*) FROM legal_saved_views")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(views, 2);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE operation='legal.view.save'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 2);
+        let audits: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='legal.view.save'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(audits, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn view_save_same_key_and_hash_conflicts_across_actor_scopes() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let body = view_body("acme");
+        let owner = manager();
+        let first = execute_saved_view(
+            &pool,
+            &owner,
+            &key("view-save-key-shared"),
+            "hash-shared",
+            &body,
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first, json!({"id": "company-a", "version": 1}));
+        assert_eq!(saved_query(&pool).await.unwrap()["search"], "acme");
+
+        let retry = execute_saved_view(
+            &pool,
+            &owner,
+            &key("view-save-key-shared"),
+            "hash-shared",
+            &body,
+            2000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry, first);
+
+        let mut foreign = actor("user-two", &["legal.read", "legal.create"]);
+        foreign.company_id = CompanyId::new("company-b").unwrap();
+        let cross_company = execute_saved_view(
+            &pool,
+            &foreign,
+            &key("view-save-key-shared"),
+            "hash-shared",
+            &body,
+            3000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business_code(cross_company), "IDEMPOTENCY_CONFLICT");
+        assert_eq!(saved_query(&pool).await.unwrap()["search"], "acme");
+        let foreign_view: Option<Value> = sqlx::query_scalar(
+            "SELECT query FROM legal_saved_views WHERE company_id='company-b' AND user_id='user-two' AND name='Open contracts'",
+        )
+        .fetch_optional(pool.raw())
+        .await
+        .unwrap();
+        assert!(foreign_view.is_none());
+
+        let other_user = actor("user-two", &["legal.read", "legal.create"]);
+        let cross_user = execute_saved_view(
+            &pool,
+            &other_user,
+            &key("view-save-key-shared"),
+            "hash-shared",
+            &body,
+            4000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business_code(cross_user), "IDEMPOTENCY_CONFLICT");
+        let other_view: Option<Value> = sqlx::query_scalar(
+            "SELECT query FROM legal_saved_views WHERE company_id='company-a' AND user_id='user-two' AND name='Open contracts'",
+        )
+        .fetch_optional(pool.raw())
+        .await
+        .unwrap();
+        assert!(other_view.is_none());
+
+        let mut reassigned = manager();
+        reassigned.assignment_id = AssignmentId::new("assignment-changed").unwrap();
+        let changed_assignment = execute_saved_view(
+            &pool,
+            &reassigned,
+            &key("view-save-key-shared"),
+            "hash-shared",
+            &body,
+            5000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business_code(changed_assignment), "IDEMPOTENCY_CONFLICT");
+        assert_eq!(saved_query(&pool).await.unwrap()["search"], "acme");
+
+        let views: i64 = sqlx::query_scalar("SELECT count(*) FROM legal_saved_views")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(views, 1);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE operation='legal.view.save'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
+        let audits: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='legal.view.save'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(audits, 1);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE event_type='legal.view.save'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 1);
+    })
+    .await;
+}

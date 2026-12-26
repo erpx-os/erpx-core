@@ -282,4 +282,12 @@ mod tests {
         assert_eq!(decoded.model, "seat_what_if");
         assert_eq!(decoded.storage.coverage, "unavailable");
     }
+
+    #[test]
+    fn safe_number_keeps_empty_as_zero_for_forecast_baseline() {
+        assert_eq!(safe_number("").unwrap(), 0);
+        assert_eq!(safe_number("   ").unwrap(), 0);
+        assert_eq!(safe_number("0").unwrap(), 0);
+        assert_eq!(safe_number(" 0 ").unwrap(), 0);
+    }
 }

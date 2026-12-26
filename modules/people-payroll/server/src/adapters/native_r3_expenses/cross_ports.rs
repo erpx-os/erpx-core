@@ -160,26 +160,22 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 .map_err(|_| unavailable())?
                 .map(Value::String),
         )),
-        "INT8" | "INT4" | "INT2" | "OID" => {
-            let value = row
-                .try_get::<Option<i64>, _>(index)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    row.try_get::<Option<i32>, _>(index)
-                        .ok()
-                        .flatten()
-                        .map(i64::from)
-                });
-            match value {
-                Some(number) => Ok(json!(number)),
-                None => {
-                    row.try_get::<Option<i64>, _>(index)
-                        .map_err(|_| unavailable())?;
-                    Ok(Value::Null)
-                }
-            }
-        }
+        "INT8" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
+        "INT4" => match row.try_get::<Option<i32>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "INT2" => match row.try_get::<Option<i16>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(i64::from(number))),
+            None => Ok(Value::Null),
+        },
+        "OID" => match row.try_get::<Option<i64>, _>(index).map_err(|_| unavailable())? {
+            Some(number) => Ok(json!(number)),
+            None => Ok(Value::Null),
+        },
         "FLOAT8" | "FLOAT4" => Ok(null(
             row.try_get::<Option<f64>, _>(index)
                 .map_err(|_| unavailable())?
@@ -198,7 +194,7 @@ fn column_value(row: &sqlx::postgres::PgRow, index: usize) -> Result<Value, Busi
                 row.try_get::<Option<String>, _>(index)
                     .map_err(|_| unavailable())?
                     .map(|raw| {
-                        serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| Value::String(raw))
+                        serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw))
                     }),
             ))
         }
@@ -889,6 +885,34 @@ const AI_STALE_POLICY: (&str, &str) = (
     "The Company Finance AI policy changed. Prepare receipt suggestions manually or review the policy.",
 );
 
+fn receipt_scope_matches(
+    operation: Option<&str>,
+    actor_id: Option<&str>,
+    record_id: Option<&str>,
+    authority_json: Option<&str>,
+    actor: &ExpenseActor,
+    id: &str,
+) -> bool {
+    if operation != Some("expense.ai.prepare")
+        || actor_id != Some(actor.user_id.as_str())
+        || record_id != Some(id)
+    {
+        return false;
+    }
+    match authority_json {
+        None => true,
+        Some(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("companyId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .is_some_and(|company_id| company_id == actor.company_id),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn ai_request_on(
     connection: &mut PgConnection,
@@ -935,13 +959,30 @@ async fn ai_request_on(
         },
     });
     let request_hash = sha256_hex(&serde_json::to_string(&identity).map_err(|_| invalid())?);
-    let receipt =
-        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
-            .bind(key)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(|_| unavailable())?;
+    let receipt = sqlx::query(
+        "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json \
+         FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
     if let Some(row) = receipt {
+        let operation: Option<String> = row.try_get("operation").map_err(|_| unavailable())?;
+        let actor_id: Option<String> = row.try_get("actor_id").map_err(|_| unavailable())?;
+        let record_id: Option<String> = row.try_get("record_id").map_err(|_| unavailable())?;
+        let authority: Option<String> =
+            row.try_get("authority_json").map_err(|_| unavailable())?;
+        if !receipt_scope_matches(
+            operation.as_deref(),
+            actor_id.as_deref(),
+            record_id.as_deref(),
+            authority.as_deref(),
+            actor,
+            id,
+        ) {
+            return Err(idempotency_conflict());
+        }
         let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
         if stored != request_hash {
             return Err(idempotency_conflict());
@@ -1085,14 +1126,14 @@ async fn ai_request_on(
             vstr(row, "state").unwrap_or_default().to_owned(),
         )
     });
-    if let Some((existing_id, existing_state)) = &existing {
-        if !input.retry || !["failed", "stale", "ready"].contains(&existing_state.as_str()) {
-            return Ok(json!({
-                "id": id,
-                "proposalId": existing_id,
-                "state": existing_state,
-            }));
-        }
+    if let Some((existing_id, existing_state)) = &existing
+        && (!input.retry || !["failed", "stale", "ready"].contains(&existing_state.as_str()))
+    {
+        return Ok(json!({
+            "id": id,
+            "proposalId": existing_id,
+            "state": existing_state,
+        }));
     }
     let mut page_count: i64 = 0;
     for doc in ai_documents(&evidence, input.payment.as_deref()) {
@@ -1475,5 +1516,77 @@ mod tests {
             message.as_deref(),
             Some("AI is unavailable. Continue manually.")
         );
+    }
+
+    #[test]
+    fn receipt_scope_binds_operation_actor_record_and_company() {
+        let actor = ExpenseActor {
+            company_id: "company-1".into(),
+            user_id: "user-1".into(),
+            assignment_id: "a-1".into(),
+            branch_id: None,
+            department_id: None,
+            reviewer_read: false,
+            account_read: false,
+            can_manage_people: false,
+            can_pay: false,
+        };
+        let authority = r#"{"userId":"user-1","assignmentId":"a-1","companyId":"company-1"}"#;
+        assert!(receipt_scope_matches(
+            Some("expense.ai.prepare"),
+            Some("user-1"),
+            Some("e-1"),
+            Some(authority),
+            &actor,
+            "e-1",
+        ));
+        assert!(receipt_scope_matches(
+            Some("expense.ai.prepare"),
+            Some("user-1"),
+            Some("e-1"),
+            None,
+            &actor,
+            "e-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some("expense.submit"),
+            Some("user-1"),
+            Some("e-1"),
+            Some(authority),
+            &actor,
+            "e-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some("expense.ai.prepare"),
+            Some("other-user"),
+            Some("e-1"),
+            Some(authority),
+            &actor,
+            "e-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some("expense.ai.prepare"),
+            Some("user-1"),
+            Some("e-2"),
+            Some(authority),
+            &actor,
+            "e-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some("expense.ai.prepare"),
+            Some("user-1"),
+            Some("e-1"),
+            Some(r#"{"userId":"user-1","assignmentId":"a-1","companyId":"company-2"}"#),
+            &actor,
+            "e-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some("expense.ai.prepare"),
+            Some("user-1"),
+            Some("e-1"),
+            Some("not-json"),
+            &actor,
+            "e-1",
+        ));
     }
 }

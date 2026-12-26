@@ -108,7 +108,7 @@ impl<'a> PgCustomerTimelineRead<'a> {
                OR EXISTS(SELECT 1 FROM scoped_service g WHERE g.customer_id=p.id) \
                OR EXISTS(SELECT 1 FROM scoped_invoices i WHERE i.party_id=p.id) \
                OR EXISTS(SELECT 1 FROM scoped_legal lg WHERE lg.order_id IN (SELECT id FROM scoped_orders so WHERE so.party_id=p.id))) \
-             LIMIT 2",
+             LIMIT 1",
         )
         .bind(actor.company_id.as_str())
         .bind(actor.branch_id.as_ref().map(|value| value.as_str()))

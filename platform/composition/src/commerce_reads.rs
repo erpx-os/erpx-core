@@ -1,8 +1,4 @@
-//! Commerce overview/pricing read binds + Sales forwarding binds for
-//! the native commerce catch-all routers (`GET commerce`,
-//! `GET commerce/pricing`, pricing commands, customer notifications).
-//! Session/purchase facts reuse the finance posting-prerequisites
-//! binds exactly as `commerce_masters`/`commerce_invoicing` do (D1).
+#![cfg(feature = "private-field-api")]
 use erpx_commerce_server::public::commerce_notifications_http::{
     CommerceNotificationsHttpBackend, CommerceNotificationsHttpFuture,
     CommerceNotificationsHttpRequest,
@@ -22,13 +18,19 @@ use erpx_commerce_server::public::commerce_pricing_commands_http::{
 };
 use erpx_commerce_server::public::commerce_pricing_http::CommercePricingHttpRequest;
 use erpx_finance_server::public::document_history::FinanceEnforcementMode;
+use erpx_commerce_server::public::native_commerce_read_exec::{
+    CommerceReadActor, CommerceReadSessionPort, DenyCommerceReadSession,
+};
 use erpx_finance_server::public::native_r3_posting_prereq::{
     PostingPrereqPurchasePort, PostingPrereqSessionPort,
 };
 use erpx_identity_access_server::public::AccountPolicy;
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
+use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CommandKey, FailureKind, HoldingId,
+};
 use erpx_sales_server::public::notification_commands::{
     NotificationHttpBackend, NotificationHttpCommand, NotificationHttpRequest, parse_queue,
     parse_retry, parse_settings,
@@ -42,6 +44,58 @@ use erpx_sales_server::public::sales_price_lists_http::{
 };
 use serde_json::Value;
 use std::sync::Arc;
+
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+
+fn session_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "COMMERCE_READ_SESSION_REQUIRED",
+        "Use a current Commerce work session.",
+    )
+}
+
+fn required_header(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .map(str::to_owned);
+    if values.next().is_some() {
+        return Err(session_required());
+    }
+    value.ok_or_else(session_required)
+}
+
+pub struct DevelopmentCommerceReadSessionPort;
+
+impl CommerceReadSessionPort for DevelopmentCommerceReadSessionPort {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> erpx_commerce_server::public::native_commerce_read_exec::CommerceReadActorFuture<'a> {
+        Box::pin(async move {
+            let company = required_header(headers, CONTEXT_COMPANY)?;
+            if host.is_empty() && !holding_slug.is_empty() && holding_slug != company {
+                return Err(session_required());
+            }
+            let user = required_header(headers, CONTEXT_USER)?;
+            Ok(CommerceReadActor::new(&user, &company, true))
+        })
+    }
+}
+
+pub fn commerce_read_session(test_or_development: bool) -> Arc<dyn CommerceReadSessionPort> {
+    if test_or_development {
+        Arc::new(DevelopmentCommerceReadSessionPort)
+    } else {
+        Arc::new(DenyCommerceReadSession)
+    }
+}
 
 fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Unavailable, code, message)
@@ -92,15 +146,19 @@ impl Reads {
                     "The Commerce overview service is unavailable.",
                 )
             })?;
-        let kinds: Vec<&str> = [("quote", "sales.quotes"), ("sales", "sales.orders"), ("purchase", "supply.purchasing")]
-            .into_iter()
-            .filter(|(_, capability)| {
-                accesses
-                    .get(*capability)
-                    .is_some_and(|access| access.history)
-            })
-            .map(|(kind, _)| kind)
-            .collect();
+        let kinds: Vec<&str> = [
+            ("quote", "sales.quotes"),
+            ("sales", "sales.orders"),
+            ("purchase", "supply.purchasing"),
+        ]
+        .into_iter()
+        .filter(|(_, capability)| {
+            accesses
+                .get(*capability)
+                .is_some_and(|access| access.history)
+        })
+        .map(|(kind, _)| kind)
+        .collect();
         Ok(Some(kinds.join(",")))
     }
 
@@ -130,7 +188,10 @@ impl Reads {
                 )
             })?;
         let access = accesses.get("sales.orders").ok_or_else(|| {
-            unavailable("COMMERCE_PRICING_UNAVAILABLE", "The Commerce pricing workspace service is unavailable.")
+            unavailable(
+                "COMMERCE_PRICING_UNAVAILABLE",
+                "The Commerce pricing workspace service is unavailable.",
+            )
         })?;
         Ok(Some(CommercePricingPurchase {
             new_work: access.new_work,
@@ -199,7 +260,6 @@ impl CommercePricingSessionPort for PricingSession {
                 commerce_read: session.has_permission("commerce.read"),
                 commerce_sales: session.has_permission("commerce.sales"),
                 can_approve: session.has_permission("commerce.approve"),
-                // Session resolution already requires the current assignment.
                 current: true,
                 mode,
                 purchase,
@@ -215,12 +275,10 @@ fn reads(
     holding: HoldingId,
 ) -> Reads {
     Reads {
-        sessions: Arc::new(crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(
-            authorizer, policy,
-        )),
-        purchases: Arc::new(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(
-            holding,
-        )),
+        sessions: Arc::new(
+            crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(authorizer, policy),
+        ),
+        purchases: Arc::new(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(holding)),
         pool,
     }
 }
@@ -268,14 +326,10 @@ fn key_of(key: Option<&CommandKey>) -> Result<String, BusinessError> {
 }
 
 fn id_of(id: Option<&str>) -> Result<String, BusinessError> {
-    id.map(str::to_owned).ok_or_else(|| {
-        BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
-    })
+    id.map(str::to_owned)
+        .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))
 }
 
-/// Forwards commerce pricing commands to the native Sales price-list
-/// backend (one `execute` entry) with the sales ingress parsers, so
-/// wire validation and error codes stay single-sourced in Sales.
 pub(crate) struct PricingCommandsBackend<C> {
     sales: Arc<crate::sales::SalesBackend<C>>,
 }
@@ -353,9 +407,6 @@ impl<C: Clock + Send + Sync + 'static> CommercePricingCommandsHttpBackend
     }
 }
 
-/// Forwards commerce customer-notification commands to the native
-/// Sales notification command/reconciliation backends with the sales
-/// ingress parsers (single-sourced wire validation and error codes).
 pub(crate) struct NotificationsBackend {
     commands: Arc<dyn NotificationHttpBackend>,
     reconcile: Arc<dyn ReconcileHttpBackend>,
@@ -472,5 +523,340 @@ impl CommerceNotificationsHttpBackend for NotificationsBackend {
                 .await?;
             Ok(reply.data)
         })
+    }
+}
+
+pub fn commerce_read_execute_router(
+    targets: Vec<(
+        erpx_commerce_server::public::native_commerce_read_exec::CommerceReadTarget,
+        DatabasePool,
+    )>,
+) -> Result<axum::Router, &'static str> {
+    commerce_read_execute_router_with_session(targets, Arc::new(DenyCommerceReadSession))
+}
+
+pub fn commerce_read_execute_router_with_session(
+    targets: Vec<(
+        erpx_commerce_server::public::native_commerce_read_exec::CommerceReadTarget,
+        DatabasePool,
+    )>,
+    session: Arc<dyn CommerceReadSessionPort>,
+) -> Result<axum::Router, &'static str> {
+    erpx_commerce_server::public::native_commerce_read_exec::router_for_holdings_with_session(
+        targets, session,
+    )
+    .map_err(|_| "PRIVATE_API_COMMERCE_READ_EXECUTE_INVALID")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CommerceReadSessionPort, DevelopmentCommerceReadSessionPort, HeaderMap,
+        commerce_read_execute_router, commerce_read_execute_router_with_session,
+        commerce_read_session, id_of, key_of,
+    };
+    use axum::Router;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use erpx_commerce_server::public::native_commerce_read_exec::CommerceReadTarget;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
+    };
+    use erpx_platform_shared_server::public::FailureKind;
+    use tower::ServiceExt;
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn target() -> CommerceReadTarget {
+        CommerceReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+        }
+    }
+
+    fn router() -> Router {
+        commerce_read_execute_router(vec![(target(), pool())]).expect("router")
+    }
+
+    async fn post(
+        router: Router,
+        uri: &str,
+        host: Option<&str>,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(host) = host {
+            builder = builder.header("host", host);
+        }
+        let response = router
+            .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[test]
+    fn read_execute_router_rejects_empty_duplicate_and_invalid_targets() {
+        assert_eq!(
+            commerce_read_execute_router(vec![])
+                .map(|_| ())
+                .unwrap_err(),
+            "PRIVATE_API_COMMERCE_READ_EXECUTE_INVALID"
+        );
+        assert_eq!(
+            commerce_read_execute_router(vec![(target(), pool()), (target(), pool())])
+                .map(|_| ())
+                .unwrap_err(),
+            "PRIVATE_API_COMMERCE_READ_EXECUTE_INVALID"
+        );
+        let invalid = CommerceReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "Bad Slug".into(),
+        };
+        assert_eq!(
+            commerce_read_execute_router(vec![(invalid, pool())])
+                .map(|_| ())
+                .unwrap_err(),
+            "PRIVATE_API_COMMERCE_READ_EXECUTE_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_execute_refuses_unknown_host_slug_and_missing_host_with_not_found() {
+        let (status, body) = post(
+            router(),
+            "/api/v1/holdings/other/commerce/read-execute",
+            Some("acme.example.test"),
+            serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert_eq!(body["data"], serde_json::Value::Null);
+        let (status, body) = post(
+            router(),
+            "/api/v1/holdings/acme/commerce/read-execute",
+            Some("other.example.test"),
+            serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        let (status, body) = post(
+            router(),
+            "/api/v1/holdings/acme/commerce/read-execute",
+            None,
+            serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn read_execute_rejects_caller_sql_and_query_in_rust() {
+        let (status, body) = post(
+            router(),
+            "/api/v1/holdings/acme/commerce/read-execute",
+            Some("acme.example.test"),
+            serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"], "sql": "SELECT 1"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "COMMERCE_READ_INVALID");
+        assert_eq!(body["data"], serde_json::Value::Null);
+        let (status, body) = post(
+            router(),
+            "/api/v1/holdings/acme/commerce/read-execute?kind=commerce_rd_settings_by_company",
+            Some("acme.example.test"),
+            serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"]["code"], "COMMERCE_READ_INVALID");
+    }
+
+    #[tokio::test]
+    async fn read_execute_rejects_unknown_write_and_misbound_kinds_before_pool() {
+        for body in [
+            serde_json::json!({"kind": "commerce_rd_unknown", "values": []}),
+            serde_json::json!({"kind": "commerce_write_attachment_order_version_step", "values": []}),
+            serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": []}),
+            serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1", "extra"]}),
+        ] {
+            let (status, reply) = post(
+                router(),
+                "/api/v1/holdings/acme/commerce/read-execute",
+                Some("acme.example.test"),
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(reply["error"]["code"], "COMMERCE_READ_INVALID");
+            assert_eq!(reply["data"], serde_json::Value::Null);
+        }
+    }
+
+    fn seeded_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            super::CONTEXT_COMPANY,
+            axum::http::HeaderValue::from_static("acme-co"),
+        );
+        headers.insert(
+            super::CONTEXT_USER,
+            axum::http::HeaderValue::from_static("user-1"),
+        );
+        headers
+    }
+
+    #[tokio::test]
+    async fn commerce_development_session_resolves_seeded_context() {
+        let headers = seeded_headers();
+        let actor = DevelopmentCommerceReadSessionPort
+            .resolve("simulation.erpxbrowser.test", "simulation", &headers)
+            .await
+            .unwrap();
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.company_id, "acme-co");
+        assert!(actor.commerce_read);
+        assert!(actor.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn commerce_development_session_denies_missing_and_duplicate() {
+        let port = DevelopmentCommerceReadSessionPort;
+        let mut no_user = seeded_headers();
+        no_user.remove(super::CONTEXT_USER);
+        assert_eq!(
+            port.resolve("simulation.erpxbrowser.test", "simulation", &no_user)
+                .await
+                .unwrap_err()
+                .code,
+            "COMMERCE_READ_SESSION_REQUIRED"
+        );
+        let mut no_company = seeded_headers();
+        no_company.remove(super::CONTEXT_COMPANY);
+        assert_eq!(
+            port.resolve("simulation.erpxbrowser.test", "simulation", &no_company)
+                .await
+                .unwrap_err()
+                .code,
+            "COMMERCE_READ_SESSION_REQUIRED"
+        );
+        assert_eq!(
+            port.resolve("simulation.erpxbrowser.test", "simulation", &HeaderMap::new())
+                .await
+                .unwrap_err()
+                .code,
+            "COMMERCE_READ_SESSION_REQUIRED"
+        );
+        let mut duplicate = seeded_headers();
+        duplicate.append(
+            super::CONTEXT_USER,
+            axum::http::HeaderValue::from_static("user-2"),
+        );
+        assert_eq!(
+            port.resolve("simulation.erpxbrowser.test", "simulation", &duplicate)
+                .await
+                .unwrap_err()
+                .code,
+            "COMMERCE_READ_SESSION_REQUIRED"
+        );
+        let headers = seeded_headers();
+        assert_eq!(
+            port.resolve("", "other", &headers).await.unwrap_err().code,
+            "COMMERCE_READ_SESSION_REQUIRED"
+        );
+    }
+
+    #[tokio::test]
+    async fn commerce_read_session_selector_denies_outside_test_and_development() {
+        let headers = seeded_headers();
+        assert_eq!(
+            commerce_read_session(false)
+                .resolve("simulation.erpxbrowser.test", "simulation", &headers)
+                .await
+                .unwrap_err()
+                .code,
+            "COMMERCE_READ_SESSION_REQUIRED"
+        );
+        assert!(
+            commerce_read_session(true)
+                .resolve("simulation.erpxbrowser.test", "simulation", &headers)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn read_execute_development_session_gates_before_body_and_passes_seeded_headers() {
+        let dev_router = commerce_read_execute_router_with_session(
+            vec![(
+                CommerceReadTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                },
+                pool(),
+            )],
+            commerce_read_session(true),
+        )
+        .expect("router");
+        let build = |headers: HeaderMap| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/commerce/read-execute")
+                .header("content-type", "application/json")
+                .header("host", "acme.example.test");
+            for (name, value) in headers.iter() {
+                builder = builder.header(name.as_str(), value.as_bytes());
+            }
+            builder
+                .body(Body::from(
+                    serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"], "sql": "SELECT 1"})
+                        .to_string(),
+                ))
+                .unwrap()
+        };
+        let denied = dev_router
+            .clone()
+            .oneshot(build(HeaderMap::new()))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(denied.into_body(), 8192).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "COMMERCE_READ_SESSION_REQUIRED");
+        let seeded = dev_router.oneshot(build(seeded_headers())).await.unwrap();
+        assert_eq!(seeded.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = to_bytes(seeded.into_body(), 8192).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "COMMERCE_READ_INVALID");
+    }
+
+    #[test]
+    fn missing_id_is_not_found_and_missing_key_is_invalid() {
+        let error = id_of(None).unwrap_err();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "NOT_FOUND");
+        assert_eq!(id_of(Some("row-1")).unwrap(), "row-1");
+        let error = key_of(None).unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "COMMAND_KEY_REQUIRED");
     }
 }

@@ -16,7 +16,7 @@ mod postgres;
 pub use application::{
     DirectoryFuture, DirectoryPorts, DirectoryReads, DirectoryStore, FailClosedFreshMfa,
     FailClosedGrant, FailClosedPropose, FailClosedRevoke, FailClosedToken, FreshMfaPort, GrantPort,
-    HmacTokenPort, ProposePort, RevokePort, TokenPort, grant_person, invite_person,
+    HmacTokenPort, Invitation, ProposePort, RevokePort, TokenPort, grant_person, invite_person,
     retry_invitation, revoke_invitation, revoke_person,
 };
 pub use domain::{

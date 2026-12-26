@@ -124,16 +124,16 @@ fn input(kind: &str, category: &str, needed_date: &str, item: bool) -> SaveEmplo
         department_id: Some("dept".into()),
         needed_date: needed_date.into(),
         currency: "THB".into(),
-        items: item
-            .then(|| {
-                vec![SaveItem {
-                    description: "Laptop".into(),
-                    quantity: "1".into(),
-                    unit: "each".into(),
-                    estimated_cost: String::new(),
-                }]
-            })
-            .unwrap_or_default(),
+        items: if item {
+            vec![SaveItem {
+                description: "Laptop".into(),
+                quantity: "1".into(),
+                unit: "each".into(),
+                estimated_cost: String::new(),
+            }]
+        } else {
+            Vec::new()
+        },
         parent_request_id: None,
         expected_version: 1,
     }
@@ -212,7 +212,7 @@ async fn previews_service_equipment_and_purchase_routes_without_writing() {
         assert_eq!(equipment["steps"].as_array().unwrap().len(), 1);
         assert_eq!(equipment["steps"][0]["label"], "department approval");
         assert_eq!(equipment["steps"][0]["person"], "Head Person");
-        assert_eq!(equipment["setupPath"], format!("/profiles/fixture-a"));
+        assert_eq!(equipment["setupPath"], "/profiles/fixture-a".to_string());
 
         let purchase = run(
             &service,

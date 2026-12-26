@@ -1,7 +1,7 @@
 import 'server-only';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 /** Enforced-mode binds for the CRM native analytics kinds, which own every
  * statement (open and enforced variants) in the CRM owner registry. This port
  * composes no query text: the CRM consumer spreads these binds into its native

@@ -1,10 +1,3 @@
-/// Owner-local HTTP tests for the native `technology/organization` alias
-/// (r66g06 draft, basis c6587bb025). The alias shares
-/// `organization_access_router` with `people/access`; the probe records
-/// the `technology_organization` request flag so both literals and the
-/// `{data}` envelope are locked without a database. Permission fence
-/// parity (AnyOf admission, 503 for narrower readers) lives in
-/// composition and is pinned by the TS route-retirement test.
 use erpx_organization_server::public::organization_access::{
     OrganizationAccessHttpBackend, OrganizationAccessHttpFuture, OrganizationAccessHttpRequest,
     OrganizationAccessHttpTarget, organization_access_router,
@@ -13,7 +6,7 @@ use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use std::sync::{Arc, Mutex};
 
 struct Probe {
-    seen: Arc<Mutex<Vec<bool>>>,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl OrganizationAccessHttpBackend for Probe {
@@ -21,10 +14,10 @@ impl OrganizationAccessHttpBackend for Probe {
         &'a self,
         request: OrganizationAccessHttpRequest<'a>,
     ) -> OrganizationAccessHttpFuture<'a> {
-        self.seen
-            .lock()
-            .unwrap()
-            .push(request.technology_organization);
+        self.seen.lock().unwrap().push((
+            request.host.to_owned(),
+            request.holding_slug.to_owned(),
+        ));
         Box::pin(async move {
             Ok(serde_json::json!({
                 "actorId": "user-1",
@@ -94,8 +87,12 @@ async fn organization_access_alias_wire_contract() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["actorId"], "user-1");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("acme.example.test".to_owned(), "acme".to_owned())]
+    );
 
-    let (status, body) = http(
+    let (status, _) = http(
         addr,
         get(
             "/api/v1/holdings/acme/technology/organization",
@@ -103,14 +100,13 @@ async fn organization_access_alias_wire_contract() {
         ),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["data"]["actorId"], "user-1");
-    assert_eq!(*seen.lock().unwrap(), vec![false, true]);
+    assert_eq!(status, 404);
+    assert_eq!(seen.lock().unwrap().len(), 1);
 
     let (status, _) = http(
         addr,
         get(
-            "/api/v1/holdings/acme/technology/organization",
+            "/api/v1/holdings/acme/people/access",
             "other.example.test",
         ),
     )

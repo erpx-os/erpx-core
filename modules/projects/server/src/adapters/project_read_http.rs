@@ -5,14 +5,11 @@
 //! `GET .../projects/{project_id}` (visible point read; composition merges
 //! the member roster and Operations task list) and
 //! `GET .../projects/{project_id}/milestones`. Transport facts only: exact
-//! Host/Holding target, bounded Company and user context headers, project
-//! identity and query rejection. Account/session resolution, selected-context
-//! checks, purchase admission and the project read policy are composition
 //! responsibilities supplied through the backend trait; the SQL is executed
 //! by this crate's sqlx adapter over the validated scope.
 
+use crate::application::project_read::ProjectMilestones;
 use crate::domain::project_read::ProjectRow;
-use crate::domain::project_wbs::MilestoneRow;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -24,7 +21,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 pub type ProjectReadHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -54,7 +50,7 @@ pub trait ProjectReadHttpBackend: Send + Sync {
     fn list_milestones<'a>(
         &'a self,
         request: ProjectReadHttpRequest<'a>,
-    ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>>;
+    ) -> ProjectReadHttpFuture<'a, ProjectMilestones>;
 }
 
 pub struct ProjectReadHttpTarget {
@@ -98,7 +94,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -159,7 +155,16 @@ fn error_response(error: BusinessError) -> Response {
 }
 
 fn bounded(data: serde_json::Value) -> Response {
-    let mut response = (StatusCode::OK, Json(serde_json::json!({"data": data}))).into_response();
+    bounded_proof(data, None)
+}
+
+fn bounded_proof(data: serde_json::Value, proof: Option<(bool, bool)>) -> Response {
+    let mut envelope = serde_json::json!({"data": data});
+    if let Some((is_owner, can_write)) = proof {
+        envelope["is_owner"] = serde_json::json!(is_owner);
+        envelope["can_write"] = serde_json::json!(can_write);
+    }
+    let mut response = (StatusCode::OK, Json(envelope)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -172,10 +177,10 @@ fn bounded(data: serde_json::Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -210,7 +215,6 @@ fn target<'a>(
 struct Resolved {
     target_index: (String, String),
     company: String,
-    user: String,
     project_id: Option<String>,
 }
 
@@ -225,7 +229,6 @@ fn resolve(
     }
     let target = target(state, request.headers(), slug)?;
     let company = required_context(request.headers(), CONTEXT_COMPANY)?;
-    let user = required_context(request.headers(), CONTEXT_USER)?;
     let project_id = project_id
         .map(|value| RecordId::new(value).map(|id| id.as_str().to_owned()))
         .transpose()
@@ -233,7 +236,6 @@ fn resolve(
     Ok(Resolved {
         target_index: (target.host.clone(), target.holding_slug.clone()),
         company,
-        user,
         project_id,
     })
 }
@@ -252,7 +254,7 @@ fn backend<'a>(
             host: &target.host,
             holding_slug: &target.holding_slug,
             company: &resolved.company,
-            user: &resolved.user,
+            user: "",
             project_id: resolved.project_id.as_deref(),
             headers: request.headers(),
         },
@@ -269,7 +271,7 @@ async fn list_projects(
         let resolved = resolve(&state, &request, &slug, None)?;
         let (http_request, target) = backend(&state, &resolved, &request);
         let rows = target.backend.list_projects(http_request).await?;
-        Ok(serde_json::to_value(rows).map_err(|_| request_invalid())?)
+        serde_json::to_value(rows).map_err(|_| request_invalid())
     }
     .await;
     match result {
@@ -287,11 +289,13 @@ async fn read_project(
         let resolved = resolve(&state, &request, &slug, Some(&project_id))?;
         let (http_request, target) = backend(&state, &resolved, &request);
         let row = target.backend.read_project(http_request).await?;
-        Ok(serde_json::to_value(row).map_err(|_| request_invalid())?)
+        let proof = (row.is_owner, row.can_write);
+        let data = serde_json::to_value(row).map_err(|_| request_invalid())?;
+        Ok::<_, BusinessError>((data, proof))
     }
     .await;
     match result {
-        Ok(data) => bounded(data),
+        Ok((data, proof)) => bounded_proof(data, Some(proof)),
         Err(error) => error_response(error),
     }
 }
@@ -304,12 +308,14 @@ async fn list_milestones(
     let result = async move {
         let resolved = resolve(&state, &request, &slug, Some(&project_id))?;
         let (http_request, target) = backend(&state, &resolved, &request);
-        let rows = target.backend.list_milestones(http_request).await?;
-        Ok(serde_json::to_value(rows).map_err(|_| request_invalid())?)
+        let reply = target.backend.list_milestones(http_request).await?;
+        let proof = (reply.is_owner, reply.can_write);
+        let data = serde_json::to_value(reply.milestones).map_err(|_| request_invalid())?;
+        Ok::<_, BusinessError>((data, proof))
     }
     .await;
     match result {
-        Ok(data) => bounded(data),
+        Ok((data, proof)) => bounded_proof(data, Some(proof)),
         Err(error) => error_response(error),
     }
 }
@@ -343,8 +349,14 @@ mod tests {
         fn list_milestones<'a>(
             &'a self,
             _: ProjectReadHttpRequest<'a>,
-        ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>> {
-            Box::pin(async { Ok(Vec::new()) })
+        ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
+            Box::pin(async {
+                Ok(ProjectMilestones {
+                    milestones: Vec::new(),
+                    is_owner: false,
+                    can_write: false,
+                })
+            })
         }
     }
 
@@ -480,11 +492,15 @@ mod tests {
         fn list_milestones<'a>(
             &'a self,
             request: ProjectReadHttpRequest<'a>,
-        ) -> ProjectReadHttpFuture<'a, Vec<MilestoneRow>> {
+        ) -> ProjectReadHttpFuture<'a, ProjectMilestones> {
             self.record(&request);
             Box::pin(async move {
                 match self.mode {
-                    FakeMode::Ok => Ok(vec![milestone_row()]),
+                    FakeMode::Ok => Ok(ProjectMilestones {
+                        milestones: vec![milestone_row()],
+                        is_owner: true,
+                        can_write: true,
+                    }),
                     FakeMode::ProjectNotFound => Err(fake_not_found()),
                     FakeMode::Unavailable => Err(fake_unavailable()),
                 }
@@ -504,11 +520,13 @@ mod tests {
             lifecycle_status: "active".into(),
             version: 3,
             updated_at: 42,
+            is_owner: true,
+            can_write: true,
         }
     }
 
-    fn milestone_row() -> MilestoneRow {
-        MilestoneRow {
+    fn milestone_row() -> crate::domain::project_wbs::MilestoneRow {
+        crate::domain::project_wbs::MilestoneRow {
             id: "milestone-1".into(),
             company_id: "company-1".into(),
             project_id: "project-1".into(),
@@ -624,6 +642,8 @@ mod tests {
             "lifecycle_status": "active",
             "version": 3,
             "updated_at": 42,
+            "is_owner": true,
+            "can_write": true,
         });
         let (seen, state) = fake_state(FakeMode::Ok);
         let response = list_projects(
@@ -644,7 +664,10 @@ mod tests {
         .await;
         let (status, value) = payload(response).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(value, serde_json::json!({"data": project_json}));
+        assert_eq!(
+            value,
+            serde_json::json!({"data": project_json, "is_owner": true, "can_write": true})
+        );
 
         let response = list_milestones(
             State(state),
@@ -678,7 +701,7 @@ mod tests {
                 "depends_on_titles": ["Discovery"],
                 "blocked_by_titles": ["Discovery"],
                 "blocked_by_count": 1,
-            }]})
+            }], "is_owner": true, "can_write": true})
         );
         assert_eq!(
             seen.lock().unwrap().as_slice(),
@@ -687,21 +710,21 @@ mod tests {
                     "acme.jesadakorn.com".to_owned(),
                     "acme".to_owned(),
                     "company-1".to_owned(),
-                    "user-1".to_owned(),
+                    "".to_owned(),
                     "".to_owned(),
                 ),
                 (
                     "acme.jesadakorn.com".to_owned(),
                     "acme".to_owned(),
                     "company-1".to_owned(),
-                    "user-1".to_owned(),
+                    "".to_owned(),
                     "project-1".to_owned(),
                 ),
                 (
                     "acme.jesadakorn.com".to_owned(),
                     "acme".to_owned(),
                     "company-1".to_owned(),
-                    "user-1".to_owned(),
+                    "".to_owned(),
                     "project-1".to_owned(),
                 ),
             ]
@@ -814,13 +837,6 @@ mod tests {
             (
                 "acme",
                 LIST_URI,
-                &no_user,
-                StatusCode::UNPROCESSABLE_ENTITY,
-                REQUEST_INVALID,
-            ),
-            (
-                "acme",
-                LIST_URI,
                 &empty_company,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 REQUEST_INVALID,
@@ -855,6 +871,27 @@ mod tests {
         assert_eq!(
             value,
             serde_json::json!({"error": {"code": REQUEST_INVALID.0, "message": REQUEST_INVALID.1}})
+        );
+
+        let (seen, state) = fake_state(FakeMode::Ok);
+        let response = list_projects(
+            State(state),
+            Path("acme".to_owned()),
+            get_request(LIST_URI, &no_user),
+        )
+        .await;
+        let (status, value) = payload(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(value.get("data").is_some(), "{value}");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [(
+                "acme.jesadakorn.com".to_owned(),
+                "acme".to_owned(),
+                "company-1".to_owned(),
+                "".to_owned(),
+                "".to_owned(),
+            )]
         );
     }
 

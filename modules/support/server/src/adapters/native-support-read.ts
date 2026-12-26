@@ -27,7 +27,7 @@ const unavailable = (): never => {
   throw new ApiError(503, 'SUPPORT_NATIVE_READ_UNAVAILABLE', 'The native Support read service is unavailable.');
 };
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && new TextEncoder().encode(v).length <= 200;
+const identifier = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && [...v].length <= 200;
 const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 
 function configuration(): Settings {
@@ -58,7 +58,13 @@ function configuration(): Settings {
   return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings };
 }
 
-type PlannedSupportRead = { sql: string; values: readonly unknown[] };
+type PlannedSupportRead = {
+  sql: string;
+  values: readonly unknown[];
+  rows?: readonly Record<string, unknown>[];
+  guardSatisfied?: boolean;
+  locked?: boolean;
+};
 
 async function plan(
   kind: string,
@@ -99,12 +105,28 @@ async function plan(
     return unavailable();
   }
   const payload = await response.json().catch((): unknown => null);
-  const statements = record(payload) ? (payload as { data?: { statements?: unknown } }).data?.statements : undefined;
+  const data = record(payload) ? (payload as { data?: { statements?: unknown; rows?: unknown; guardSatisfied?: unknown; locked?: unknown } }).data : undefined;
+  if (!record(data)) return unavailable();
+  const statements = data.statements;
   if (!Array.isArray(statements) || statements.length !== 1) return unavailable();
   const statement = statements[0];
   if (!record(statement) || typeof statement.sql !== 'string' || !Array.isArray(statement.values)) return unavailable();
   if (guard && statement.guard !== true) return unavailable();
-  return { plan: { sql: statement.sql, values: statement.values } };
+  const rows = data.rows;
+  if (rows !== undefined && (!Array.isArray(rows) || rows.length > 5000 || !rows.every(record))) return unavailable();
+  const guardSatisfied = data.guardSatisfied;
+  if (guardSatisfied !== undefined && typeof guardSatisfied !== 'boolean') return unavailable();
+  const locked = data.locked;
+  if (locked !== undefined && typeof locked !== 'boolean') return unavailable();
+  return {
+    plan: {
+      sql: statement.sql,
+      values: statement.values,
+      ...(rows === undefined ? {} : { rows: rows as readonly Record<string, unknown>[] }),
+      ...(guardSatisfied === undefined ? {} : { guardSatisfied: guardSatisfied as boolean }),
+      ...(locked === undefined ? {} : { locked: locked as boolean }),
+    },
+  };
 }
 
 async function planAndRun<T>(
@@ -260,7 +282,7 @@ export async function nativeSupportEventHistory<T = Record<string, unknown>>(
   const holding = config.holdings.find(
     h => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId,
   );
-  if (!holding || typeof id !== 'string' || !id || id.length > 200 || /[\u0000-\u001f\u007f]/.test(id)) {
+  if (!holding || typeof id !== 'string' || !id || [...id].length > 200 || /[\u0000-\u001f\u007f]/.test(id)) {
     throw new ApiError(422, 'SUPPORT_EVENT_HISTORY_RECORD_INVALID', 'Choose one bounded Support record.');
   }
   const owner = kind === 'ticket' ? 'tickets' : 'incidents';

@@ -35,6 +35,13 @@ ryu-js.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 erpx-collaboration-server.workspace = true
+erpx-identity-access-server.workspace = true
+erpx-organization-server.workspace = true
+erpx-workflow-server.workspace = true
+
+[[test]]
+name = "people_lifecycle_drain_postgres"
+path = "../../../tests/integration/people_payroll/rust-people-lifecycle-drain-postgres.test.rs"
 
 [[test]]
 name = "identity_facts"

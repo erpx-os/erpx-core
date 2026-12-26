@@ -1092,7 +1092,7 @@ impl BusinessReadinessFacts for PgBusinessReadinessFacts {
                 return Err(workspace_required());
             }
             let mut connection = self.pool.raw().acquire().await.map_err(|_| unavailable())?;
-            let facts = Self::company_facts(&mut *connection, &actor.company_id).await?;
+            let facts = Self::company_facts(&mut connection, &actor.company_id).await?;
             let (status, value) = company_payload(actor, &facts);
             Ok(CompanyAcceptanceFact { status, value })
         })
@@ -1116,7 +1116,7 @@ impl BusinessReadinessFacts for PgBusinessReadinessFacts {
                 Some(row) => parse_scope(&row.scope_version).ok_or_else(unavailable)?,
                 None => ReleaseScope::Production,
             };
-            let facts = Self::release_facts(&mut *connection, company_id, scope).await?;
+            let facts = Self::release_facts(&mut connection, company_id, scope).await?;
             let inputs = release_inputs(scope, &facts, software_version());
             let reviews = match &row {
                 Some(row) => {

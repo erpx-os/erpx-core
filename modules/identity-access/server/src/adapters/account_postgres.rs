@@ -8,7 +8,8 @@ use crate::application::account_revocation::AccountWorkContextInvalidation;
 use crate::domain::environment::valid_environment;
 use crate::{
     adapters::account_sessions::{
-        device_snapshot, live_accounts, lock_session_reads, lock_session_writes, persistence,
+        device_snapshot, live_account_by_handle, live_accounts, lock_session_reads,
+        lock_session_writes, persistence,
         read_session,
     },
     application::account_ports::*,
@@ -539,16 +540,15 @@ impl AccountRepository for PostgresAccountRepository {
                                 .ok_or_else(denied)?;
                             let row = browser(connection, &id).await?.ok_or_else(denied)?;
                             revision(&row, Some(input.expected_revision), now)?;
-                            let selected = live_accounts(
+                            let selected = live_account_by_handle(
                                 connection,
                                 &input.proof,
                                 &environment,
                                 now,
                                 SessionRenewalMode::Renew,
+                                &input.handle,
                             )
                             .await?
-                            .into_iter()
-                            .find(|account| account.handle == input.handle)
                             .ok_or_else(denied)?;
                             if row.active.as_deref() == Some(selected.session.id.as_str()) {
                                 return Ok(SelectedDevice {
@@ -631,10 +631,8 @@ impl AccountRepository for PostgresAccountRepository {
                             let row = browser(connection, &id).await?.ok_or_else(denied)?;
                             revision(&row, Some(input.expected_revision), now)?;
                             let target =
-                                live_accounts(connection, &input.proof, &environment, now, SessionRenewalMode::Renew)
+                                live_account_by_handle(connection, &input.proof, &environment, now, SessionRenewalMode::Renew, &input.handle)
                                     .await?
-                                    .into_iter()
-                                    .find(|account| account.handle == input.handle)
                                     .ok_or_else(denied)?;
                             expire_family(connection, &target.session.id, &environment, &holdings, invalidation.as_ref()).await?;
                             if row.active.as_deref() == Some(target.session.id.as_str()) {
@@ -838,7 +836,7 @@ impl AccountRepository for PostgresAccountRepository {
                                 .bind(update.name.is_some())
                                 .bind(&update.name)
                                 .bind(update.image.is_some())
-                                .bind(&update.image.clone().flatten())
+                                .bind(update.image.clone().flatten())
                                 .bind(now)
                                 .execute(&mut *connection)
                                 .await?

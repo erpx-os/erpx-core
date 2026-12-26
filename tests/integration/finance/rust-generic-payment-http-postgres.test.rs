@@ -138,7 +138,8 @@ async fn two_company_targets_require_normal_sessions_and_isolate_payment_effects
         let app=router_for(&p,&["company","company-b"]);
         let make=|token:Option<&str>,company:Option<&str>,assignment:&str,revision:&str,version:&str,key:&str,party:&str,bank:&str,invoice:&str|{
             let mut b=Request::builder().method("POST").uri("/api/v1/holdings/acme/finance/payments/generic").header("host","acme.example.test").header("origin","https://acme.example.test").header("idempotency-key",key).header("x-erpx-context-assignment",assignment).header("x-erpx-context-revision",revision).header("x-erpx-context-assignment-version",version).header("content-type","application/json");
-            if let Some(token)=token {b=b.header("cookie",format!("__Host-erpx-product={token}"));}if let Some(company)=company {b=b.header("x-erpx-context-company",company);}
+            if let Some(token)=token {b=b.header("cookie",format!("__Host-erpx-product={token}"));}
+            if let Some(company)=company {b=b.header("x-erpx-context-company",company);}
             b.body(Body::from(serde_json::json!({"kind":"payment","partyId":party,"paymentNumber":format!("PAY-{key}"),"paymentDate":"2026-01-10","currency":"THB","amount":"100.00","bankAccount":bank,"settlementInvoiceId":invoice}).to_string())).unwrap()
         };
         let a=p.maker_token.expose();let b=p.reviewer_token.expose();
@@ -160,6 +161,15 @@ async fn two_company_targets_require_normal_sessions_and_isolate_payment_effects
         let response=app.clone().oneshot(make(Some(a),Some("company"),"finance-fixture-a","7","3","foreign-reference","supplier-b","bank-b","bill-b")).await.unwrap();
         let status=response.status();let denied:serde_json::Value=serde_json::from_slice(&to_bytes(response.into_body(),65536).await.unwrap()).unwrap();assert_eq!(status,StatusCode::UNPROCESSABLE_ENTITY,"{denied}");assert_eq!(denied["error"]["code"],"PAYMENT_SETTLEMENT_SOURCE_INVALID");
         let foreign_after:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(foreign_snapshot_sql)).fetch_one(db.raw()).await.unwrap();assert_eq!(foreign_after,foreign_before,"foreign invoice, payment, Money and effects must remain unchanged");
+        let own_snapshot_sql="SELECT jsonb_build_object('invoice',(SELECT to_jsonb(i) FROM finance_invoices i WHERE i.company_id='company' AND i.id='generic-bill'),'money',COALESCE((SELECT jsonb_agg(to_jsonb(m) ORDER BY m.source_type,m.source_id,m.amount_kind) FROM money_transaction_snapshots m WHERE m.company_id='company'),'[]'::jsonb))";
+        for (key,party,bank,invoice,code) in [("foreign-bank","generic-supplier","bank-b","generic-bill","BANK_ACCOUNT_INVALID"),("foreign-party","supplier-b","bank","generic-bill","PAYMENT_SETTLEMENT_SOURCE_INVALID")] {
+            let foreign_before:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(foreign_snapshot_sql)).fetch_one(db.raw()).await.unwrap();
+            let own_before:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(own_snapshot_sql)).fetch_one(db.raw()).await.unwrap();
+            let response=app.clone().oneshot(make(Some(a),Some("company"),"finance-fixture-a","7","3",key,party,bank,invoice)).await.unwrap();
+            let status=response.status();let denied:serde_json::Value=serde_json::from_slice(&to_bytes(response.into_body(),65536).await.unwrap()).unwrap();assert_eq!(status,StatusCode::UNPROCESSABLE_ENTITY,"{denied}");assert_eq!(denied["error"]["code"],code,"expected {code}: {denied}");
+            let foreign_after:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(foreign_snapshot_sql)).fetch_one(db.raw()).await.unwrap();assert_eq!(foreign_after,foreign_before,"foreign company rows must remain unchanged");
+            let own_after:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(own_snapshot_sql)).fetch_one(db.raw()).await.unwrap();assert_eq!(own_after,own_before,"own company rows must remain unchanged");
+        }
         // Inject an allowed source mutation from a deferred outbox trigger,
         // after admission and owner effects. The owner retained-image guard is
         // evaluated before the final authority predicate and may fail first.
@@ -170,6 +180,6 @@ async fn two_company_targets_require_normal_sessions_and_isolate_payment_effects
         let (called,count):(bool,i64)=sqlx::query_as("SELECT is_called,last_value FROM generic_payment_drift_calls").fetch_one(db.raw()).await.unwrap();assert!(called && count>=1,"deferred drift must actually run");
         let drift_after:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(drift_snapshot_sql)).fetch_one(db.raw()).await.unwrap();assert_eq!(drift_after,drift_before,"post-admission source drift must roll back invoice, payment, Money and ledger effects");
         sqlx::raw_sql("DROP TRIGGER generic_payment_drift_fault ON outbox_events; DROP FUNCTION generic_payment_drift_fault(); DROP SEQUENCE generic_payment_drift_calls").execute(db.raw()).await.unwrap();
-        for key in ["missing-duplicate","missing-company","missing-unknown","duplicate-company","selected-missing","selected-unknown","selected-forged","selected-stale","foreign-reference","payment-invoice-drift"] {let effects:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM command_receipts WHERE command_id=$1),(SELECT count(*) FROM audit_events WHERE command_id=$1),(SELECT count(*) FROM outbox_events WHERE command_id=$1),(SELECT count(*) FROM finance_payments WHERE payment_number=$2)").bind(key).bind(format!("PAY-{key}")).fetch_one(db.raw()).await.unwrap();assert_eq!(effects,(0,0,0,0),"{key}");}
+        for key in ["missing-duplicate","missing-company","missing-unknown","duplicate-company","selected-missing","selected-unknown","selected-forged","selected-stale","foreign-reference","foreign-bank","foreign-party","payment-invoice-drift"] {let effects:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM command_receipts WHERE command_id=$1),(SELECT count(*) FROM audit_events WHERE command_id=$1),(SELECT count(*) FROM outbox_events WHERE command_id=$1),(SELECT count(*) FROM finance_payments WHERE payment_number=$2)").bind(key).bind(format!("PAY-{key}")).fetch_one(db.raw()).await.unwrap();assert_eq!(effects,(0,0,0,0),"{key}");}
     }).await;
 }

@@ -78,16 +78,31 @@ pub fn browser_company(headers: &HeaderMap) -> Result<String, BusinessError> {
 /// Build the owner statement from a validated typed command on the caller's
 /// serializable unit. Receipt/audit/outbox effects belong to the same unit and
 /// are written by the caller, never here.
+pub struct OwnerWriteInput<'a> {
+    pub company_id: &'a str,
+    pub holding_slug: &'a str,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+    pub now: i64,
+    pub key: &'a str,
+    pub predicate: Option<&'a str>,
+    pub target: Option<&'a str>,
+}
+
 pub async fn execute_on_unit(
     connection: &mut PgConnection,
-    company_id: &str,
-    kind: &str,
-    values: Vec<Value>,
-    now: i64,
-    key: &str,
-    predicate: Option<&str>,
-    target: Option<&str>,
+    input: OwnerWriteInput<'_>,
 ) -> Result<NotificationStatement, BusinessError> {
+    let OwnerWriteInput {
+        company_id,
+        holding_slug: _,
+        kind,
+        values,
+        now,
+        key,
+        predicate,
+        target,
+    } = input;
     let company = CompanyId::new(company_id).map_err(|_| invalid())?;
     let input = NotificationStatementInput {
         company_id: company_id.to_owned(),
@@ -143,16 +158,7 @@ pub async fn execute_on_unit(
 /// Executor owned by composition: receives a validated Company and typed write
 /// and runs it inside the already-opened serializable unit.
 pub trait OwnerWriteExecutor: Send + Sync {
-    fn execute<'a>(
-        &'a self,
-        company_id: &'a str,
-        kind: &'a str,
-        values: &'a [Value],
-        now: i64,
-        key: &'a str,
-        predicate: Option<&'a str>,
-        target: Option<&'a str>,
-    ) -> OwnerWriteFuture<'a>;
+    fn execute<'a>(&'a self, input: OwnerWriteInput<'a>) -> OwnerWriteFuture<'a>;
 }
 
 /// Adapter binding the owner-write HTTP ingress to a composition executor.
@@ -178,15 +184,16 @@ impl OwnerWriteBackend for Wf1a7Backend {
                 browser_company(request.headers)?
             };
             self.executor
-                .execute(
-                    &company,
-                    &request.command.kind,
-                    &request.command.values,
-                    request.command.now,
-                    request.key,
-                    request.command.predicate.as_deref(),
-                    request.command.target.as_deref(),
-                )
+                .execute(OwnerWriteInput {
+                    company_id: &company,
+                    holding_slug: request.holding_slug,
+                    kind: &request.command.kind,
+                    values: &request.command.values,
+                    now: request.command.now,
+                    key: request.key,
+                    predicate: request.command.predicate.as_deref(),
+                    target: request.command.target.as_deref(),
+                })
                 .await
         })
     }
@@ -276,6 +283,7 @@ impl OwnerWriteBackend for Wf1a7HoldingSystemBackend {
                 .unwrap_or("owner-system")
                 .to_owned();
             let pool = self.pools.get(&holding).cloned().ok_or_else(unavailable)?;
+            let holding_slug = holding.clone();
             let kind = request.command.kind.clone();
             let values = request.command.values.clone();
             let now = request.command.now;
@@ -288,6 +296,7 @@ impl OwnerWriteBackend for Wf1a7HoldingSystemBackend {
             PgUnitOfWork::new(pool)
                 .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                     let company = company.clone();
+                    let holding_slug = holding_slug.clone();
                     let kind = kind.clone();
                     let values = values.clone();
                     let key = key.clone();
@@ -296,13 +305,16 @@ impl OwnerWriteBackend for Wf1a7HoldingSystemBackend {
                     Box::pin(async move {
                         execute_on_unit(
                             connection,
-                            &company,
-                            &kind,
-                            values,
-                            now,
-                            &key,
-                            predicate.as_deref(),
-                            target.as_deref(),
+                            OwnerWriteInput {
+                                company_id: &company,
+                                holding_slug: &holding_slug,
+                                kind: &kind,
+                                values: &values,
+                                now,
+                                key: &key,
+                                predicate: predicate.as_deref(),
+                                target: target.as_deref(),
+                            },
                         )
                         .await
                         .map_err(PgTransactionError::Business)

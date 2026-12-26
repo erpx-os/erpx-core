@@ -427,21 +427,36 @@ fn inventory_supports(inventory: &Value, field: &str, direction: FieldDirection)
         })
 }
 
+pub struct MappedFieldInput<'a> {
+    pub role: &'a str,
+    pub scope_kind: &'a str,
+    pub direction: FieldDirection,
+    pub field: &'a str,
+    pub attribute_id: &'a str,
+    pub inventory: &'a Value,
+    pub external_properties: &'a Value,
+    pub stored: Option<&'a Value>,
+    pub attribute: Option<&'a AttributeRow>,
+}
+
 /// TS `mappedFieldChange`. `stored` is the person's stored definition
 /// object (or `None`); missing values arrive as `Value::Null`.
 /// Access quirk preserved: `canEdit` is required only for the read
 /// direction; write sync needs view access to the stored person value.
 pub fn mapped_field_change(
-    role: &str,
-    scope_kind: &str,
-    direction: FieldDirection,
-    field: &str,
-    attribute_id: &str,
-    inventory: &Value,
-    external_properties: &Value,
-    stored: Option<&Value>,
-    attribute: Option<&AttributeRow>,
+    input: MappedFieldInput<'_>,
 ) -> Result<MappedField, BusinessError> {
+    let MappedFieldInput {
+        role,
+        scope_kind,
+        direction,
+        field,
+        attribute_id,
+        inventory,
+        external_properties,
+        stored,
+        attribute,
+    } = input;
     let row = attribute.ok_or_else(mapping_field_changed)?;
     if row.definition.archived {
         return Err(mapping_field_changed());
@@ -683,17 +698,17 @@ pub fn plan_field_sync(
         if mapping.direction != input.direction {
             continue;
         }
-        let mapped = mapped_field_change(
-            &actor.role,
-            &actor.scope_kind,
-            input.direction,
-            &mapping.field,
-            &mapping.attribute_id,
+        let mapped = mapped_field_change(MappedFieldInput {
+            role: &actor.role,
+            scope_kind: &actor.scope_kind,
+            direction: input.direction,
+            field: &mapping.field,
+            attribute_id: &mapping.attribute_id,
             inventory,
-            properties,
-            stored_definition,
-            attributes.get(&mapping.attribute_id),
-        )?;
+            external_properties: properties,
+            stored: stored_definition,
+            attribute: attributes.get(&mapping.attribute_id),
+        })?;
         match input.direction {
             FieldDirection::Read => {
                 values.insert(mapped.attribute_id.clone(), mapped.checked.clone());

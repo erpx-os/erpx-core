@@ -58,22 +58,19 @@ describe('Identity access read-tail r32 wiring', () => {
     expect(calls('adapters/calendar-commands-facts.ts', 'assignmentCompanyUserProbeSql')).toBe(0);
     expect(calls('adapters/collaboration-inbox-sources.ts', 'assignmentCompanyUserProbeSql')).toBe(0);
     expect(calls('adapters/people-lifecycle-facts.ts', 'assignmentCompanyUserProbeSql')).toBe(0);
-    expect(calls('adapters/iam-probe-sql.ts', 'iamMembersPairSql')).toBe(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
     expect(calls('adapters/iam-service.ts', 'iamMembersPairSql')).toBe(0);
 
     const cal = readAbsent('adapters/calendar-commands-facts.ts');
     const col = readAbsent('adapters/collaboration-inbox-sources.ts');
     const plf = readAbsent('adapters/people-lifecycle-facts.ts');
-    const ip = readAbsent('adapters/iam-probe-sql.ts');
     const is = readAbsent('adapters/iam-service.ts');
     expect(plf).toContain('pc_lifecycle_directory_guard');
-    expect(ip).not.toContain('protectedMigrationIdentitySql');
     expect(is).toContain('pc_emergency_member_pair');
 
     expect(cal).not.toContain('db.prepare(`SELECT 1 FROM assignments');
     expect(col).not.toContain('db.prepare(`SELECT 1 FROM assignments WHERE company_id=? AND user_id=?');
     expect(plf).not.toContain('OR EXISTS(SELECT 1 FROM assignments');
-    expect(ip).not.toContain('"SELECT 1 FROM iam_members WHERE company_id=$1 AND user_id=$2 AND (');
     expect(is).not.toContain('"SELECT 1 FROM iam_members WHERE company_id=$1 AND user_id=$2 AND login_policy');
     // The native registry carries every retired head at byte parity.
     const port = readAbsent('adapters/control_read_plan.rs');
@@ -86,10 +83,13 @@ describe('Identity access read-tail r32 wiring', () => {
   test('locks, advisory, native kinds and r1-r31 helpers stay untouched', () => {
     const helper = readAbsent('adapters/read-tail-family-r32.ts');
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    // Lane 142: iam-probe keeps only the live revoked probe; r27/r29/r31 are
-    // retired. Lane 825: r28 is retired whole (native POS role plan).
-    const probeSql = readAbsent('adapters/iam-probe-sql.ts');
-    expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(readAbsent('adapters/record-source-authority.ts')).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(readAbsent('adapters/record-source-authority.ts')).not.toContain('revokedSessionProbeSql');
+    const port = readAbsent('adapters/control_read_plan.rs');
+    expect(port).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
     for (const [rel, name] of [
       ['adapters/read-tail-family-r31.ts', 'workforceActorScopeSql'],
       ['adapters/read-tail-family-r29.ts', 'assignmentActiveProbeSql'],

@@ -5,10 +5,11 @@
 use crate::adapters::target_rollout::PgTargetRolloutRepository;
 use crate::application::BillingFuture;
 use crate::application::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
-use crate::application::target_evidence_command::TargetEvidenceRepository;
+use crate::application::target_evidence_command::{RolloutApproval, TargetEvidenceRepository};
+use crate::application::target_rollout::RolloutFacts;
 use crate::domain::actor::BillingActor;
 use crate::domain::target_evidence_command::{
-    ValidatedCapacity, ValidatedOperatingCost, ValidatedTargetExtra, ValidatedTargetRollout,
+    ValidatedCapacity, ValidatedOperatingCost, ValidatedTargetExtra,
 };
 use crate::domain::target_rollout::TargetRolloutReadiness;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -39,8 +40,7 @@ const ACCOUNT_FOR_UPDATE_SQL: &str =
     "SELECT version FROM billing_accounts WHERE holding_id=$1 FOR UPDATE";
 const AVAILABLE_EVIDENCE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM billing_evidence \
      WHERE id=$1 AND holding_id=$2 AND source_state='available')";
-const INSERT_OPERATING_COST_SQL: &str =
-    "INSERT INTO billing_target_operating_costs\
+const INSERT_OPERATING_COST_SQL: &str = "INSERT INTO billing_target_operating_costs\
      (holding_id,month,category,amount_satang,evidence_id,verified_by,verified_at) \
      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING holding_id";
 const INSERT_CAPACITY_SQL: &str = "INSERT INTO billing_target_capacity_reviews\
@@ -49,11 +49,9 @@ const INSERT_CAPACITY_SQL: &str = "INSERT INTO billing_target_capacity_reviews\
       approved_by,reason,approved_at) \
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) \
      ON CONFLICT DO NOTHING RETURNING holding_id";
-const EXTRA_TARGET_ASSIGNMENT_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM billing_target_assignments \
+const EXTRA_TARGET_ASSIGNMENT_SQL: &str = "SELECT EXISTS(SELECT 1 FROM billing_target_assignments \
      WHERE holding_id=$1 AND effective_month<=$2)";
-const APPROVED_EXTRA_PERIOD_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM billing_target_rated_periods \
+const APPROVED_EXTRA_PERIOD_SQL: &str = "SELECT EXISTS(SELECT 1 FROM billing_target_rated_periods \
      WHERE holding_id=$1 AND month=$2 AND state='approved')";
 const INSERT_TARGET_EXTRA_SQL: &str = "INSERT INTO billing_target_extras\
      (id,holding_id,month,kind,description,amount_satang,service_start,service_end,\
@@ -70,14 +68,11 @@ const INSERT_ROLLOUT_APPROVAL_SQL: &str = "INSERT INTO billing_target_rollout_ap
       minimum_margin_bps,approved_by,reason,approved_at) \
      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING \
      RETURNING holding_id";
-const INCREMENT_ACCOUNT_VERSION_SQL: &str =
-    "UPDATE billing_accounts SET version=version+1 \
+const INCREMENT_ACCOUNT_VERSION_SQL: &str = "UPDATE billing_accounts SET version=version+1 \
      WHERE holding_id=$1 AND version=$2 RETURNING version";
-const INSERT_AUDIT_SQL: &str =
-    "INSERT INTO billing_audit(id,holding_id,actor,action,reason,details_json,created_at) \
+const INSERT_AUDIT_SQL: &str = "INSERT INTO billing_audit(id,holding_id,actor,action,reason,details_json,created_at) \
      VALUES($1,$2,$3,$4,$5,$6,$7)";
-const INSERT_RECEIPT_SQL: &str =
-    "INSERT INTO billing_receipts(id,digest,result_json,created_at) \
+const INSERT_RECEIPT_SQL: &str = "INSERT INTO billing_receipts(id,digest,result_json,created_at) \
      VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING";
 
 async fn serializable(connection: &mut PgConnection) -> Result<(), Error> {
@@ -110,12 +105,10 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
     fn digest<'a>(&'a mut self, value: &'a str) -> BillingFuture<'a, String, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            Ok(
-                sqlx::query_scalar(DIGEST_SQL)
-                    .bind(value)
-                    .fetch_one(&mut *self.connection)
-                    .await?,
-            )
+            Ok(sqlx::query_scalar(DIGEST_SQL)
+                .bind(value)
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -171,9 +164,9 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             Ok(sqlx::query_scalar::<_, bool>(HOLDING_EXISTS_SQL)
-            .bind(holding.as_str())
-            .fetch_one(&mut *self.connection)
-            .await?)
+                .bind(holding.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -183,11 +176,10 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
     ) -> BillingFuture<'a, Option<AccountSnapshot>, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            let row =
-                sqlx::query(ACCOUNT_FOR_UPDATE_SQL)
-                    .bind(holding.as_str())
-                    .fetch_optional(&mut *self.connection)
-                    .await?;
+            let row = sqlx::query(ACCOUNT_FOR_UPDATE_SQL)
+                .bind(holding.as_str())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             row.map(|row| {
                 Ok::<_, Error>(AccountSnapshot {
                     version: i64::from(row.try_get::<i32, _>("version")?),
@@ -205,10 +197,10 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             Ok(sqlx::query_scalar::<_, bool>(AVAILABLE_EVIDENCE_SQL)
-            .bind(id)
-            .bind(holding.as_str())
-            .fetch_one(&mut *self.connection)
-            .await?)
+                .bind(id)
+                .bind(holding.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -224,15 +216,15 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
             serializable(&mut *self.connection).await?;
             let _ = reason;
             let row = sqlx::query(INSERT_OPERATING_COST_SQL)
-            .bind(holding.as_str())
-            .bind(&draft.target_month)
-            .bind(&draft.category)
-            .bind(draft.amount_satang)
-            .bind(&draft.evidence_id)
-            .bind(actor.user_id.as_str())
-            .bind(now.get())
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(holding.as_str())
+                .bind(&draft.target_month)
+                .bind(&draft.category)
+                .bind(draft.amount_satang)
+                .bind(&draft.evidence_id)
+                .bind(actor.user_id.as_str())
+                .bind(now.get())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.is_some())
         })
     }
@@ -248,19 +240,19 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(INSERT_CAPACITY_SQL)
-            .bind(holding.as_str())
-            .bind(&draft.target_month)
-            .bind(draft.projected_original_bytes)
-            .bind(draft.primary_available_bytes)
-            .bind(draft.backup_available_bytes)
-            .bind(draft.reserved_bytes)
-            .bind(draft.company_limit_bytes)
-            .bind(&draft.evidence_id)
-            .bind(actor.user_id.as_str())
-            .bind(reason)
-            .bind(now.get())
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(holding.as_str())
+                .bind(&draft.target_month)
+                .bind(draft.projected_original_bytes)
+                .bind(draft.primary_available_bytes)
+                .bind(draft.backup_available_bytes)
+                .bind(draft.reserved_bytes)
+                .bind(draft.company_limit_bytes)
+                .bind(&draft.evidence_id)
+                .bind(actor.user_id.as_str())
+                .bind(reason)
+                .bind(now.get())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.is_some())
         })
     }
@@ -273,10 +265,10 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             Ok(sqlx::query_scalar::<_, bool>(EXTRA_TARGET_ASSIGNMENT_SQL)
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_one(&mut *self.connection)
-            .await?)
+                .bind(holding.as_str())
+                .bind(month)
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -288,10 +280,10 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             Ok(sqlx::query_scalar::<_, bool>(APPROVED_EXTRA_PERIOD_SQL)
-            .bind(holding.as_str())
-            .bind(month)
-            .fetch_one(&mut *self.connection)
-            .await?)
+                .bind(holding.as_str())
+                .bind(month)
+                .fetch_one(&mut *self.connection)
+                .await?)
         })
     }
 
@@ -306,19 +298,19 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(INSERT_TARGET_EXTRA_SQL)
-            .bind(holding.as_str())
-            .bind(&draft.target_month)
-            .bind(&draft.extra_kind)
-            .bind(&draft.note)
-            .bind(draft.amount_satang)
-            .bind(draft.service_start)
-            .bind(draft.service_end)
-            .bind(&draft.evidence_id)
-            .bind(actor.user_id.as_str())
-            .bind(reason)
-            .bind(now.get())
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(holding.as_str())
+                .bind(&draft.target_month)
+                .bind(&draft.extra_kind)
+                .bind(&draft.note)
+                .bind(draft.amount_satang)
+                .bind(draft.service_start)
+                .bind(draft.service_end)
+                .bind(&draft.evidence_id)
+                .bind(actor.user_id.as_str())
+                .bind(reason)
+                .bind(now.get())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.is_some())
         })
     }
@@ -327,33 +319,21 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             sqlx::query(LOCK_ROLLOUT_SOURCES_SQL)
-            .execute(&mut *self.connection)
-            .await?;
+                .execute(&mut *self.connection)
+                .await?;
             Ok(())
         })
     }
 
     fn rollout_readiness<'a>(
         &'a mut self,
-        holding: &'a HoldingId,
-        effective_month: &'a str,
-        shadow_month_1: &'a str,
-        shadow_month_2: &'a str,
-        minimum_margin_bps: i64,
-        now: TimestampMillis,
-        storage_limit: i64,
+        facts: RolloutFacts<'a>,
     ) -> BillingFuture<'a, TargetRolloutReadiness, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             crate::application::target_rollout::read_target_rollout_readiness_for_months(
                 &mut PgTargetRolloutRepository::new(self.connection),
-                holding,
-                effective_month,
-                shadow_month_1,
-                shadow_month_2,
-                minimum_margin_bps,
-                now,
-                storage_limit,
+                facts,
             )
             .await
         })
@@ -361,27 +341,30 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
 
     fn insert_rollout_approval<'a>(
         &'a mut self,
-        draft: &'a ValidatedTargetRollout,
-        holding: &'a HoldingId,
-        shadow_month_1: &'a str,
-        shadow_month_2: &'a str,
-        actor: &'a BillingActor,
-        reason: &'a str,
-        now: TimestampMillis,
+        approval: RolloutApproval<'a>,
     ) -> BillingFuture<'a, bool, Self::Error> {
+        let RolloutApproval {
+            draft,
+            holding,
+            shadow_month_1,
+            shadow_month_2,
+            actor,
+            reason,
+            now,
+        } = approval;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(INSERT_ROLLOUT_APPROVAL_SQL)
-            .bind(holding.as_str())
-            .bind(&draft.target_month)
-            .bind(shadow_month_1)
-            .bind(shadow_month_2)
-            .bind(draft.minimum_margin_bps)
-            .bind(actor.user_id.as_str())
-            .bind(reason)
-            .bind(now.get())
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(holding.as_str())
+                .bind(&draft.target_month)
+                .bind(shadow_month_1)
+                .bind(shadow_month_2)
+                .bind(draft.minimum_margin_bps)
+                .bind(actor.user_id.as_str())
+                .bind(reason)
+                .bind(now.get())
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.is_some())
         })
     }
@@ -394,10 +377,10 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(INCREMENT_ACCOUNT_VERSION_SQL)
-            .bind(holding.as_str())
-            .bind(expected_version)
-            .fetch_optional(&mut *self.connection)
-            .await?;
+                .bind(holding.as_str())
+                .bind(expected_version)
+                .fetch_optional(&mut *self.connection)
+                .await?;
             Ok(row.map(|row| i64::from(row.get::<i32, _>("version"))))
         })
     }
@@ -410,16 +393,16 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(INSERT_AUDIT_SQL)
-            .bind(format!("billing-audit-{}", entry.key))
-            .bind(entry.target.as_str())
-            .bind(entry.actor.user_id.as_str())
-            .bind(entry.action)
-            .bind(entry.reason)
-            .bind(entry.details_json)
-            .bind(now.get())
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
+                .bind(format!("billing-audit-{}", entry.key))
+                .bind(entry.target.as_str())
+                .bind(entry.actor.user_id.as_str())
+                .bind(entry.action)
+                .bind(entry.reason)
+                .bind(entry.details_json)
+                .bind(now.get())
+                .execute(&mut *self.connection)
+                .await?
+                .rows_affected();
             Ok(changed == 1)
         })
     }
@@ -434,13 +417,13 @@ impl TargetEvidenceRepository for PgTargetEvidenceRepository<'_> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let changed = sqlx::query(INSERT_RECEIPT_SQL)
-            .bind(key)
-            .bind(digest)
-            .bind(result_json)
-            .bind(now.get())
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
+                .bind(key)
+                .bind(digest)
+                .bind(result_json)
+                .bind(now.get())
+                .execute(&mut *self.connection)
+                .await?
+                .rows_affected();
             Ok(changed == 1)
         })
     }
@@ -513,11 +496,7 @@ mod tests {
             assert!(at > previous, "{sql} {needle}");
             previous = at;
         }
-        assert_eq!(
-            count_bind(sql, count + 1),
-            0,
-            "{sql} must stop at ${count}"
-        );
+        assert_eq!(count_bind(sql, count + 1), 0, "{sql} must stop at ${count}");
     }
 
     #[test]

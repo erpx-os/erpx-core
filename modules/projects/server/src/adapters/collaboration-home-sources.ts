@@ -3,7 +3,7 @@ import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/t
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 import {readPurchasedAccess, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {projectsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 import {hasPermission} from '@erpx/platform-contracts/permissions';

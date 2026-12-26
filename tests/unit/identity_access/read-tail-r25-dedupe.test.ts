@@ -42,18 +42,25 @@ describe('Identity access read-tail r25 active role probe family', () => {
   test('introduces no write or lock and leaves locks/session authority/native kinds/earlier helpers untouched', () => {
     expect(helperSrc).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     // lock families remain exactly where they were
-    expect(readAbsent('adapters/payroll-cancellation-grant.ts')).toContain('PC_PAYROLL_CANCELLATION_LOCK');
+    expect(readAbsent('adapters/payroll-cancellation-grant.ts')).toContain('"pc_payroll_cancellation_grant"');
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const PC_PAYROLL_CANCELLATION_LOCK: &str = "pc_payroll_cancellation_lock"');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/product-sso-store.ts')).not.toContain('SELECT * FROM sso_browser_transactions WHERE id=? FOR UPDATE');
     expect(readAbsent('adapters/account_sso_postgres.rs')).toContain('SELECT * FROM sso_browser_transactions WHERE id=$1 FOR UPDATE');
-    // earlier-round iam-probe helpers retired in lane 142; only the live
-    // revoked-session probe remains, byte-identical.
     const probeSql = readAbsent('adapters/iam-probe-sql.ts');
     for (const h of [
       'projectAuthorityProbeSql', 'roleAllowsSql', 'samePersonSql', 'activeRecipientsSql',
       'idNameByUserIdsSql', 'verifiedUserEmailSql', 'grantProbeSql', 'publishedRoleSql',
     ]) expect((probeSql.match(new RegExp(`export const ${h} =`, 'g')) ?? []).length, h).toBe(0);
-    expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    const plan = readAbsent('adapters/control_read_plan.rs');
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe"');
+    expect(plan).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =');
+    expect(plan.match(/pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?');
+    expect(plan.match(/pub const SQL_REVOKED_SESSION_QUERY: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3');
+    const authority = readAbsent('adapters/record-source-authority.ts');
+    expect(authority).toContain("NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect((authority.match(/\brevokedSessionProbeSql\b/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/identity-user-projection-family-r18.ts').match(/export const userAttributeByIdSql =/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/identity-user-projection-family-r21.ts').match(/export const userAttributeByIdExtendedSql =/g) ?? []).length).toBe(0);
   });

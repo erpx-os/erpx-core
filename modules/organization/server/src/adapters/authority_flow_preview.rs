@@ -402,7 +402,7 @@ pub async fn handle_flow_preview<R: AuthorityFlowPreviewRead + ?Sized>(
     actor: &FlowPreviewActor,
     raw: &Value,
 ) -> Result<Value, BusinessError> {
-    if actor.company_id.is_empty() || actor.company_id.len() > 200 {
+    if actor.company_id.is_empty() || actor.company_id.chars().count() > 200 {
         return Err(BusinessError::invalid(
             "ORGANIZATION_AUTHORITY_READ_INVALID",
             "Use one bounded Organization authority read.",

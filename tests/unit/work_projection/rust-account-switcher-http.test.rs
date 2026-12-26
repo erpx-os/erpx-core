@@ -10,9 +10,10 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_work_projection_server::public::account_switcher::{
     AccountSwitcherBackend, AccountSwitcherFuture, AccountSwitcherHttpState, AccountSwitcherTarget,
-    FrontRoleScope, HoldingWorkspaceScope, ProviderChoice, ProviderContext, SwitcherRole,
-    SwitcherRoleVersion, SwitcherRoles, SwitcherUser, SwitcherWorkspace, SwitcherWorkspaceKind,
-    account_switcher_router,
+    FrontRoleScope, HoldingWorkspaceScope, ProviderChoice, ProviderContext, SwitcherPageAccess,
+    SwitcherRole, SwitcherRoleVersion, SwitcherRoles, SwitcherUser, SwitcherWorkspace,
+    SwitcherWorkspaceKind, account_switcher_router, holding_front_ui_url, holding_ui_url,
+    parse_holding_route_internal,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -44,6 +45,27 @@ fn work_workspace() -> SwitcherWorkspace {
     }
 }
 
+fn manufacturing_workspace() -> SwitcherWorkspace {
+    SwitcherWorkspace {
+        key: "https://manufacturing.example.test/launch?app=manufacturing".into(),
+        label: "Acme · Acme Co · Manufacturing".into(),
+        kind: SwitcherWorkspaceKind::Work,
+        holding: "Acme".into(),
+        company: "Acme Co".into(),
+        workspace: "Acme Co".into(),
+        branch: None,
+        scope: HoldingWorkspaceScope::Holding {
+            holding_slug: "acme".into(),
+        },
+        purchase_purpose: Some("new-work".into()),
+        source_record: false,
+        management: false,
+        product_id: "manufacturing".into(),
+        company_id: "company-1".into(),
+        target: "/holdings/acme/production/orders".into(),
+    }
+}
+
 fn front_workspace() -> SwitcherWorkspace {
     SwitcherWorkspace {
         key: "https://pos.example.test/launch?app=pos".into(),
@@ -70,6 +92,10 @@ fn front_workspace() -> SwitcherWorkspace {
 struct Fake {
     calls: Arc<Mutex<Vec<String>>>,
     provider_denied: bool,
+    page_denied: bool,
+    page_choose_role: bool,
+    with_manufacturing: bool,
+    holding_slug: Option<String>,
 }
 
 impl Fake {
@@ -77,6 +103,10 @@ impl Fake {
         Arc::new(Self {
             calls: Arc::new(Mutex::new(Vec::new())),
             provider_denied: true,
+            page_denied: false,
+            page_choose_role: false,
+            with_manufacturing: false,
+            holding_slug: None,
         })
     }
     fn record(&self, call: &str) {
@@ -105,7 +135,11 @@ impl AccountSwitcherBackend for Fake {
     ) -> AccountSwitcherFuture<'a, Vec<SwitcherWorkspace>> {
         Box::pin(async move {
             self.record("workspaces");
-            Ok(vec![work_workspace(), front_workspace()])
+            let mut choices = vec![work_workspace(), front_workspace()];
+            if self.with_manufacturing {
+                choices.push(manufacturing_workspace());
+            }
+            Ok(choices)
         })
     }
 
@@ -241,6 +275,83 @@ impl AccountSwitcherBackend for Fake {
         Some(format!(
             "https://{product_id}.example.test/sso/start?next={path}"
         ))
+    }
+
+    fn product_page_access<'a>(
+        &'a self,
+        _: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+        Box::pin(async move {
+            self.record(&format!(
+                "product_page_access:{}:{path}",
+                workspace.product_id
+            ));
+            if self.page_denied {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "PRODUCT_ROLE_REQUIRED",
+                    "None of your current roles can open this product page in this workspace.",
+                ));
+            }
+            Ok(SwitcherPageAccess {
+                target: if self.page_choose_role {
+                    None
+                } else {
+                    Some(path.to_owned())
+                },
+                choose_role: format!(
+                    "/choose-work-role?companyId={}&next={path}",
+                    workspace.company_id
+                ),
+            })
+        })
+    }
+
+    fn admin_page_access<'a>(
+        &'a self,
+        _: &'a HeaderMap,
+        workspace: &'a SwitcherWorkspace,
+        path: &'a str,
+    ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+        Box::pin(async move {
+            self.record(&format!("admin_page_access:{path}"));
+            if self.page_denied {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "ADMIN_ROLE_REQUIRED",
+                    "None of your current roles can open this Admin page in this workspace.",
+                ));
+            }
+            Ok(SwitcherPageAccess {
+                target: if self.page_choose_role {
+                    None
+                } else {
+                    Some(path.to_owned())
+                },
+                choose_role: format!(
+                    "/admin/choose-work-role?companyId={}&next={path}",
+                    workspace.company_id
+                ),
+            })
+        })
+    }
+
+    fn holding_host_for_host(&self, _host: &str) -> Option<String> {
+        self.holding_slug.clone()
+    }
+
+    fn parse_holding_route(&self, holding_slug: &str, pathname: &str) -> Option<String> {
+        parse_holding_route_internal(holding_slug, pathname, false)
+    }
+
+    fn holding_ui_url(&self, value: &str, company: Option<&str>) -> Option<String> {
+        holding_ui_url(value, company, false)
+    }
+
+    fn holding_front_ui_url(&self, value: &str, app: &str) -> Option<String> {
+        holding_front_ui_url(value, app, false)
     }
 }
 
@@ -454,6 +565,22 @@ fn provider_read_failure_beyond_denied_propagates() {
         fn product_handoff(&self, _: &str, _: &str) -> Option<String> {
             None
         }
+        fn product_page_access<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+            _: &'a SwitcherWorkspace,
+            _: &'a str,
+        ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+            Box::pin(async move { unreachable!() })
+        }
+        fn admin_page_access<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+            _: &'a SwitcherWorkspace,
+            _: &'a str,
+        ) -> AccountSwitcherFuture<'a, SwitcherPageAccess> {
+            Box::pin(async move { unreachable!() })
+        }
     }
     let state = AccountSwitcherHttpState::new(vec![AccountSwitcherTarget {
         host: HOST.into(),
@@ -541,6 +668,10 @@ fn provider_cas_fails_before_idempotency_key_validation() {
     let fake = Arc::new(Fake {
         calls: Arc::new(Mutex::new(Vec::new())),
         provider_denied: false,
+        page_denied: false,
+        page_choose_role: false,
+        with_manufacturing: false,
+        holding_slug: None,
     });
     let state = state(fake.clone());
     // Stale revision + missing key: TS checks CAS first (:86-87).
@@ -570,6 +701,10 @@ fn provider_selection_requires_captured_key_then_selects() {
             let clone = Fake {
                 calls: fake.calls.clone(),
                 provider_denied: false,
+                page_denied: false,
+                page_choose_role: false,
+                with_manufacturing: false,
+                holding_slug: None,
             };
             Arc::new(clone)
         },
@@ -605,6 +740,10 @@ fn provider_selection_on_admin_audience_stays_on_host() {
     let fake = Arc::new(Fake {
         calls: Arc::new(Mutex::new(Vec::new())),
         provider_denied: false,
+        page_denied: false,
+        page_choose_role: false,
+        with_manufacturing: false,
+        holding_slug: None,
     });
     let state = AccountSwitcherHttpState::new(vec![AccountSwitcherTarget {
         host: ADMIN_HOST.into(),
@@ -709,6 +848,263 @@ fn front_selection_checks_daily_option_before_selecting() {
         "calls: {:?}",
         fake.calls()
     );
+}
+
+const MFG_HOST: &str = "manufacturing.erpxbrowser.test:3102";
+const MFG_ORIGIN: &str = "http://127.0.0.1:3104";
+const APPS_HANDOFF: &str = "https://apps.example.test/sso/start?next=/";
+
+fn cont_fake(
+    page_denied: bool,
+    page_choose_role: bool,
+    provider_denied: bool,
+    holding_slug: Option<&str>,
+) -> Arc<Fake> {
+    Arc::new(Fake {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        provider_denied,
+        page_denied,
+        page_choose_role,
+        with_manufacturing: true,
+        holding_slug: holding_slug.map(str::to_owned),
+    })
+}
+
+fn continue_state(backend: Arc<Fake>) -> AccountSwitcherHttpState {
+    AccountSwitcherHttpState::new(vec![
+        AccountSwitcherTarget {
+            host: HOST.into(),
+            audience: "sales".into(),
+            origin: ORIGIN.into(),
+            backend: backend.clone(),
+        },
+        AccountSwitcherTarget {
+            host: ADMIN_HOST.into(),
+            audience: "admin".into(),
+            origin: ADMIN_ORIGIN.into(),
+            backend: backend.clone(),
+        },
+        AccountSwitcherTarget {
+            host: MFG_HOST.into(),
+            audience: "manufacturing".into(),
+            origin: MFG_ORIGIN.into(),
+            backend,
+        },
+    ])
+    .unwrap()
+}
+
+fn enc(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn continue_query(next: &str, extra: &str) -> String {
+    let base = format!("next={}", enc(next));
+    if extra.is_empty() {
+        base
+    } else {
+        format!("{base}&{extra}")
+    }
+}
+
+async fn body_string(response: Response) -> String {
+    let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn location_of(response: &Response) -> String {
+    response.headers()["location"].to_str().unwrap().to_owned()
+}
+
+#[test]
+fn continue_valid_manufacturing_target_redirects_303() {
+    let fake = cont_fake(false, false, true, None);
+    let state = continue_state(fake.clone());
+    let query = continue_query(
+        "/holdings/acme/production/orders/123",
+        "companyId=company-1",
+    );
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location_of(&response),
+        format!("{MFG_ORIGIN}/holdings/acme/production/orders/123")
+    );
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    assert_eq!(response.headers()["referrer-policy"], "no-referrer");
+    assert!(
+        fake.calls().contains(
+            &"product_page_access:manufacturing:/holdings/acme/production/orders/123".to_owned()
+        ),
+        "calls: {:?}",
+        fake.calls()
+    );
+    assert!(
+        !fake.calls().iter().any(|call| call.starts_with("select_")),
+        "calls: {:?}",
+        fake.calls()
+    );
+}
+
+#[test]
+fn continue_denied_and_cross_holding_fall_back_without_entry() {
+    let fake = cont_fake(true, false, true, None);
+    let state = continue_state(fake.clone());
+    let query = continue_query(
+        "/holdings/acme/production/orders/123",
+        "companyId=company-1",
+    );
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location_of(&response), APPS_HANDOFF);
+    assert!(
+        !fake.calls().iter().any(|call| call.starts_with("select_")),
+        "calls: {:?}",
+        fake.calls()
+    );
+
+    let fake = cont_fake(false, false, true, Some("acme"));
+    let state = continue_state(fake.clone());
+    let query = continue_query(
+        "/holdings/northstar/production/orders/123",
+        "companyId=company-1",
+    );
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location_of(&response), APPS_HANDOFF);
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("product_page_access")),
+        "calls: {:?}",
+        fake.calls()
+    );
+}
+
+#[test]
+fn continue_resume_ok_false_and_fallback_false() {
+    let fake = cont_fake(false, false, true, None);
+    let state = continue_state(fake.clone());
+    let query = continue_query("/holdings/acme/production/orders", "resume=1&account=user-1");
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"),
+        "content-type: {:?}",
+        response.headers()["content-type"]
+    );
+    let csp = response.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(csp.contains(&format!("frame-ancestors {MFG_ORIGIN}")), "csp: {csp}");
+    let nonce = csp
+        .split("nonce-")
+        .nth(1)
+        .and_then(|rest| rest.split('\'').next())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!nonce.is_empty(), "csp: {csp}");
+    let text = block_on(body_string(response));
+    assert!(text.contains(&format!("nonce=\"{nonce}\"")), "body: {text}");
+    assert!(text.contains("\"erpx:account-resumed\""), "body: {text}");
+    assert!(text.contains("\"ok\":true"), "body: {text}");
+    assert!(text.contains("\"userId\":\"user-1\""), "body: {text}");
+
+    let query = continue_query("/holdings/acme/production/orders", "resume=1&account=someone-else");
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = block_on(body_string(response));
+    assert!(text.contains("\"ok\":false"), "body: {text}");
+
+    let fake = cont_fake(true, false, true, None);
+    let state = continue_state(fake.clone());
+    let query = continue_query("/holdings/acme/production/orders", "resume=1&account=user-1");
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = block_on(body_string(response));
+    assert!(text.contains("\"ok\":false"), "body: {text}");
+}
+
+#[test]
+fn continue_open_redirect_next_lands_on_root() {
+    let fake = cont_fake(false, false, true, None);
+    let state = continue_state(fake.clone());
+    for next in ["https://evil.test/x", "//evil.test/x", "/sso/start?next=/holdings/acme/home"] {
+        let query = continue_query(next, "");
+        let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "next: {next}");
+        assert_eq!(location_of(&response), format!("{MFG_ORIGIN}/"), "next: {next}");
+    }
+}
+
+#[test]
+fn continue_choose_role_when_no_live_selection() {
+    let fake = cont_fake(false, true, true, None);
+    let state = continue_state(fake.clone());
+    let query = continue_query(
+        "/holdings/acme/production/orders/123",
+        "companyId=company-1",
+    );
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location_of(&response),
+        format!(
+            "{MFG_ORIGIN}/choose-work-role?companyId=company-1&next=/holdings/acme/production/orders/123"
+        )
+    );
+}
+
+#[test]
+fn continue_holding_final_rewrite_to_holding_host() {
+    let fake = cont_fake(false, false, true, Some("acme"));
+    let state = continue_state(fake.clone());
+    let query = continue_query(
+        "/holdings/acme/production/orders/123",
+        "companyId=company-1",
+    );
+    let response = block_on(state.account_continue(&headers(MFG_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location_of(&response),
+        "https://acme.jesadakorn.com/manufacturing/orders/123?company=company-1"
+    );
+}
+
+#[test]
+fn continue_admin_provider_read_then_from_and_denied_fallback() {
+    let fake = cont_fake(false, false, false, None);
+    let allowed_state = state(fake.clone());
+    let query = continue_query("/provider", "");
+    let response =
+        block_on(allowed_state.account_continue(&headers(ADMIN_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location_of(&response), format!("{ADMIN_ORIGIN}/provider"));
+    assert!(
+        fake.calls().contains(&"provider_read".to_owned()),
+        "calls: {:?}",
+        fake.calls()
+    );
+
+    let fake = cont_fake(false, false, true, None);
+    let denied_state = state(fake.clone());
+    let response = block_on(denied_state.account_continue(&headers(ADMIN_HOST, None), Some(&query)));
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location_of(&response), APPS_HANDOFF);
 }
 
 #[test]

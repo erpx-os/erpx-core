@@ -61,6 +61,7 @@ pub async fn read_current_field_service_asset(
         .await?
         .map(|facts| CurrentFieldServiceAssetReference { facts, unit }))
 }
+const ASSET_REFERENCE_SQL: &str = "SELECT CASE WHEN char_length(branch_id)<=200 THEN branch_id END branch_id,CASE WHEN char_length(department_id)<=200 THEN department_id END department_id,char_length(department_id)::bigint department_chars,CASE WHEN char_length(lifecycle_status)<=32 THEN lifecycle_status END lifecycle_status,CASE WHEN char_length(warranty_end::text)<=200 THEN warranty_end::text END warranty_end,char_length(warranty_end::text)::bigint warranty_chars,version::bigint version FROM operational_assets WHERE id=$1 AND company_id=$2 FOR SHARE";
 async fn read(
     c: &mut PgConnection,
     holding: &HoldingId,
@@ -69,10 +70,10 @@ async fn read(
 ) -> Result<Option<FieldServiceAssetFacts>, Error> {
     // Existing source joins by Company/branch only. Department and lifecycle
     // are retained facts, not a newly added existing-parts eligibility filter.
-    let row=sqlx::query("SELECT CASE WHEN octet_length(branch_id)<=200 THEN branch_id END branch_id,CASE WHEN octet_length(department_id)<=200 THEN department_id END department_id,octet_length(department_id)::bigint department_bytes,CASE WHEN octet_length(lifecycle_status)<=32 THEN lifecycle_status END lifecycle_status,CASE WHEN octet_length(warranty_end::text)<=200 THEN warranty_end::text END warranty_end,octet_length(warranty_end::text)::bigint warranty_bytes,version::bigint version FROM operational_assets WHERE id=$1 AND company_id=$2 FOR SHARE")
+    let row=sqlx::query(ASSET_REFERENCE_SQL)
         .bind(id.as_str()).bind(company.as_str()).fetch_optional(c).await?;
     let Some(row) = row else { return Ok(None) };
-    for field in ["department_bytes", "warranty_bytes"] {
+    for field in ["department_chars", "warranty_chars"] {
         if row
             .try_get::<Option<i64>, _>(field)?
             .is_some_and(|n| n > 200)
@@ -173,15 +174,16 @@ pub async fn read_current_field_service_physical_asset(
         .await?
         .map(|facts| CurrentFieldServicePhysicalAsset { facts, unit }))
 }
+const PHYSICAL_ASSET_SQL: &str = "SELECT CASE WHEN char_length(branch_id)::bigint+coalesce(char_length(department_id),0)::bigint<=2097152 THEN branch_id END branch_id,CASE WHEN char_length(branch_id)::bigint+coalesce(char_length(department_id),0)::bigint<=2097152 THEN department_id END department_id,char_length(branch_id)::bigint+coalesce(char_length(department_id),0)::bigint scope_chars,CASE WHEN char_length(lifecycle_status)<=32 THEN lifecycle_status END lifecycle_status,CASE WHEN char_length(warranty_end::text)<=200 THEN warranty_end::text END warranty_end,char_length(warranty_end::text)::bigint warranty_chars,version::bigint version FROM operational_assets WHERE id=$1 AND company_id=$2 FOR SHARE";
 async fn read_physical(
     c: &mut PgConnection,
     holding: &HoldingId,
     company: &CompanyId,
     id: &str,
 ) -> Result<Option<FieldServicePhysicalAssetFacts>, Error> {
-    let row=sqlx::query("SELECT CASE WHEN octet_length(branch_id)::bigint+coalesce(octet_length(department_id),0)::bigint<=2097152 THEN branch_id END branch_id,CASE WHEN octet_length(branch_id)::bigint+coalesce(octet_length(department_id),0)::bigint<=2097152 THEN department_id END department_id,octet_length(branch_id)::bigint+coalesce(octet_length(department_id),0)::bigint scope_bytes,CASE WHEN octet_length(lifecycle_status)<=32 THEN lifecycle_status END lifecycle_status,CASE WHEN octet_length(warranty_end::text)<=200 THEN warranty_end::text END warranty_end,octet_length(warranty_end::text)::bigint warranty_bytes,version::bigint version FROM operational_assets WHERE id=$1 AND company_id=$2 FOR SHARE").bind(id).bind(company.as_str()).fetch_optional(c).await?;
+    let row=sqlx::query(PHYSICAL_ASSET_SQL).bind(id).bind(company.as_str()).fetch_optional(c).await?;
     let Some(row) = row else { return Ok(None) };
-    for (field, max) in [("scope_bytes", 2097152), ("warranty_bytes", 200)] {
+    for (field, max) in [("scope_chars", 2097152), ("warranty_chars", 200)] {
         if row
             .try_get::<Option<i64>, _>(field)?
             .is_some_and(|n| n > max)
@@ -262,4 +264,40 @@ async fn agreement_link_image(
     workspace_department: Option<&str>,
 ) -> Result<Option<String>, Error> {
     Ok(sqlx::query_scalar("SELECT encode(sha256(convert_to(to_jsonb(a)::text,'UTF8')),'hex') FROM operational_assets a WHERE a.id=$1 AND a.company_id=$2 AND a.branch_id=$3 AND a.lifecycle_status NOT IN ('retired','retirement_pending') AND ($4::text IS NULL OR a.department_id=$4) FOR SHARE OF a").bind(id).bind(company.as_str()).bind(branch).bind(workspace_department).fetch_optional(c).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_reference_sql_counts_text_in_scalars() {
+        for fragment in [
+            "char_length(branch_id)<=200",
+            "char_length(department_id)<=200",
+            "char_length(department_id)::bigint department_chars",
+            "char_length(lifecycle_status)<=32",
+            "char_length(warranty_end::text)<=200",
+            "char_length(warranty_end::text)::bigint warranty_chars",
+        ] {
+            assert!(ASSET_REFERENCE_SQL.contains(fragment), "{fragment}");
+        }
+        assert!(!ASSET_REFERENCE_SQL.contains("octet_length"));
+        assert!(!ASSET_REFERENCE_SQL.contains("_bytes"));
+    }
+
+    #[test]
+    fn physical_asset_sql_counts_scope_text_in_scalars() {
+        for fragment in [
+            "char_length(branch_id)::bigint+coalesce(char_length(department_id),0)::bigint<=2097152",
+            "char_length(branch_id)::bigint+coalesce(char_length(department_id),0)::bigint scope_chars",
+            "char_length(lifecycle_status)<=32",
+            "char_length(warranty_end::text)<=200",
+            "char_length(warranty_end::text)::bigint warranty_chars",
+        ] {
+            assert!(PHYSICAL_ASSET_SQL.contains(fragment), "{fragment}");
+        }
+        assert!(!PHYSICAL_ASSET_SQL.contains("octet_length"));
+        assert!(!PHYSICAL_ASSET_SQL.contains("_bytes"));
+    }
 }

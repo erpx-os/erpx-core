@@ -145,6 +145,21 @@ pub(crate) fn limit_exceeded() -> BusinessError {
     )
 }
 
+pub fn specification_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "SPECIFICATION_NOT_FOUND",
+        "Specification not found.",
+    )
+}
+
+pub fn specification_id_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MANUFACTURING_BOM_REQUEST_INVALID",
+        "Use a bounded Manufacturing specification id.",
+    )
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct BomLine {
     pub id: String,
@@ -217,22 +232,30 @@ pub(crate) fn js_trim(value: &str) -> &str {
 }
 
 pub(crate) fn text_trimmed(value: &str, minimum: usize, maximum: usize) -> bool {
-    // TS `trimmed(min, max)`: `[...value].length >= minimum` (code points)
-    // and `TextEncoder` byte length `<= maximum`, plus trim edges.
     let chars = value.chars().count();
-    let bytes = value.len();
-    // `char::is_control` is intentionally the full superset (including C1
-    // controls) that the TypeScript transport permits; this native read
-    // fails closed there instead of accepting it.
     chars >= minimum
-        && bytes <= maximum
+        && chars <= maximum
         && js_trim(value) == value
         && !value.chars().any(char::is_control)
 }
 
 pub(crate) fn text_bare(value: &str, minimum: usize, maximum: usize) -> bool {
-    // TS bare `text(max)`: `TextEncoder` byte length in `[minimum, maximum]`,
-    // plus trim edges (no char-min).
+    let chars = value.chars().count();
+    chars >= minimum
+        && chars <= maximum
+        && js_trim(value) == value
+        && !value.chars().any(char::is_control)
+}
+
+fn dual_trimmed(value: &str, minimum: usize, maximum: usize) -> bool {
+    let chars = value.chars().count();
+    chars >= minimum
+        && value.len() <= maximum
+        && js_trim(value) == value
+        && !value.chars().any(char::is_control)
+}
+
+fn dual_bare(value: &str, minimum: usize, maximum: usize) -> bool {
     let bytes = value.len();
     bytes >= minimum
         && bytes <= maximum
@@ -266,15 +289,15 @@ fn valid_line(line: &BomLine, specification: &BomSpecification) -> bool {
         && line
             .substitution_group
             .as_deref()
-            .is_none_or(|value| text_bare(value, 1, 80))
+            .is_none_or(|value| dual_bare(value, 1, 80))
 }
 
 fn valid_operation(operation: &BomOperation, specification: &BomSpecification) -> bool {
     identifier(&operation.id)
         && operation.specification_id == specification.id
         && identifier(&operation.resource_id)
-        && text_trimmed(&operation.resource_name, 2, 160)
-        && text_trimmed(&operation.name, 2, 160)
+        && dual_trimmed(&operation.resource_name, 2, 160)
+        && dual_trimmed(&operation.name, 2, 160)
         && nonnegative(operation.setup_minutes)
         && positive(operation.run_minutes_per_batch)
         && nonnegative(operation.ordinal)
@@ -283,7 +306,7 @@ fn valid_operation(operation: &BomOperation, specification: &BomSpecification) -
 fn valid_specification(specification: &BomSpecification, company: &CompanyId) -> bool {
     identifier(&specification.id)
         && specification.company_id == company.as_str()
-        && text_trimmed(&specification.name, 2, 160)
+        && dual_trimmed(&specification.name, 2, 160)
         && valid_mode(&specification.mode)
         && identifier(&specification.output_product_id)
         && positive(specification.batch_quantity_milli)

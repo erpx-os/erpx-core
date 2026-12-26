@@ -135,8 +135,8 @@ pub fn check_project(row: &ProjectRow) -> Result<(), BusinessError> {
         || !valid_id(&row.company_id)
         || !valid_id(&row.owner_user_id)
         || row.title.is_empty()
-        || row.title.len() > 200
-        || row.description.len() > 10_000
+        || row.title.chars().count() > 200
+        || row.description.chars().count() > 10_000
         || !matches!(row.lifecycle_status.as_str(), "active" | "handoff_pending" | "completed" | "cancelled")
         || row.version < 1
         || row.updated_at < 0
@@ -182,7 +182,7 @@ pub(crate) fn unavailable() -> BusinessError {
 /// can reach a query or a route segment.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && RecordId::new(value).is_ok()
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte)
@@ -191,7 +191,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -246,7 +246,7 @@ pub fn handoff_scope(
 }
 
 fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 pub fn check_handoff(row: &HandoffRow) -> Result<(), BusinessError> {
@@ -282,7 +282,7 @@ pub fn check_handoff_work(row: &HandoffWorkRow) -> Result<(), BusinessError> {
 }
 
 fn parse_minor(value: &str) -> Option<i64> {
-    if value.is_empty() || value.len() > 19 {
+    if value.is_empty() || value.chars().count() > 19 {
         return None;
     }
     value.parse::<i64>().ok()
@@ -309,7 +309,7 @@ pub fn check_work_log(row: &WorkLogRow) -> Result<(), BusinessError> {
     if !valid_id(&row.id)
         || !valid_id(&row.project_id)
         || !valid_id(&row.user_id)
-        || row.work_date.len() != 10
+        || row.work_date.chars().count() != 10
         || row.minutes < 1
         || row.minutes > 1440
         || !matches!(row.state.as_str(), "submitted" | "approved" | "rejected")
@@ -397,6 +397,28 @@ mod tests {
         let mut bad = row;
         bad.lifecycle_status = "unknown".into();
         assert!(check_project(&bad).is_err());
+    }
+
+    #[test]
+    fn visible_project_row_bounds_count_unicode_scalars() {
+        let mut row = ProjectRow {
+            id: "project-1".into(),
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            title: "ก".repeat(200),
+            description: "ก".repeat(10_000),
+            owner_user_id: "user-1".into(),
+            lifecycle_status: "active".into(),
+            version: 1,
+            updated_at: 1,
+        };
+        assert!(check_project(&row).is_ok());
+        row.title = "ก".repeat(201);
+        assert!(check_project(&row).is_err());
+        row.title = "😀".repeat(200);
+        row.description = "ก".repeat(10_001);
+        assert!(check_project(&row).is_err());
     }
 
     #[test]

@@ -45,13 +45,13 @@ describe("native people-directory list slice", () => {
 
   it("pins the executed SQL oracle and its ten-bind dialect", () => {
     expect(sql.length).toBeGreaterThan(1000);
-    expect(sha256(sql)).toBe("d2fa0333c95d055fcb9d7a77a222906b18b6e40ed7f3d94a6b1e38b02235b460");
-    expect((sql.match(/\$\d+/g) ?? []).length).toBe(10);
+    expect(sha256(sql)).toBe("6be378e9163ff0d6d7822d4614afc61d3ec64341fd92db0332207881ac4dad1c");
+    expect((sql.match(/\$\d+/g) ?? []).length).toBe(12);
     expect(sql).not.toContain("?");
-    expect(postgres).toContain("d2fa0333c95d055fcb9d7a77a222906b18b6e40ed7f3d94a6b1e38b02235b460");
+    expect(postgres).toContain("6be378e9163ff0d6d7822d4614afc61d3ec64341fd92db0332207881ac4dad1c");
     for (const fragment of [
       "p.company_id=$1", "p.merged_into_id IS NULL", "e.worker_type='employee'",
-      "e.branch_id=$3", "e.department_id=$5", "$7::text='unset'", "e.level_id=$8",
+      "bn.id=e.branch_id AND bn.slug=$3 AND bn.company_id=$1", "dn.id=e.department_id AND dn.slug=$5 AND dn.company_id=$1", "$7::text='unset'", "e.level_id=$8",
       "e.department_id=$10", "ORDER BY p.legal_name,p.id",
     ]) {
       expect(sql).toContain(fragment);

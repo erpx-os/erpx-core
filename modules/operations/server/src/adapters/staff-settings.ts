@@ -21,8 +21,8 @@ function application(database: SqlDatabase) {
         readListLevelsEffect(...args) { return StaffSettingsOrganizationFacts(database).readListLevelsEffect(...args); },
         readStaffSettingsLevelspeopledepartmentscanManage(...args) { return StaffSettingsPeoplePayrollFacts(database).readStaffSettingsLevelspeopledepartmentscanManage(...args); },
         guard8(...args) { return StaffSettingsOrganizationFacts(database).guard8(...args); },
-        stageLevelChangeStatementsEffect(value: string, engagementId: string, previous: string | null, levelId: string, userId: string, reason: string, key: string, now: number) {
-            return operationsLevelHistoryEffects(database).stageChange(value, engagementId, previous, levelId, userId, reason, key, now);
+        stageLevelChangeStatementsEffect(value: string, engagementId: string, previous: string | null, levelId: string, userId: string, reason: string, key: string, now: number, companyId: string) {
+            return operationsLevelHistoryEffects(database, companyId).stageChange(value, engagementId, previous, levelId, userId, reason, key, now);
         },
     };
     return createStaffSettingsApplication({

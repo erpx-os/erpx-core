@@ -85,7 +85,7 @@ fn quantity(v: &[u16]) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|c| c.is_ascii_digit())
         && fraction
-            .is_none_or(|f| !f.is_empty() && f.len() <= 3 && f.bytes().all(|c| c.is_ascii_digit()))
+            .is_none_or(|f| !f.is_empty() && f.chars().count() <= 3 && f.bytes().all(|c| c.is_ascii_digit()))
 }
 fn date(
     o: &CommandJson,

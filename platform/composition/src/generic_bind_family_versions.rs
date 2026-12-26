@@ -128,11 +128,7 @@ impl PortalCollaborationVersionPort for StaffPortalCollaborationVersions {
         &'a self,
         _c: &'a mut PgConnection,
         _command_id: &'a str,
-        _target_type: &'a str,
-        _target_id: &'a str,
-        _company_id: &'a str,
-        _version: i64,
-        _index: usize,
+        _call: erpx_files_server::public::portal_collaboration_policy::VersionGuard<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move { Err(guard_unavailable().into()) })
     }
@@ -201,11 +197,7 @@ impl SensitiveVersionPort for StaffSensitiveVersions {
         &'a self,
         _c: &'a mut PgConnection,
         _command_id: &'a str,
-        _target_type: &'a str,
-        _target_id: &'a str,
-        _company_id: &'a str,
-        _version: i64,
-        _index: usize,
+        _call: erpx_files_server::public::sensitive_policy::VersionGuard<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move { Err(guard_unavailable().into()) })
     }
@@ -312,11 +304,7 @@ impl RemainingOperationalVersionPort for StaffRemainingVersions {
         &'a self,
         _c: &'a mut PgConnection,
         _command_id: &'a str,
-        _target_type: &'a str,
-        _target_id: &'a str,
-        _company_id: &'a str,
-        _version: i64,
-        _index: usize,
+        _call: erpx_files_server::public::remaining_operational_policy::VersionGuard<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move { Err(guard_unavailable().into()) })
     }

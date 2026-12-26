@@ -567,3 +567,95 @@ async fn owner_workflow_bridge_writes_receipt_audit_outbox_and_replays_the_exact
     })
     .await;
 }
+
+#[tokio::test]
+async fn wrong_tenant_replay_of_trust_receipt_is_denied_without_writes() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let uow = PgUnitOfWork::new(pool.clone());
+        uow.run::<LegalTrustReceipt, BusinessError, _>(
+            TransactionOptions::default(),
+            |connection| {
+                Box::pin(async move {
+                    execute_legal_trust_command_with_owner_bridge(
+                        connection,
+                        &facts::actor(),
+                        &assignment(),
+                        &key("trust-tenant-add"),
+                        &addition(),
+                        &RustTrustMaterialInspector,
+                        &facts::FixedClock,
+                        SyntheticIdentity { manage: true },
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+        .unwrap();
+        let denied = uow
+            .run::<LegalTrustReceipt, BusinessError, _>(
+                TransactionOptions::default(),
+                |connection| {
+                    Box::pin(async move {
+                        let mut foreign = facts::actor();
+                        foreign.company_id = CompanyId::new("company-b").unwrap();
+                        execute_legal_trust_command_with_owner_bridge(
+                            connection,
+                            &foreign,
+                            &assignment(),
+                            &key("trust-tenant-add"),
+                            &addition(),
+                            &RustTrustMaterialInspector,
+                            &facts::FixedClock,
+                            SyntheticIdentity { manage: true },
+                        )
+                        .await
+                    })
+                },
+            )
+            .await;
+        assert!(matches!(
+            denied,
+            Err(PgTransactionError::Business(error)) if error.kind == FailureKind::Conflict
+                && error.code == "IDEMPOTENCY_CONFLICT"
+                && error.message == "This command key belongs to a different request."
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_trust_material")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM legal_trust_material WHERE company_id='company-b'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT company_id,state FROM legal_trust_material WHERE id='trust-tenant-add'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            ("company-a".to_owned(), "proposed".to_owned())
+        );
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap(),
+                1,
+                "{table}"
+            );
+        }
+    })
+    .await;
+}

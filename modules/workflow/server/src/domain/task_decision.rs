@@ -31,7 +31,7 @@ impl TaskDecisionInput {
 
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !matches!(self.action.as_str(), "approve" | "reject")
-            || self.note.len() > MAX_REASON
+            || self.note.chars().count() > MAX_REASON
             || self.note.contains('\0')
             || !(1..=MAX_SAFE_INTEGER).contains(&self.expected_version)
         {
@@ -343,4 +343,25 @@ pub fn named_task_authority(
         can_decide: true,
         blocked_reason: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_bound_counts_unicode_scalars() {
+        let at_limit = TaskDecisionInput {
+            action: "approve".into(),
+            note: "é".repeat(MAX_REASON),
+            expected_version: 1,
+        };
+        assert!(at_limit.validate().is_ok());
+        let over_limit = TaskDecisionInput {
+            action: "approve".into(),
+            note: "é".repeat(MAX_REASON + 1),
+            expected_version: 1,
+        };
+        assert!(over_limit.validate().is_err());
+    }
 }

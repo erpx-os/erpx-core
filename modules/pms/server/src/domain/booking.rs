@@ -268,10 +268,13 @@ pub fn booking_link_token(secret: &str, kind: PmsBookingLinkKind, id: &str) -> S
 /// Split a presented link into id and signature. Bounds and character class are
 /// enforced here so an oversized or structured token never reaches the store.
 pub fn split_booking_link(
-    kind: PmsBookingLinkKind,
+    _kind: PmsBookingLinkKind,
     token: &str,
 ) -> Result<(&str, &str), BusinessError> {
-    if token.is_empty() || token.len() > MAX_TOKEN_LEN || token.chars().any(char::is_control) {
+    if token.is_empty()
+        || token.chars().count() > MAX_TOKEN_LEN
+        || token.chars().any(char::is_control)
+    {
         return Err(link_expired());
     }
     let mut pieces = token.split('.');
@@ -950,7 +953,10 @@ pub fn booking_mail_payload(
 
 /// Retained oversized management-link guard used before any store read.
 pub fn validate_presented_token(token: &str) -> Result<(), BusinessError> {
-    if token.is_empty() || token.len() > MAX_TOKEN_LEN || token.chars().any(char::is_control) {
+    if token.is_empty()
+        || token.chars().count() > MAX_TOKEN_LEN
+        || token.chars().any(char::is_control)
+    {
         return Err(link_expired());
     }
     Ok(())
@@ -959,7 +965,7 @@ pub fn validate_presented_token(token: &str) -> Result<(), BusinessError> {
 /// Retained `recoverBooking` trimmed, bounded credential fields.
 pub fn normalize_recovery_email(value: &str) -> Result<String, BusinessError> {
     let value = ecma_trim(value);
-    if value.is_empty() || value.len() > 254 || !value.contains('@') {
+    if value.is_empty() || value.chars().count() > 254 || !value.contains('@') {
         return Err(BusinessError::invalid(
             "PMS_RECOVERY_INPUT",
             "Enter the booking number and email address.",
@@ -1306,5 +1312,16 @@ mod tests {
         );
         assert!(normalize_recovery_email("").is_err());
         assert!(normalize_recovery_email("not-an-email").is_err());
+    }
+
+    #[test]
+    fn token_and_email_bounds_count_unicode_scalars_not_bytes() {
+        assert!(validate_presented_token(&"\u{00e9}".repeat(MAX_TOKEN_LEN)).is_ok());
+        assert!(validate_presented_token(&"\u{1f600}".repeat(MAX_TOKEN_LEN + 1)).is_err());
+        let at_bound = format!("a@{}.c", "\u{00e9}".repeat(250));
+        assert_eq!(at_bound.chars().count(), 254);
+        assert!(normalize_recovery_email(&at_bound).is_ok());
+        let over_bound = format!("a@{}.c", "\u{00e9}".repeat(251));
+        assert!(normalize_recovery_email(&over_bound).is_err());
     }
 }

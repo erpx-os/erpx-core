@@ -78,7 +78,7 @@ fn identifier(raw: &Value, field: &str) -> Result<String, BusinessError> {
     match raw.get(field) {
         Some(Value::String(value))
             if !value.is_empty()
-                && value.len() <= MAX_IDENTIFIER
+                && value.chars().count() <= MAX_IDENTIFIER
                 && !value.contains('\u{0000}') =>
         {
             Ok(value.clone())
@@ -149,7 +149,9 @@ impl ReviewInput {
             _ => return Err(invalid()),
         };
         let reason = match raw.get("reason") {
-            Some(Value::String(value)) if !value.trim().is_empty() && value.len() <= MAX_REASON => {
+            Some(Value::String(value))
+                if !value.trim().is_empty() && value.chars().count() <= MAX_REASON =>
+            {
                 value.clone()
             }
             _ => return Err(invalid()),
@@ -181,7 +183,7 @@ pub struct ReviewPlan {
 
 /// Pure create plan. `id` is the composition-owned aggregate key.
 pub fn plan_create(id: String, draft: ProfileDraft) -> Result<CreatePlan, BusinessError> {
-    if id.is_empty() || id.len() > MAX_IDENTIFIER {
+    if id.is_empty() || id.chars().count() > MAX_IDENTIFIER {
         return Err(invalid());
     }
     Ok(CreatePlan {
@@ -273,7 +275,9 @@ mod tests {
         let draft = ProfileDraft::parse(&draft()).unwrap();
         assert!(require_profile_sources(&draft, Some("THB")).is_ok());
         assert_eq!(
-            require_profile_sources(&draft, Some("USD")).unwrap_err().code,
+            require_profile_sources(&draft, Some("USD"))
+                .unwrap_err()
+                .code,
             "MANUFACTURING_CURRENCY_ADAPTER"
         );
         assert_eq!(
@@ -285,7 +289,9 @@ mod tests {
             ..draft
         };
         assert_eq!(
-            require_profile_sources(&shared, Some("THB")).unwrap_err().code,
+            require_profile_sources(&shared, Some("THB"))
+                .unwrap_err()
+                .code,
             "MANUFACTURING_WIP_ACCOUNT"
         );
     }
@@ -310,5 +316,37 @@ mod tests {
         );
         let stale = ProfileRow { version: 2, ..row };
         assert!(plan_review(&input, Some(&stale), "reviewer").is_err());
+    }
+
+    #[test]
+    fn reason_and_identifier_bounds_count_unicode_scalars() {
+        let at_limit = "ก".repeat(MAX_REASON);
+        let input =
+            ReviewInput::parse(&json!({"action":"approve","expectedVersion":1,"reason":at_limit}))
+                .unwrap();
+        assert_eq!(input.reason.chars().count(), MAX_REASON);
+        let over = "ก".repeat(MAX_REASON + 1);
+        assert!(
+            ReviewInput::parse(&json!({"action":"approve","expectedVersion":1,"reason":over}))
+                .is_err()
+        );
+        let emoji = "😀".repeat(MAX_REASON);
+        assert!(
+            ReviewInput::parse(&json!({"action":"approve","expectedVersion":1,"reason":emoji}))
+                .is_ok()
+        );
+        let thai_id = "ก".repeat(MAX_IDENTIFIER);
+        let draft = ProfileDraft::parse(&json!({
+            "chartId": thai_id,
+            "inventoryAccountId": "inv",
+            "wipAccountId": "wip",
+            "laborAccountId": "labor",
+            "overheadAccountId": "overhead",
+            "scrapAccountId": "scrap"
+        }))
+        .unwrap();
+        assert_eq!(draft.chart_id.chars().count(), MAX_IDENTIFIER);
+        assert!(plan_create("ก".repeat(MAX_IDENTIFIER), draft.clone()).is_ok());
+        assert!(plan_create("ก".repeat(MAX_IDENTIFIER + 1), draft).is_err());
     }
 }

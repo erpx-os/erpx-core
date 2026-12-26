@@ -58,7 +58,7 @@ pub fn finish_document_extraction(
     kind: DocumentExtractionKind,
     raw: ExtractedDocument,
 ) -> Result<DocumentExtractionReport, DocumentExtractionFailure> {
-    if checksum.len() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if checksum.chars().count() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(DocumentExtractionFailure::InputChecksum);
     }
     let expected = match kind {

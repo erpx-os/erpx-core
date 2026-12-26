@@ -119,7 +119,7 @@ fn bounded_label(value: &str, limit: usize) -> bool {
 /// catalogue membership refine; the shape alone would admit codes such
 /// as `ZZZ` that `currencyScale` rejects.
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3
+    value.chars().count() == 3
         && value.bytes().all(|byte| byte.is_ascii_uppercase())
         && embedded_currency_rules().is_ok_and(|rules| rules.contains(value))
 }
@@ -211,7 +211,7 @@ pub fn money_snapshot_usd(
     .to_string();
     // The NUMERIC(38,0) evidence bound counts digits; a minus sign is not
     // a digit, so 38-digit negative evidence fits its positive twin.
-    if usd.strip_prefix('-').unwrap_or(&usd).len() > 38 {
+    if usd.strip_prefix('-').unwrap_or(&usd).chars().count() > 38 {
         return Err(invalid_error(
             "MONEY_OVERFLOW",
             "Money evidence exceeds its numeric bounds.",

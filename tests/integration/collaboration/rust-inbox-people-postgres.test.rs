@@ -33,7 +33,8 @@ async fn seed(pool: &DatabasePool) {
         "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES \
          ('co','company','co','Co',NULL,'co',NULL,'active'), \
          ('br','branch','br','Br','co','co',NULL,'active'), \
-         ('dep-1','department','dep-1','Dep','br','co','br','active'); \
+         ('dep-1','department','dep-1','Dep','br','co','br','active'), \
+         ('dep-2','department','dep-2','Dep 2','br','co','br','active'); \
          INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
          ('*','people_manager','People manager',false,1,'active'), \
          ('*','employee','Employee',false,1,'active') ON CONFLICT DO NOTHING; \
@@ -43,10 +44,12 @@ async fn seed(pool: &DatabasePool) {
          INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
          ('*','people_manager',99,'[\"roster.read\",\"roster.manage\",\"roster.approve\",\"expense.read\",\"expense.review.read\",\"expense.audit.read\",\"leave.evidence.read\",\"people.manage\",\"payroll.prepare\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0) ON CONFLICT DO NOTHING; \
          UPDATE iam_roles SET published_revision=99 WHERE company_id='*' AND id='people_manager' AND published_revision<99; \
-         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
-         ('grant-1','user-1','people_manager','[]','co',0,9007199254740991,1,'holding'), \
-         ('grant-2','user-2','employee','[]','co',0,9007199254740991,1,'holding'), \
-         ('grant-3','user-3','employee','[]','co',0,9007199254740991,1,'holding'); \
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+         ('grant-1','user-1','people_manager','[]','co',0,9007199254740991,1,'holding',NULL), \
+         ('grant-2','user-2','employee','[]','co',0,9007199254740991,1,'holding',NULL), \
+         ('grant-3','user-3','employee','[]','co',0,9007199254740991,1,'holding',NULL), \
+         ('grant-4','user-4','people_manager','[]','co',0,9007199254740991,1,'department','dep-2'), \
+         ('grant-5','user-5','people_manager','[]','co',0,9007199254740991,1,'department','dep-1'); \
          INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) VALUES \
          ('person-1','user-1','co','Worker One','TH','maker',0,0), \
          ('person-2','user-2','co','Worker Two','TH','maker',0,0), \
@@ -177,6 +180,37 @@ async fn composed_target(
             let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
             targets
                 .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
+async fn pinned_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let mut delegate =
+                PeopleInboxTargets::new(None, None).assignment(assignment_id.as_deref());
+            if let Some(mode) = mode {
+                delegate = delegate.enforcement_mode(mode);
+            }
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
                 .await
         })
     })
@@ -560,6 +594,249 @@ async fn retirement_visible_for_assignee() {
         .unwrap()
         .expect("granted assignee resolves in enforced mode");
         assert_eq!(target.href.as_deref(), Some("/people/clearance/case-1"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn enforced_retirement_hr_scope_and_revocation_hide_same_clearance() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_people_grants(&pool, &["people"]).await;
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        let target = composed_target(
+            pool.clone(),
+            "co",
+            "user-5",
+            "retirement_clearance",
+            "t-1",
+            None,
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("department-scoped HR must resolve the clearance in enforced mode");
+        assert_eq!(target.href.as_deref(), Some("/people/clearance/case-1"));
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-4",
+                "retirement_clearance",
+                "t-1",
+                None,
+                enforced,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "people.manage scoped to another department must stay invisible in enforced mode"
+        );
+        assert!(
+            visible(pool.clone(), "user-4", "retirement_clearance", "t-1")
+                .await
+                .is_some(),
+            "bare people.manage role still resolves outside the enforced layer"
+        );
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-5'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-5",
+                "retirement_clearance",
+                "t-1",
+                None,
+                enforced,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "revoked HR assignment must hide the same clearance"
+        );
+        assert!(
+            visible(pool.clone(), "user-5", "retirement_clearance", "t-1")
+                .await
+                .is_none(),
+            "revoked HR assignment must hide the same clearance without enforcement"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_people_grants(&pool, &["people"]).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+             ('grant-1b','user-1','people_manager','[]','co',0,9007199254740991,2,'holding',NULL), \
+             ('grant-4x','user-4','employee','[]','co',0,9007199254740991,2,'holding',NULL), \
+             ('grant-5x','user-5','employee','[]','co',0,9007199254740991,2,'holding',NULL)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        let week = week_start(&pool, "wk-1").await;
+        let coverage_id = format!("dep-1:{week}:person-3");
+        let target = pinned_target(
+            pool.clone(),
+            "user-4",
+            "roster_coverage",
+            &coverage_id,
+            Some("grant-4"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("pinned manager resolves the scoped coverage gap");
+        assert_eq!(
+            target.href.as_deref(),
+            Some(format!("/people/roster?department=dep-1&week={week}").as_str())
+        );
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "user-4",
+                "roster_coverage",
+                &coverage_id,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "unpinned higher employee assignment hides the coverage gap"
+        );
+        let target = pinned_target(
+            pool.clone(),
+            "user-5",
+            "retirement_clearance",
+            "t-1",
+            Some("grant-5"),
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("pinned department HR resolves the scoped clearance");
+        assert_eq!(target.href.as_deref(), Some("/people/clearance/case-1"));
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "user-5",
+                "retirement_clearance",
+                "t-1",
+                None,
+                enforced,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "unpinned higher employee assignment hides the scoped clearance"
+        );
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "user-5",
+                "retirement_clearance",
+                "t-1",
+                Some("grant-5"),
+                None,
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "pinned department HR resolves outside the enforced layer"
+        );
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "user-5",
+                "retirement_clearance",
+                "t-1",
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "unpinned higher employee assignment hides the clearance"
+        );
+        let target = pinned_target(
+            pool.clone(),
+            "user-1",
+            "retirement_clearance",
+            "t-1",
+            Some("grant-1"),
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("pinned assignment resolves before revocation");
+        assert_eq!(target.href.as_deref(), Some("/people/clearance/case-1"));
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "user-1",
+                "retirement_clearance",
+                "t-1",
+                Some("grant-1"),
+                enforced,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "revoked pinned assignment stays invisible despite the active fallback"
+        );
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "user-1",
+                "retirement_clearance",
+                "t-1",
+                Some("grant-1"),
+                None,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "revoked pinned assignment stays invisible without enforcement"
+        );
+        let target = pinned_target(
+            pool.clone(),
+            "user-1",
+            "retirement_clearance",
+            "t-1",
+            None,
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution falls back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/people/clearance/case-1"));
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "user-1",
+                "retirement_clearance",
+                "t-1",
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "unpinned resolution falls back without enforcement"
+        );
     })
     .await;
 }

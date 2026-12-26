@@ -16,7 +16,7 @@ path = "src/lib.rs"
 [features]
 directory-oidc = ["dep:ryu-js", "dep:ml-dsa", "dep:rsa", "sha2/oid", "dep:p521", "dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 position-gpo-connector = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
-directory-ldaps = ["dep:ldap3_proto", "dep:bytes", "dep:tokio-util", "dep:tracing", "dep:tokio-rustls", "dep:rustls", "dep:webpki-roots"]
+directory-ldaps = ["dep:ldap3_proto", "dep:bytes", "dep:tokio-util", "dep:tokio-rustls", "dep:rustls", "dep:webpki-roots"]
 contracts = ["dep:ts-rs", "dep:utoipa"]
 mail-resend = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 mail-smtp = ["dep:lettre"]
@@ -30,7 +30,7 @@ p521 = { workspace = true, optional = true }
 ldap3_proto = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
+tracing.workspace = true
 tokio-rustls = { workspace = true, optional = true }
 futures-util.workspace = true
 reqwest = { workspace = true, optional = true }
@@ -63,6 +63,7 @@ ts-rs = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
+erpx-crm-server.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
 tower.workspace = true
@@ -357,5 +358,49 @@ name = "member_directory"
 path = "tests/member_directory.rs"
 
 [[test]]
+name = "work_context_postgres_login"
+path = "tests/work_context_postgres_login.rs"
+
+[[test]]
+name = "directory_operations_read"
+path = "tests/directory_operations_read.rs"
+
+[[test]]
+name = "restore_revocations_cli_postgres"
+path = "tests/restore_revocations_cli_postgres.rs"
+
+[[test]]
 name = "collaboration_mention_principals"
 path = "tests/collaboration_mention_principals.rs"
+
+[[test]]
+name = "control_read_plan_revocation_http"
+path = "../../../tests/integration/identity_access/rust-control-read-plan-revocation-http.test.rs"
+
+[[test]]
+name = "first_admin_postgres"
+path = "../../../tests/integration/identity_access/rust-first-admin-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_pilot_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-pilot-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_disposition_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-disposition-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_command_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-command-postgres.test.rs"
+
+[[test]]
+name = "field_sharing_exit_postgres"
+path = "../../../tests/integration/identity_access/rust-field-sharing-exit-postgres.test.rs"
+
+[[test]]
+name = "deployment_edition_postgres"
+path = "../../../tests/integration/identity_access/rust-deployment-edition-postgres.test.rs"

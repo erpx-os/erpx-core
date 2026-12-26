@@ -21,9 +21,10 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_business_contract_command::{
-    FinanceBusinessContractCommandActor, FinanceBusinessContractCommandFacts,
-    decide_business_contract, lock_finance_business_contract_command_sources,
-    prepare_business_billing, prepare_business_contract,
+    DecideBusinessContractRequest, FinanceBusinessContractCommandActor,
+    FinanceBusinessContractCommandFacts, decide_business_contract,
+    lock_finance_business_contract_command_sources, prepare_business_billing,
+    prepare_business_contract,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -234,7 +235,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                 (facts, Some(witness))
                             };
                             lock_finance_business_contract_command_sources(c).await?;
-                            let actor = business_contract_actor(&current);
+                            let actor = business_contract_actor(current);
                             let result = prepare_business_contract(c, &actor, &facts, &command_key, &input, clock.now().get()).await?;
                             if let Some(witness) = &witness {
                                 PgCompanyPurchaseReader::new(
@@ -366,8 +367,20 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                 (facts, Some(witness))
                             };
                             lock_finance_business_contract_command_sources(c).await?;
-                            let actor = business_contract_actor(&current);
-                            let result = decide_business_contract(c, &actor, &facts, &command_key, &contract_id, action, &input, clock.now().get()).await?;
+                            let actor = business_contract_actor(current);
+                            let result = decide_business_contract(
+                                c,
+                                DecideBusinessContractRequest {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    contract_id: &contract_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
+                            )
+                            .await?;
                             if let Some(witness) = &witness {
                                 PgCompanyPurchaseReader::new(
                                     holding.clone(),
@@ -497,7 +510,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                                 (facts, Some(witness))
                             };
                             lock_finance_business_contract_command_sources(c).await?;
-                            let actor = business_contract_actor(&current);
+                            let actor = business_contract_actor(current);
                             let result = prepare_business_billing(c, &actor, &facts, &command_key, &contract_id, &input, clock.now().get()).await?;
                             if let Some(witness) = &witness {
                                 PgCompanyPurchaseReader::new(

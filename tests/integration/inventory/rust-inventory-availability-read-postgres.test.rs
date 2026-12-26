@@ -366,3 +366,130 @@ async fn inventory_availability_http_route_accepts_real_session_and_rendered_con
     })
     .await;
 }
+
+#[tokio::test]
+async fn inventory_availability_detail_http_route_matches_list_row() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use erpx_inventory_server::public::native_inventory_detail_reads::{
+        InventoryDetailReadTarget, router as detail_router,
+    };
+    use erpx_platform_composition::field_service_reservation_read_http::FieldServiceReadScopeHeaders;
+    use erpx_platform_composition::inventory_availability_http::{
+        InventoryAvailabilityHttpTarget, inventory_availability_http_router,
+    };
+    use erpx_platform_composition::inventory_availability_read::InventoryDetailReadBackend;
+    use tower::ServiceExt;
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup(system, true).await;
+        let pool = &p.system.holdings[0];
+        let now = p.system.scenario.clock.now().get();
+        seed_stock(pool, now).await;
+        let detail_backend = |company: &str| {
+            Arc::new(InventoryDetailReadBackend {
+                policy: Arc::new(review::account::fixture::account::policy()),
+                scopes: Arc::new(FieldServiceReadScopeHeaders),
+                authorizer: p.authorizer.clone(),
+                holding: HoldingId::new("h001").unwrap(),
+                company: CompanyId::new(company).unwrap(),
+                catalogue: Arc::new(current_package_catalogue().unwrap()),
+                clock: Arc::new(TestClock(p.system.scenario.clock.clone())),
+            })
+        };
+        let router = inventory_availability_http_router(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            vec![InventoryAvailabilityHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                service: Arc::new(service),
+            }],
+        )
+        .unwrap()
+        .merge(
+            detail_router(vec![InventoryDetailReadTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                backend: detail_backend("company"),
+            }])
+            .unwrap(),
+        );
+        let get = |uri: &'static str| {
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "acme.example.test")
+                .header(
+                    "cookie",
+                    format!("__Host-erpx-product={}", p.maker_token.expose()),
+                )
+                .header("origin", "https://acme.example.test")
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "inventory-fixture-a")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "3")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let list = router
+            .clone()
+            .oneshot(get("/api/v1/holdings/acme/inventory/availability"))
+            .await
+            .unwrap();
+        assert_eq!(list.status(), 200);
+        let list_body = to_bytes(list.into_body(), 128 * 1024).await.unwrap();
+        let list_value: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
+        let list_row = list_value["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["warehouseId"] == "inv-wh")
+            .unwrap()
+            .clone();
+        let detail = router
+            .clone()
+            .oneshot(get(
+                "/api/v1/holdings/acme/inventory/availability/inv-wh/inv-product",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(detail.status(), 200);
+        let detail_body = to_bytes(detail.into_body(), 128 * 1024).await.unwrap();
+        let detail_value: serde_json::Value = serde_json::from_slice(&detail_body).unwrap();
+        assert_eq!(detail_value["data"], list_row);
+        let unknown = router
+            .clone()
+            .oneshot(get(
+                "/api/v1/holdings/acme/inventory/availability/inv-wh/inv-product-unknown",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), 404);
+        let unknown_body = to_bytes(unknown.into_body(), 128 * 1024).await.unwrap();
+        let unknown_value: serde_json::Value = serde_json::from_slice(&unknown_body).unwrap();
+        assert_eq!(
+            unknown_value["error"]["code"],
+            "INVENTORY_AVAILABILITY_NOT_FOUND"
+        );
+        let forged_router = detail_router(vec![InventoryDetailReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            backend: detail_backend("another-company"),
+        }])
+        .unwrap();
+        let forged = forged_router
+            .oneshot(get(
+                "/api/v1/holdings/acme/inventory/availability/inv-wh/inv-product",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), 409);
+        let forged_body = to_bytes(forged.into_body(), 128 * 1024).await.unwrap();
+        let forged_value: serde_json::Value = serde_json::from_slice(&forged_body).unwrap();
+        assert_eq!(forged_value["error"]["code"], "WORK_CONTEXT_CHANGED");
+        assert!(forged_value.get("data").is_none());
+    })
+    .await;
+}

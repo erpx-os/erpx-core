@@ -1,4 +1,4 @@
-# Core (ส่วนกลาง) Rust Axum Migration — deletion-first wave
+# Core (central) Rust Axum Migration — deletion-first wave
 
 ## Context
 

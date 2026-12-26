@@ -54,11 +54,11 @@ const RESPONSE_LIMIT = 4 * 1024 * 1024;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, max = 512): value is string =>
-  typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).length <= max;
+  typeof value === "string" && value.length > 0 && [...value].length <= max;
 const validId = (value: unknown): value is string =>
   typeof value === "string" &&
   value.length > 0 &&
-  value.length <= MAX_ID_LEN &&
+  [...value].length <= MAX_ID_LEN &&
   /^[A-Za-z0-9._:-]+$/.test(value);
 const safeInt = (value: unknown, min = 0): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= min;
@@ -255,7 +255,7 @@ function createLane39EvidenceClient(
         !(scope.branchId === undefined || scope.branchId === null || validId(scope.branchId)) ||
         hasFrom !== hasTo ||
         (hasFrom && (!safeInt(from) || !safeInt(to) || from >= to)) ||
-        (query !== null && (typeof query !== "string" || new TextEncoder().encode(query).length > MAX_QUERY_LEN)) ||
+        (query !== null && (typeof query !== "string" || [...query].length > MAX_QUERY_LEN)) ||
         (cursor !== null &&
           (!record(cursor) ||
             !text(cursor.branchName, MAX_CURSOR_LEN) ||

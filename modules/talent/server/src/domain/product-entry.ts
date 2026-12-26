@@ -1,7 +1,6 @@
 export type TalentHireProductEntryScope={companyId:string;branchId:string|null;departmentId:string|null;userId:string;assignmentId:string;assignmentVersion:number;role:string};
 export type TalentProductPresentationOptions={strictProduct?:true};
 export type TalentProductSourceTarget={kind:"hire"|"candidate-privacy";id:string};
-export type TalentSourcePurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
 /** Only an existing accepted-hire source may be selected across products. */
 export function talentHireSourceEntry(path:string):{id:string}|null{
  const match=/^people-organization\/people\/hire-handoffs\/([^/]+)(?:\/overview)?$/.exec(path);

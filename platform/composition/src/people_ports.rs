@@ -1,7 +1,18 @@
 //! Composition port bindings for people catch-all mounts (fail-closed
 //! interim binds; real cross-owner binds tracked per family waiver).
 
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_benefits_server::public::payroll_source::{
+    BenefitPayrollInputRow, BenefitsPayrollQuery, BenefitsPayrollScope, PgBenefitsPayrollSource,
+    payroll_benefit_inputs,
+};
+use erpx_people_payroll_server::public::native_r3_payroll_deferred as deferred;
+use erpx_people_payroll_server::public::native_r3_payroll_run_writes as run_writes;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use serde_json::Value;
+use sqlx::Row;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -111,13 +122,7 @@ impl erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::Notif
 {
     fn plan_retirement<'a>(
         &'a self,
-        _actor: &'a erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::LifecycleActor,
-        _key: &'a str,
-        _company_id: &'a str,
-        _owner: &'a str,
-        _task_id: &'a str,
-        _message: &'a str,
-        _now_ms: i64,
+        _request: &'a erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::RetirementNotifyRequest<'a>,
     ) -> Pin<
         Box<
             dyn Future<
@@ -333,6 +338,208 @@ pub fn fail_closed_run_write_ports(
         notifications: None,
         modules: None,
         benefit_guards: None,
+        now_ms: None,
+    }
+}
+
+pub struct PgPayrollBenefitSource {
+    pool: DatabasePool,
+    company: CompanyId,
+}
+
+impl PgPayrollBenefitSource {
+    pub fn new(pool: DatabasePool, company: CompanyId) -> Self {
+        Self { pool, company }
+    }
+}
+
+fn benefit_source_unavailable() -> BusinessError {
+    unavailable(
+        "PAYROLL_BENEFIT_SOURCE_UNAVAILABLE",
+        "The benefits payroll source is unavailable.",
+    )
+}
+
+impl deferred::PayrollBenefitSourcePort for PgPayrollBenefitSource {
+    fn benefit_inputs<'a>(
+        &'a self,
+        engagement: &'a str,
+        currency: &'a str,
+        period_end: &'a str,
+        period_start: &'a str,
+    ) -> deferred::DeferredFuture<'a, Vec<Value>> {
+        let pool = self.pool.clone();
+        let company = self.company.clone();
+        let engagement = engagement.to_owned();
+        let currency = currency.to_owned();
+        let period_end = period_end.to_owned();
+        let period_start = period_start.to_owned();
+        Box::pin(async move {
+            let rows = PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| -> PgWorkFuture<'_, Vec<BenefitPayrollInputRow>, BusinessError> {
+                    let scope = BenefitsPayrollScope::new(company.clone());
+                    let query = BenefitsPayrollQuery {
+                        engagement_id: engagement.clone(),
+                        currency: currency.clone(),
+                        period_start: period_start.clone(),
+                        period_end: period_end.clone(),
+                    };
+                    Box::pin(async move {
+                        let mut source = PgBenefitsPayrollSource::new(connection);
+                        payroll_benefit_inputs(&mut source, &scope, &query).await
+                    })
+                })
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => benefit_source_unavailable(),
+                })?;
+            match serde_json::to_value(&rows) {
+                Ok(Value::Array(values)) => Ok(values),
+                _ => Err(benefit_source_unavailable()),
+            }
+        })
+    }
+}
+
+pub struct PgPayrollBenefitGuards {
+    company: CompanyId,
+}
+
+impl PgPayrollBenefitGuards {
+    pub fn new(company: CompanyId) -> Self {
+        Self { company }
+    }
+}
+
+fn benefit_guard_unavailable() -> BusinessError {
+    unavailable(
+        "BENEFIT_GUARD_PORT_UNAVAILABLE",
+        "The benefits payroll guard port is unavailable.",
+    )
+}
+
+fn benefit_source_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PAYROLL_SOURCE_CHANGED",
+        "Payroll inputs changed. Recalculate and submit this preview again.",
+    )
+}
+
+const BENEFIT_COUNT_SQL: &str = "SELECT COUNT(*)::bigint FROM benefit_payroll_inputs b JOIN benefit_elections e ON e.id=b.election_id AND e.company_id=b.company_id JOIN benefit_plans p ON p.id=e.plan_id AND p.company_id=e.company_id WHERE b.company_id=$1 AND b.engagement_id=$2 AND b.currency=$3 AND b.status='released' AND b.effective_from<=$4 AND (b.effective_to IS NULL OR b.effective_to>=$5)";
+
+const BENEFIT_ROW_SQL: &str = "SELECT b.employee_deduction_minor::bigint employee_deduction_minor,b.employer_cost_minor::bigint employer_cost_minor FROM benefit_payroll_inputs b JOIN benefit_elections e ON e.id=b.election_id AND e.company_id=b.company_id JOIN benefit_plans p ON p.id=e.plan_id AND p.company_id=e.company_id WHERE b.company_id=$1 AND b.id=$2 AND b.engagement_id=$3";
+
+impl run_writes::PayrollBenefitGuardPort for PgPayrollBenefitGuards {
+    fn benefit_count_guard<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        engagement: &'a str,
+        currency: &'a str,
+        period_end: &'a str,
+        period_start: &'a str,
+        count: i64,
+    ) -> run_writes::RunWriteFuture<'a, ()> {
+        Box::pin(async move {
+            let actual = sqlx::query_scalar::<_, i64>(BENEFIT_COUNT_SQL)
+                .bind(self.company.as_str())
+                .bind(engagement)
+                .bind(currency)
+                .bind(period_end)
+                .bind(period_start)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|_| benefit_guard_unavailable())?;
+            if actual != count {
+                return Err(benefit_source_changed());
+            }
+            Ok(())
+        })
+    }
+
+    fn benefit_row_guard<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        benefit_id: &'a str,
+        engagement: &'a str,
+        employee_deduction_minor: i64,
+        employer_cost_minor: i64,
+    ) -> run_writes::RunWriteFuture<'a, ()> {
+        Box::pin(async move {
+            let row = sqlx::query(BENEFIT_ROW_SQL)
+                .bind(self.company.as_str())
+                .bind(benefit_id)
+                .bind(engagement)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| benefit_guard_unavailable())?;
+            let Some(row) = row else {
+                return Err(benefit_source_changed());
+            };
+            let employee: i64 = row
+                .try_get("employee_deduction_minor")
+                .map_err(|_| benefit_guard_unavailable())?;
+            let employer: i64 = row
+                .try_get("employer_cost_minor")
+                .map_err(|_| benefit_guard_unavailable())?;
+            if employee != employee_deduction_minor || employer != employer_cost_minor {
+                return Err(benefit_source_changed());
+            }
+            Ok(())
+        })
+    }
+}
+
+pub fn payroll_composition_ports(
+    pool: &DatabasePool,
+    company: Option<CompanyId>,
+) -> deferred::CompositionPorts {
+    deferred::CompositionPorts {
+        benefits: company.map(|company| {
+            Arc::new(PgPayrollBenefitSource::new(pool.clone(), company))
+                as Arc<dyn deferred::PayrollBenefitSourcePort>
+        }),
+        finance: None,
+        purchase: None,
+        enforcement: None,
+        workforce_purchase: None,
+    }
+}
+
+pub fn payroll_run_write_ports(
+    pool: &DatabasePool,
+    company: Option<CompanyId>,
+) -> run_writes::RunWritePorts {
+    let thai = Arc::new(deferred::PgThaiEvidencePort::new(pool.clone()));
+    run_writes::RunWritePorts {
+        deferred: deferred::DeferredPorts {
+            adjustment: Arc::new(deferred::PgPayrollAdjustmentPort::new(
+                pool.clone(),
+                thai.clone(),
+            )),
+            thai,
+            benefits: company.clone().map(|company| {
+                Arc::new(PgPayrollBenefitSource::new(pool.clone(), company))
+                    as Arc<dyn deferred::PayrollBenefitSourcePort>
+            }),
+            finance: None,
+            purchase: None,
+            enforcement: None,
+            workforce_purchase: None,
+            now_ms: None,
+        },
+        read: None,
+        money: None,
+        journal: None,
+        files: None,
+        attachments: None,
+        notifications: None,
+        modules: None,
+        benefit_guards: company.map(|company| {
+            Arc::new(PgPayrollBenefitGuards::new(company))
+                as Arc<dyn run_writes::PayrollBenefitGuardPort>
+        }),
         now_ms: None,
     }
 }

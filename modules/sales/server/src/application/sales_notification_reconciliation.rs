@@ -21,7 +21,7 @@ pub type ReconcileFuture<'a, T, E> =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReconcileReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
@@ -114,12 +114,16 @@ pub trait ProviderObservationPort: Send + Sync {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn replay_result(snapshot: &ReconcileReceiptSnapshot) -> Result<ReconcileReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let id = object.get("id").and_then(Value::as_str);
     let order_id = object.get("orderId").and_then(Value::as_str);
@@ -173,7 +177,7 @@ pub async fn reconcile_customer_notification<R: NotificationReconciliationReposi
     now: i64,
 ) -> Result<ReconcileReceipt, R::Error> {
     actor.require_approve()?;
-    if key.is_empty() || key.len() > 200 || key.chars().any(char::is_control) {
+    if key.is_empty() || key.chars().count() > 200 || key.chars().any(char::is_control) {
         return Err(request_invalid().into());
     }
     let input = raw_input.validate()?;
@@ -184,15 +188,14 @@ pub async fn reconcile_customer_notification<R: NotificationReconciliationReposi
         return Err(readback_invalid().into());
     }
     let prior = repository.receipt(key).await?;
-    if let Some(snapshot) = prior.as_ref() {
-        if snapshot.request_hash != request_hash
+    if let Some(snapshot) = prior.as_ref()
+        && (snapshot.request_hash != request_hash
             || snapshot.operation != OPERATION
             || snapshot.record_id != notification_id
-            || snapshot.actor_id != actor.user_id
+            || snapshot.actor_id != actor.user_id)
         {
             return Err(idempotency_conflict().into());
         }
-    }
     let source = repository
         .source(notification_id)
         .await?

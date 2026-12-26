@@ -129,7 +129,7 @@ pub struct FlowAssignScope {
 }
 
 /// Production gate verdict fed to the planner (the executor performs the
-/// module assert and collects feature guards before replay, as retained).
+/// module assert before replay and stages feature guards after the plan).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AssignProductionGate {
     Off,
@@ -374,15 +374,28 @@ fn merged_saved(
 /// Retained `routeStatements(actor, key, view)` split into the commit's
 /// guard phase (version guard, or defaults-revision guard) and write
 /// phase (route insert staging the fresh saved map at view revision).
-fn route_statements(
-    company_id: &str,
+struct RouteStatements<'a> {
+    company_id: &'a str,
     kind: FlowKind,
-    id: &str,
-    key: &str,
+    id: &'a str,
+    key: &'a str,
     route_version: i64,
     defaults_revision: i64,
-    steps: &[OrderFlowStepFact],
+    steps: &'a [OrderFlowStepFact],
     now: i64,
+}
+
+fn route_statements(
+    RouteStatements {
+        company_id,
+        kind,
+        id,
+        key,
+        route_version,
+        defaults_revision,
+        steps,
+        now,
+    }: RouteStatements<'_>,
 ) -> (Vec<NativeStatement>, Vec<NativeStatement>) {
     if route_version != 0 {
         return (
@@ -467,6 +480,34 @@ fn valid_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'))
 }
 
+fn receipt_scope_matches(
+    operation: Option<&str>,
+    actor_id: Option<&str>,
+    record_id: Option<&str>,
+    authority_json: Option<&str>,
+    actor: &FlowResolutionActor,
+    id: &str,
+) -> bool {
+    if operation != Some(FLOW_ASSIGN_OPERATION)
+        || actor_id != Some(actor.user_id.as_str())
+        || record_id != Some(id)
+    {
+        return false;
+    }
+    match authority_json {
+        None => false,
+        Some(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("companyId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .is_some_and(|company_id| company_id == actor.company_id),
+    }
+}
+
 /// Pure retained `assignFlowPrimary` after its reads: production-record
 /// refusal → replay → company authority → version → step lock →
 /// candidate → journal-parent eligibility → key admission → statement
@@ -507,21 +548,21 @@ pub fn plan_assign(
         .iter()
         .find(|candidate| candidate.user_id == input.user_id)
         .ok_or_else(|| Error::Business(staff_ineligible()))?;
-    if kind == FlowKind::Journal {
-        if let Some(parent) = &facts.parent {
-            let eligible = parent
-                .steps
-                .iter()
-                .find(|parent_step| parent_step.key == "stock_gl")
-                .is_some_and(|parent_step| {
-                    parent_step
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.user_id == input.user_id)
-                });
-            if !eligible {
-                return Err(accountant_ineligible().into());
-            }
+    if kind == FlowKind::Journal
+        && let Some(parent) = &facts.parent
+    {
+        let eligible = parent
+            .steps
+            .iter()
+            .find(|parent_step| parent_step.key == "stock_gl")
+            .is_some_and(|parent_step| {
+                parent_step
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.user_id == input.user_id)
+            });
+        if !eligible {
+            return Err(accountant_ineligible().into());
         }
     }
     if !valid_key(facts.key) {
@@ -529,31 +570,31 @@ pub fn plan_assign(
     }
     let saved = merged_saved(facts, &step.key, &person.user_id, &step.team_name)?;
     let company_id = &facts.actor.company_id;
-    let (mut guards, mut writes) = route_statements(
+    let (mut guards, mut writes) = route_statements(RouteStatements {
         company_id,
         kind,
         id,
-        facts.key,
-        facts.route_version,
-        facts.defaults_revision,
-        facts.steps,
-        facts.now,
-    );
+        key: facts.key,
+        route_version: facts.route_version,
+        defaults_revision: facts.defaults_revision,
+        steps: facts.steps,
+        now: facts.now,
+    });
     let mut staged_guards = facts.feature_guards.clone();
     staged_guards.extend(facts.authority_guards.iter().cloned());
     staged_guards.extend(facts.expense_guards.iter().cloned());
     staged_guards.append(&mut guards);
     if let Some(parent) = &facts.parent {
-        let (parent_guards, mut parent_writes) = route_statements(
+        let (parent_guards, mut parent_writes) = route_statements(RouteStatements {
             company_id,
-            FlowKind::Order,
-            parent.order_id,
-            facts.key,
-            parent.route_version,
-            parent.defaults_revision,
-            parent.steps,
-            facts.now,
-        );
+            kind: FlowKind::Order,
+            id: parent.order_id,
+            key: facts.key,
+            route_version: parent.route_version,
+            defaults_revision: parent.defaults_revision,
+            steps: parent.steps,
+            now: facts.now,
+        });
         staged_guards.extend(parent_guards);
         writes.append(&mut parent_writes);
         writes.push(stmt(
@@ -919,30 +960,24 @@ fn render(sql: &str) -> String {
 fn bind(
     query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
     value: Value,
-) -> sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments> {
+) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>, Error> {
+    use crate::adapters::native_command::{ExactArray, ExactNumber, exact_array, exact_number};
     match value {
-        Value::Null => query.bind(Option::<&str>::None),
-        Value::Bool(flag) => query.bind(flag),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.as_f64().unwrap_or(0.0)),
+        Value::Null => Ok(query.bind(Option::<&str>::None)),
+        Value::Bool(flag) => Ok(query.bind(flag)),
+        Value::Number(number) => match exact_number(&number) {
+            Ok(ExactNumber::Int(integer)) => Ok(query.bind(integer)),
+            Ok(ExactNumber::Float(float)) => Ok(query.bind(float)),
+            Err(error) => Err(error),
         },
-        Value::String(text) => query.bind(text),
-        Value::Array(items) => {
-            if items.iter().all(|item| matches!(item, Value::String(_))) {
-                let values: Vec<String> = items
-                    .into_iter()
-                    .map(|item| item.as_str().unwrap_or_default().to_owned())
-                    .collect();
-                query.bind(values)
-            } else if items.iter().all(|item| matches!(item, Value::Number(_))) {
-                let values: Vec<i64> = items.into_iter().filter_map(|item| item.as_i64()).collect();
-                query.bind(values)
-            } else {
-                query.bind(Value::Array(items).to_string())
-            }
-        }
-        Value::Object(_) => query.bind(value.to_string()),
+        Value::String(text) => Ok(query.bind(text)),
+        Value::Array(items) => match exact_array(&items) {
+            Ok(ExactArray::Texts(values)) => Ok(query.bind(values)),
+            Ok(ExactArray::Ints(values)) => Ok(query.bind(values)),
+            Ok(ExactArray::Floats(values)) => Ok(query.bind(values)),
+            Err(error) => Err(error),
+        },
+        Value::Object(_) => Ok(query.bind(value.to_string())),
     }
 }
 
@@ -958,7 +993,7 @@ async fn execute_statement(
     let (sql, values) = plan_rendered(&statement.kind, statement.values.clone())?;
     let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
     for value in &values {
-        query = bind(query, value.clone());
+        query = bind(query, value.clone())?;
     }
     Ok(query.execute(&mut *connection).await?.rows_affected())
 }
@@ -972,7 +1007,10 @@ async fn clear_assertions(connection: &mut PgConnection, key: &str) {
     ) {
         let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
         for value in &values {
-            query = bind(query, value.clone());
+            match bind(query, value.clone()) {
+                Ok(bound) => query = bound,
+                Err(_) => return,
+            }
         }
         let _ = query.execute(&mut *connection).await;
     }
@@ -1056,7 +1094,7 @@ async fn read_existing_steps_json(
     )?;
     let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
     for value in &values {
-        query = bind(query, value.clone());
+        query = bind(query, value.clone())?;
     }
     match query.fetch_optional(&mut *connection).await? {
         Some(row) => Ok(Some(
@@ -1089,8 +1127,9 @@ fn production_owner(kind: FlowKind, order_purchase: bool) -> &'static str {
 /// Generic retained `assignFlowPrimary` on the caller's transaction:
 /// production gate → replay → company authority → expense snapshot →
 /// view resolve → record scope → existing route → journal parent →
-/// administrator name → port guards/notification → pure plan → commit
-/// family (context guards, guards, writes, ledger) → assertion clear.
+/// administrator name → pure plan → port feature/authority/expense
+/// guards + notification → commit family (context guards, guards,
+/// writes, ledger) → assertion clear.
 /// Returns the receipt result `{id, version}` (or the replayed prior).
 #[allow(clippy::too_many_arguments)]
 pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
@@ -1113,7 +1152,6 @@ pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
     }
     let now_ms = now.get();
     let mut record_cache: Option<FlowAssignRecord> = None;
-    let mut feature_guards: Vec<NativeStatement> = Vec::new();
     let gate = if production && kind == FlowKind::Record {
         AssignProductionGate::RecordBlocked
     } else if production {
@@ -1127,9 +1165,6 @@ pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
         ports
             .assert_production_module(connection, &actor.company_id, owner)
             .await?;
-        feature_guards = ports
-            .production_feature_guards(connection, key, &actor.company_id, owner)
-            .await?;
         record_cache = record;
         AssignProductionGate::Owner(owner)
     } else {
@@ -1140,25 +1175,38 @@ pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
     }
     // Retained replay: an exact receipt returns before authority or
     // resolve; a mismatched key refuses IDEMPOTENCY_CONFLICT.
-    let receipt =
-        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
-            .bind(key)
-            .fetch_optional(&mut *connection)
-            .await?;
+    let receipt = sqlx::query(
+        "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?;
     if let Some(row) = receipt {
         let stored_hash: String = row.try_get("request_hash")?;
-        if stored_hash != assign_request_hash(actor, kind, id, input)? {
+        let stored_operation: Option<String> = row.try_get("operation")?;
+        let stored_actor: Option<String> = row.try_get("actor_id")?;
+        let stored_record: Option<String> = row.try_get("record_id")?;
+        let stored_authority: Option<String> = row.try_get("authority_json")?;
+        if stored_hash != assign_request_hash(actor, kind, id, input)?
+            || !receipt_scope_matches(
+                stored_operation.as_deref(),
+                stored_actor.as_deref(),
+                stored_record.as_deref(),
+                stored_authority.as_deref(),
+                actor,
+                id,
+            )
+        {
             return Err(idempotency_conflict().into());
         }
-        let result_text: String = row.try_get("result_json")?;
+        let result_text: Option<String> = row.try_get("result_json")?;
+        let result_text = result_text
+            .ok_or_else(|| PersistenceError::new("FLOW_ASSIGN_RECEIPT_INVALID"))?;
         return Ok(serde_json::from_str(&result_text)
             .map_err(|_| PersistenceError::new("FLOW_ASSIGN_RECEIPT_INVALID"))?);
     }
     let company_authority = PgCompanyAuthority
         .company_authority(connection, actor, now)
-        .await?;
-    let expense_guards = ports
-        .expense_authority_guard(connection, &actor.company_id, key)
         .await?;
     let (_fact, steps, view_facts) = view_port
         .assign_view(connection, actor, kind, id, now)
@@ -1172,52 +1220,24 @@ pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
     let mut parent_order_id: Option<String> = None;
     let mut parent_steps: Vec<OrderFlowStepFact> = Vec::new();
     let mut parent_facts: Option<FlowViewFacts> = None;
-    if kind == FlowKind::Journal {
-        if let Some(order_id) = ports
+    let parent_order = if kind == FlowKind::Journal {
+        ports
             .parent_order_id(connection, id, &actor.company_id)
             .await?
-        {
-            let (_parent_fact, resolved_steps, resolved_view) = view_port
-                .assign_view(connection, actor, FlowKind::Order, &order_id, now)
-                .await?;
-            parent_steps = resolved_steps;
-            parent_facts = Some(resolved_view);
-            parent_order_id = Some(order_id);
-        }
+    } else {
+        None
+    };
+    if let Some(order_id) = parent_order {
+        let (_parent_fact, resolved_steps, resolved_view) = view_port
+            .assign_view(connection, actor, FlowKind::Order, &order_id, now)
+            .await?;
+        parent_steps = resolved_steps;
+        parent_facts = Some(resolved_view);
+        parent_order_id = Some(order_id);
     }
     let administrator_name = ports
         .administrator_name(connection, &actor.company_id, &actor.user_id)
         .await?;
-    let authority_guards = ports
-        .authority_guard(connection, actor, key, now_ms)
-        .await?;
-    let notification_statements = match steps
-        .iter()
-        .find(|step| step.key == input.step_key)
-        .and_then(|step| {
-            step.candidates
-                .iter()
-                .find(|candidate| candidate.user_id == input.user_id)
-                .map(|person| (step, person))
-        }) {
-        Some((step, person)) => {
-            let message = format!("{}: assigned to you", step.action);
-            ports
-                .notification_statement(
-                    connection,
-                    &record.scope,
-                    &person.user_id,
-                    kind,
-                    id,
-                    view_facts.record_version,
-                    &message,
-                    notification_id,
-                    now_ms,
-                )
-                .await?
-        }
-        None => Vec::new(),
-    };
     let iam_json = ports.receipt_iam(actor);
     let parent_view = match (&parent_order_id, &parent_facts) {
         (Some(order_id), Some(resolved)) => Some(AssignParentView {
@@ -1246,15 +1266,65 @@ pub async fn assign_flow_primary<V: FlowAssignViewPort, P: FlowAssignPorts>(
         existing_steps_json: existing_steps_json.as_deref(),
         parent: parent_view,
         administrator_name: administrator_name.as_deref(),
-        feature_guards,
-        authority_guards,
-        expense_guards,
-        notification_statements,
+        feature_guards: Vec::new(),
+        authority_guards: Vec::new(),
+        expense_guards: Vec::new(),
+        notification_statements: Vec::new(),
     };
-    let plan = match plan_assign(kind, id, &facts)? {
+    let mut plan = match plan_assign(kind, id, &facts)? {
         AssignOutcome::Execute(plan) => plan,
         AssignOutcome::Replay(prior) => return Ok(prior),
     };
+    let feature_guards = match gate {
+        AssignProductionGate::Owner(owner) => {
+            ports
+                .production_feature_guards(connection, key, &actor.company_id, owner)
+                .await?
+        }
+        _ => Vec::new(),
+    };
+    let authority_guards = ports
+        .authority_guard(connection, actor, key, now_ms)
+        .await?;
+    let expense_guards = ports
+        .expense_authority_guard(connection, &actor.company_id, key)
+        .await?;
+    for (offset, statement) in feature_guards
+        .into_iter()
+        .chain(authority_guards)
+        .chain(expense_guards)
+        .enumerate()
+    {
+        plan.guards.insert(offset, statement);
+    }
+    let notification_statements = match steps
+        .iter()
+        .find(|step| step.key == input.step_key)
+        .and_then(|step| {
+            step.candidates
+                .iter()
+                .find(|candidate| candidate.user_id == input.user_id)
+                .map(|person| (step, person))
+        }) {
+        Some((step, person)) => {
+            let message = format!("{}: assigned to you", step.action);
+            ports
+                .notification_statement(
+                    connection,
+                    &record.scope,
+                    &person.user_id,
+                    kind,
+                    id,
+                    view_facts.record_version,
+                    &message,
+                    notification_id,
+                    now_ms,
+                )
+                .await?
+        }
+        None => Vec::new(),
+    };
+    plan.writes.extend(notification_statements);
     let context_guards = ports.context_guards(connection, actor, key).await?;
     let mut family_result: Result<(), Error> = Ok(());
     for statement in context_guards
@@ -1522,6 +1592,29 @@ mod tests {
     }
 
     #[test]
+    fn feature_guards_lead_staged_guard_family() {
+        let actor = actor();
+        let input = input();
+        let scope = scope();
+        let steps = steps();
+        let mut facts = make_facts(&actor, &input, &scope, &steps);
+        facts.feature_guards = vec![stmt("port-feature", vec![json!("k")])];
+        facts.authority_guards = vec![stmt("port-authority", vec![json!("k")])];
+        facts.expense_guards = vec![stmt("port-expense", vec![json!("k")])];
+        let plan = execute(plan_assign(FlowKind::Order, "ord-1", &facts));
+        assert_eq!(
+            kinds(&plan.guards),
+            vec![
+                "port-feature",
+                "port-authority",
+                "port-expense",
+                workflow_wave3::WF_NATIVE_GUARD_FLOW_ROUTE,
+                workflow_wave3::WF_NATIVE_GUARD_FLOW_DOCUMENT,
+            ]
+        );
+    }
+
+    #[test]
     fn happy_version_zero_inserts_route_and_saves_default() {
         let actor = actor();
         let mut input = input();
@@ -1673,6 +1766,51 @@ mod tests {
     }
 
     #[test]
+    fn active_approval_reassignment_rejects_unauthorized_and_ineligible() {
+        let actor = actor();
+        let scope = scope();
+        let mut approval = step(
+            "approval_0",
+            "current",
+            Some("u1"),
+            vec![candidate("u1", "Person One")],
+        );
+        approval.role = "personal_approver".into();
+        approval.allowed_roles = Vec::new();
+        let steps = vec![
+            step(
+                "draft",
+                "recorded",
+                Some("u1"),
+                vec![candidate("u1", "Person One")],
+            ),
+            approval,
+            step(
+                "approval_1",
+                "upcoming",
+                Some("u2"),
+                vec![candidate("u2", "Person Two")],
+            ),
+        ];
+        let mut ineligible = input();
+        ineligible.step_key = "approval_0".into();
+        ineligible.user_id = "u2".into();
+        let facts = make_facts(&actor, &ineligible, &scope, &steps);
+        let error = business(plan_assign(FlowKind::Leave, "leave-1", &facts));
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "FLOW_STAFF_INELIGIBLE");
+
+        let mut eligible = input();
+        eligible.step_key = "approval_0".into();
+        eligible.user_id = "u1".into();
+        let mut facts = make_facts(&actor, &eligible, &scope, &steps);
+        facts.company_authority = false;
+        let error = business(plan_assign(FlowKind::Leave, "leave-1", &facts));
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FLOW_ADMIN_REQUIRED");
+    }
+
+    #[test]
     fn journal_parent_eligibility_and_link() {
         let actor = actor();
         let input = input();
@@ -1736,5 +1874,70 @@ mod tests {
             assert_eq!(error.kind, FailureKind::InvalidInput, "{kind}");
             assert_eq!(error.code, "VALIDATION_FAILED", "{kind}");
         }
+    }
+
+    #[test]
+    fn receipt_scope_binds_operation_actor_record_and_company() {
+        let actor = actor();
+        let authority =
+            r#"{"role":"holding_owner","companyId":"company-1","branchId":"branch-1"}"#;
+        assert!(receipt_scope_matches(
+            Some(FLOW_ASSIGN_OPERATION),
+            Some(actor.user_id.as_str()),
+            Some("ord-1"),
+            Some(authority),
+            &actor,
+            "ord-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some(FLOW_ASSIGN_OPERATION),
+            Some(actor.user_id.as_str()),
+            Some("ord-1"),
+            None,
+            &actor,
+            "ord-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some("finance.payment.create"),
+            Some(actor.user_id.as_str()),
+            Some("ord-1"),
+            Some(authority),
+            &actor,
+            "ord-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some(FLOW_ASSIGN_OPERATION),
+            Some("other-user"),
+            Some("ord-1"),
+            Some(authority),
+            &actor,
+            "ord-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some(FLOW_ASSIGN_OPERATION),
+            Some(actor.user_id.as_str()),
+            Some("ord-2"),
+            Some(authority),
+            &actor,
+            "ord-1",
+        ));
+        let mut other = actor.clone();
+        other.company_id = "company-2".into();
+        assert!(!receipt_scope_matches(
+            Some(FLOW_ASSIGN_OPERATION),
+            Some(actor.user_id.as_str()),
+            Some("ord-1"),
+            Some(authority),
+            &other,
+            "ord-1",
+        ));
+        assert!(!receipt_scope_matches(
+            Some(FLOW_ASSIGN_OPERATION),
+            Some(actor.user_id.as_str()),
+            Some("ord-1"),
+            Some("not-json"),
+            &actor,
+            "ord-1",
+        ));
     }
 }

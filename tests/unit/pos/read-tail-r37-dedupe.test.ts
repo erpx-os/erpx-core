@@ -54,7 +54,7 @@ const KINDS = [
 
 const SITES = [
   { method: 'readPosFulfillments1', bridge: 'nativePosFulfillmentByIdLockStatement(db, facts.itemId)' },
-  { method: 'readPosRegisters3', bridge: 'nativePosRegisterByIdLockStatement(db, facts.id)' },
+  { method: 'readPosRegisters3', bridge: "nativePosOne(db, facts.company, 'core_readposregisterslock_544', [facts.id])" },
   { method: 'reversalRequest', bridge: 'nativePosReversalRequestLockStatement(db, id)' },
   { method: 'readPosSettings2', bridge: 'nativePosSettingsCompanyLockStatement<PosRow>(db, facts.company)' },
   { method: 'readPosRegisters1', bridge: 'nativePosRegistersByCompanyModeLockStatement(db, facts.company, facts.mode)' },

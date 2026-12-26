@@ -50,7 +50,15 @@ describe('Identity access read-tail r22 GPO rules projection family', () => {
       'idNameByUserIdsSql', 'verifiedUserEmailSql', 'idNameEmailByUserIdsSql', 'publishedRoleSql',
       'grantProbeSql', 'sessionByUserSql', 'sessionExistsSql',
     ]) expect((readAbsent('adapters/iam-probe-sql.ts').match(new RegExp(`export const ${h} =`, 'g')) ?? []).length, h).toBe(0);
-    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    const plan = readAbsent('adapters/control_read_plan.rs');
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe"');
+    expect(plan).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =');
+    expect(plan.match(/pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?');
+    expect(plan.match(/pub const SQL_REVOKED_SESSION_QUERY: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3');
+    const authority = readAbsent('adapters/record-source-authority.ts');
+    expect(authority).toContain("NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect((authority.match(/\brevokedSessionProbeSql\b/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/identity-user-projection-family-r18.ts').match(/export const userAttributeByIdSql =/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/identity-user-projection-family-r21.ts').match(/export const userAttributeByIdExtendedSql =/g) ?? []).length).toBe(0);
   });
@@ -89,13 +97,13 @@ describe('Identity access GPO overview native read retirement', () => {
 
   test('the native client serves overview, rules projection and not-required', () => {
     const client = readAbsent('adapters/native-position-gpo.ts');
-    for (const name of [
-      'nativePositionGpoOverview',
-      'nativePositionGpoOverviewForHolding',
-      'nativeGpoRulesOverview',
-      'nativeMarkPositionGpoNotRequired',
-    ])
-      expect(client, name).toContain(`export ${name.startsWith('nativePositionGpoOverview') ? 'function' : 'async function'} ${name}`);
+    for (const [name, kind] of [
+      ['nativePositionGpoOverview', 'function'],
+      ['nativePositionGpoOverviewForHolding', 'async function'],
+      ['nativeGpoRulesOverview', 'async function'],
+      ['nativeMarkPositionGpoNotRequired', 'async function'],
+    ] as const)
+      expect(client, name).toContain(`export ${kind} ${name}`);
     expect(client).toContain("'not-required'");
     expect(client).toContain('/technology/position-gpo');
   });

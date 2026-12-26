@@ -92,6 +92,7 @@ import {JournalAction} from "@erpx/finance-ui/components/ledger-controls";
 import type {FinancePurchaseControls} from "@erpx/finance-server/domain/purchase-controls";
 const mockedNavigation=vi.hoisted(()=>({pathname:"/holdings/acme/finance/invoices/invoice"}));
 vi.mock("next/navigation",()=>({forbidden:()=>{throw Error("FORBIDDEN");},useRouter:()=>({push:vi.fn(),replace:vi.fn(),refresh:vi.fn()}),usePathname:()=>mockedNavigation.pathname,useSearchParams:()=>new URLSearchParams()}));
+vi.mock('server-only',()=>({}));
 afterEach(()=>{vi.unstubAllGlobals();mockedNavigation.pathname="/holdings/acme/finance/invoices/invoice";});
 
 it("restores an uncertain invoice after reload, explicitly replays the exact request and keeps one invoice",async()=>{
@@ -282,22 +283,25 @@ it.each(['revision','stale boundary','removed boundary'] as const)('retains the 
  expect(events).toEqual(['erpx:finance-command-acknowledged','erpx:record-command-saved','erpx:work-changed']);
  expect(network.mock.calls.map(call=>call[1]?.body)).toEqual([captured.command.body,captured.command.body,captured.command.body]);expect(network.mock.calls.map(call=>new Headers(call[1]?.headers).get('Idempotency-Key'))).toEqual([captured.command.key,captured.command.key,captured.command.key]);
 });
-it('transports only the exact no-charge API action with original context/body/key and retains origin/error guards',async()=>{
- const actor={userId:'fixture-finance-reviewer',name:'Fixture reviewer',email:'reviewer@example.test',assignmentId:'fixture-assignment',role:'finance_approver',companyId:'fixture-company',branchId:null,departmentId:null,holdingId:'h001',holdingSlug:'acme',holdingName:'Acme',scope:{kind:'holding' as const,holdingId:'h001',holdingSlug:'acme',holdingName:'Acme',companyId:'fixture-company'},assignmentScope:'holding' as const,inherited:false,modules:['finance'],assignments:[],workspaces:[]},input={expectedVersion:1,contextKey:'a'.repeat(64),reason:'Independent captured contractual source review'},result={id:'covered-original',status:'no_charge_confirmed',version:2,confirmationId:'service-no-charge-captured-key'},origin='https://acme.example.test';
- const transport=vi.fn(async()=>Response.json({data:result}));
- vi.doMock("@erpx/identity-access-server/public/authorization",async()=>({...await vi.importActual<object>("@erpx/identity-access-server/public/authorization"),requireWorkContext:async()=>actor}));
- vi.doMock("@erpx/finance-ui/public/server",async()=>({...await vi.importActual<object>("@erpx/finance-ui/public/server"),nativeServiceNoCharge:transport}));
- vi.doMock("@erpx/manage-erpx-server/public/public-origin",()=>({requestPublicOrigin:()=>origin}));
- try{const {POST}=await import('@erpx/platform-workplace/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route'),context=(path=['invoices','covered-original','confirm-no-charge'])=>({params:Promise.resolve({holdingSlug:'acme',path})}),request=(headers:Record<string,string>={},body=JSON.stringify(input))=>new Request(`${origin}/api/v1/holdings/acme/finance/invoices/covered-original/confirm-no-charge`,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','Idempotency-Key':'captured-key',cookie:'opaque-native-session','x-erpx-context-company':'fixture-company','x-erpx-context-assignment':'fixture-assignment','x-erpx-context-revision':'7','x-erpx-context-assignment-version':'3',...headers},body});
-  const original=request(),response=await POST(original,context());expect(response.status).toBe(200);expect(await response.json()).toEqual({data:result});expect(transport).toHaveBeenCalledExactlyOnceWith(original,'acme','covered-original');expect(await original.clone().json()).toEqual(input);expect(original.headers.get('Idempotency-Key')).toBe('captured-key');expect(original.headers.get('x-erpx-context-assignment')).toBe(actor.assignmentId);
-  // JSON/key errors now belong to the actual Rust ingress (covered by the
-  // native PostgreSQL case); this route forwards them without a TS decision.
-  for(const [req,ctx,status,code] of [[request({Origin:'https://foreign.test'}),context(),403,'ORIGIN_FORBIDDEN'],[request({},'{'),context(),422,'INVALID_JSON'],[request({'Idempotency-Key':''}),context(),422,'IDEMPOTENCY_KEY_REQUIRED'],[request(),context(['invoices','covered-original','confirm-no-charge','unregistered']),404,'NOT_FOUND']] as const){
-   if(code==='INVALID_JSON'||code==='IDEMPOTENCY_KEY_REQUIRED')transport.mockImplementationOnce(async()=>Response.json({error:{code}},{status}));
-   const denied=await POST(req,ctx);expect(denied.status).toBe(status);expect(await denied.json()).toMatchObject({error:{code}});
+it('transports only the exact no-charge action with original context/body/key and retains origin/error guards',async()=>{
+ const {createServer}=await import('node:http'),{nativeServiceNoCharge}=await import('@erpx/finance-ui/public/server');
+ const input={expectedVersion:1,contextKey:'a'.repeat(64),reason:'Independent captured contractual source review'},result={id:'covered-original',status:'no_charge_confirmed',version:2,confirmationId:'service-no-charge-captured-key'},origin='https://acme.example.test';
+ const seen:{method?:string;path?:string;body:string;key?:string|string[];headers:Headers}[]=[];let failure:{status:number;code:string}|undefined;
+ const server=createServer((req,res)=>{let body='';req.setEncoding('utf8');req.on('data',chunk=>body+=chunk);req.on('end',()=>{seen.push({method:req.method,path:req.url,body,key:req.headers['idempotency-key'],headers:new Headers(Object.fromEntries(Object.entries(req.headers).map(([name,value])=>[name,Array.isArray(value)?value.join(', '):value??''])))});res.writeHead(failure?failure.status:200,{'content-type':'application/json'});res.end(JSON.stringify(failure?{error:{code:failure.code,message:'Native ingress denial.'}}:{data:result}));});});
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const old=process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG;
+ const request=(headers:Record<string,string>={},body=JSON.stringify(input))=>new Request(`${origin}/api/v1/holdings/acme/finance/invoices/covered-original/confirm-no-charge`,{method:'POST',headers:{host:'acme.example.test',Origin:origin,'Content-Type':'application/json','Idempotency-Key':'captured-key',cookie:'opaque-native-session','x-erpx-context-company':'fixture-company','x-erpx-context-assignment':'fixture-assignment','x-erpx-context-revision':'7','x-erpx-context-assignment-version':'3',...headers},body});
+ try{
+  const address=server.address();if(!address||typeof address==='string')throw Error('missing port');
+  process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG=JSON.stringify({privateBaseUrl:`http://127.0.0.1:${address.port}`,timeoutMs:1000,holdings:[{origin,holdingSlug:'acme',holdingId:'h001'}]});
+  const response=await nativeServiceNoCharge(request(),'acme','covered-original');expect(response.status).toBe(200);expect(await response.json()).toEqual({data:result});
+  expect(seen).toHaveLength(1);expect(seen[0]).toMatchObject({method:'POST',path:'/api/v1/holdings/acme/finance/invoices/covered-original/confirm-no-charge',body:JSON.stringify(input),key:'captured-key'});
+  expect(seen[0]!.headers.get('cookie')).toBe('opaque-native-session');expect(seen[0]!.headers.get('x-erpx-context-company')).toBe('fixture-company');expect(seen[0]!.headers.get('x-erpx-context-assignment')).toBe('fixture-assignment');expect(seen[0]!.headers.get('x-erpx-context-revision')).toBe('7');expect(seen[0]!.headers.get('x-erpx-context-assignment-version')).toBe('3');
+  for(const [req,id,status,code] of [[request({Origin:'https://foreign.test'}),'covered-original',403,'ORIGIN_FORBIDDEN'],[request({},'{'),'covered-original',422,'INVALID_JSON'],[request({'Idempotency-Key':''}),'covered-original',422,'IDEMPOTENCY_KEY_REQUIRED'],[request(),'covered-original/unregistered',404,'NOT_FOUND']] as const){
+   if(code==='INVALID_JSON'||code==='IDEMPOTENCY_KEY_REQUIRED')failure={status,code};
+   const denied=await nativeServiceNoCharge(req,'acme',id);expect(denied.status).toBe(status);expect(await denied.json()).toMatchObject({error:{code}});failure=undefined;
   }
-  expect(transport).toHaveBeenCalledTimes(3);
- }finally{for(const path of ["@erpx/identity-access-server/public/authorization","@erpx/finance-ui/public/server","@erpx/manage-erpx-server/public/public-origin"])vi.doUnmock(path);vi.resetModules();}
+  expect(seen).toHaveLength(3);
+ }finally{if(old===undefined)delete process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG;else process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_POST_CONFIG=old;await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
 });
 
 async function originalPaymentSubmitCode(){const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL("../../../modules/finance/ui/src/components/payment-correction.tsx",import.meta.url),'utf8'),file=ts.createSourceFile('original-payment-correction.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),found:import('typescript').FunctionDeclaration[]=[];const visit=(node:import('typescript').Node)=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='submit')found.push(node);ts.forEachChild(node,visit);};visit(file);expect(found).toHaveLength(1);return ts.transpileModule(found[0].getText(file),{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;}

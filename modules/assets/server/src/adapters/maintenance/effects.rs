@@ -44,7 +44,7 @@ impl CurrentMaintenanceAsset {
         if change.at < 0
             || change.at > 9_007_199_254_740_991
             || change.reason.chars().count() > 2000
-            || change.reason.len() > 8192
+            || change.reason.chars().count() > 8192
             || change.reason.is_empty()
         {
             return Err(PersistenceError::new("ASSET_MAINTENANCE_EFFECT_INPUT_INVALID").into());

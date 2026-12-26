@@ -1,0 +1,48 @@
+[package]
+name = "erpx-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["blitz"]
+blitz = ["dioxus/native"]
+web = ["dioxus/web"]
+
+[dependencies]
+dioxus.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+erpx-client = { path = "../../platform/client" }
+erpx-finance-product-ui = { path = "../../products/finance/ui" }
+erpx-sales-product-ui = { path = "../../products/sales/ui" }
+erpx-assets-product-ui = { path = "../../products/assets/ui" }
+erpx-pos-product-ui = { path = "../../products/pos/ui" }
+erpx-projects-product-ui = { path = "../../products/projects/ui" }
+erpx-quality-product-ui = { path = "../../products/quality/ui" }
+erpx-support-product-ui = { path = "../../products/support/ui" }
+erpx-manufacturing-product-ui = { path = "../../products/manufacturing/ui" }
+erpx-pms-product-ui = { path = "../../products/pms/ui" }
+erpx-crm-product-ui = { path = "../../products/crm/ui" }
+erpx-customer-product-ui = { path = "../../products/customer/ui" }
+erpx-legal-product-ui = { path = "../../products/legal/ui" }
+erpx-it-product-ui = { path = "../../products/it/ui" }
+erpx-people-product-ui = { path = "../../products/people/ui-dioxus" }
+erpx-supply-product-ui = { path = "../../products/supply/ui-dioxus" }
+erpx-learn-product-ui = { path = "../../products/learn/ui-dioxus" }
+erpx-recruit-product-ui = { path = "../../products/recruit/ui-dioxus" }
+erpx-service-product-ui = { path = "../../products/service/ui-dioxus" }
+erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
+erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
+erpx-admin-product-ui = { path = "../../products/admin/ui-dioxus" }
+erpx-forms-product-ui = { path = "../../products/forms/ui" }
+erpx-booking-product-ui = { path = "../../products/booking/ui" }
+erpx-ui = { path = "../../platform/ui" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { workspace = true, features = ["Location", "Window"] }
+
+[lints]
+workspace = true

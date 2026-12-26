@@ -5,7 +5,7 @@
 //! shape, the bounded list filter, the keyset cursor and the error codes the
 //! retired routes returned. No SQL and no other owner's facts live here.
 
-use base64::{Engine, alphabet, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 
@@ -198,11 +198,10 @@ pub fn page_query(
                     return Err(invalid("VALIDATION_FAILED", "Duplicate cursor."));
                 }
             }
-            "filter" => {
-                if filter.replace(value).is_some() {
-                    return Err(invalid("VALIDATION_FAILED", "Duplicate filter."));
-                }
+            "filter" if filter.is_some() => {
+                return Err(invalid("VALIDATION_FAILED", "Duplicate filter."));
             }
+            "filter" => filter = Some(value),
             _ => {}
         }
     }

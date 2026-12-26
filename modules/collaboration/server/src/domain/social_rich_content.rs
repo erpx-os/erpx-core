@@ -57,11 +57,10 @@ fn optional_string_one_of(
     key: &str,
     permitted: &[&str],
 ) -> Result<(), BusinessError> {
-    if let Some(value) = attrs.get(key).filter(|v| !v.is_null()) {
-        if !value.as_str().is_some_and(|s| permitted.contains(&s)) {
+    if let Some(value) = attrs.get(key).filter(|v| !v.is_null())
+        && !value.as_str().is_some_and(|s| permitted.contains(&s)) {
             return Err(invalid());
         }
-    }
     Ok(())
 }
 fn optional_range(
@@ -70,11 +69,10 @@ fn optional_range(
     min: i64,
     max: i64,
 ) -> Result<(), BusinessError> {
-    if let Some(value) = attrs.get(key).filter(|v| !v.is_null()) {
-        if !int_range(Some(value), min, max) {
+    if let Some(value) = attrs.get(key).filter(|v| !v.is_null())
+        && !int_range(Some(value), min, max) {
             return Err(invalid());
         }
-    }
     Ok(())
 }
 fn color(value: &str) -> bool {
@@ -82,11 +80,10 @@ fn color(value: &str) -> bool {
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 fn check_color(attrs: &Map<String, Value>, key: &str) -> Result<(), BusinessError> {
-    if let Some(value) = attrs.get(key).filter(|v| !v.is_null()) {
-        if !value.as_str().is_some_and(color) {
+    if let Some(value) = attrs.get(key).filter(|v| !v.is_null())
+        && !value.as_str().is_some_and(color) {
             return Err(invalid());
         }
-    }
     Ok(())
 }
 fn validate_mark(mark: &Value) -> Result<(), BusinessError> {
@@ -207,14 +204,13 @@ fn visit_node(
         optional_string_one_of(a, "align", &["left", "center", "right"])?;
         optional_range(a, "colspan", 1, 10)?;
         optional_range(a, "rowspan", 1, 30)?;
-        if let Some(widths) = a.get("colwidth").filter(|v| !v.is_null()) {
-            if !widths
+        if let Some(widths) = a.get("colwidth").filter(|v| !v.is_null())
+            && !widths
                 .as_array()
                 .is_some_and(|values| values.iter().all(|v| int_range(Some(v), 40, 1200)))
             {
                 return Err(invalid());
             }
-        }
         check_color(a, "background")?;
     }
     let marks = match node.get("marks") {
@@ -328,11 +324,10 @@ pub fn validate_rich_content(
                     Some(Value::String(value)) if utf16(value) <= 160 => Some(value.clone()),
                     _ => return Err(invalid()),
                 };
-                if let Some(alt) = block.get("alt") {
-                    if !alt.as_str().is_some_and(|s| utf16(s) <= 500) {
+                if let Some(alt) = block.get("alt")
+                    && !alt.as_str().is_some_and(|s| utf16(s) <= 500) {
                         return Err(invalid());
                     }
-                }
                 if block.contains_key("width") && !int_range(block.get("width"), 25, 100) {
                     return Err(invalid());
                 }

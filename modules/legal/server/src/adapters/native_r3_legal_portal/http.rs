@@ -17,7 +17,7 @@ use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, get, header, post, routing, serde_json,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 
 use erpx_platform_runtime_server::public::http_support::body::Body;
 
@@ -26,12 +26,14 @@ use super::application::{
     PortalContinueSource, PortalDetailAudit, PortalDetailRequest, PortalDetailSource,
     PortalDownloadAudit, PortalDownloadRequest, PortalDownloadSource, PortalEnrollAccess,
     PortalEnrollAccount, PortalEnrollAttempt, PortalEnrollEmail, PortalEnrollOutcome,
-    PortalEnrollRequest, PortalFileBytes, PortalFuture, PortalIdentifiers, PortalPreferences,
+    PortalEnrollReceipt, PortalEnrollRequest, PortalFileBytes, PortalFuture, PortalIdentifiers,
+    PortalPreferences,
     PortalPurchasePorts, PortalReadRequest, PortalSaveRequest, PortalSnapshotRequest,
     PortalSnapshotSource, PortalSource, PortalUploadRecoverySource, PortalUploadRequest,
     PortalUploadStage, PortalUploadStore, PortalVerified, PortalVerifyRequest,
     UnavailablePortalPurchasePorts, portal_command, portal_context_check, portal_continue,
-    portal_detail, portal_download, portal_enroll, portal_list, portal_quick_access_get,
+    portal_detail, portal_download, portal_enroll_with_receipt, portal_list,
+    portal_quick_access_get,
     portal_quick_access_post, portal_snapshot, portal_upload, portal_upload_recovery,
 };
 use super::domain::{
@@ -55,6 +57,8 @@ pub struct PortalTarget {
 struct Entry {
     origin: String,
 }
+
+type Configured = (BTreeMap<(String, String), Entry>, Arc<dyn PortalAuthority>);
 
 struct StateData {
     targets: BTreeMap<(String, String), Entry>,
@@ -326,16 +330,17 @@ fn selected_share(query: Option<&str>) -> Result<Option<String>, BusinessError> 
         return Ok(None);
     };
     let mut selected = None;
+    let mut duplicate = false;
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         if decode_name(key) == "share" {
             if selected.is_some() {
-                return Err(missing());
+                duplicate = true;
             }
             selected = Some(decode_name(value));
         }
     }
-    Ok(selected)
+    Ok(if duplicate { None } else { selected })
 }
 
 async fn snapshot(
@@ -739,6 +744,7 @@ pub struct PortalEnrollPorts {
     pub attempt: Arc<dyn PortalEnrollAttempt>,
     pub account: Arc<dyn PortalEnrollAccount>,
     pub email: Arc<dyn PortalEnrollEmail>,
+    pub receipt: Arc<dyn PortalEnrollReceipt>,
 }
 
 struct EnrollState {
@@ -770,16 +776,23 @@ async fn enroll(State(state): State<Arc<EnrollState>>, request: Request) -> Resp
         Ok(host) => host,
         Err(error) => return error_response(error),
     };
-    if let Some(account_origin) = &state.account_origin {
-        if state.public_origin != *account_origin || host != state.account_host.as_deref() {
+    if let Some(account_origin) = &state.account_origin
+        && (state.public_origin != *account_origin || host != state.account_host.as_deref()) {
             return error_response(account_required());
         }
-    }
     match unique_header(&headers, header::ORIGIN) {
         Ok(Some(origin)) if origin == state.public_origin => {}
         Ok(_) => return error_response(origin_forbidden()),
         Err(error) => return error_response(error),
     }
+    let idempotency_key = match unique_header(&headers, KEY_HEADER.clone()) {
+        Ok(Some(value)) => match CommandKey::new(value.to_owned()) {
+            Ok(key) => Some(key),
+            Err(error) => return error_response(error),
+        },
+        Ok(None) => None,
+        Err(error) => return error_response(error),
+    };
     let bytes = match to_bytes(request.into_body(), ENROLL_BODY_LIMIT + 1).await {
         Ok(bytes) if bytes.len() <= ENROLL_BODY_LIMIT => bytes,
         _ => {
@@ -803,11 +816,13 @@ async fn enroll(State(state): State<Arc<EnrollState>>, request: Request) -> Resp
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0);
-    let result = portal_enroll(
+    let result = portal_enroll_with_receipt(
         state.ports.access.as_ref(),
         state.ports.attempt.as_ref(),
         state.ports.account.as_ref(),
         state.ports.email.as_ref(),
+        state.ports.receipt.as_ref(),
+        idempotency_key.as_ref().map(CommandKey::as_str),
         PortalEnrollRequest {
             body: &bytes,
             public_origin: &state.public_origin,
@@ -974,7 +989,7 @@ async fn enrollment_continue(
 fn configure_targets(
     authority: Arc<dyn PortalAuthority>,
     targets: Vec<PortalTarget>,
-) -> Result<(BTreeMap<(String, String), Entry>, Arc<dyn PortalAuthority>), BusinessError> {
+) -> Result<Configured, BusinessError> {
     let invalid_targets = || {
         invalid(
             "LEGAL_PORTAL_CONFIG_INVALID",
@@ -1221,18 +1236,26 @@ fn build(
             get(quick_get).post(quick_post),
         );
     if detail_source.is_some() {
-        router = router.route("/api/legal-portal/{holding_slug}/{share_id}", get(detail));
+        router = router.route(
+            "/api/legal-portal/{holding_slug}/{share_id}",
+            get(detail).post(unknown_portal),
+        );
+    } else {
+        router = router.route(
+            "/api/legal-portal/{holding_slug}/{share_id}",
+            get(unknown_portal).post(unknown_portal),
+        );
     }
     if snapshot_source.is_some() {
         router = router.route(
             "/api/legal-portal/{holding_slug}/presentation-snapshot",
-            get(snapshot),
+            get(snapshot).post(unknown_portal),
         );
     }
     if download_ready {
         router = router.route(
             "/api/legal-portal/{holding_slug}/{share_id}/download",
-            get(download),
+            get(download).post(unknown_portal),
         );
     }
     if command_ready {
@@ -1241,7 +1264,7 @@ fn build(
     if upload_ready {
         router = router.route(
             "/api/legal-portal/{holding_slug}/{share_id}/upload",
-            post(upload),
+            post(upload).get(unknown_portal),
         );
     }
     // Explicit catch-all instead of Router::fallback: the PDA foundation
@@ -1995,7 +2018,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_rejects_duplicates_and_unmounted_sources() {
+    async fn snapshot_duplicate_share_is_list_only_and_unmounted_sources_fail_closed() {
         let shared = snapshot_state(Some(super::super::domain::PortalEnforcementMode::Shadow));
         let duplicate = snapshot(
             State(shared.clone()),
@@ -2003,7 +2026,11 @@ mod tests {
             snapshot_request("/api/legal-portal/acme/presentation-snapshot?share=a&share=b"),
         )
         .await;
-        assert_eq!(duplicate.status(), StatusCode::NOT_FOUND);
+        assert_eq!(duplicate.status(), StatusCode::OK);
+        let body = to_bytes(duplicate.into_body(), 8192).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(value["data"].get("initialDetail").is_none(), "{value}");
+        assert_eq!(value["data"]["initial"][0]["id"], "s1");
         let unmounted = snapshot(
             State(state(Arc::new(Preferences::default()))),
             Path("acme".to_owned()),
@@ -2610,6 +2637,7 @@ mod tests {
                 attempt: Arc::new(EnrollAttempt(attempts)),
                 account: Arc::new(EnrollAccount(outcome)),
                 email: Arc::new(EnrollEmail),
+                receipt: Arc::new(super::super::application::UnavailablePortalEnrollReceipt),
             },
         })
     }
@@ -2766,6 +2794,7 @@ mod tests {
             attempt: Arc::new(EnrollAttempt(Some(1))),
             account: Arc::new(EnrollAccount(created_outcome())),
             email: Arc::new(EnrollEmail),
+            receipt: Arc::new(super::super::application::UnavailablePortalEnrollReceipt),
         };
         assert!(
             enroll_router(
@@ -2796,6 +2825,201 @@ mod tests {
                 "LEGAL_PORTAL_CONFIG_INVALID"
             );
         }
+    }
+
+    #[derive(Default)]
+    struct EnrollReceiptFake {
+        stored: Arc<Mutex<Option<(String, String)>>>,
+        lookups: Arc<Mutex<usize>>,
+        commits: Arc<Mutex<usize>>,
+    }
+
+    impl PortalEnrollReceipt for EnrollReceiptFake {
+        fn lookup<'a>(
+            &'a self,
+            key: &'a str,
+            fingerprint: &'a str,
+            _: &'a str,
+        ) -> PortalFuture<'a, Option<String>> {
+            *self.lookups.lock().unwrap() += 1;
+            let stored = self.stored.lock().unwrap().clone();
+            Box::pin(async move {
+                match stored {
+                    Some((saved_key, saved_fingerprint)) if saved_key == key => {
+                        if saved_fingerprint != fingerprint {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "IDEMPOTENCY_CONFLICT",
+                                "This command key belongs to a different request.",
+                            ));
+                        }
+                        Ok(Some("{\"enrolled\":true}".to_owned()))
+                    }
+                    _ => Ok(None),
+                }
+            })
+        }
+
+        fn commit<'a>(
+            &'a self,
+            key: &'a str,
+            fingerprint: &'a str,
+            _: &'a str,
+            _: i64,
+        ) -> PortalFuture<'a, ()> {
+            *self.commits.lock().unwrap() += 1;
+            *self.stored.lock().unwrap() =
+                Some((key.to_owned(), fingerprint.to_owned()));
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    struct CountingAttempt {
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl PortalEnrollAttempt for CountingAttempt {
+        fn attempt<'a>(
+            &'a self,
+            _: &'a str,
+            _: i64,
+            _: i64,
+            _: i64,
+        ) -> PortalFuture<'a, Option<i64>> {
+            *self.calls.lock().unwrap() += 1;
+            Box::pin(async move { Ok(Some(1)) })
+        }
+    }
+
+    struct CountingEnrollAccount {
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl PortalEnrollAccount for CountingEnrollAccount {
+        fn create<'a>(
+            &'a self,
+            _: super::super::application::PortalEnrollAccountInput<'a>,
+        ) -> PortalFuture<'a, super::super::application::PortalEnrollAccountOutcome> {
+            *self.calls.lock().unwrap() += 1;
+            Box::pin(async move { Ok(created_outcome()) })
+        }
+    }
+
+    struct CountingEnrollEmail {
+        calls: Arc<Mutex<usize>>,
+    }
+
+    impl PortalEnrollEmail for CountingEnrollEmail {
+        fn send<'a>(
+            &'a self,
+            _: &'a super::super::application::PortalEnrollEmailInput<'a>,
+        ) -> PortalFuture<'a, ()> {
+            *self.calls.lock().unwrap() += 1;
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    fn enroll_key_request(key: &str, body: &[u8]) -> Request {
+        Request::builder()
+            .method("POST")
+            .uri("/api/legal-portal/enroll")
+            .header(header::HOST, "account.example.test")
+            .header(header::ORIGIN, "https://account.example.test")
+            .header(KEY_HEADER.clone(), key)
+            .body(Body::from(body.to_vec()))
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn enroll_http_idempotency_key_replays_conflicts_and_rejects_bad_keys() {
+        let receipt = Arc::new(EnrollReceiptFake::default());
+        let attempt_calls = Arc::new(Mutex::new(0));
+        let account_calls = Arc::new(Mutex::new(0));
+        let email_calls = Arc::new(Mutex::new(0));
+        let state = Arc::new(EnrollState {
+            account_origin: Some("https://account.example.test".to_owned()),
+            account_host: enroll_origin_host("https://account.example.test"),
+            public_origin: "https://account.example.test".to_owned(),
+            ports: PortalEnrollPorts {
+                access: Arc::new(EnrollAccess),
+                attempt: Arc::new(CountingAttempt {
+                    calls: attempt_calls.clone(),
+                }),
+                account: Arc::new(CountingEnrollAccount {
+                    calls: account_calls.clone(),
+                }),
+                email: Arc::new(CountingEnrollEmail {
+                    calls: email_calls.clone(),
+                }),
+                receipt: receipt.clone(),
+            },
+        });
+        let first = enroll(
+            State(state.clone()),
+            enroll_key_request("enroll-key-0001", ENROLL_BODY),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(first).await,
+            serde_json::json!({"data":{"enrolled":true}})
+        );
+        assert_eq!(*attempt_calls.lock().unwrap(), 1);
+        assert_eq!(*account_calls.lock().unwrap(), 1);
+        assert_eq!(*email_calls.lock().unwrap(), 1);
+        assert_eq!(*receipt.commits.lock().unwrap(), 1);
+        let retry = enroll(
+            State(state.clone()),
+            enroll_key_request("enroll-key-0001", ENROLL_BODY),
+        )
+        .await;
+        assert_eq!(retry.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(retry).await,
+            serde_json::json!({"data":{"enrolled":true}})
+        );
+        assert_eq!(*attempt_calls.lock().unwrap(), 1);
+        assert_eq!(*account_calls.lock().unwrap(), 1);
+        assert_eq!(*email_calls.lock().unwrap(), 1);
+        assert_eq!(*receipt.commits.lock().unwrap(), 1);
+        assert_eq!(*receipt.lookups.lock().unwrap(), 2);
+        let conflict_body: &[u8] = br#"{"token":"signed.token.value","name":"Invited Reader","password":"correct-password-2"}"#;
+        let conflict = enroll(
+            State(state.clone()),
+            enroll_key_request("enroll-key-0001", conflict_body),
+        )
+        .await;
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            body_json(conflict).await["error"]["code"],
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert_eq!(*attempt_calls.lock().unwrap(), 1);
+        assert_eq!(*account_calls.lock().unwrap(), 1);
+        let bad_key = enroll(
+            State(state.clone()),
+            enroll_key_request("short", ENROLL_BODY),
+        )
+        .await;
+        assert_eq!(bad_key.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_json(bad_key).await["error"]["code"],
+            "COMMAND_KEY_REQUIRED"
+        );
+        assert_eq!(*receipt.lookups.lock().unwrap(), 3);
+        let duplicate = Request::builder()
+            .method("POST")
+            .uri("/api/legal-portal/enroll")
+            .header(header::HOST, "account.example.test")
+            .header(header::ORIGIN, "https://account.example.test")
+            .header(KEY_HEADER.clone(), "enroll-key-0001")
+            .header(KEY_HEADER.clone(), "enroll-key-0002")
+            .body(Body::from(ENROLL_BODY.to_vec()))
+            .expect("request");
+        let duplicate = enroll(State(state), duplicate).await;
+        assert_eq!(duplicate.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(duplicate).await["error"]["code"], "NOT_FOUND");
+        assert_eq!(*receipt.lookups.lock().unwrap(), 3);
     }
 
     fn unknown_request(method: &str, uri: &str, origin: Option<&str>, key: bool) -> Request {
@@ -2874,6 +3098,135 @@ mod tests {
         .await;
         assert_eq!(other.status(), StatusCode::NOT_FOUND);
         assert_eq!(body_json(other).await["error"]["message"], "Not found.");
+    }
+
+    #[tokio::test]
+    async fn unmatched_methods_keep_the_retired_unknown_order() {
+        use tower::ServiceExt as _;
+        let targets = || vec![portal_target()];
+        let merged = router_with_actions(
+            targets(),
+            "TRUE",
+            Arc::new(Authority),
+            Arc::new(Source),
+            Arc::new(Preferences::default()),
+            Arc::new(DetailSource),
+            Arc::new(Audit::default()),
+            action_ports(),
+        )
+        .unwrap();
+        let post = merged
+            .clone()
+            .oneshot(unknown_request(
+                "POST",
+                "/api/legal-portal/acme/foo",
+                Some("https://legal.example.test"),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(post.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(post).await,
+            serde_json::json!({"error":{"code":"NOT_FOUND","message":"Unknown portal action."}})
+        );
+        let keyless = merged
+            .clone()
+            .oneshot(unknown_request(
+                "POST",
+                "/api/legal-portal/acme/foo",
+                Some("https://legal.example.test"),
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(keyless.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            body_json(keyless).await["error"]["code"],
+            "COMMAND_KEY_REQUIRED"
+        );
+        let download_post = merged
+            .clone()
+            .oneshot(unknown_request(
+                "POST",
+                "/api/legal-portal/acme/s1/download",
+                Some("https://legal.example.test"),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(download_post.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(download_post).await["error"]["message"],
+            "Unknown portal action."
+        );
+        let upload_get = merged
+            .oneshot(unknown_request(
+                "GET",
+                "/api/legal-portal/acme/s1/upload",
+                None,
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(upload_get.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(upload_get).await["error"]["message"],
+            "Unknown portal resource."
+        );
+        let snapshot_router = router_with_snapshot(
+            targets(),
+            "TRUE",
+            Arc::new(Authority),
+            Arc::new(Source),
+            Arc::new(Preferences::default()),
+            Arc::new(DetailSource),
+            Arc::new(Audit::default()),
+            Arc::new(SnapshotSourceHttp {
+                seen: Mutex::new(Vec::new()),
+            }),
+            Arc::new(SnapshotPortsHttp {
+                mode: Some(super::super::domain::PortalEnforcementMode::Disabled),
+            }),
+            PortalActionPorts::default(),
+        )
+        .unwrap();
+        let snapshot_post = snapshot_router
+            .oneshot(unknown_request(
+                "POST",
+                "/api/legal-portal/acme/presentation-snapshot",
+                Some("https://legal.example.test"),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(snapshot_post.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(snapshot_post).await["error"]["message"],
+            "Unknown portal action."
+        );
+        let plain = router(
+            targets(),
+            "TRUE",
+            Arc::new(Authority),
+            Arc::new(Source),
+            Arc::new(Preferences::default()),
+        )
+        .unwrap();
+        let unknown_get = plain
+            .oneshot(unknown_request(
+                "GET",
+                "/api/legal-portal/acme/foo",
+                None,
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unknown_get.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            body_json(unknown_get).await["error"]["message"],
+            "Unknown portal resource."
+        );
     }
 
     #[derive(Default)]

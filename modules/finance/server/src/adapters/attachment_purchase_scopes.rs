@@ -38,11 +38,10 @@ use crate::adapters::document_history::{
 };
 use crate::adapters::native_finance_read_sql::{
     FINANCE_RD_DOCUMENT_INITIAL_STOCK_MARKED, FINANCE_RD_GROUP_EDITION_CONTENT,
-    FINANCE_RD_GROUP_ENTITY_IDS, FINANCE_RD_GROUP_PURCHASE_ACQUISITION_ROW,
-    FINANCE_RD_GROUP_PURCHASE_INTERCOMPANY_COMPANIES, FINANCE_RD_GROUP_PURCHASE_OWNERSHIP_ROW,
+    FINANCE_RD_GROUP_ENTITY_IDS, FINANCE_RD_GROUP_PURCHASE_ACQUISITION_ROW, FINANCE_RD_GROUP_PURCHASE_OWNERSHIP_ROW,
     FINANCE_RD_GROUP_PURCHASE_PAIR_COMPANIES, RD_SUPPLIER_BATCH_IMAGE, read_statement,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{PgConnection, Row};
 
@@ -649,7 +648,7 @@ mod tests {
     use super::*;
     use crate::adapters::document_history::{FinancePurchaseCodes, FinancePurchasedAccess};
     use erpx_platform_runtime_server::public::postgres::{
-        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+        DatabasePool, MigrationTrack, PgWorkFuture, load_migrations, migrate_database,
     };
     use sqlx::Connection;
     use std::collections::BTreeMap;

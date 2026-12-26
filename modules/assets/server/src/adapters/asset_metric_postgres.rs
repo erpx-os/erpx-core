@@ -86,6 +86,10 @@ fn read_scope<'a>(
     }
 }
 
+fn bounded(sql: String) -> String {
+    format!("{sql} LIMIT {}", crate::adapters::plan_execute::MAX_ROWS + 1)
+}
+
 async fn fetch_bound(
     pool: &DatabasePool,
     bound: &BoundPlan,
@@ -94,17 +98,21 @@ async fn fetch_bound(
     if plan.binds.len() != bound.binds.len() || plan.sql != bound.sql {
         return Err(unavailable());
     }
-    let sql = positional(bound.sql, plan.binds)?;
+    let sql = bounded(positional(bound.sql, plan.binds)?);
     // The statement text is a registered plan renumbered by
     // `positional`; no caller text reaches it.
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for value in &bound.binds {
         query = query.bind(value.clone());
     }
-    query
+    let rows = query
         .fetch_all(pool.raw())
         .await
-        .map_err(|_| unavailable())
+        .map_err(|_| unavailable())?;
+    if rows.len() > crate::adapters::plan_execute::MAX_ROWS {
+        return Err(unavailable());
+    }
+    Ok(rows)
 }
 
 /// Composition-bound facts: the Holding pool, the resolved enforcement
@@ -176,6 +184,18 @@ impl PgAssetMetricExec {
         )
     }
 
+    pub async fn source_rows(
+        &self,
+        actor: &AssetMetricActor,
+        source: &MetricSource,
+    ) -> Result<Vec<serde_json::Value>, BusinessError> {
+        let bound = Self::planned_source(actor, source)?;
+        let rows = fetch_bound(&self.pool, &bound).await?;
+        rows.iter()
+            .map(crate::adapters::plan_execute::row_to_json)
+            .collect()
+    }
+
     /// Execute the gated executive statement and map label/value rows.
     pub async fn exec_rows(
         &self,
@@ -238,7 +258,18 @@ mod tests {
     }
 
     #[test]
-    fn planned_source_binds_enforced_trio_and_open_nothing() {
+    fn bounded_appends_limit_one_past_max_rows() {
+        assert_eq!(
+            bounded("SELECT * FROM operational_assets WHERE company_id=$1".into()),
+            format!(
+                "SELECT * FROM operational_assets WHERE company_id=$1 LIMIT {}",
+                crate::adapters::plan_execute::MAX_ROWS + 1
+            )
+        );
+    }
+
+    #[test]
+    fn planned_source_binds_enforced_trio_and_open_company() {
         let definition = AssetMetricId::ActiveAssets.definition();
         let enforced_source = MetricSource {
             metric: AssetMetricId::ActiveAssets,
@@ -262,7 +293,7 @@ mod tests {
             ..enforced_source
         };
         let bound = PgAssetMetricExec::planned_source(&actor(), &open_source).unwrap();
-        assert!(bound.binds.is_empty());
+        assert_eq!(bound.binds, vec![Some("company-1".to_owned())]);
     }
 
     #[test]
@@ -293,6 +324,22 @@ mod tests {
         let sql = positional(probe.sql, probe.binds).unwrap();
         assert!(sql.contains("$6"), "{sql}");
         assert!(!sql.contains('?'), "{sql}");
+    }
+
+    #[test]
+    fn planned_source_rejects_forged_kinds_before_execution() {
+        let source = MetricSource {
+            metric: AssetMetricId::ActiveAssets,
+            definition: AssetMetricId::ActiveAssets.definition(),
+            kind: "bogus.metric-source",
+            enforced: true,
+        };
+        assert_eq!(
+            PgAssetMetricExec::planned_source(&actor(), &source)
+                .unwrap_err()
+                .code,
+            "ASSETS_READ_PLAN_INVALID"
+        );
     }
 }
 

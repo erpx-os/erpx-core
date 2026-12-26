@@ -34,6 +34,10 @@ const POS_KINDS = new Set(['pos_registers', 'pos_sale', 'pos_registers_front', '
 // turning a read into an INSERT.
 const SYSTEM_FALLBACK_KINDS = new Set(['organization_change']);
 
+const COLLABORATION_READ_KINDS = new Set(['collaboration_card_history', 'collaboration_record_relations', 'collaboration_action_cards', 'collaboration_eligible_people']);
+
+const COLLABORATION_BRANCH_SCOPED_READ_KINDS = new Set(['collaboration_card_history', 'collaboration_action_cards']);
+
 function canonicalHost(value: string | null): string | null {
   if (!value) return null;
   if (!(/^[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(value) || /^\[[0-9A-Fa-f:]+\](?::[0-9]+)?$/.test(value))) return null;
@@ -208,13 +212,20 @@ export async function nativeNotificationStatement(
   // Outside a Next request scope (jobs, direct server calls) there is no
   // session cookie to forward, so the Holding route can only fail 401. The
   // caller has already authorized the actor; only the kinds with a
-  // byte-identical Company-route planner (SYSTEM_FALLBACK_KINDS, plus the
-  // kind-less generic INSERT) may plan through the loopback system route,
-  // and only for the actor's own Company. All other kinds fail closed.
+  // byte-identical Company-route planner (SYSTEM_FALLBACK_KINDS, the
+  // collaboration workspace reads, plus the kind-less generic INSERT) may
+  // plan through the loopback system route, and only for the actor's own
+  // Company. Branch-scoped collaboration reads fall back only for
+  // branch-less actors, matching the Holding planner's null binds. All
+  // other kinds fail closed.
+  const collaborationReadFallback =
+    input.kind !== undefined &&
+    COLLABORATION_READ_KINDS.has(input.kind) &&
+    (!COLLABORATION_BRANCH_SCOPED_READ_KINDS.has(input.kind) || (!actor.branchId && !actor.departmentId));
   const systemFallback =
     !scoped &&
     input.companyId === actor.companyId &&
-    (input.kind === undefined || SYSTEM_FALLBACK_KINDS.has(input.kind));
+    (input.kind === undefined || SYSTEM_FALLBACK_KINDS.has(input.kind) || collaborationReadFallback);
   if (!scoped && !systemFallback)
     throw new ApiError(503, 'NATIVE_COLLABORATION_AUTHORITY_INVALID', 'The native Collaboration authority is unavailable.');
   if (systemFallback)

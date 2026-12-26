@@ -155,7 +155,7 @@ impl<'c> PgIdentityAssignments<'c> {
         let permission = if write { "iam.manage" } else { "iam.read" };
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM assignments a \
-             JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
              LEFT JOIN iam_identities i ON i.id=m.identity_id AND i.company_id=m.company_id \
              LEFT JOIN iam_connections c ON c.id=m.connection_id AND c.company_id=m.company_id \
              JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active' \
@@ -166,8 +166,8 @@ impl<'c> PgIdentityAssignments<'c> {
              AND ($5::text IS NULL OR a.role=$5::text) \
              AND ($6::bigint IS NULL OR a.version=$6::bigint) \
              AND ($7::integer IS NULL OR v.revision=$7::integer) \
-             AND iam_role_allows(a.role,a.company_id,$8) AND m.status='active' \
-             AND ($9::integer IS NULL OR m.version=$9::integer) \
+             AND iam_role_allows(a.role,a.company_id,$8) AND COALESCE(m.status,'active')='active' \
+             AND ($9::integer IS NULL OR m.version IS NULL OR m.version=$9::integer) \
              AND (m.login_policy IS DISTINCT FROM 'directory' OR (i.enabled=true \
               AND c.status='active' AND COALESCE(i.observed_at,0)>$4-300000)) \
              AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions x WHERE x.session_id=$10 \
@@ -284,7 +284,7 @@ impl<'c> PgIdentityAssignments<'c> {
                     };
                     Ok(Some(ReceiptSnapshot {
                         request_hash: row.try_get("request_hash")?,
-                        result_json: result.to_string(),
+                        result_json: Some(result.to_string()),
                         operation: operation.to_owned(),
                         actor_id: row.try_get("actor_id")?,
                         record_id: record_id.to_owned(),
@@ -304,7 +304,7 @@ impl<'c> PgIdentityAssignments<'c> {
         row.map(|row| {
             Ok::<_, Error>(ReceiptSnapshot {
                 request_hash: row.try_get("request_hash")?,
-                result_json: row.try_get("result_json")?,
+                result_json: row.try_get::<Option<String>, _>("result_json")?,
                 operation: row.try_get("operation")?,
                 actor_id: row.try_get("actor_id")?,
                 record_id: row.try_get("record_id")?,

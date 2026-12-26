@@ -38,8 +38,10 @@ pub struct MappingTarget {
     pub origin: String,
 }
 
+type Mappings = BTreeMap<(String, String), (MappingTarget, Arc<MappingPorts>)>;
+
 struct MappingState {
-    targets: BTreeMap<(String, String), (MappingTarget, Arc<MappingPorts>)>,
+    targets: Mappings,
 }
 
 fn missing() -> BusinessError {
@@ -124,7 +126,7 @@ fn actor(headers: &HeaderMap) -> Result<MappingActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (MappingTarget, Arc<MappingPorts>)>,
-) -> Result<BTreeMap<(String, String), (MappingTarget, Arc<MappingPorts>)>, BusinessError> {
+) -> Result<Mappings, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -147,7 +149,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), (MappingTarget, Arc<MappingPorts>)>) -> Router {
+fn finish(configured: Mappings) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/pay-groups/{id}/account-mappings",

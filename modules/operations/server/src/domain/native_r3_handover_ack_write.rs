@@ -77,7 +77,7 @@ pub fn idempotency_conflict() -> BusinessError {
 
 /// Exact TS `/^[a-f0-9-]{36}$/i` check: 36 hex digits or hyphens.
 pub fn validate_key(value: &str) -> Result<(), BusinessError> {
-    if value.len() == 36
+    if value.chars().count() == 36
         && value
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
@@ -93,7 +93,7 @@ pub fn parse_version(raw: Option<&str>) -> Result<Option<i64>, BusinessError> {
     let Some(raw) = raw else {
         return Ok(None);
     };
-    if raw.len() > 16
+    if raw.chars().count() > 16
         || !raw
             .as_bytes()
             .first()

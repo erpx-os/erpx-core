@@ -141,7 +141,7 @@ impl BrandProfilesPort for ExplorerBranding {
                         .as_ref()
                         .map(|v| {
                             erpx_workflow_server::public::commands::CommandField::Value(
-                                v.clone().into(),
+                                v.clone(),
                             )
                         })
                         .unwrap_or(erpx_workflow_server::public::commands::CommandField::Null),
@@ -150,7 +150,7 @@ impl BrandProfilesPort for ExplorerBranding {
                         .as_ref()
                         .map(|v| {
                             erpx_workflow_server::public::commands::CommandField::Value(
-                                v.clone().into(),
+                                v.clone(),
                             )
                         })
                         .unwrap_or(erpx_workflow_server::public::commands::CommandField::Null),

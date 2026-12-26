@@ -12,7 +12,9 @@
 //! `PgBenefitsWorkspaceRead`).
 use erpx_benefits_server::public::command_http::{
     BenefitsCommandHttpBackend, BenefitsCommandHttpFuture, BenefitsCommandHttpRequest,
-    BenefitsCommandHttpResponse, BenefitsCommandHttpTarget, benefits_command_http_router,
+    BenefitsCommandHttpResponse, BenefitsCommandHttpTarget, BenefitsPlanExecuteFuture,
+    BenefitsPlanExecutePort, BenefitsPlanExecuteRequest, benefits_command_http_router,
+    benefits_command_http_router_with_plan_executor,
 };
 use erpx_benefits_server::public::executive_evidence::{
     BenefitsExecutiveEvidenceAction, BenefitsExecutiveEvidenceHttpBackend,
@@ -35,7 +37,7 @@ use erpx_benefits_server::public::workspace_http::{
     benefits_workspace_http_router,
 };
 use erpx_platform_runtime_server::public::http_support::serve;
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -344,6 +346,278 @@ async fn command_and_command_plan_dispatch_over_http() {
     assert_eq!(status, 422);
     assert_eq!(body["error"]["code"], "BENEFITS_COMMAND_REQUEST_INVALID");
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+struct PlanProbe {
+    seen: Arc<Mutex<Vec<String>>>,
+    deny: bool,
+}
+
+impl BenefitsPlanExecutePort for PlanProbe {
+    fn execute_plan<'a>(
+        &'a self,
+        request: BenefitsPlanExecuteRequest<'a>,
+    ) -> BenefitsPlanExecuteFuture<'a> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}",
+                request.holding_slug,
+                request.kind,
+                serde_json::to_string(request.values).unwrap()
+            ));
+            if self.deny {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "BENEFITS_PLAN_EXECUTE_DENIED",
+                    "Denied.",
+                ));
+            }
+            Ok(serde_json::json!([{"label": "Published plans", "value": "2"}]))
+        })
+    }
+}
+
+#[tokio::test]
+async fn command_plan_executes_reads_and_guards_and_keeps_locks_writes_fragments_planned() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let plan_seen = Arc::new(Mutex::new(Vec::new()));
+    let router = benefits_command_http_router_with_plan_executor(
+        vec![BenefitsCommandHttpTarget {
+            host: HOST.into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(CommandProbe { seen: seen.clone() }),
+        }],
+        Some(Arc::new(PlanProbe {
+            seen: plan_seen.clone(),
+            deny: false,
+        })),
+    )
+    .unwrap();
+    let addr = spawn(router).await;
+    let origin = "Origin: https://acme.example.test\r\n";
+    let plan = format!("{PATH}/command-plan");
+
+    let (status, body, _) = http(
+        addr,
+        post(
+            &plan,
+            HOST,
+            origin,
+            r#"{"kind":"benefits_rd_exec_metric_published_plans_open","values":["company-1"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["rows"][0]["value"], "2");
+    assert!(
+        body["data"]["statements"][0]["sql"]
+            .as_str()
+            .expect("planned sql")
+            .starts_with("SELECT 'Published plans'")
+    );
+    assert_eq!(
+        body["data"]["statements"][0]["values"],
+        serde_json::json!(["company-1"])
+    );
+    assert_eq!(
+        plan_seen.lock().unwrap().as_slice(),
+        ["acme|benefits_rd_exec_metric_published_plans_open|[\"company-1\"]"]
+    );
+
+    let eng_values: Vec<&str> = std::iter::repeat("x").take(26).chain(["FALSE"]).collect();
+    let eng_body = serde_json::json!({
+        "kind": "benefits_rd_workspace_record_eng_perm_rev_noauth_nohr",
+        "values": eng_values,
+    })
+    .to_string();
+    let (status, body, _) = http(addr, post(&plan, HOST, origin, &eng_body)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["rows"][0]["label"], "Published plans");
+    assert_eq!(plan_seen.lock().unwrap().len(), 2);
+    assert_eq!(plan_seen.lock().unwrap()[1].matches("\"FALSE\"").count(), 1);
+
+    for (planned_body, sql_prefix, planned_values) in [
+        (
+            r#"{"kind":"benefits_lk_package_obligations_share","values":[]}"#.to_owned(),
+            "LOCK TABLE ",
+            serde_json::json!([]),
+        ),
+        (
+            r#"{"kind":"benefits_write_attachment_version_step_plan","values":[123456,"target-1",7]}"#
+                .to_owned(),
+            "UPDATE benefit_plans",
+            serde_json::json!([123456, "target-1", 7]),
+        ),
+    ] {
+        let (status, body, _) = http(addr, post(&plan, HOST, origin, &planned_body)).await;
+        assert_eq!(status, 200, "{planned_body}");
+        assert!(
+            body["data"]["statements"][0]["sql"]
+                .as_str()
+                .expect("planned sql")
+                .starts_with(sql_prefix),
+            "{planned_body}"
+        );
+        assert_eq!(body["data"]["statements"][0]["values"], planned_values, "{planned_body}");
+        assert!(body["data"].get("rows").is_none(), "{planned_body}");
+        assert!(body["data"].get("affected").is_none(), "{planned_body}");
+    }
+    assert_eq!(plan_seen.lock().unwrap().len(), 2);
+
+    let (status, body, _) = http(
+        addr,
+        post(
+            &plan,
+            HOST,
+            origin,
+            r#"{"kind":"benefits_guard_attachment_plan_version","values":["target-1","company-1",7]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["rows"][0]["label"], "Published plans");
+    assert!(body["data"].get("affected").is_none());
+    assert_eq!(plan_seen.lock().unwrap().len(), 3);
+
+    let values = [vec!["x"; 24], vec!["FALSE"]].concat();
+    for planned_body in [
+        serde_json::json!({
+            "kind": "benefits_rd_scope_fragment_records_perm_rev_noauth_nohr",
+            "values": vec!["x"; 24],
+        })
+        .to_string(),
+        serde_json::json!({
+            "kind": "benefits_rd_scope_fragment_eng_records_perm_rev_noauth_nohr",
+            "values": values,
+        })
+        .to_string(),
+        serde_json::json!({
+            "sourceScope": {
+                "surface": "records",
+                "scheduled": "TRUE",
+                "actor": {
+                    "companyId": "company-1",
+                    "branchId": "branch-1",
+                    "departmentId": "department-1",
+                    "assignmentId": "assignment-1",
+                    "userId": "user-1",
+                    "role": "benefits_role",
+                    "permissions": ["records.read"],
+                    "modules": ["benefits"],
+                    "authority": null,
+                    "queuedAssignmentVersion": null,
+                    "roleRevision": null,
+                    "identityVersion": null,
+                    "emergencyUntil": null,
+                    "hrAppointmentVersion": null,
+                },
+            },
+        })
+        .to_string(),
+    ] {
+        let (status, body, _) = http(addr, post(&plan, HOST, origin, &planned_body)).await;
+        assert_eq!(status, 200, "{planned_body}");
+        assert!(
+            body["data"]["statements"][0]["sql"].is_string(),
+            "{planned_body}"
+        );
+        assert!(body["data"].get("rows").is_none(), "{planned_body}");
+        assert!(body["data"].get("affected").is_none(), "{planned_body}");
+    }
+    assert_eq!(plan_seen.lock().unwrap().len(), 3);
+    assert!(seen.lock().unwrap().is_empty());
+
+    let (status, body, _) = http(
+        addr,
+        post(
+            &plan,
+            "unknown.example.test",
+            origin,
+            r#"{"kind":"benefits_rd_exec_metric_published_plans_open","values":["company-1"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], "NOT_FOUND");
+
+    let (status, body, _) = http(
+        addr,
+        post(
+            &plan,
+            HOST,
+            origin,
+            r#"{"kind":"benefits_rd_unknown","values":[]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 422);
+    assert_eq!(body["error"]["code"], "BENEFITS_COMMAND_REQUEST_INVALID");
+    assert_eq!(plan_seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn command_plan_executor_failure_maps_without_planned_fallback() {
+    let plan_seen = Arc::new(Mutex::new(Vec::new()));
+    let router = benefits_command_http_router_with_plan_executor(
+        vec![BenefitsCommandHttpTarget {
+            host: HOST.into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(CommandProbe {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }),
+        }],
+        Some(Arc::new(PlanProbe {
+            seen: plan_seen.clone(),
+            deny: true,
+        })),
+    )
+    .unwrap();
+    let addr = spawn(router).await;
+    let plan = format!("{PATH}/command-plan");
+    let (status, body, _) = http(
+        addr,
+        post(
+            &plan,
+            HOST,
+            "Origin: https://acme.example.test\r\n",
+            r#"{"kind":"benefits_rd_exec_metric_published_plans_open","values":["company-1"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(body["error"]["code"], "BENEFITS_PLAN_EXECUTE_DENIED");
+    assert!(body.get("data").is_none());
+    assert_eq!(plan_seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn command_plan_without_executor_stays_plan_only() {
+    let router = benefits_command_http_router(vec![BenefitsCommandHttpTarget {
+        host: HOST.into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: Arc::new(CommandProbe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+        }),
+    }])
+    .unwrap();
+    let addr = spawn(router).await;
+    let plan = format!("{PATH}/command-plan");
+    let (status, body, _) = http(
+        addr,
+        post(
+            &plan,
+            HOST,
+            "Origin: https://acme.example.test\r\n",
+            r#"{"kind":"benefits_rd_exec_metric_published_plans_open","values":["company-1"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(body["data"]["statements"][0]["sql"].is_string());
+    assert!(body["data"].get("rows").is_none());
 }
 
 struct TaggedPayrollRead;

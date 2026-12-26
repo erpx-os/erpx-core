@@ -23,7 +23,7 @@ pub const OWNER_OPTIONS_SQL: &str = "SELECT DISTINCT p.user_id id,p.legal_name n
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -87,6 +87,8 @@ mod tests {
     #[test]
     fn ids_are_bounded_and_scope_is_closed() {
         assert!(valid_id("company-acme"));
+        assert!(valid_id(&"a".repeat(200)));
+        assert!(!valid_id(&"a".repeat(201)));
         assert!(!valid_id(""));
         assert!(!valid_id("x/y"));
         assert!(OwnerScope::new("company-1").is_ok());

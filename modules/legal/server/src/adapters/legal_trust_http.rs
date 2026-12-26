@@ -142,7 +142,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -223,7 +223,7 @@ pub fn parse_trust_command(raw: &Value) -> Result<LegalTrustCommand, BusinessErr
                 .material_id
                 .as_deref()
                 .map(str::trim)
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(|| {
                     malformed(
                         "LEGAL_REQUEST_INVALID",
@@ -444,7 +444,7 @@ async fn command(
     };
     state
         .service
-        .command(&host, &holding_slug, &headers, &body)
+        .command(host, &holding_slug, &headers, &body)
         .await
 }
 
@@ -544,6 +544,13 @@ mod tests {
             "content": "MIIBszCCAVmgAwIBAgIUexamplecontent",
         });
         assert_eq!(parse_trust_command(&base).unwrap().operation(), "trust.add");
+        let mut wrapped = base.clone();
+        wrapped["id"] = json!("material-one");
+        wrapped["expectedVersion"] = json!(2);
+        assert_eq!(
+            format!("{:?}", parse_trust_command(&wrapped).unwrap()),
+            format!("{:?}", parse_trust_command(&base).unwrap())
+        );
         let mut bad_kind = base.clone();
         bad_kind["kind"] = json!("other");
         let mut short_name = base.clone();
@@ -590,6 +597,31 @@ mod tests {
             .is_err()
         );
         assert!(parse_trust_command(&json!({"action":"trust.delete"})).is_err());
+        let expected = format!("{:?}", parse_trust_command(&approve).unwrap());
+        for field in [
+            "approvedBy",
+            "approverId",
+            "userId",
+            "companyId",
+            "holdingId",
+            "assignmentId",
+            "authority",
+            "role",
+            "id",
+            "expectedVersion",
+        ] {
+            let mut spoofed = approve.clone();
+            spoofed[field] = if field == "expectedVersion" {
+                json!(999)
+            } else {
+                json!("spoofed")
+            };
+            assert_eq!(
+                format!("{:?}", parse_trust_command(&spoofed).unwrap()),
+                expected,
+                "{field}"
+            );
+        }
     }
 
     #[test]

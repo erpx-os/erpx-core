@@ -79,3 +79,83 @@ pub(crate) fn deferred_company_target<'a, T>(
         }
     }
 }
+
+#[cfg(all(test, any(feature = "existing-business", feature = "finance-field-read")))]
+mod tests {
+    use super::deferred_company_target;
+    use axum::http::{HeaderMap, HeaderValue};
+    use erpx_platform_shared_server::public::FailureKind;
+    use std::collections::BTreeMap;
+
+    fn targets() -> BTreeMap<(String, String, String), &'static str> {
+        BTreeMap::from([
+            (
+                ("acme.example.test".into(), "acme".into(), "co-1".into()),
+                "co-1-target",
+            ),
+            (
+                ("acme.example.test".into(), "acme".into(), "co-2".into()),
+                "co-2-target",
+            ),
+        ])
+    }
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(company) = company {
+            headers.insert(
+                "x-erpx-context-company",
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn deferred_selection_picks_exact_company_target() {
+        let targets = targets();
+        let (target, selection) =
+            deferred_company_target(&targets, "acme.example.test", "acme", &headers(Some("co-2")))
+                .unwrap();
+        assert_eq!(*target, "co-2-target");
+        assert!(selection.is_ok());
+    }
+
+    #[test]
+    fn deferred_selection_defers_missing_company_hint() {
+        let targets = targets();
+        let (target, selection) =
+            deferred_company_target(&targets, "acme.example.test", "acme", &headers(None))
+                .unwrap();
+        assert_eq!(*target, "co-1-target");
+        let error = selection.unwrap_err();
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn deferred_selection_defers_unknown_company_hint() {
+        let targets = targets();
+        let headers = headers(Some("co-unknown"));
+        let (_, selection) =
+            deferred_company_target(&targets, "acme.example.test", "acme", &headers).unwrap();
+        let error = selection.unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn deferred_selection_still_404s_unknown_host_or_slug() {
+        let targets = targets();
+        let missing_host =
+            deferred_company_target(&targets, "northstar.example.test", "acme", &headers(None))
+                .unwrap_err();
+        assert_eq!(missing_host.code, "NOT_FOUND");
+        assert_eq!(missing_host.kind, FailureKind::NotFound);
+        let missing_slug =
+            deferred_company_target(&targets, "acme.example.test", "northstar", &headers(None))
+                .unwrap_err();
+        assert_eq!(missing_slug.code, "NOT_FOUND");
+        assert_eq!(missing_slug.kind, FailureKind::NotFound);
+    }
+}

@@ -46,7 +46,7 @@ export async function nativeOwnerReadFirst<T = Record<string, unknown>>(
   return executeNativeFirst<T>(db, await nativeOwnerReadPlan(companyId, kind, values, fragments), column);
 }
 
-type GuardContext = Readonly<{ holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }>;
+type GuardContext = Readonly<{ holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number }>;
 
 type NativeCollaborationGuard = SqlStatement & {
   readonly __nativeGuard: true;

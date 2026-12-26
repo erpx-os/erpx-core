@@ -732,6 +732,129 @@ async fn foreign_company_branch_and_missing_property_are_concealed() {
 }
 
 #[tokio::test]
+async fn date_scoped_report_never_returns_a_different_hotel() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding).await;
+        property(
+            &holding,
+            "property-neighbour",
+            "company",
+            "east",
+            "Neighbour Hotel",
+        )
+        .await;
+        record(
+            &holding,
+            "property-neighbour",
+            "entry-neighbour",
+            "entry",
+            entry(
+                "entry-neighbour",
+                "2026-11-01",
+                "charge",
+                9000,
+                900,
+                630,
+                10_530,
+                "manual:neighbour",
+                "",
+            ),
+        )
+        .await;
+
+        let mut connection = holding.raw().acquire().await.unwrap();
+        let mut company_actor = actor();
+        company_actor.branch_id = None;
+
+        let page = pms_report_entries(
+            &company_actor,
+            &PmsReportEntries {
+                property_id: "property-1".into(),
+                date: "2026-11-01".into(),
+                page: 1,
+            },
+            &mut PgPmsReportRead::new(&mut connection),
+            1_000,
+        )
+        .await
+        .unwrap();
+        let mut ids: Vec<&str> = page.rows.iter().map(|row| row.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "entry-adjust",
+                "entry-fix",
+                "entry-manual",
+                "entry-refund",
+                "entry-room",
+            ]
+        );
+        assert!(!page.has_next);
+        assert_eq!(page.date, "2026-11-01");
+
+        let neighbour_page = pms_report_entries(
+            &company_actor,
+            &PmsReportEntries {
+                property_id: "property-neighbour".into(),
+                date: "2026-11-01".into(),
+                page: 1,
+            },
+            &mut PgPmsReportRead::new(&mut connection),
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(neighbour_page.rows.len(), 1);
+        assert_eq!(neighbour_page.rows[0].id, "entry-neighbour");
+        assert!(!neighbour_page.has_next);
+
+        let report = pms_range_report(
+            &company_actor,
+            &PmsReportRange {
+                property_id: "property-1".into(),
+                from: "2026-11-01".into(),
+                to: "2026-11-01".into(),
+                as_of: None,
+                compare_as_of: None,
+            },
+            &mut PgPmsReportRead::new(&mut connection),
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.property.id, "property-1");
+        assert_eq!(report.days.len(), 1);
+        assert_eq!(report.days[0].date, "2026-11-01");
+        assert_eq!(report.days[0].room_revenue, 4_000);
+        assert_eq!(report.days[0].net_revenue, 5_700);
+
+        let neighbour_report = pms_range_report(
+            &company_actor,
+            &PmsReportRange {
+                property_id: "property-neighbour".into(),
+                from: "2026-11-01".into(),
+                to: "2026-11-01".into(),
+                as_of: None,
+                compare_as_of: None,
+            },
+            &mut PgPmsReportRead::new(&mut connection),
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(neighbour_report.property.id, "property-neighbour");
+        assert_eq!(neighbour_report.property.branch_id, "east");
+        assert_eq!(neighbour_report.days.len(), 1);
+        assert_eq!(neighbour_report.days[0].date, "2026-11-01");
+        assert_eq!(neighbour_report.days[0].room_revenue, 0);
+        assert_eq!(neighbour_report.days[0].net_revenue, 9_900);
+        assert_eq!(neighbour_report.days[0].tax, 630);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn unbounded_ranges_and_pages_are_rejected_before_any_owner_read() {
     fixture::with_database(2, |holding| async move {
         seed(&holding).await;
@@ -779,6 +902,94 @@ async fn unbounded_ranges_and_pages_are_rejected_before_any_owner_read() {
         .await
         .unwrap_err();
         assert_eq!(business(error).code, "PMS_REPORT_DATE");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn scoped_projection_without_finance_tables_keeps_missing_distinct_from_zero() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding).await;
+        sqlx::query("DROP TABLE IF EXISTS finance_journal_lines, finance_journals CASCADE")
+            .execute(holding.raw())
+            .await
+            .unwrap();
+        let lines: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('finance_journal_lines')::text")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(lines, None);
+        let journals: Option<String> =
+            sqlx::query_scalar("SELECT to_regclass('finance_journals')::text")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(journals, None);
+
+        let mut connection = holding.raw().acquire().await.unwrap();
+        let page = pms_report_entries(
+            &actor(),
+            &PmsReportEntries {
+                property_id: "property-1".into(),
+                date: "2026-11-01".into(),
+                page: 1,
+            },
+            &mut PgPmsReportRead::new(&mut connection),
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.rows.len(), 5);
+        assert!(!page.has_next);
+
+        let mut south = actor();
+        south.branch_id = Some("south".into());
+        let mut repository = PgPmsReportRead::new(&mut connection);
+        let error = pms_report_entries(
+            &south,
+            &PmsReportEntries {
+                property_id: "property-1".into(),
+                date: "2026-11-01".into(),
+                page: 1,
+            },
+            &mut repository,
+            1_000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "PMS_NOT_FOUND");
+        drop(repository);
+
+        let mut repository = PgPmsReportRead::new(&mut connection);
+        let points = repository
+            .pace("property-1", "2026-11-01", "2026-11-02", None, None)
+            .await
+            .unwrap();
+        drop(repository);
+        assert_eq!(points.len(), 2);
+        assert!(
+            points
+                .iter()
+                .all(|point| !point.covered && point.coverage_since.is_none())
+        );
+        let pace = assemble_pace(points);
+        assert_eq!(pace.net_pickup, None);
+        let wire = serde_json::to_value(&pace).unwrap();
+        assert_eq!(wire["netPickup"], serde_json::Value::Null);
+        assert_eq!(wire["current"]["covered"], false);
+        assert_eq!(wire["previous"]["covered"], false);
+
+        let mut repository = PgPmsReportRead::new(&mut connection);
+        let error = pms_range_report(
+            &actor(),
+            &range("2026-11-01", "2026-11-02"),
+            &mut repository,
+            1_000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "PMS_FINANCE_PORT_UNBOUND");
     })
     .await;
 }

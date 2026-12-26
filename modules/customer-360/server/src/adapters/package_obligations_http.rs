@@ -78,7 +78,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -95,7 +95,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -179,10 +179,10 @@ async fn facts_request(
         if object.keys().any(|key| key != "now") {
             return Err(invalid());
         }
-        if let Some(now) = object.get("now") {
-            if !now.as_i64().is_some_and(|value| value >= 0) {
-                return Err(invalid());
-            }
+        if let Some(now) = object.get("now")
+            && !now.as_i64().is_some_and(|value| value >= 0)
+        {
+            return Err(invalid());
         }
     }
     let facts = target.backend.facts(&target.company_id).await?;

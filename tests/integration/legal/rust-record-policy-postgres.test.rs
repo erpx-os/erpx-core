@@ -97,16 +97,25 @@ async fn inspect(
     operation: LegalRecordOperation,
     external: External,
 ) -> Result<LegalRecordAccess, Error> {
+    inspect_as(pool, actor(), operation, external).await
+}
+async fn inspect_as(
+    pool: &DatabasePool,
+    actor: LegalRecordActor,
+    operation: LegalRecordOperation,
+    external: External,
+) -> Result<LegalRecordAccess, Error> {
     PgUnitOfWork::new(pool.clone())
         .run(TransactionOptions::default(), move |c| {
             let mut external = External {
                 deny_purchase: external.deny_purchase,
                 deny_release: external.deny_release,
             };
+            let actor = actor.clone();
             Box::pin(async move {
                 let mut p = policy(c, &mut external);
                 p.prepare_sources().await?;
-                p.inspect(&actor(), &request(operation), 100).await
+                p.inspect(&actor, &request(operation), 100).await
             })
         })
         .await
@@ -195,4 +204,47 @@ async fn newly_inserted_destruction_committed_before_first_source_lock_is_visibl
  tokio::time::timeout(std::time::Duration::from_secs(5),async{loop{if sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT granted AND relation='legal_destructions'::regclass").fetch_one(pool.raw()).await.unwrap()>0{break;}tokio::task::yield_now().await;}}).await.unwrap();
  assert!(!reader.is_finished());writer.commit().await.unwrap();assert!(matches!(reader.await.unwrap(),Err(Error::Business(e))if e.code=="LEGAL_RETENTION_FROZEN"));
 }).await;
+}
+#[tokio::test]
+async fn non_member_confidential_document_read_is_denied_without_persisted_mutation() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut outsider = actor();
+        outsider.user_id = UserId::new("outsider").unwrap();
+        let denied = inspect_as(
+            &pool,
+            outsider,
+            LegalRecordOperation::Document,
+            External::default(),
+        )
+        .await;
+        assert!(matches!(denied,Err(Error::Business(e))if e.code=="LEGAL_NOT_FOUND"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_members")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_items")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_documents")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(
+            inspect(&pool, LegalRecordOperation::Document, External::default())
+                .await
+                .is_ok()
+        );
+    })
+    .await;
 }

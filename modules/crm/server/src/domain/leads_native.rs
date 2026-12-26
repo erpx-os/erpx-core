@@ -16,7 +16,7 @@ fn js_trim(value: &str) -> &str {
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= ID_LIMIT && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= ID_LIMIT && !value.chars().any(char::is_control)
 }
 
 fn valid_text(value: &str, min: usize, max: usize) -> bool {
@@ -26,7 +26,7 @@ fn valid_text(value: &str, min: usize, max: usize) -> bool {
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     if bytes
@@ -55,7 +55,7 @@ fn valid_date(value: &str) -> bool {
 
 fn valid_expected_value(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.is_empty() || bytes.len() > 15 {
+    if bytes.is_empty() || value.chars().count() > 15 {
         return false;
     }
     let mut seen_dot = false;
@@ -406,35 +406,40 @@ pub fn validate_lead_create(
     if !valid_date(&input.due_date) {
         return Err(invalid("CRM_LEAD_INPUT_INVALID", "Use a valid due date."));
     }
-    if let Some(value) = &input.source_evidence {
-        if !valid_text(value, 3, TEXT_LIMIT) {
-            return Err(invalid(
-                "CRM_LEAD_INPUT_INVALID",
-                "Use bounded source evidence.",
-            ));
-        }
+    if input
+        .source_evidence
+        .as_ref()
+        .is_some_and(|value| !valid_text(value, 3, TEXT_LIMIT))
+    {
+        return Err(invalid(
+            "CRM_LEAD_INPUT_INVALID",
+            "Use bounded source evidence.",
+        ));
     }
-    if let Some(value) = &input.source_kind {
-        if !matches!(value.as_str(), "staff" | "form" | "pms") {
-            return Err(invalid(
-                "CRM_LEAD_SOURCE_KIND_INVALID",
-                "Choose a staff, form or PMS source.",
-            ));
-        }
+    if input
+        .source_kind
+        .as_ref()
+        .is_some_and(|value| !matches!(value.as_str(), "staff" | "form" | "pms"))
+    {
+        return Err(invalid(
+            "CRM_LEAD_SOURCE_KIND_INVALID",
+            "Choose a staff, form or PMS source.",
+        ));
     }
     for value in [
         &input.source_id,
         &input.campaign_id,
         &input.account_id,
         &input.contact_id,
-    ] {
-        if let Some(value) = value {
-            if !valid_id(value) {
-                return Err(invalid(
-                    "CRM_LEAD_INPUT_INVALID",
-                    "Use valid linked identifiers.",
-                ));
-            }
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !valid_id(value) {
+            return Err(invalid(
+                "CRM_LEAD_INPUT_INVALID",
+                "Use valid linked identifiers.",
+            ));
         }
     }
     if input.account_id.is_none() && input.contact_id.is_some() {

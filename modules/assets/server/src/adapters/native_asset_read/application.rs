@@ -5,7 +5,7 @@
 //! Asset repository and returns the complete application DTO. There is no
 //! command, no fallback reader and no command ledger on this path.
 use super::domain;
-use crate::public::asset_register::{AssetActor, AssetDetail, AssetWorkspace};
+use crate::public::asset_register::{AssetActor, AssetDetail, AssetRegisterFilter, AssetWorkspace};
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
 
@@ -15,7 +15,11 @@ pub type AssetReadFuture<'a, T> =
 /// A read-only owner port. `actor` is supplied by composition's Account proof,
 /// never by the inbound request body or by an untrusted header.
 pub trait AssetRead: Send + Sync {
-    fn workspace<'a>(&'a self, actor: AssetActor) -> AssetReadFuture<'a, AssetWorkspace>;
+    fn workspace<'a>(
+        &'a self,
+        actor: AssetActor,
+        filter: AssetRegisterFilter,
+    ) -> AssetReadFuture<'a, AssetWorkspace>;
     fn detail<'a>(&'a self, actor: AssetActor, id: &'a str) -> AssetReadFuture<'a, AssetDetail>;
 }
 
@@ -40,11 +44,15 @@ pub trait AssetReadActorSource: Send + Sync {
 pub fn load_workspace<R: AssetRead + ?Sized>(
     reader: &R,
     actor: AssetActor,
+    filter: AssetRegisterFilter,
 ) -> AssetReadFuture<'_, AssetWorkspace> {
     Box::pin(async move {
         actor.require("records.read")?;
         actor.require_module()?;
-        reader.workspace(actor).await
+        let mut workspace = reader.workspace(actor.clone(), filter.clone()).await?;
+        let items = std::mem::take(&mut workspace.items);
+        workspace.items = filter.apply_scoped(items, &workspace.nodes, &actor);
+        Ok(workspace)
     })
 }
 
@@ -66,7 +74,7 @@ pub fn load_detail<'a, R: AssetRead + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::public::asset_register::{AssetDetail, AssetWorkspace};
+    use crate::public::asset_register::{AssetDetail, AssetWorkspace, NodeOption};
     use erpx_platform_shared_server::public::{CompanyId, RecordId, UserId};
 
     fn actor() -> AssetActor {
@@ -82,7 +90,11 @@ mod tests {
 
     struct Stub;
     impl AssetRead for Stub {
-        fn workspace<'a>(&'a self, actor: AssetActor) -> AssetReadFuture<'a, AssetWorkspace> {
+        fn workspace<'a>(
+            &'a self,
+            actor: AssetActor,
+            _filter: AssetRegisterFilter,
+        ) -> AssetReadFuture<'a, AssetWorkspace> {
             Box::pin(async move {
                 Ok(AssetWorkspace {
                     items: Vec::new(),
@@ -106,7 +118,9 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_query_returns_the_complete_owner_dto() {
-        let value = load_workspace(&Stub, actor()).await.unwrap();
+        let value = load_workspace(&Stub, actor(), AssetRegisterFilter::default())
+            .await
+            .unwrap();
         assert_eq!(value.actor_id, "user-1");
         assert_eq!(
             serde_json::to_value(&value).unwrap(),
@@ -130,14 +144,159 @@ mod tests {
         let mut limited = actor();
         limited.permissions.clear();
         assert_eq!(
-            load_workspace(&Stub, limited).await.unwrap_err().code,
+            load_workspace(&Stub, limited, AssetRegisterFilter::default())
+                .await
+                .unwrap_err()
+                .code,
             "ASSETS_ACCESS_CHANGED"
         );
         let mut limited = actor();
         limited.modules.clear();
         assert_eq!(
-            load_workspace(&Stub, limited).await.unwrap_err().code,
+            load_workspace(&Stub, limited, AssetRegisterFilter::default())
+                .await
+                .unwrap_err()
+                .code,
             "MODULE_FORBIDDEN"
         );
+    }
+
+    fn asset(id: &str, category: &str) -> crate::public::asset_register::Asset {
+        crate::public::asset_register::Asset {
+            id: id.to_owned(),
+            company_id: "acme:co".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            department_id: None,
+            code: "A-1".to_owned(),
+            name: "Asset One".to_owned(),
+            category: category.to_owned(),
+            currency: "THB".to_owned(),
+            cost_minor: 100,
+            acquired_date: None,
+            warranty_end: None,
+            finance_asset_id: None,
+            finance_asset_version: None,
+            condition: "good".to_owned(),
+            lifecycle_status: "in_service".to_owned(),
+            placement: None,
+            custodian_id: None,
+            custodian_name: None,
+            retirement_reason: None,
+            version: 1,
+            created_by: "user-1".to_owned(),
+            created_at: 1,
+            updated_at: 2,
+            can_review: false,
+        }
+    }
+
+    struct ItemStub {
+        items: Vec<crate::public::asset_register::Asset>,
+        nodes: Vec<NodeOption>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl AssetRead for ItemStub {
+        fn workspace<'a>(
+            &'a self,
+            actor: AssetActor,
+            _filter: AssetRegisterFilter,
+        ) -> AssetReadFuture<'a, AssetWorkspace> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let items = self.items.clone();
+            let nodes = self.nodes.clone();
+            Box::pin(async move {
+                Ok(AssetWorkspace {
+                    items,
+                    people: Vec::new(),
+                    nodes,
+                    finance_assets: Vec::new(),
+                    can_link_finance: false,
+                    can_create: actor.has("records.write"),
+                    actor_id: actor.user_id.as_str().to_owned(),
+                })
+            })
+        }
+        fn detail<'a>(
+            &'a self,
+            _: AssetActor,
+            _: &'a str,
+        ) -> AssetReadFuture<'a, AssetDetail> {
+            Box::pin(async move {
+                Err(erpx_platform_shared_server::public::BusinessError::invalid(
+                    "STUB", "stub",
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_query_applies_filter_after_permission_checks() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stub = ItemStub {
+            items: vec![asset("asset-1", "tool"), asset("asset-2", "motor")],
+            nodes: Vec::new(),
+            calls: calls.clone(),
+        };
+        let filter = AssetRegisterFilter::new("", "tool", "", "").unwrap();
+        let value = load_workspace(&stub, actor(), filter.clone())
+            .await
+            .unwrap();
+        assert_eq!(value.items.len(), 1);
+        assert_eq!(value.items[0].id, "asset-1");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let mut limited = actor();
+        limited.permissions.clear();
+        let error = load_workspace(&stub, limited, filter).await.unwrap_err();
+        assert_eq!(error.code, "ASSETS_ACCESS_CHANGED");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_query_expands_unit_over_actor_scoped_descendants() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut descendant = asset("asset-desc", "tool");
+        descendant.branch_id = "branch-2".to_owned();
+        descendant.department_id = Some("dept-9".to_owned());
+        let mut foreign = asset("asset-foreign", "tool");
+        foreign.branch_id = "branch-2".to_owned();
+        foreign.department_id = Some("dept-other".to_owned());
+        let stub = ItemStub {
+            items: vec![asset("asset-direct", "tool"), descendant, foreign],
+            nodes: vec![
+                NodeOption {
+                    id: "branch-1".into(),
+                    kind: "branch".into(),
+                    display_name: "Branch".into(),
+                    branch_id: None,
+                },
+                NodeOption {
+                    id: "dept-9".into(),
+                    kind: "department".into(),
+                    display_name: "Dept".into(),
+                    branch_id: Some("branch-1".into()),
+                },
+                NodeOption {
+                    id: "dept-other".into(),
+                    kind: "department".into(),
+                    display_name: "Other".into(),
+                    branch_id: Some("branch-2".into()),
+                },
+            ],
+            calls: calls.clone(),
+        };
+        let filter = AssetRegisterFilter::new("", "", "", "branch-1").unwrap();
+        let value = load_workspace(&stub, actor(), filter).await.unwrap();
+        assert_eq!(
+            value
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["asset-direct", "asset-desc"]
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

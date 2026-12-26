@@ -69,17 +69,20 @@ describe('Identity access read-tail r26 PMS recipient projection family', () => 
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/product-sso-store.ts')).not.toContain('SELECT * FROM sso_browser_transactions WHERE id=? FOR UPDATE');
     expect(readAbsent('adapters/account_sso_postgres.rs')).toContain('SELECT * FROM sso_browser_transactions WHERE id=$1 FOR UPDATE');
-    // session-authority families remain exactly where they were; lane 142
-    // retired the dead iam-probe consts and the r25 active-role helper.
-    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain('revokedSessionProbeSql');
-    expect(readAbsent('adapters/iam-probe-sql.ts')).not.toContain('sessionByUserSql');
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    const recordSrc = readAbsent('adapters/record-source-authority.ts');
+    expect(recordSrc).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(recordSrc).not.toContain('revokedSessionProbeSql');
     expect(readAbsent('adapters/native-session.ts')).toContain('session');
-    const probeSql = readAbsent('adapters/iam-probe-sql.ts');
     for (const h of [
       'projectAuthorityProbeSql', 'roleAllowsSql', 'samePersonSql', 'activeRecipientsSql',
       'idNameByUserIdsSql', 'verifiedUserEmailSql', 'grantProbeSql', 'publishedRoleSql',
-    ]) expect((probeSql.match(new RegExp(`export const ${h} =`, 'g')) ?? []).length, h).toBe(0);
-    expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    ]) expect((recordSrc.match(new RegExp(`export const ${h} =`, 'g')) ?? []).length, h).toBe(0);
+    const port = readAbsent('adapters/control_read_plan.rs');
+    expect(port).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(readAbsent('adapters/native-control-read-plan.ts')).toContain("['pc_guard_revoked_session_probe']: 'e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13'");
     expect((readAbsent('adapters/identity-user-projection-family-r18.ts').match(/export const userAttributeByIdSql =/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/identity-user-projection-family-r21.ts').match(/export const userAttributeByIdExtendedSql =/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/active-role-probe-family-r25.ts').match(/export const activeIamRoleProbeSql =/g) ?? []).length).toBe(0);

@@ -385,7 +385,7 @@ async fn foreign_and_member_only_projects_stay_out_of_scope() {
                         &actor,
                         &mut repository,
                         Some("project-foreign"),
-                        &input("Foreign edit", &[], 1),
+                        &input("Foreign edit", &["member"], 1),
                         "command-foreign",
                         NOW,
                     )
@@ -397,12 +397,76 @@ async fn foreign_and_member_only_projects_stay_out_of_scope() {
             .map_err(business)
             .unwrap_err();
         assert_eq!(error.code, "PROJECT_NOT_FOUND");
-        let title: String =
-            sqlx::query_scalar("SELECT title FROM staff_projects WHERE id='project-foreign'")
-                .fetch_one(pool.raw())
-                .await
-                .unwrap();
-        assert_eq!(title, "Foreign project");
+        let row: (
+            String,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT company_id,title,description,owner_user_id,version,lifecycle_status,\
+             created_at,updated_at,branch_id,department_id FROM staff_projects \
+             WHERE id='project-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "foreign".to_owned(),
+                "Foreign project".to_owned(),
+                "Foreign source".to_owned(),
+                "owner".to_owned(),
+                1,
+                "active".to_owned(),
+                10,
+                10,
+                None,
+                None,
+            )
+        );
+        let own_company_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_projects \
+             WHERE id='project-foreign' AND company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(own_company_rows, 0);
+        let members: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_project_members WHERE project_id='project-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(members, 0);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='command-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 0);
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE command_id='command-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audits, 0);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE command_id='command-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 0);
 
         // A member may read the project but may not rewrite its brief.
         let error = PgUnitOfWork::new(pool.clone())

@@ -46,7 +46,7 @@ fn text(body: &Value, key: &str, min: usize, max: usize) -> Result<String, Busin
 fn integer(body: &Value, key: &str) -> Result<i64, BusinessError> {
     let value = body.get(key).ok_or_else(malformed)?;
     if let Some(int) = value.as_i64() {
-        return i64::try_from(int).map_err(|_| malformed());
+        return Ok(int);
     }
     if let Some(uint) = value.as_u64() {
         return i64::try_from(uint).map_err(|_| malformed());
@@ -68,7 +68,7 @@ pub fn parse_assign(body: &Value) -> Result<AssignFlowInput, BusinessError> {
     let step_key = text(body, "stepKey", 1, 100)?;
     let user_id = text(body, "userId", 1, 180)?;
     let expected_version = integer(body, "expectedVersion")?;
-    if expected_version < 0 || expected_version > MAX_SAFE {
+    if !(0..=MAX_SAFE).contains(&expected_version) {
         return Err(malformed());
     }
     let record_version = integer(body, "recordVersion")?;
@@ -81,7 +81,7 @@ pub fn parse_assign(body: &Value) -> Result<AssignFlowInput, BusinessError> {
         .ok_or_else(malformed)?;
     let reason = reason_raw.trim().to_owned();
     let reason_len = reason.chars().count();
-    if reason_len < 3 || reason_len > 2000 {
+    if !(3..=2000).contains(&reason_len) {
         return Err(malformed());
     }
     let save_default = match body.get("saveDefault") {

@@ -20,7 +20,7 @@ impl NativeCommand {
             return Err(invalid());
         };
         if kind.is_empty()
-            || kind.len() > 120
+            || kind.chars().count() > 120
             || !kind
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -60,7 +60,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         Ok(CommandPlan {
-            kind: &statement.kind,
+            kind: statement.kind,
             sql: statement.sql,
             values: &self.values,
             now: self.now,
@@ -78,9 +78,9 @@ pub struct CommandPlan<'a> {
 
 fn serialized_len(value: &Value) -> usize {
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -110,6 +110,20 @@ mod tests {
         let c = NativeCommand::parse(&json!({"kind":"records_stmt_1","values":["a",2,null],"now":42})).unwrap();
         assert_eq!(c.values.len(), 3);
         assert_eq!(c.now, 42);
+    }
+
+    #[test]
+    fn serialized_value_bounds_count_unicode_scalars() {
+        let at_bound =
+            json!({"kind":"records_stmt_1","values":["\u{00e9}".repeat(MAX_VALUE_BYTES - 2)]});
+        assert!(NativeCommand::parse(&at_bound).is_ok());
+        let wide_over =
+            json!({"kind":"records_stmt_1","values":["\u{1f600}".repeat(MAX_VALUE_BYTES - 1)]});
+        assert!(NativeCommand::parse(&wide_over).is_err());
+        let nested_at_bound = json!({"kind":"records_stmt_1","values":[{"k":"\u{00e9}".repeat(MAX_VALUE_BYTES - 8)}]});
+        assert!(NativeCommand::parse(&nested_at_bound).is_ok());
+        let nested_over = json!({"kind":"records_stmt_1","values":[{"k":"\u{00e9}".repeat(MAX_VALUE_BYTES - 7)}]});
+        assert!(NativeCommand::parse(&nested_over).is_err());
     }
 
     #[test]

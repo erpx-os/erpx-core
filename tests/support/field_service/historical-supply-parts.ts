@@ -14,7 +14,7 @@ export async function seedHistoricalSupplyMapping(db:PostgresDatabase,z:Actors){
  const lease=await db.prepare("SELECT current_database() name,pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=current_database()").first<{name:string;owner:string;lease:string}>();
  if(!lease||!/^erpx_dev_rust_[0-9a-f]{32}$/.test(lease.name)||lease.owner!=='erpx_test_admin'||lease.lease!==`erpx-rust-test:${lease.name.slice('erpx_dev_rust_'.length)}`)throw Error('HISTORICAL_SUPPLY_LEASE_REQUIRED');
  if(z.reviewer.companyId!==z.company||z.manager.companyId!==z.company||z.reviewer.userId===z.manager.userId)throw Error('HISTORICAL_SUPPLY_ACTORS_REQUIRED');
- const {packageGrantStore,packageGrantRevision,readCompanyPackageGrants,readCompanyPackageHistoryRights}=await import('@erpx/commercial-server/public/package-grants');
+ const {packageGrantStore,packageGrantRevision,readCompanyPackageGrants,readCompanyPurchaseFacts}=await import('@erpx/commercial-server/public/package-grants');
  const {withOwnerPackageObligations,ownerPackageObligations,readOwnerPackageObligations}=await import('@erpx/commercial-server/public/owner-package-obligations');
  const finance=await import('@erpx/finance-server/public/finance'),money=await import('@erpx/finance-server/public/company-money'),supply=await import('@erpx/commerce-server/public/posting-setup');
  const grant={companyId:z.company,packageId:'supply',packageVersion:1,state:'active' as const,startsAt:0,endsAt:null,version:1,reason:'Original Supply mapping before Service adoption',evidence:'test:historical-Service-parts-map'};
@@ -39,7 +39,7 @@ export async function seedHistoricalSupplyMapping(db:PostgresDatabase,z:Actors){
   const applied=await withOwnerPackageObligations(db,settlement,transaction=>provider.batch.applyIn(transaction,request,async current=>{if(JSON.stringify(current)!==JSON.stringify(decision))throw Error('HISTORICAL_SUPPLY_SETTLEMENT_CHANGED');}));
   if(JSON.stringify(applied)!==JSON.stringify(decision))throw Error('HISTORICAL_SUPPLY_SETTLEMENT_MISMATCH');
  }
- const grants=await readCompanyPackageGrants(db,z.company),history=await readCompanyPackageHistoryRights(db,z.company),after=await db.prepare('SELECT to_jsonb(s)::text image FROM commerce_settings s WHERE company_id=?').bind(z.company).first<string>('image');
+ const grants=await readCompanyPackageGrants(db,z.company),history=(await readCompanyPurchaseFacts(db,z.company)).history,after=await db.prepare('SELECT to_jsonb(s)::text image FROM commerce_settings s WHERE company_id=?').bind(z.company).first<string>('image');
  if(after!==image||!history.some(row=>row.packageId==='supply')||grants.find(row=>row.packageId==='supply')?.state!=='inactive')throw Error('HISTORICAL_SUPPLY_RETENTION_INVALID');
  return {chartId:chart.id,accounts,mappingCommandId:command,mappingImage:image};
 }

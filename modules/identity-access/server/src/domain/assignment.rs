@@ -297,7 +297,7 @@ impl AssignmentRow {
         if RecordId::new(self.id.clone()).is_err()
             || RecordId::new(self.user_id.clone()).is_err()
             || self.role.trim().is_empty()
-            || self.role.len() > 200
+            || self.role.chars().count() > 200
             || !matches!(
                 self.scope_kind.as_str(),
                 "holding" | "branch" | "department"
@@ -382,9 +382,9 @@ pub struct AssignmentRoleRow {
 impl AssignmentRoleRow {
     pub fn validate_source(&self) -> Result<(), BusinessError> {
         if self.id.trim().is_empty()
-            || self.id.len() > 200
+            || self.id.chars().count() > 200
             || self.name.trim().is_empty()
-            || self.name.len() > 300
+            || self.name.chars().count() > 300
             || self.revision < 1
             || !matches!(self.status.as_str(), "active" | "archived")
         {
@@ -460,7 +460,7 @@ impl AssignmentReceipt {
 #[derive(Clone, Debug)]
 pub struct ReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,

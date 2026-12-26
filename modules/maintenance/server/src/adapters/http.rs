@@ -13,12 +13,14 @@ use crate::adapters::work_wire::{
     normalize_maintenance_change, normalize_maintenance_create,
     normalize_maintenance_preventive_action, normalize_preventive_plan_save,
 };
+use crate::adapters::plan_execute::{MaintenancePlanAccess, PgMaintenancePlanExecutor};
 use crate::application::preventive_plan::PreventivePlanCommand;
 use crate::application::read::{MaintenanceDowntimeCursor, MaintenanceDowntimeQuery};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::get, routing::post, serde_json,
 };
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
 use std::{
     collections::BTreeMap,
@@ -134,6 +136,15 @@ pub struct PreventiveHttpCommandRequest<'a> {
     pub command: PreventivePlanCommand,
 }
 
+pub struct MaintenanceHttpPlanRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: String,
+    pub values: Vec<serde_json::Value>,
+    pub statement: native_read_sql::PlanStatement,
+}
+
 #[derive(Clone, Debug)]
 pub struct MaintenanceHttpResponse {
     /// Owner read/command data. The backend adds the validated current context.
@@ -186,6 +197,88 @@ pub trait MaintenanceHttpBackend: Send + Sync {
                 "NATIVE_MAINTENANCE_DOWNTIME_UNAVAILABLE",
                 "The native downtime evidence read is not mounted.",
             ))
+        })
+    }
+    fn plan_execute<'a>(
+        &'a self,
+        _request: MaintenanceHttpPlanRequest<'a>,
+    ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "NATIVE_MAINTENANCE_PLAN_UNAVAILABLE",
+                "The native Maintenance plan execution is not mounted.",
+            ))
+        })
+    }
+}
+
+pub trait MaintenancePlanAccessResolver: Send + Sync {
+    fn access<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> MaintenanceHttpFuture<'a, MaintenancePlanAccess>;
+}
+
+pub struct MaintenancePlanBackend {
+    inner: Arc<dyn MaintenanceHttpBackend>,
+    executor: PgMaintenancePlanExecutor,
+    resolver: Arc<dyn MaintenancePlanAccessResolver>,
+}
+
+impl MaintenancePlanBackend {
+    pub fn new(
+        inner: Arc<dyn MaintenanceHttpBackend>,
+        pool: DatabasePool,
+        resolver: Arc<dyn MaintenancePlanAccessResolver>,
+    ) -> Self {
+        Self {
+            inner,
+            executor: PgMaintenancePlanExecutor::new(pool),
+            resolver,
+        }
+    }
+}
+
+impl MaintenanceHttpBackend for MaintenancePlanBackend {
+    fn read<'a>(
+        &'a self,
+        request: MaintenanceHttpReadRequest<'a>,
+    ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+        self.inner.read(request)
+    }
+    fn command<'a>(
+        &'a self,
+        request: MaintenanceHttpCommandRequest<'a>,
+    ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+        self.inner.command(request)
+    }
+    fn preventive_command<'a>(
+        &'a self,
+        request: PreventiveHttpCommandRequest<'a>,
+    ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+        self.inner.preventive_command(request)
+    }
+    fn downtime_evidence<'a>(
+        &'a self,
+        request: MaintenanceHttpDowntimeRequest<'a>,
+    ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+        self.inner.downtime_evidence(request)
+    }
+    fn plan_execute<'a>(
+        &'a self,
+        request: MaintenanceHttpPlanRequest<'a>,
+    ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+        Box::pin(async move {
+            let access = self.resolver.access(request.headers).await?;
+            let data = self
+                .executor
+                .execute_scoped(&access, &request.kind, &request.values)
+                .await?;
+            Ok(MaintenanceHttpResponse {
+                data,
+                context: serde_json::json!({}),
+            })
         })
     }
 }
@@ -246,7 +339,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -442,6 +535,12 @@ fn public_maintenance_error(error: BusinessError) -> BusinessError {
         FailureKind::Unauthenticated => BusinessError::new(
             error.kind, "UNAUTHENTICATED", "Sign in to continue.",
         ),
+        FailureKind::NotFound if error.code == "MAINTENANCE_WORK_NOT_FOUND" => BusinessError::new(
+            error.kind, "MAINTENANCE_WORK_NOT_FOUND", "Maintenance record not found in this scope.",
+        ),
+        FailureKind::NotFound if error.code == "MAINTENANCE_PLAN_NOT_FOUND" => BusinessError::new(
+            error.kind, "MAINTENANCE_PLAN_NOT_FOUND", "Maintenance record not found in this scope.",
+        ),
         FailureKind::NotFound if error.code != "ASSETS_SOURCE_NOT_FOUND" => BusinessError::new(
             error.kind, "NOT_FOUND", "Maintenance record not found in this scope.",
         ),
@@ -450,6 +549,13 @@ fn public_maintenance_error(error: BusinessError) -> BusinessError {
         {
             BusinessError::new(error.kind, "NATIVE_MAINTENANCE_UNAVAILABLE",
                 "The native Maintenance service is unavailable.")
+        }
+        _ if matches!(error.code, "MAINTENANCE_WORK_NOT_FOUND" | "MAINTENANCE_PLAN_NOT_FOUND") => {
+            BusinessError::new(
+                error.kind,
+                error.code,
+                "Maintenance record not found in this scope.",
+            )
         }
         _ => error,
     }
@@ -500,7 +606,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     }
     let millis = |value: Option<String>| -> Result<i64, BusinessError> {
         let value = value.ok_or_else(invalid)?;
-        if value.is_empty() || value.len() > 20 {
+        if value.is_empty() || value.chars().count() > 20 {
             return Err(invalid());
         }
         let bytes = value.as_bytes();
@@ -512,7 +618,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     };
     let bounded_id = |value: Option<String>| -> Result<String, BusinessError> {
         let value = value.ok_or_else(invalid)?;
-        if value.is_empty() || value.len() > 200 {
+        if value.is_empty() || value.chars().count() > 200 {
             return Err(invalid());
         }
         Ok(value)
@@ -522,7 +628,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     let limit = {
         let value = limit.ok_or_else(invalid)?;
         if value.is_empty()
-            || value.len() > 3
+            || value.chars().count() > 3
             || !value.bytes().all(|byte| byte.is_ascii_digit())
         {
             return Err(invalid());
@@ -534,7 +640,7 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
         value
     };
     let text = text.ok_or_else(invalid)?;
-    if text.len() > 200 {
+    if text.chars().count() > 200 {
         return Err(invalid());
     }
     let cursor = match (cursor_ended_at, cursor_id) {
@@ -559,16 +665,13 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     })
 }
 
-/// Resolve one closed plan kind to its fixed owner statement. The route returns
-/// SQL for the caller to execute on its already-open unit; it never executes a
-/// statement, accepts SQL from the wire or opens a transaction.
 async fn plan_read(
     State(state): State<Arc<MaintenanceHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let result = async move {
-        target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
         if request.uri().query().is_some() {
             return Err(plan_invalid());
         }
@@ -580,6 +683,7 @@ async fn plan_read(
         }) {
             return Err(plan_invalid());
         }
+        let headers = request.headers().clone();
         let bytes = to_bytes(request.into_body(), PLAN_BODY_LIMIT)
             .await
             .map_err(|_| plan_invalid())?;
@@ -605,15 +709,19 @@ async fn plan_read(
         if values.len() != statement.bind_count {
             return Err(plan_invalid());
         }
-        Ok(serde_json::json!({
-            "data": {
-                "statements": [{
-                    "sql": statement.sql,
-                    "values": values,
-                    "class": statement.class.as_str(),
-                }]
-            }
-        }))
+        let kind = kind.to_owned();
+        let reply = target
+            .backend
+            .plan_execute(MaintenanceHttpPlanRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                kind,
+                values,
+                statement: *statement,
+            })
+            .await?;
+        Ok(reply.value())
     }
     .await;
     match result {
@@ -1151,6 +1259,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn downtime_query_counts_text_bounds_in_unicode_scalars() {
+        fn pct(value: &str) -> String {
+            value.bytes().map(|byte| format!("%{byte:02X}")).collect()
+        }
+        let request = |query: &str| {
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/holdings/acme/maintenance/downtime-evidence?{query}"
+                ))
+                .body(erpx_platform_runtime_server::public::http_support::Body::empty())
+                .unwrap()
+        };
+        let thai_200 = pct(&"ก".repeat(200));
+        let parsed = downtime_query(&request(&format!(
+            "from=0&to=1&query={thai_200}&limit=1"
+        )))
+        .unwrap();
+        assert_eq!(parsed.query.chars().count(), 200);
+        assert!(downtime_query(&request(&format!(
+            "from=0&to=1&query={}&limit=1",
+            pct(&"ก".repeat(201))
+        )))
+        .is_err());
+        let emoji_200 = pct(&"😀".repeat(200));
+        let parsed = downtime_query(&request(&format!(
+            "from=0&to=1&query=&limit=1&recordId={emoji_200}"
+        )))
+        .unwrap();
+        assert_eq!(parsed.record_id.unwrap().chars().count(), 200);
+        assert!(downtime_query(&request(&format!(
+            "from=0&to=1&query=&limit=1&recordId={}",
+            pct(&"😀".repeat(201))
+        )))
+        .is_err());
+    }
+
     #[tokio::test]
     async fn downtime_evidence_default_fails_closed_without_a_mounted_backend() {
         let backend = Noop;
@@ -1193,6 +1338,193 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    #[test]
+    fn public_error_preserves_detail_not_found_codes_with_generic_message() {
+        for code in ["MAINTENANCE_WORK_NOT_FOUND", "MAINTENANCE_PLAN_NOT_FOUND"] {
+            let kept = public_maintenance_error(BusinessError::new(
+                FailureKind::NotFound,
+                code,
+                "Synthetic detail.",
+            ));
+            assert_eq!(kept.kind, FailureKind::NotFound);
+            assert_eq!(kept.code, code);
+            assert_eq!(kept.message, "Maintenance record not found in this scope.");
+        }
+        let generic = public_maintenance_error(BusinessError::new(
+            FailureKind::NotFound,
+            "SYNTHETIC_NOT_FOUND",
+            "Synthetic detail.",
+        ));
+        assert_eq!(generic.code, "NOT_FOUND");
+        assert_eq!(generic.message, "Maintenance record not found in this scope.");
+        let source = public_maintenance_error(BusinessError::new(
+            FailureKind::NotFound,
+            "ASSETS_SOURCE_NOT_FOUND",
+            "Synthetic source.",
+        ));
+        assert_eq!(source.code, "ASSETS_SOURCE_NOT_FOUND");
+        assert_eq!(source.message, "Synthetic source.");
+        for code in ["MAINTENANCE_WORK_NOT_FOUND", "MAINTENANCE_PLAN_NOT_FOUND"] {
+            let wrong_kind = public_maintenance_error(BusinessError::new(
+                FailureKind::Conflict,
+                code,
+                "Synthetic detail leak.",
+            ));
+            assert_eq!(wrong_kind.kind, FailureKind::Conflict);
+            assert_eq!(wrong_kind.code, code);
+            assert_eq!(
+                wrong_kind.message,
+                "Maintenance record not found in this scope."
+            );
+        }
+    }
+
+    struct TypedMissing {
+        detail: BusinessError,
+        plan: BusinessError,
+        generic: BusinessError,
+        command: BusinessError,
+    }
+
+    impl MaintenanceHttpBackend for TypedMissing {
+        fn read<'a>(
+            &'a self,
+            request: MaintenanceHttpReadRequest<'a>,
+        ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+            let error = match &request.kind {
+                MaintenanceHttpReadKind::Detail(_) => self.detail.clone(),
+                MaintenanceHttpReadKind::PlanDetail(_) => self.plan.clone(),
+                _ => self.generic.clone(),
+            };
+            Box::pin(async move { Err(error) })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _: MaintenanceHttpCommandRequest<'a>,
+        ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+            let error = self.command.clone();
+            Box::pin(async move { Err(error) })
+        }
+    }
+
+    #[tokio::test]
+    async fn public_missing_work_and_plan_reads_and_commands_are_sanitized_private_passthrough() {
+        let typed = |kind: FailureKind| TypedMissing {
+            detail: BusinessError::new(kind, "MAINTENANCE_WORK_NOT_FOUND", "Synthetic work detail leak."),
+            plan: BusinessError::new(kind, "MAINTENANCE_PLAN_NOT_FOUND", "Synthetic plan detail leak."),
+            generic: BusinessError::new(kind, "SYNTHETIC_NOT_FOUND", "Synthetic generic detail leak."),
+            command: BusinessError::new(kind, "MAINTENANCE_WORK_NOT_FOUND", "Synthetic command detail leak."),
+        };
+        let target = |host: &str, slug: &str, backend: TypedMissing| MaintenanceHttpTarget {
+            host: host.into(),
+            holding_slug: slug.into(),
+            origin: format!("https://{host}"),
+            backend: std::sync::Arc::new(backend),
+        };
+        let router = maintenance_router(vec![
+            target("acme.example.test", "acme", typed(FailureKind::NotFound)),
+            target("wrong.example.test", "wrong", typed(FailureKind::Conflict)),
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let transport = |public: bool| {
+            if public {
+                "x-erpx-api-transport: public\r\n"
+            } else {
+                ""
+            }
+        };
+        let get = |host: &str, slug: &str, path: &str, public: bool| {
+            format!(
+                "GET /api/v1/holdings/{slug}/maintenance{path} HTTP/1.1\r\nHost: {host}\r\n{}Connection: close\r\n\r\n",
+                transport(public)
+            )
+        };
+        let change = r#"{"id":"missing-work","action":"complete","expectedVersion":1,"resultingCondition":"good","evidence":"Repaired","reason":"Completed repairs"}"#;
+        let post = |host: &str, slug: &str, public: bool| {
+            format!(
+                "POST /api/v1/holdings/{slug}/maintenance HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nIdempotency-Key: maintenance-missing-key\r\nContent-Type: application/json\r\n{}Connection: close\r\nContent-Length: {}\r\n\r\n{change}",
+                transport(public),
+                change.len()
+            )
+        };
+        let work_sanitized = serde_json::json!({
+            "error": {"code": "MAINTENANCE_WORK_NOT_FOUND", "message": "Maintenance record not found in this scope."}
+        });
+        for raw in [
+            get("acme.example.test", "acme", "?id=missing-work", true),
+            post("acme.example.test", "acme", true),
+        ] {
+            let (status, body) = http(addr, raw).await;
+            assert_eq!(status, 404);
+            assert_eq!(body, work_sanitized);
+            assert!(!body.to_string().contains("Synthetic"), "{body}");
+        }
+        let (status, body) = http(
+            addr,
+            get("acme.example.test", "acme", "?id=missing-work", false),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_WORK_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic work detail leak.");
+        let (status, body) = http(addr, post("acme.example.test", "acme", false)).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_WORK_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic command detail leak.");
+        let (status, body) = http(
+            addr,
+            get("acme.example.test", "acme", "/plans?id=missing-plan", true),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": {"code": "MAINTENANCE_PLAN_NOT_FOUND", "message": "Maintenance record not found in this scope."}
+            })
+        );
+        let (status, body) = http(
+            addr,
+            get("acme.example.test", "acme", "/plans?id=missing-plan", false),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_PLAN_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic plan detail leak.");
+        let (status, body) = http(addr, get("acme.example.test", "acme", "", true)).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": {"code": "NOT_FOUND", "message": "Maintenance record not found in this scope."}
+            })
+        );
+        for raw in [
+            get("wrong.example.test", "wrong", "?id=missing-work", true),
+            post("wrong.example.test", "wrong", true),
+        ] {
+            let (status, body) = http(addr, raw).await;
+            assert_eq!(status, 409);
+            assert_eq!(body, work_sanitized);
+            assert!(!body.to_string().contains("Synthetic"), "{body}");
+        }
+        let (status, body) = http(
+            addr,
+            get("wrong.example.test", "wrong", "?id=missing-work", false),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_WORK_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic work detail leak.");
+        server.abort();
     }
 
     struct Noop;
@@ -1290,6 +1622,29 @@ mod tests {
                 })
             })
         }
+        fn plan_execute<'a>(
+            &'a self,
+            request: MaintenanceHttpPlanRequest<'a>,
+        ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "plan:{}:{}:{}:{}",
+                    request.kind,
+                    request.statement.class.as_str(),
+                    serde_json::to_string(&request.values).unwrap(),
+                    request.statement.sql
+                ));
+                Ok(MaintenanceHttpResponse {
+                    data: serde_json::json!({
+                        "kind": request.kind,
+                        "class": request.statement.class.as_str(),
+                        "values": request.values,
+                        "rows": [{"id": "work-1"}],
+                    }),
+                    context: serde_json::json!({"userId":"user"}),
+                })
+            })
+        }
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
@@ -1310,12 +1665,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn command_plan_returns_only_registered_fixed_statements() {
+    async fn command_plan_executes_only_registered_kinds_through_the_backend() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let router = maintenance_router(vec![MaintenanceHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
-            backend: std::sync::Arc::new(Noop),
+            backend: std::sync::Arc::new(Probe {
+                seen: seen.clone(),
+                fail: false,
+            }),
         }])
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1339,15 +1698,11 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(
-            body["data"]["statements"][0]["sql"],
-            "SELECT * FROM maintenance_work_events WHERE work_order_id=? ORDER BY version"
-        );
-        assert_eq!(body["data"]["statements"][0]["class"], "read");
-        assert_eq!(
-            body["data"]["statements"][0]["values"],
-            serde_json::json!(["work-1"])
-        );
+        assert_eq!(body["data"]["kind"], "maintenance_rd_work_history");
+        assert_eq!(body["data"]["class"], "read");
+        assert_eq!(body["data"]["values"], serde_json::json!(["work-1"]));
+        assert_eq!(body["data"]["rows"], serde_json::json!([{"id": "work-1"}]));
+        assert_eq!(body["context"]["userId"], "user");
         let (status, body) = http(
             addr,
             post(
@@ -1357,7 +1712,15 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(body["data"]["statements"][0]["class"], "guard");
+        assert_eq!(body["data"]["class"], "guard");
+        assert_eq!(
+            body["data"]["values"],
+            serde_json::json!(["work-1", "company-1", 3])
+        );
+        let executed = seen.lock().unwrap().clone();
+        assert!(executed.iter().any(|value| value == "plan:maintenance_rd_work_history:read:[\"work-1\"]:SELECT * FROM maintenance_work_events WHERE work_order_id=? ORDER BY version"), "{executed:?}");
+        assert!(executed.iter().any(|value| value.starts_with("plan:maintenance_gd_attachment_work:guard:")), "{executed:?}");
+        assert_eq!(executed.len(), 2, "{executed:?}");
         for bad in [
             r#"{"kind":"maintenance_rd_work_history","values":[]}"#,
             r#"{"kind":"maintenance_rd_missing","values":[]}"#,
@@ -1371,7 +1734,28 @@ mod tests {
         }
         let (status, _) = http(addr, post("other.example.test", r#"{"kind":"maintenance_rd_work_history","values":["work-1"]}"#)).await;
         assert_eq!(status, 404);
+        assert_eq!(seen.lock().unwrap().len(), 2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn plan_execute_default_fails_closed_without_a_mounted_backend() {
+        let backend = Noop;
+        let headers = HeaderMap::new();
+        let statement = native_read_sql::plan_statement("maintenance_rd_work_history").unwrap();
+        let result = backend
+            .plan_execute(MaintenanceHttpPlanRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                kind: "maintenance_rd_work_history".into(),
+                values: vec![serde_json::json!("work-1")],
+                statement: *statement,
+            })
+            .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "NATIVE_MAINTENANCE_PLAN_UNAVAILABLE");
     }
 
     #[tokio::test]
@@ -1583,6 +1967,225 @@ mod tests {
         .await;
         assert_eq!(status, 404, "unregistered maintenance subpaths stay unrouted");
         server.abort();
+    }
+
+    fn plan_access(module: bool) -> MaintenancePlanAccess {
+        use erpx_platform_shared_server::public::{AssignmentId, RecordId, UserId};
+        MaintenancePlanAccess {
+            company_id: erpx_platform_shared_server::public::CompanyId::new("company-1").unwrap(),
+            branch_id: Some(RecordId::new("branch-1").unwrap()),
+            department_id: Some(RecordId::new("dept-1").unwrap()),
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: "maintainer".to_owned(),
+            maintenance_module: module,
+            can_read: true,
+            can_write: true,
+        }
+    }
+
+    struct AllowResolver;
+    impl MaintenancePlanAccessResolver for AllowResolver {
+        fn access<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+        ) -> MaintenanceHttpFuture<'a, MaintenancePlanAccess> {
+            Box::pin(async { Ok(plan_access(true)) })
+        }
+    }
+
+    struct DenyModuleResolver;
+    impl MaintenancePlanAccessResolver for DenyModuleResolver {
+        fn access<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+        ) -> MaintenanceHttpFuture<'a, MaintenancePlanAccess> {
+            Box::pin(async { Ok(plan_access(false)) })
+        }
+    }
+
+    struct FailResolver;
+    impl MaintenancePlanAccessResolver for FailResolver {
+        fn access<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+        ) -> MaintenanceHttpFuture<'a, MaintenancePlanAccess> {
+            Box::pin(async {
+                Err(BusinessError::new(
+                    FailureKind::Unauthenticated,
+                    "UNAUTHENTICATED",
+                    "Sign in to continue.",
+                ))
+            })
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::time::Duration;
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+    }
+
+    fn plan_backend<R: MaintenancePlanAccessResolver + 'static>(
+        resolver: R,
+    ) -> (
+        MaintenancePlanBackend,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inner: std::sync::Arc<dyn MaintenanceHttpBackend> =
+            std::sync::Arc::new(Probe {
+                seen: seen.clone(),
+                fail: false,
+            });
+        (
+            MaintenancePlanBackend::new(inner, lazy_pool(), std::sync::Arc::new(resolver)),
+            seen,
+        )
+    }
+
+    fn plan_request<'a>(
+        headers: &'a HeaderMap,
+        kind: &str,
+        values: Vec<serde_json::Value>,
+    ) -> MaintenanceHttpPlanRequest<'a> {
+        let statement = native_read_sql::plan_statement(kind).unwrap();
+        MaintenanceHttpPlanRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers,
+            kind: kind.into(),
+            values,
+            statement: *statement,
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_backend_delegates_non_plan_paths_to_inner() {
+        let (backend, seen) = plan_backend(AllowResolver);
+        let headers = HeaderMap::new();
+        let reply = backend
+            .read(MaintenanceHttpReadRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                kind: MaintenanceHttpReadKind::Workspace,
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.data, serde_json::json!({"items":[]}));
+        let create = br#"{"assetId":"asset","assetVersion":1,"title":"Synthetic work","priority":"normal","ownerId":"user","scheduledAt":null,"reason":"Synthetic reason"}"#;
+        let reply = backend
+            .command(MaintenanceHttpCommandRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                command: decode_command(create, key()).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.data["id"], "work");
+        let plan_create = br#"{"assetId":"asset","assetVersion":1,"title":"Daily safety inspection","priority":"normal","ownerId":"user","intervalDays":1,"firstDueAt":1772868659000,"timeZone":"America/New_York","reason":"Recurring inspection"}"#;
+        let reply = backend
+            .preventive_command(PreventiveHttpCommandRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                command: decode_plan_command(plan_create, key()).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.data["id"], "plan");
+        let reply = backend
+            .downtime_evidence(MaintenanceHttpDowntimeRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                query: MaintenanceDowntimeQuery {
+                    from: 0,
+                    to: 1,
+                    query: String::new(),
+                    limit: 1,
+                    cursor: None,
+                    record_id: None,
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.data, serde_json::json!({"rows":[]}));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        for prefix in ["read:", "command:", "preventive:", "downtime:"] {
+            assert!(
+                seen.iter().any(|value| value.starts_with(prefix)),
+                "{seen:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_backend_denies_missing_module_before_execution() {
+        let (backend, seen) = plan_backend(DenyModuleResolver);
+        let headers = HeaderMap::new();
+        let error = backend
+            .plan_execute(plan_request(
+                &headers,
+                "maintenance_gd_attachment_work",
+                vec![
+                    serde_json::json!("work-1"),
+                    serde_json::json!("company-foreign"),
+                    serde_json::json!(3),
+                ],
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MODULE_FORBIDDEN");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_backend_fails_closed_for_unscoped_kind() {
+        let (backend, _) = plan_backend(AllowResolver);
+        let headers = HeaderMap::new();
+        let error = backend
+            .plan_execute(plan_request(
+                &headers,
+                "maintenance_rd_work_history",
+                vec![serde_json::json!("work-1")],
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MAINTENANCE_PLAN_QUERY_INVALID");
+    }
+
+    #[tokio::test]
+    async fn plan_backend_propagates_resolver_failure() {
+        let (backend, seen) = plan_backend(FailResolver);
+        let headers = HeaderMap::new();
+        let error = backend
+            .plan_execute(plan_request(
+                &headers,
+                "maintenance_gd_attachment_work",
+                vec![
+                    serde_json::json!("work-1"),
+                    serde_json::json!("company-1"),
+                    serde_json::json!(3),
+                ],
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert!(seen.lock().unwrap().is_empty());
     }
 }
 

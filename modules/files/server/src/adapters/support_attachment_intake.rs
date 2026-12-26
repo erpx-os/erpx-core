@@ -391,7 +391,7 @@ async fn read_set(
     company: &str,
     set_id: &str,
 ) -> Result<SupportAttachmentSetRead, BusinessError> {
-    let row: (
+    type SetRow = (
         String,
         String,
         String,
@@ -406,7 +406,8 @@ async fn read_set(
         String,
         i64,
         i64,
-    ) = sqlx::query_as(
+    );
+    let row: SetRow = sqlx::query_as(
         "SELECT id,target_type,target_id,component_kind,component_ref,purpose_key,\
          expected_target_version,policy_version,classification,required_count,max_files,state,\
          created_at,updated_at FROM attachment_sets WHERE id=$1 AND company_id=$2",
@@ -422,7 +423,7 @@ async fn read_set(
         )
     })?
     .ok_or_else(set_missing)?;
-    let links: Vec<(
+    type LinkRow = (
         String,
         Option<String>,
         String,
@@ -435,7 +436,8 @@ async fn read_set(
         i64,
         i64,
         Option<i64>,
-    )> = sqlx::query_as(
+    );
+    let links: Vec<LinkRow> = sqlx::query_as(
         "SELECT l.id,l.attachment_id,COALESCE(a.original_name,u.original_name,'file'),\
          COALESCE(a.media_type,u.media_type,'application/octet-stream'),\
          COALESCE(a.bytes,u.declared_bytes),a.source_state,l.state,l.caption,\
@@ -530,7 +532,7 @@ async fn authorize<A: SupportAttachmentAuthority>(
         expected_target_version: expected,
         stage,
     };
-    Ok(authority.authorize(c, &target).await?)
+    authority.authorize(c, &target).await
 }
 
 /// Create or replay the caller's draft Support evidence set. The Support port
@@ -690,7 +692,8 @@ pub async fn create_support_attachment_set<A: SupportAttachmentAuthority>(
         .await?;
         requested
     };
-    let locked: Option<(String, String, String, Option<String>, String, i64, String)> =
+    type LockedSet = (String, String, String, Option<String>, String, i64, String);
+    let locked: Option<LockedSet> =
         sqlx::query_as(
             "SELECT target_type,target_id,component_kind,component_ref,purpose_key,\
              expected_target_version,state FROM attachment_sets \
@@ -783,7 +786,7 @@ pub async fn reserve_support_attachment_file<A: SupportAttachmentAuthority>(
         "attachment-link-{}",
         &upload[upload.len().saturating_sub(32)..]
     );
-    let recorded: Option<(
+    type RecordedRow = (
         String,
         String,
         String,
@@ -792,7 +795,8 @@ pub async fn reserve_support_attachment_file<A: SupportAttachmentAuthority>(
         Option<String>,
         Option<String>,
         i64,
-    )> = sqlx::query_as(
+    );
+    let recorded: Option<RecordedRow> = sqlx::query_as(
         "SELECT u.attachment_set_id,u.attachment_link_id,u.original_name,u.media_type,\
          u.declared_bytes,l.caption,l.supersedes_link_id,u.expires_at \
          FROM upload_intents u JOIN attachment_links l ON l.id=u.attachment_link_id \
@@ -888,8 +892,8 @@ pub async fn reserve_support_attachment_file<A: SupportAttachmentAuthority>(
         .map(trim_js)
         .filter(|value| !value.is_empty());
     if filename.is_empty()
-        || filename.encode_utf16().count() > 255
-        || caption.is_some_and(|value| value.encode_utf16().count() > 1000)
+        || filename.chars().count() > 255
+        || caption.is_some_and(|value| value.chars().count() > 1000)
     {
         return Err(invalid("ATTACHMENT_METADATA", "Check the filename and caption.").into());
     }

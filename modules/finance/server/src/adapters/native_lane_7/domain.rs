@@ -63,7 +63,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// Company ids are opaque bounded identifiers used only as a SQL bind.
 pub fn valid_company_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -71,14 +71,14 @@ pub fn valid_company_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn valid_host(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 512 && !value.chars().any(char::is_control)
 }
 
 /// Mirror the retired `Math.max(1, Math.min(limit, 100))` bind exactly.

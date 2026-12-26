@@ -195,15 +195,15 @@ where
     let mut previous: Option<&ExecutiveCustomerActivityRow> = None;
     for row in &rows {
         row.validate()?;
-        if let Some(previous) = previous {
-            if row.at > previous.at || (row.at == previous.at && row.id >= previous.id) {
-                return Err(source_invalid().into());
-            }
+        if let Some(previous) = previous
+            && (row.at > previous.at || (row.at == previous.at && row.id >= previous.id))
+        {
+            return Err(source_invalid().into());
         }
-        if let Some(cursor) = &query.cursor {
-            if row.at > cursor.at || (row.at == cursor.at && row.id >= cursor.id) {
-                return Err(source_invalid().into());
-            }
+        if let Some(cursor) = &query.cursor
+            && (row.at > cursor.at || (row.at == cursor.at && row.id >= cursor.id))
+        {
+            return Err(source_invalid().into());
         }
         previous = Some(row);
     }

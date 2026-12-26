@@ -41,6 +41,7 @@ pub mod organization_setup_http;
 pub mod member_profile;
 pub mod member_profile_view;
 pub mod organization_owner_write;
+pub mod organization_plan_execute;
 /// Legacy lease composition planners: the org lock/read kinds the legacy
 /// lease freezes and reads, with their internal plan accessors.
 pub use crate::adapters::organization_owner_write::{
@@ -68,7 +69,9 @@ pub mod routine_editor_staff {
 
 /// Organization Pg facts mirrored for the People Core composition ports.
 pub mod people_core_facts {
-    pub use crate::adapters::people_core_facts::{leave_defaults, organization_overview};
+    pub use crate::adapters::people_core_facts::{
+        leave_defaults, organization_overview, organization_overview_windowed,
+    };
 }
 
 /// Organization Pg ports for people-payroll HR settings

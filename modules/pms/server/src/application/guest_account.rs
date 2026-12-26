@@ -97,6 +97,12 @@ where
         {
             return Err(record_not_found().into());
         }
+        PmsGuestAccountInput::Credit(_) if facts.credit.is_none() => {
+            return Err(record_not_found().into());
+        }
+        PmsGuestAccountInput::Merge(_) if facts.destination.is_none() => {
+            return Err(record_not_found().into());
+        }
         _ => {}
     }
     if normalized.input.account_id().is_some() && facts.account.is_none() {
@@ -177,6 +183,18 @@ pub fn guest_account_request_hash(
             to_account_id: &'a str,
             reason: &'a str,
         },
+        #[serde(rename = "guest_account.credit")]
+        Credit {
+            account_id: &'a str,
+            credit_id: &'a str,
+        },
+        #[serde(rename = "guest_account.close")]
+        Close { account_id: &'a str },
+        #[serde(rename = "guest_account.merge")]
+        Merge {
+            account_id: &'a str,
+            to_account_id: &'a str,
+        },
     }
     let input = match &command.input {
         PmsGuestAccountInput::Create(input) => Input::Create {
@@ -220,6 +238,17 @@ pub fn guest_account_request_hash(
             to_account_id: &input.to_account_id,
             reason: &input.reason,
         },
+        PmsGuestAccountInput::Credit(input) => Input::Credit {
+            account_id: &input.account_id,
+            credit_id: &input.credit_id,
+        },
+        PmsGuestAccountInput::Close(input) => Input::Close {
+            account_id: &input.account_id,
+        },
+        PmsGuestAccountInput::Merge(input) => Input::Merge {
+            account_id: &input.account_id,
+            to_account_id: &input.to_account_id,
+        },
     };
     let record_id = command.input.target_id().unwrap_or(&command.property_id);
     let value = Fingerprint {
@@ -237,4 +266,218 @@ pub fn guest_account_request_hash(
     };
     let payload = serde_json::to_vec(&value).map_err(|_| invalid())?;
     Ok(format!("{:x}", Sha256::digest(payload)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::guest_account::{
+        PmsGuestAccountCloseInput, PmsGuestAccountCreditInput, PmsGuestAccountMergeInput,
+    };
+    use crate::domain::room_board::{PmsBoardActor, PmsPropertyRow, PmsRecord};
+
+    const NOW: i64 = 5_000;
+
+    fn actor() -> PmsGuestAccountActor {
+        PmsGuestAccountActor {
+            board: PmsBoardActor {
+                user_id: "user".into(),
+                company_id: "company".into(),
+                branch_id: Some("north".into()),
+                department_id: None,
+                permissions: vec!["pms.read".into(), "pms.cashier".into()],
+                modules: vec!["pms".into()],
+                expires_at: 10_000,
+            },
+            assignment_id: "assignment".into(),
+            role: "cashier".into(),
+            revision: 1,
+            assignment_version: 1,
+        }
+    }
+
+    fn record(id: &str, kind: &str, data: serde_json::Value) -> PmsRecord {
+        PmsRecord {
+            id: id.into(),
+            kind: kind.into(),
+            version: 1,
+            updated_at: 1,
+            data,
+        }
+    }
+
+    fn acct(id: &str, state: &str, due: i64) -> PmsRecord {
+        record(
+            id,
+            "guest_account",
+            serde_json::json!({
+                "guestId": "guest-1",
+                "reservationId": "reservation-1",
+                "name": "Ada Guest",
+                "partyId": "",
+                "state": state,
+                "due": due,
+                "advance": 0,
+                "advanceTax": 0,
+                "deposit": 0,
+                "invoiceId": "",
+            }),
+        )
+    }
+
+    fn facts() -> PmsGuestAccountFacts {
+        let property = PmsPropertyRow {
+            id: "property".into(),
+            company_id: "company".into(),
+            branch_id: "north".into(),
+            name: "Hotel".into(),
+            business_date: "2026-11-04".into(),
+            state: "open".into(),
+            config_json: "{\"taxBps\":700,\"serviceBps\":1000,\"approvedBy\":\"reviewer\"}".into(),
+            version: 1,
+        };
+        let mut facts = PmsGuestAccountFacts::empty(property);
+        facts.account = Some(acct("account-1", "open", 100));
+        facts.credit = Some(record(
+            "credit-1",
+            "credit",
+            serde_json::json!({
+                "partyId": "party-1",
+                "limit": 1000,
+                "terms": 30,
+                "state": "approved",
+                "requestedBy": "maker",
+                "approvedBy": "",
+            }),
+        ));
+        facts
+    }
+
+    struct Fake {
+        facts: PmsGuestAccountFacts,
+        replay: Option<PmsGuestAccountResult>,
+        loads: usize,
+        commits: usize,
+    }
+
+    impl PmsGuestAccountRepository for Fake {
+        type Error = BusinessError;
+
+        fn replay<'a>(
+            &'a mut self,
+            _key: &'a CommandKey,
+            _request_hash: &'a str,
+            _command: &'a PmsGuestAccountCommand,
+        ) -> PmsBoardFuture<'a, Option<PmsGuestAccountResult>, Self::Error> {
+            Box::pin(async move { Ok(self.replay.clone()) })
+        }
+
+        fn load<'a>(
+            &'a mut self,
+            _actor: &'a PmsGuestAccountActor,
+            _command: &'a PmsGuestAccountCommand,
+        ) -> PmsBoardFuture<'a, PmsGuestAccountFacts, Self::Error> {
+            self.loads += 1;
+            Box::pin(async move { Ok(self.facts.clone()) })
+        }
+
+        fn commit<'a>(
+            &'a mut self,
+            _actor: &'a PmsGuestAccountActor,
+            _key: &'a CommandKey,
+            _request_hash: &'a str,
+            plan: PmsGuestAccountPlan,
+            _now: i64,
+        ) -> PmsBoardFuture<'a, PmsGuestAccountResult, Self::Error> {
+            self.commits += 1;
+            Box::pin(async move { Ok(plan.result) })
+        }
+    }
+
+    fn credit_cmd() -> PmsGuestAccountCommand {
+        PmsGuestAccountCommand {
+            operation: crate::domain::guest_account::PmsGuestAccountOperation::Credit,
+            property_id: "property".into(),
+            expected_version: 1,
+            input: PmsGuestAccountInput::Credit(PmsGuestAccountCreditInput {
+                account_id: "account-1".into(),
+                credit_id: "credit-1".into(),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn credit_commits_once_then_replays_without_reload() {
+        let key = CommandKey::new("guest-account-0001").unwrap();
+        let mut fake = Fake {
+            facts: facts(),
+            replay: None,
+            loads: 0,
+            commits: 0,
+        };
+        let result = pms_guest_account(&actor(), &key, &credit_cmd(), &mut fake, NOW)
+            .await
+            .unwrap();
+        assert_eq!(result.id, "account-1");
+        assert_eq!(result.state, "credit");
+        assert_eq!(result.version, 2);
+        assert_eq!(fake.loads, 1);
+        assert_eq!(fake.commits, 1);
+        fake.replay = Some(result.clone());
+        let replayed = pms_guest_account(&actor(), &key, &credit_cmd(), &mut fake, NOW)
+            .await
+            .unwrap();
+        assert_eq!(replayed, result);
+        assert_eq!(fake.loads, 1);
+        assert_eq!(fake.commits, 1);
+    }
+
+    #[tokio::test]
+    async fn missing_credit_and_destination_facts_never_commit() {
+        let key = CommandKey::new("guest-account-0002").unwrap();
+        let mut missing = facts();
+        missing.credit = None;
+        let mut fake = Fake {
+            facts: missing,
+            replay: None,
+            loads: 0,
+            commits: 0,
+        };
+        let error = pms_guest_account(&actor(), &key, &credit_cmd(), &mut fake, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PMS_RECORD_NOT_FOUND");
+        assert_eq!(fake.commits, 0);
+        let merge = PmsGuestAccountCommand {
+            operation: crate::domain::guest_account::PmsGuestAccountOperation::Merge,
+            property_id: "property".into(),
+            expected_version: 1,
+            input: PmsGuestAccountInput::Merge(PmsGuestAccountMergeInput {
+                account_id: "account-1".into(),
+                to_account_id: "account-2".into(),
+            }),
+        };
+        let error = pms_guest_account(&actor(), &key, &merge, &mut fake, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PMS_RECORD_NOT_FOUND");
+        assert_eq!(fake.commits, 0);
+    }
+
+    #[test]
+    fn request_hash_distinguishes_lifecycle_operations() {
+        let credit = guest_account_request_hash(&actor(), &credit_cmd()).unwrap();
+        let again = guest_account_request_hash(&actor(), &credit_cmd()).unwrap();
+        assert_eq!(credit, again);
+        let close = PmsGuestAccountCommand {
+            operation: crate::domain::guest_account::PmsGuestAccountOperation::Close,
+            property_id: "property".into(),
+            expected_version: 1,
+            input: PmsGuestAccountInput::Close(PmsGuestAccountCloseInput {
+                account_id: "account-1".into(),
+            }),
+        };
+        let close_hash = guest_account_request_hash(&actor(), &close).unwrap();
+        assert_ne!(credit, close_hash);
+    }
 }

@@ -454,6 +454,7 @@ const BINDS: Readonly<Record<string, readonly Bind[]>> = {
   ['pc_guard_social_assignment_head']: [],
   ['pc_guard_pms_source_readable_head']: [],
   ['pc_guard_org_channel_assignment']: [],
+  ['pc_guard_revoked_session_probe']: [],
   ['pc_guard_revoked_session_probe_head']: [],
   ['pc_tail_r34_member_version_cast']: [],
   ['pc_tail_r34_member_version_plain']: [],
@@ -495,8 +496,8 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_um_group_lifecycle']: 'caf1101d48a7b15908e6fc706acf815585c3477d81b9c74933a906476ebedbdf',
   ['pc_protected_person_owner']: '50de49d86ab300dc9769862ceff5001cc2e0ce0fd5626ecbd31ba391c1e0e686',
   ['pc_protected_person_guard']: 'ff34c1412456bb4aa76755ed3964bf7494ff6e044127c1e304fca9466394bd9b',
-  ['pc_pos_assignment_lock']: 'eb6a07880e0f49c5671b0d17b5c1213bcfdfa004cefa70dd9e8cdac8f0cf4b3f',
-  ['pc_pms_hospitality_roles']: '1f977359d6f36d2e068fcea4a110f093e53af4bce1e16ca8c35797b05ae2261b',
+  ['pc_pos_assignment_lock']: '1701e6f22570c8e6c6b6672339926a6f4468ade54add55e2fdce7d277b4c0186',
+  ['pc_pms_hospitality_roles']: 'da8d61de024f0dc9f14151721318d37c268dd86a317d350c07f2e25245e74bde',
   ['pc_migration_batch_lock']: 'a0414accd1b8a42eccee0b9ba3a06b037fdd838e4a105ce0b9998232c38f6bf2',
   ['pc_fresh_reviewed_connection']: '93e7bc88907b840fb0dbb075374f607d8e91bcda71cce9f554abebc73aea0127',
   ['pc_recovery_administrators']: '76a7a1d2e4a681b8ba2a2acad68be1dcefc8f928279660bcad70f8f541e2d11f',
@@ -645,10 +646,10 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_role_allows_query']: 'f4de70c4a3d50b089a5b0cda86402a521c0af0986c1cefbebf97577e1a7e3b55',
   ['pc_iam_published_role']: 'aee8e70c4f14551dfe728a88768ec3ca7bbfdde9d8fe5ddb2d958955b48d5115',
   ['pc_directory_mapping_preview']: 'a89f04cef3a8becc61558f86fd0ee937ef4d872290c3ff7298c3acf059ed5f48',
-  ['identity_access_workforce_actor_scope_base']: '16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb',
-  ['identity_access_workforce_actor_scope_authority']: '044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291',
-  ['identity_access_workforce_actor_scope_hr']: '0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8',
-  ['identity_access_workforce_actor_scope_authority_hr']: '5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149',
+  ['identity_access_workforce_actor_scope_base']: 'c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6',
+  ['identity_access_workforce_actor_scope_authority']: '9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25',
+  ['identity_access_workforce_actor_scope_hr']: '9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b',
+  ['identity_access_workforce_actor_scope_authority_hr']: 'e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147',
   ['pc_executive_connection_selected_grant']: '678ee0c4c5c7249e70894b2e09d82d3f393ef1029a9acb778f844f85a6ed8153',
   ['pc_platform_self_assignments']: '006f5098db772945684b3f17d6c1ab169c87abd6d73e11afda6be1a107b65d0c',
   ['pc_finance_setup_candidates']: '5b2a17e74ce1f5f1faf2247465c3515336d5b0b536cee7dd3ddf168e05355f67',
@@ -757,16 +758,16 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_finance_attachment_migration_guard']: 'ad252408d6f2e54ffc290b8e798594586718554b9b7f9b4f1c47baea8c4350fd',
   ['pc_people_directory_member_link_guard']: '381e3265c06f92ae3120b995f4319cd786b82faf43d044c6809d0b75f1a5c62f',
   ['pc_grant_scope_node']: 'b28f88b4e3072633caadb83422d4c63404e9100f7cf88dde515749ce94451ee6',
-  ['pc_admin_workspace_actor_scope']: '090077de35175483e6a14e7eff25d2a81885d4c611f65c01f7d01855798b585c',
-  ['pc_admin_workspace_actor_scope_hr']: 'bebafc56ec2b7a9e17c107767c5f328a86b7f57451837d52db5ab5e524a6c0ae',
+  ['pc_admin_workspace_actor_scope']: '976e47ef0410ad447e3a4926e51a25a1746f0cc2b86e2cf69f322475e137cedc',
+  ['pc_admin_workspace_actor_scope_hr']: '11b1bf62f4257e823e14f19ed1b7e76d7e2808c8dd3bec9188c26f4d3b29d676',
   ['pc_beta_access_policy']: '89bce931976c67ba8e75b177b5bcbd390559e01ef31400fc9f7ef9a9e4d57404',
   ['pc_beta_team_invitation_active']: '57c266c631a97fd28a8d3b0ddb9ef8b0be4178c7fd7da9faa565c68a5ab49d3e',
   ['pc_known_directory_group']: 'b97b69d490be997d2199a586967330d4965c628dec210d224d7d13967a19f00c',
-  ['pc_queued_permission_authority']: '49b5edd508eb66a6d1f6367787a5699edac457bc954fe738e5d467c9536d741d',
-  ['pc_queued_account_authority']: 'c646584e87d269f844fbdc0604ac47e151406862216b588f745405bab2771982',
-  ['pc_queued_account_authority_context']: '68fb8757aac494d72e3fa1ad26d48f8c500fe1540fcee2b994a74be371226e16',
-  ['pc_queued_account_hr']: 'f49c12884ad9a3acfa72587521cf4477d86b4ba8288ee7d015992018b5b0fe4a',
-  ['pc_queued_account_context_hr']: '0d69cffd44eacd8dcade348e0c513524d9c52e24afe5c77ab42ced9f63064fb0',
+  ['pc_queued_permission_authority']: '0f792c329086f5d1e4c233dcc672b2a95df45d0ff776b731d66c64d74d4a6659',
+  ['pc_queued_account_authority']: 'eb5be50a60325fb0723defa76a56ae210be5383672bdbad38b366f4e4c95a351',
+  ['pc_queued_account_authority_context']: 'cfd00d9577a016ba579a81a0bfe91a012df0cf7c0580cf0cb00b9f3b7465c664',
+  ['pc_queued_account_hr']: '1057bf7ba8bf66c737d6255fd66d91f7e06ed6711b27cdefb149ef3b876b115f',
+  ['pc_queued_account_context_hr']: '241dc4db9aa0278501ff145da5422aa7a2d85f9982182120aa5b25c95286223b',
   ['pc_attachment_review_version_step']: '7b2e2affe939f6318b8068e24c9f1f7f51e4956c6ef82bbb78f78fe1e79f1967',
   ['pc_attachment_migration_version_step']: '63663220c634e9616a069bfdf6dc08760a289085161eeca86fad4c2c602c760b',
   ['pc_pms_assignee_scope']: 'e58479f2bf8d662fca7f25f0f45b1a9b3517cb413361b21e97a5cc94fa663806',
@@ -859,12 +860,13 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_src_position_jobs']: '5f4f316c040bc5be6ec0b88a89fada815421e1dbbcc6f8532de6fbb01123dc0f',
   ['pc_src_iam_reviews']: '93948da5f6749754e33fa1c7ac9d28091d3135aff108864c0a368b774f9889c7',
   ['pc_guard_assignment_read_head']: '240450e785a4c47ac5bd1fb51a7bc54c9de9290fac17b80769b7f6db1a60cfb8',
-  ['pc_guard_actor_scope_base']: '5b1fc501ffb9058639cfa8212826b9a06e55bb743cb8b4cadd94d58351e60ec9',
+  ['pc_guard_actor_scope_base']: '05f6794477d56af58d51b6c81ebf65ec975a01c43b3261558d6a79910e7c1902',
   ['pc_guard_actor_scope_authority']: '7f7c38c484af990c3e047e6c2473d13437739720155b5a1e3a3be6b94693f28a',
   ['pc_guard_messaging_active_account_head']: '62d32f97b3c3353c344f57a31866affedf5eacbf1652d0ccc1c5c93be2c7df63',
   ['pc_guard_social_assignment_head']: 'b8b18ae14a3b947bae0ec80c3c39da0b87028bba1fe3de07c486184c804c3c82',
   ['pc_guard_pms_source_readable_head']: 'febc240950866036438c1f164c1beccc27bc9b11e8d83d6bbb7b6e6cccd80504',
   ['pc_guard_org_channel_assignment']: 'f1da01fbb8f498b19ba40377749356800d634d4f5e547d5ab56c6a0bb103a1cf',
+  ['pc_guard_revoked_session_probe']: 'e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13',
   ['pc_guard_revoked_session_probe_head']: '28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914',
   ['pc_tail_r34_member_version_cast']: '5190c1793ffaed8fd14c979781ee7d3cef883fcd05f4e3d10cad5f5acda0c558',
   ['pc_tail_r34_member_version_plain']: 'f2ad98ba42f861a1fbde3cd0aa1a03414013eaed46561e5e836b5e9d43d5e1b3',
@@ -1054,20 +1056,36 @@ export function planIdentityGuard(
   step: string,
   kind: string,
   values: readonly unknown[],
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): SqlStatement {
+  let context: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const bound = [...values];
   const planStatement = async (): Promise<SqlStatement> => {
     const plan = await planIdentityControlRead(kind, bound);
-    const guard = assertionPlan(database, key, step, plan)
-      .withContext({ db: database, companyId, key, now: Date.now() });
-    return nativeStatement(database, await planNativeWorkflowWrite(guard));
+    const db = context?.db ?? database;
+    const guard = assertionPlan(db, context?.key ?? key, step, plan)
+      .withContext({
+        ...context,
+        db,
+        companyId: context?.companyId ?? companyId,
+        userId: context?.userId ?? actor?.userId,
+        assignmentId: context?.assignmentId ?? actor?.assignmentId,
+        key: context?.key ?? key,
+        now: context?.now ?? Date.now(),
+      });
+    return nativeStatement(db, await planNativeWorkflowWrite(guard));
   };
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => planStatement().then(statement => statement.run());
-  const statement: SqlStatement & { planStatement: typeof planStatement } = {
+  const descriptor = {
+    __nativeWrite: true as const,
+    __nativeGuard: true as const,
+    kind,
+    values: bound,
     bind(...extra: unknown[]) {
       bound.push(...extra);
-      return statement;
+      return descriptor;
     },
+    withContext(next: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
     planStatement,
     async run<T = Record<string, unknown>>() {
       return (await execute()) as SqlResult<T>;
@@ -1083,7 +1101,7 @@ export function planIdentityGuard(
       return [] as T[];
     },
   };
-  return statement;
+  return descriptor as unknown as SqlStatement;
 }
 
 /** Plan one registered lock/read lazily and hand the caller a normal statement
@@ -1099,8 +1117,9 @@ export function planIdentityAssertion(
   step: string,
   kind: string,
   values: readonly unknown[],
+  actor?: Readonly<{ userId?: string; assignmentId?: string }>,
 ): SqlStatement {
-  let context: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
+  let context: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
   const bound = [...values];
   const planStatement = async (): Promise<SqlStatement> => {
     const plan = await planIdentityControlRead(kind, bound);
@@ -1109,6 +1128,8 @@ export function planIdentityAssertion(
       ...context,
       db,
       companyId: context?.companyId ?? '',
+      userId: context?.userId ?? actor?.userId,
+      assignmentId: context?.assignmentId ?? actor?.assignmentId,
       key: context?.key ?? key,
       now: context?.now ?? Date.now(),
     });
@@ -1117,20 +1138,23 @@ export function planIdentityAssertion(
   const execute = async (): Promise<SqlResult<Record<string, unknown>>> => {
     const plan = await planIdentityControlRead(kind, bound);
     const guard = assertionPlan(context?.db ?? database, context?.key ?? key, step, plan);
-    if (!context) return guard.run();
+    if (!context && !actor) return guard.run();
     return guard.withContext({
       ...context,
-      db: context.db ?? database,
-      key: context.key ?? key,
-      now: context.now ?? Date.now(),
+      db: context?.db ?? database,
+      userId: context?.userId ?? actor?.userId,
+      assignmentId: context?.assignmentId ?? actor?.assignmentId,
+      key: context?.key ?? key,
+      now: context?.now ?? Date.now(),
     }).run();
   };
   const descriptor = {
     __nativeWrite: true as const,
+    __nativeGuard: true as const,
     kind,
     values: bound,
     bind(...extra: unknown[]) { bound.push(...extra); return descriptor; },
-    withContext(next: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
+    withContext(next: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number }) { context = { ...context, ...next }; return descriptor; },
     planStatement,
     run() { return execute(); },
     async first() { await execute(); return null; },

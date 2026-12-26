@@ -45,6 +45,13 @@ pub struct AttachmentDestructionLedgerEntry {
 /// Transaction-bound Files destruction port. Every method runs on the
 /// caller's serializable unit with owner locks already held; nothing here
 /// re-derives legal authority from a key or a stored row.
+pub struct RecordRetirement<'a> {
+    pub action: &'a str,
+    pub event_id: &'a str,
+    pub details: &'a str,
+    pub now: i64,
+}
+
 pub trait PgAttachmentDestructionPort: Send {
     fn locked_source(
         &mut self,
@@ -110,10 +117,7 @@ pub trait PgAttachmentDestructionPort: Send {
         connection: &mut PgConnection,
         company_id: &str,
         source_id: &str,
-        action: &str,
-        event_id: &str,
-        details: &str,
-        now: i64,
+        call: RecordRetirement<'_>,
     ) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
@@ -318,11 +322,14 @@ impl PgAttachmentDestructionPort for PgAttachmentDestruction {
         connection: &mut PgConnection,
         company_id: &str,
         source_id: &str,
-        action: &str,
-        event_id: &str,
-        details: &str,
-        now: i64,
+        call: RecordRetirement<'_>,
     ) -> Result<(), Error> {
+        let RecordRetirement {
+            action,
+            event_id,
+            details,
+            now,
+        } = call;
         // Actor `system:legal` with caller-built action/details and
         // replay-safe conflict handling; deliberately not the wave-1b
         // `SR_053` kind (`system:jobs`, fixed action, no conflict guard).

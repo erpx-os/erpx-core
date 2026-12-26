@@ -323,6 +323,74 @@ async fn post_requires_an_independent_current_approver_with_no_effects() {
 }
 
 #[tokio::test]
+async fn cross_company_same_journal_id_is_not_found_and_leaves_foreign_journal_unchanged() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping journal_review_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        setup(&pool, false).await;
+        sqlx::raw_sql(
+            "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at)VALUES('foreign-chart','other-company','Foreign Primary','THB','maker',0,0);\
+             INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at)VALUES('foreign-period','other-company','January','2026-01-01','2026-01-31',0);\
+             INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at)VALUES('foreign-cash','other-company','foreign-chart','100','Cash','asset',0,0),('foreign-sales','other-company','foreign-chart','400','Sales','revenue',0,0);\
+             INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,memo,is_opening,status,created_by,created_at,updated_at)VALUES('foreign-journal','other-company','foreign-chart','foreign-period','F-1','2026-01-01','THB',1000000,'manual','Foreign journal',0,'draft','preparer',0,0);\
+             INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal)VALUES('foreign-journal-0','foreign-journal','foreign-cash',10000,0,10000,0,0),('foreign-journal-1','foreign-journal','foreign-sales',0,10000,0,10000,1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM finance_journals WHERE id='foreign-journal' AND company_id='other-company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        let before = draft_image(&pool, "foreign-journal").await;
+        let policy = Arc::new(Mutex::new(Policy::default()));
+        business(
+            run(
+                &pool,
+                policy.clone(),
+                "foreign-journal",
+                "cross-company-post",
+                post(),
+            )
+            .await,
+            "JOURNAL_NOT_FOUND",
+        );
+        assert_eq!(counts(&pool, "cross-company-post").await, (0, 0, 0));
+        business(
+            run(
+                &pool,
+                policy,
+                "foreign-journal",
+                "cross-company-reverse",
+                reverse(),
+            )
+            .await,
+            "POSTED_JOURNAL_NOT_FOUND",
+        );
+        assert_eq!(counts(&pool, "cross-company-reverse").await, (0, 0, 0));
+        assert_eq!(draft_image(&pool, "foreign-journal").await, before);
+        let foreign_effects: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM money_transaction_snapshots WHERE source_id='foreign-journal'),\
+             (SELECT count(*) FROM finance_book_postings WHERE primary_journal_id='foreign-journal'),\
+             (SELECT count(*) FROM finance_financial_events WHERE journal_id='foreign-journal'),\
+             (SELECT count(*) FROM finance_journals WHERE id='reversal-cross-company-reverse')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_effects, (0, 0, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn post_requires_current_required_dimension_values_before_any_effect() {
     if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
         eprintln!("skipping journal_review_postgres: ERPX_TEST_ADMIN_URL absent");

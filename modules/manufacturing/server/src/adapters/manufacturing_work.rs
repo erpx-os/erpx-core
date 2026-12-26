@@ -18,10 +18,12 @@ use crate::domain::bom::BomActor;
 use crate::domain::manufacturing_work::{ManufacturingWorkRow, source_invalid};
 use crate::public::native_command::RD_OPEN_ORDERS;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
+
+const ACTIVE_COMPANY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM organization_nodes WHERE id=$1 AND company_id=$1 AND kind='company' AND status='active')";
 
 /// Convert the registered plan's `?` markers to Postgres `$n` binds,
 /// in placeholder order. No registered statement contains a literal
@@ -86,6 +88,18 @@ impl<'c> PgManufacturingWork<'c> {
         actor: &BomActor,
     ) -> Result<Vec<ManufacturingWorkRow>, Error> {
         self.ready().await?;
+        let active: bool = sqlx::query_scalar(ACTIVE_COMPANY_SQL)
+            .bind(actor.company_id.as_str())
+            .fetch_one(&mut *self.connection)
+            .await?;
+        if !active {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "MANUFACTURING_COMPANY_INACTIVE",
+                "The selected Company is not active.",
+            )
+            .into());
+        }
         let branch = actor.branch_id.as_ref().map(|value| value.as_str());
         let bound = bind(
             RD_OPEN_ORDERS,
@@ -207,7 +221,11 @@ mod tests {
         assert_eq!(PLAN_OPEN_ORDERS.caller, "manufacturing.workspace");
         assert_eq!(
             PLAN_OPEN_ORDERS.binds,
-            &[BindField::CompanyId, BindField::BranchId, BindField::BranchId][..]
+            &[
+                BindField::CompanyId,
+                BindField::BranchId,
+                BindField::BranchId
+            ][..]
         );
         assert!(PLAN_OPEN_ORDERS.scope.company);
         assert!(PLAN_OPEN_ORDERS.scope.branch);
@@ -276,7 +294,10 @@ mod tests {
         );
         let expected = format!(
             "SELECT {}",
-            (1..=12).map(|n| format!("${n}")).collect::<Vec<_>>().join(",")
+            (1..=12)
+                .map(|n| format!("${n}"))
+                .collect::<Vec<_>>()
+                .join(",")
         );
         assert_eq!(positional(&input), expected);
         assert_eq!(positional("?"), "$1");
@@ -356,5 +377,15 @@ mod tests {
             department_only.binds,
             vec![Some("company".to_owned()), None, None]
         );
+    }
+
+    #[test]
+    fn active_company_guard_requires_the_actor_company_node_active() {
+        assert_eq!(
+            ACTIVE_COMPANY_SQL,
+            "SELECT EXISTS(SELECT 1 FROM organization_nodes WHERE id=$1 AND company_id=$1 AND kind='company' AND status='active')"
+        );
+        assert_eq!(ACTIVE_COMPANY_SQL.matches("$1").count(), 2);
+        assert!(!ACTIVE_COMPANY_SQL.contains("$2"));
     }
 }

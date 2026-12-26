@@ -81,7 +81,7 @@ describe("native lane 33 platform release child-image contract", () => {
     expect(client).toContain("function validateImage");
     expect(client).not.toContain("export function validateImage");
     const domain = src("adapters/native_lane_33/domain.rs");
-    expect(domain).toContain("pub fn new(image: String) -> Result<Self, ()>");
+    expect(domain).toContain("pub fn new(image: String) -> Result<Self, InvalidImage>");
     expect(domain).toContain("image.len() > 1_048_576");
     expect(domain).toContain("!image.starts_with('{')");
   });

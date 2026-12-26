@@ -9,7 +9,6 @@ use erpx_support_server::public::sla_policy_read::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -58,7 +57,7 @@ struct Fake {
 }
 
 impl SlaPolicyReadPorts for Fake {
-    fn policy<'a>(&'a mut self, id: &'a str) -> SlaPolicyReadFuture<'a, Option<SlaPolicyRow>> {
+    fn policy<'a>(&'a mut self, _id: &'a str) -> SlaPolicyReadFuture<'a, Option<SlaPolicyRow>> {
         *self.calls.entry("point").or_insert(0) += 1;
         let row = self.point.clone();
         Box::pin(async move { Ok(row) })

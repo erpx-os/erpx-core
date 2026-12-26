@@ -3,7 +3,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CommerceOrderKind, CommercePurchaseControls} from "@erpx/commerce-ui/lib/purchase-controls";
 import {nativeCommerceReadAll} from './native-commerce-read';
 

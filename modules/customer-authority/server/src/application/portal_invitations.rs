@@ -18,7 +18,7 @@ pub type InvitationFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> 
 #[derive(Clone, Debug)]
 pub struct InvitationReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
@@ -87,7 +87,8 @@ fn replay(
     {
         return Err(idempotency_conflict());
     }
-    serde_json::from_str(&snapshot.result_json).map_err(|_| source_changed())
+    let result_json = snapshot.result_json.ok_or_else(source_changed)?;
+    serde_json::from_str(&result_json).map_err(|_| source_changed())
 }
 
 /// Issue or resend one invitation for an approved binding.

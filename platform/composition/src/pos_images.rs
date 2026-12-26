@@ -71,20 +71,19 @@
 //      withPosProductImageRead lock set is NOT replicated (REPORT S1).
 
 use crate::business_http::BusinessScopeSlugs;
-use crate::pos::{PosConfiguration, PosService};
+use crate::pos::PosConfiguration;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PgCompanyPurchaseReader, PurchaseRequest, current_package_catalogue,
 };
 use erpx_files_server::public::attachment_create_set::{
-    AttachmentIntakeReadinessPort, PostgresAttachmentCreateSet, create_attachment_set,
+    AttachmentIntakeReadinessPort, CreateSetCall, create_attachment_set,
     create_set_environment,
 };
 use erpx_files_server::public::attachment_reserve::{
-    PostgresAttachmentReserve, ReserveFileInput, reserve_attachment_file,
+    ReserveFileInput, StoragePolicySnapshot, reserve_attachment_file,
 };
 use erpx_files_server::public::attachment_upload::{
-    CompleteGenericUploadOutcome, GenericUploadAuthority, GenericUploadEnvironment,
-    GenericUploadQuarantineWriter, GenericUploadReservation, GenericUploadScanner,
+    CompleteGenericUploadOutcome, GenericUploadAuthority, GenericUploadEnvironment, GenericUploadReservation, GenericUploadScanner,
     complete_generic_upload_in_unit,
 };
 use erpx_files_server::public::canonical_original::{
@@ -116,7 +115,7 @@ use erpx_pos_server::public::images::{
     StoreUploadRequest, StoredImageFacts, pos_product_image, upload_pos_product_image,
 };
 use erpx_pos_server::public::images_http::{
-    PosImagesHttpBackend, PosImagesHttpFuture, PosImagesHttpTarget, PosImagesServeRequest,
+    PosImagesHttpBackend, PosImagesHttpFuture, PosImagesServeRequest,
     PosImagesUploadRequest,
 };
 use serde_json::Value;
@@ -207,6 +206,12 @@ fn read_changed() -> BusinessError {
         "The product image, original POS scope or current account changed while its private bytes were read.",
     )
 }
+fn policy_snapshot(
+    company: &CompanyId,
+    limit: Option<i64>,
+) -> Result<StoragePolicySnapshot, BusinessError> {
+    StoragePolicySnapshot::new(vec![(company.as_str().to_owned(), limit)])
+}
 
 // ---------- byte reader (TS FileStore.get, pos-images.ts:181-183) ----------
 //
@@ -233,6 +238,7 @@ fn read_changed() -> BusinessError {
 pub struct PosImageByteReader {
     local: Option<Arc<LocalOriginalStore>>,
     local_root: Option<std::path::PathBuf>,
+    #[cfg(feature = "private-field-api")]
     minio: Option<Arc<crate::files_object_store::MinioOriginalStore>>,
 }
 
@@ -256,18 +262,13 @@ impl PosImageByteReader {
                 // Not written by the local quarantine writer. A MinIO-era
                 // object (written by the TS handler before cutover) may
                 // still exist remotely — fall through instead of None.
+                #[cfg(feature = "private-field-api")]
                 if let Some(minio) = &self.minio {
                     return minio
                         .read_verified(key, size, checksum, LIMIT)
                         .await
                         .map(Some)
-                        .or_else(|e| {
-                            if e.code == "FILE_ORIGINAL_STORAGE" {
-                                Ok(None)
-                            } else {
-                                Err(e)
-                            }
-                        });
+                        .map_err(|_| store_failure());
                 }
                 return Ok(None);
             }
@@ -276,18 +277,13 @@ impl PosImageByteReader {
                 .await
                 .map(Some);
         }
+        #[cfg(feature = "private-field-api")]
         if let Some(minio) = &self.minio {
             return minio
                 .read_verified(key, size, checksum, LIMIT)
                 .await
                 .map(Some)
-                .or_else(|e| {
-                    if e.code == "FILE_ORIGINAL_STORAGE" {
-                        Ok(None)
-                    } else {
-                        Err(e)
-                    }
-                });
+                .map_err(|_| store_failure());
         }
         Err(store_failure())
     }
@@ -411,42 +407,41 @@ fn image_metadata(bytes: &[u8]) -> Result<ImageMetadata, BusinessError> {
             let kind = &bytes[i..i + 4];
             let size = u32::from_le_bytes(bytes[i + 4..i + 8].try_into().unwrap()) as usize;
             let body = i + 8;
-            if kind == b"VP8X" && size >= 10 {
-                let w = (bytes[body + 4] as i64)
-                    | ((bytes[body + 5] as i64) << 8)
-                    | ((bytes[body + 6] as i64) << 16);
-                let h = (bytes[body + 7] as i64)
-                    | ((bytes[body + 8] as i64) << 8)
-                    | ((bytes[body + 9] as i64) << 16);
+            let end = body.checked_add(size).ok_or_else(|| bad())?;
+            let chunk = bytes.get(body..end).ok_or_else(|| bad())?;
+            if kind == b"VP8X" && chunk.len() >= 10 {
+                let w = (chunk[4] as i64)
+                    | ((chunk[5] as i64) << 8)
+                    | ((chunk[6] as i64) << 16);
+                let h = (chunk[7] as i64)
+                    | ((chunk[8] as i64) << 8)
+                    | ((chunk[9] as i64) << 16);
                 return Ok(ImageMetadata {
                     width: Some(w + 1),
                     height: Some(h + 1),
                     pages: animated.then_some(2),
                 });
             }
-            if kind == b"VP8L" && bytes.get(body) == Some(&0x2f) {
-                let v = u32::from_le_bytes([
-                    bytes[body + 1],
-                    bytes[body + 2],
-                    bytes[body + 3],
-                    bytes[body + 4],
-                ]);
+            if kind == b"VP8L" && chunk.len() >= 5 && chunk[0] == 0x2f {
+                let v = u32::from_le_bytes([chunk[1], chunk[2], chunk[3], chunk[4]]);
                 return Ok(ImageMetadata {
                     width: Some(i64::from(v & 0x3fff) + 1),
                     height: Some(i64::from((v >> 14) & 0x3fff) + 1),
                     pages: animated.then_some(2),
                 });
             }
-            if kind == b"VP8 " && size >= 10 && &bytes[body + 3..body + 6] == b"\x9d\x01\x2a" {
-                let w = u16::from_le_bytes([bytes[body + 6], bytes[body + 7]]) & 0x3fff;
-                let h = u16::from_le_bytes([bytes[body + 8], bytes[body + 9]]) & 0x3fff;
+            if kind == b"VP8 " && chunk.len() >= 10 && &chunk[3..6] == b"\x9d\x01\x2a" {
+                let w = u16::from_le_bytes([chunk[6], chunk[7]]) & 0x3fff;
+                let h = u16::from_le_bytes([chunk[8], chunk[9]]) & 0x3fff;
                 return Ok(ImageMetadata {
                     width: Some(i64::from(w)),
                     height: Some(i64::from(h)),
                     pages: animated.then_some(2),
                 });
             }
-            i += 8 + size + (size % 2);
+            i = end
+                .checked_add(size % 2)
+                .ok_or_else(|| bad())?;
         }
         return Err(bad());
     }
@@ -468,7 +463,6 @@ pub struct PgPosImageStore<'c> {
     reader_expires_at: i64,
     now: i64,
     intake: Arc<dyn AttachmentIntakeReadinessPort>,
-    dispatch: crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts,
     dispatch_actor: erpx_files_server::public::attachment_dispatcher::AttachmentDispatchActor,
     catalogue: Vec<String>,
     modules: Vec<String>,
@@ -522,7 +516,6 @@ impl<'c> PgPosImageStore<'c> {
             reader_expires_at: current.expires_at(),
             now: now.get(),
             intake,
-            dispatch: crate::attachment_dispatcher_ports::StaffAttachmentDispatcherPorts::new(),
             // generic_attachment_bind.rs:854-889 dispatch_actor(current)
             dispatch_actor: crate::generic_attachment_bind::dispatch_actor(current),
             catalogue: crate::media_publication_manage::permission_ids().clone(),
@@ -673,14 +666,15 @@ impl PosImageStorePort for PgPosImageStore<'_> {
     ) -> PosFuture<'a, Option<String>> {
         Box::pin(async move {
             self.ready().await?;
-            pg(sqlx::query_scalar::<_, String>(
+            pg(sqlx::query_scalar::<_, Option<String>>(
                 "SELECT attachment_source_id FROM pos_product_images WHERE id=$1 AND company_id=$2 AND product_id=$3",
             )
             .bind(image_id)
             .bind(company.as_str())
             .bind(product_id)
             .fetch_optional(&mut *self.connection)
-            .await)
+            .await
+            .map(|row| row.flatten()))
         })
     }
 
@@ -762,18 +756,27 @@ impl PosImageStorePort for PgPosImageStore<'_> {
                     purpose_key: "product_image".to_owned(),
                     expected_target_version: request.product_version,
                 },
-                &request.set_key,
-                &create_set_environment(),
-                true,
-                now,
+                CreateSetCall {
+                    idempotency_key: &request.set_key,
+                    environment: &create_set_environment(),
+                    compatibility_adapter: true,
+                    now,
+                },
             )
             .await
             .map_err(business)?;
             // 2. reserve (files.rs:1136-1178 precedent; reserve_attachment_file
             //    signature attachment_reserve_use_cases.rs:289-300).
+            let storage_limit = erpx_manage_erpx_server::public::company_storage_limit(
+                self.connection,
+                &actor.company_id,
+            )
+            .await
+            .map_err(business)?;
             let reserve_ports =
-                erpx_files_server::public::attachment_reserve::PostgresAttachmentReserve::new(
+                erpx_files_server::public::attachment_reserve::PostgresAttachmentReserve::with_storage_policy_snapshot(
                     self.authority(),
+                    policy_snapshot(&actor.company_id, storage_limit)?,
                 );
             let reserved = reserve_attachment_file(
                 self.connection,
@@ -1220,6 +1223,8 @@ impl PosImageStorePort for PgPosImageStore<'_> {
                 || row.facts.attachment_source_id != source.attachment_source_id
                 || row.set_state != witness.set_state
                 || row.link_state != witness.link_state
+                || row.expected_target_version != witness.expected_target_version
+                || row.component_ref != witness.component_ref
                 || product_image.unwrap_or_default() != witness.product_image
             {
                 return Err(read_changed());
@@ -1389,7 +1394,6 @@ impl PosCatalogImageBinder {
     }
 
     /// TS requirePosImageSource bind mode (pos-image-source.ts:67-84)
-    /// + prepareAttachmentBinding checks/guards/steps
     /// (service.ts:613-659), inline form. Bound/bound answers Ok;
     /// draft/draft executes the bind; anything else is the TS 404.
     pub async fn bind_draft(
@@ -1688,9 +1692,22 @@ impl erpx_identity_access_server::public::effective_authority::HoldingWorkSource
             )
             .await
             .map_err(business)?;
+            erpx_manage_erpx_server::public::lock_beta_policy_sources(connection)
+                .await
+                .map_err(business)?;
             Ok(())
         })
     }
+}
+
+pub struct UploadArgs<'a> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub selection: HoldingWorkspaceRequest,
+    pub holding_slug: String,
+    pub facts: erpx_pos_server::public::images::UploadFacts,
+    pub content_length: Option<String>,
+    pub body: Vec<u8>,
 }
 
 pub struct PosImagesService<C> {
@@ -1803,16 +1820,16 @@ impl<C: Clock + Send + Sync + 'static> PosImagesService<C> {
     // execute_with_sources + require_permission), then the TS adapter
     // purchase fence (pos.sales/new-work, adapters/pos-images.ts:92)
     // inside the same unit, then the owner application over the store.
-    pub async fn upload_image(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        selection: HoldingWorkspaceRequest,
-        holding_slug: String,
-        facts: erpx_pos_server::public::images::UploadFacts,
-        content_length: Option<String>,
-        body: Vec<u8>,
-    ) -> Result<Value, Error> {
+    pub async fn upload_image(&self, a: UploadArgs<'_>) -> Result<Value, Error> {
+        let UploadArgs {
+            host,
+            proof,
+            selection,
+            holding_slug,
+            facts,
+            content_length,
+            body,
+        } = a;
         // LANDING: add `pub fn holding()` beside company() (pos.rs:594-596);
         // PosConfiguration fields are module-private to crate::pos.
         let holding = self.configuration.holding().clone();
@@ -2086,15 +2103,15 @@ impl<C: Clock + Send + Sync + 'static> PosImagesHttpBackend for PosImagesBackend
         Box::pin(async move {
             let (proof, selection) = self.command_context(request.headers)?;
             self.service
-                .upload_image(
-                    request.host,
+                .upload_image(UploadArgs {
+                    host: request.host,
                     proof,
                     selection,
-                    request.holding_slug.to_owned(),
-                    request.facts.clone(),
-                    request.content_length.map(str::to_owned),
-                    request.body.to_vec(),
-                )
+                    holding_slug: request.holding_slug.to_owned(),
+                    facts: request.facts.clone(),
+                    content_length: request.content_length.map(str::to_owned),
+                    body: request.body.to_vec(),
+                })
                 .await
                 .map_err(business)
         })
@@ -2119,5 +2136,63 @@ impl<C: Clock + Send + Sync + 'static> PosImagesHttpBackend for PosImagesBackend
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_snapshot_keeps_explicit_limit() {
+        let company = CompanyId::new("co-1").unwrap();
+        let zero = policy_snapshot(&company, Some(0)).unwrap();
+        assert_eq!(zero.limit(company.as_str()), Some(0));
+        let open = policy_snapshot(&company, None).unwrap();
+        assert_eq!(open.limit(company.as_str()), None);
+        assert!(!open.is_empty());
+        assert_eq!(
+            policy_snapshot(&company, Some(-1)).unwrap_err().code,
+            "STORAGE_POLICY_SNAPSHOT_INVALID"
+        );
+    }
+
+    fn webp(kind: &[u8; 4], size: u32, body: &[u8]) -> Vec<u8> {
+        let mut bytes = b"RIFF\x00\x00\x00\x00WEBP".to_vec();
+        bytes.extend_from_slice(kind);
+        bytes.extend_from_slice(&size.to_le_bytes());
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    #[test]
+    fn truncated_webp_chunks_are_format_errors() {
+        for bytes in [
+            webp(b"VP8X", 10, &[]),
+            webp(b"VP8X", 10, &[0, 0, 0, 1]),
+            webp(b"VP8L", 5, &[0x2f]),
+            webp(b"VP8L", 5, &[0x2f, 0, 0]),
+            webp(b"VP8 ", 10, &[0, 0, 0]),
+            webp(b"VP8 ", 10, &[0, 0, 0, 0x9d, 0x01, 0x2a, 1]),
+        ] {
+            assert_eq!(
+                image_metadata(&bytes).unwrap_err().code,
+                "POS_IMAGE_FORMAT"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_webp_chunks_keep_dimensions() {
+        let vp8x = image_metadata(&webp(b"VP8X", 10, &[0, 0, 0, 0, 2, 0, 0, 1, 0, 0])).unwrap();
+        assert_eq!((vp8x.width, vp8x.height), (Some(3), Some(2)));
+        let v = 4u32 | (3 << 14);
+        let mut body = vec![0x2f];
+        body.extend_from_slice(&v.to_le_bytes());
+        let vp8l = image_metadata(&webp(b"VP8L", 5, &body)).unwrap();
+        assert_eq!((vp8l.width, vp8l.height), (Some(5), Some(4)));
+        let vp8 =
+            image_metadata(&webp(b"VP8 ", 10, &[0, 0, 0, 0x9d, 0x01, 0x2a, 7, 0, 9, 0])).unwrap();
+        assert_eq!((vp8.width, vp8.height), (Some(7), Some(9)));
     }
 }

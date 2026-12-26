@@ -341,11 +341,11 @@ fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
     let whole = parts.next().unwrap_or_default();
     let fraction = parts.next();
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
         || fraction
-            .is_some_and(|f| f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|f| f.is_empty() || f.chars().count() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(invalid_quantity());
     }
@@ -355,7 +355,7 @@ fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
         0
     } else {
         fraction.parse::<i64>().map_err(|_| invalid_quantity())?
-            * 10_i64.pow(3 - fraction.len() as u32)
+            * 10_i64.pow(3 - fraction.chars().count() as u32)
     };
     let quantity = safe(whole * 1_000 + fraction)?;
     if quantity <= 0 || quantity > super::valuation::MAX_SAFE_UNITS {
@@ -398,9 +398,9 @@ fn require_version(expected: i64, current: i64) -> Result<(), BusinessError> {
     Ok(())
 }
 
-fn select_lots<'a>(
+fn select_lots(
     line: &TransitLine,
-    lots: Vec<&'a TransitLot>,
+    lots: Vec<&TransitLot>,
     quantity_milli: i64,
     allocations: &[TransitLotAllocationInput],
     kind: &'static str,
@@ -726,19 +726,37 @@ pub fn plan_loss_request(
     })
 }
 
+pub fn require_independent_finance(
+    actor_user_id: &str,
+    person_user_ids: &[String],
+    dispatched_by: Option<&str>,
+    proposal_actor_id: &str,
+    has_branch: bool,
+) -> Result<(), BusinessError> {
+    if has_branch
+        || same_person(actor_user_id, person_user_ids, dispatched_by)
+        || same_person(actor_user_id, person_user_ids, Some(proposal_actor_id))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "INDEPENDENT_FINANCE_REQUIRED",
+            "A separate Company Finance approver must review the transit discrepancy.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn plan_loss_decision(
     source: &TransitSource,
     input: &TransitLossDecisionInput,
     proposed_lots: &[TransitProposedLossLot],
+    actor_user_id: &str,
+    person_user_ids: &[String],
+    has_branch: bool,
 ) -> Result<TransitLossDecisionPlan, BusinessError> {
     require_identity(&input.evidence, 5, MAX_EVIDENCE, "EVIDENCE_REQUIRED")?;
     let transit = &source.transit;
     require_version(input.expected_version, transit.version)?;
-    require_dispatch_date(
-        &transit.status,
-        transit.dispatch_date.as_deref().unwrap_or_default(),
-        &input.date,
-    )?;
     let proposal = source
         .events
         .iter()
@@ -752,6 +770,18 @@ pub fn plan_loss_decision(
                 "Pending discrepancy not found.",
             )
         })?;
+    require_independent_finance(
+        actor_user_id,
+        person_user_ids,
+        transit.dispatched_by.as_deref(),
+        &proposal.actor_id,
+        has_branch,
+    )?;
+    require_dispatch_date(
+        &transit.status,
+        transit.dispatch_date.as_deref().unwrap_or_default(),
+        &input.date,
+    )?;
     if input.date < proposal.movement_date {
         return Err(invalid(
             "LOSS_DATE_INVALID",
@@ -1159,14 +1189,14 @@ mod tests {
             period_id: Some("period".into()),
             evidence: "Approved shrinkage".into(),
         };
-        let plan = plan_loss_decision(&source, &input, &[]).unwrap();
+        let plan = plan_loss_decision(&source, &input, &[], "finance", &[], false).unwrap();
         assert!(plan.approved);
         assert_eq!(plan.quantity_milli, 1_000);
         assert_eq!(plan.journal_value_minor, 500);
         let mut missing_account = input;
         missing_account.period_id = None;
         assert_eq!(
-            plan_loss_decision(&source, &missing_account, &[])
+            plan_loss_decision(&source, &missing_account, &[], "finance", &[], false)
                 .unwrap_err()
                 .code,
             "LOSS_ACCOUNT_REQUIRED"
@@ -1180,11 +1210,117 @@ mod tests {
                     proposal_id: "proposal".into(),
                     ..missing_account
                 },
-                &[]
+                &[],
+                "finance",
+                &[],
+                false
             )
             .unwrap_err()
             .code,
             "LOSS_REQUEST_NOT_FOUND"
+        );
+    }
+
+    #[test]
+    fn loss_decision_requires_an_independent_finance() {
+        let mut source = source("in_transit");
+        source.transit.dispatch_date = Some("2026-11-01".into());
+        source.transit.dispatched_by = Some("dispatcher".into());
+        source.events.push(TransitEvent {
+            id: "proposal".into(),
+            line_id: Some("line-1".into()),
+            kind: "loss_requested".into(),
+            quantity_milli: 1_000,
+            movement_date: "2026-11-03".into(),
+            actor_id: "receiver".into(),
+            proposal_id: None,
+            resolved: false,
+        });
+        let input = TransitLossDecisionInput {
+            expected_version: 2,
+            date: "2026-11-04".into(),
+            proposal_id: "proposal".into(),
+            decision: TransitLossDecision::Approve,
+            expense_account_id: Some("expense".into()),
+            period_id: Some("period".into()),
+            evidence: "Approved shrinkage".into(),
+        };
+        for (actor, aliases, has_branch) in [
+            ("dispatcher", vec![], false),
+            ("receiver", vec![], false),
+            ("finance", vec!["dispatcher".to_string()], false),
+            ("finance", vec!["receiver".to_string()], false),
+            ("finance", vec![], true),
+        ] {
+            let error =
+                plan_loss_decision(&source, &input, &[], actor, &aliases, has_branch).unwrap_err();
+            assert_eq!(
+                error.code, "INDEPENDENT_FINANCE_REQUIRED",
+                "{actor} {aliases:?} {has_branch}"
+            );
+            assert_eq!(error.kind, super::FailureKind::Forbidden, "{actor}");
+        }
+        let reject = TransitLossDecisionInput {
+            decision: TransitLossDecision::Reject,
+            ..input.clone()
+        };
+        assert_eq!(
+            plan_loss_decision(&source, &reject, &[], "dispatcher", &[], false)
+                .unwrap_err()
+                .code,
+            "INDEPENDENT_FINANCE_REQUIRED"
+        );
+        assert!(plan_loss_decision(&source, &input, &[], "finance", &[], false).is_ok());
+        assert!(plan_loss_decision(&source, &reject, &[], "finance", &[], false).is_ok());
+        let early = TransitLossDecisionInput {
+            date: "2026-10-31".into(),
+            ..input.clone()
+        };
+        assert_eq!(
+            plan_loss_decision(&source, &early, &[], "dispatcher", &[], false)
+                .unwrap_err()
+                .code,
+            "INDEPENDENT_FINANCE_REQUIRED"
+        );
+        assert_eq!(
+            plan_loss_decision(&source, &early, &[], "finance", &[], false)
+                .unwrap_err()
+                .code,
+            "RECEIPT_DATE_INVALID"
+        );
+        let before_proposal = TransitLossDecisionInput {
+            date: "2026-11-02".into(),
+            ..input.clone()
+        };
+        assert_eq!(
+            plan_loss_decision(&source, &before_proposal, &[], "receiver", &[], false)
+                .unwrap_err()
+                .code,
+            "INDEPENDENT_FINANCE_REQUIRED"
+        );
+        assert_eq!(
+            plan_loss_decision(&source, &before_proposal, &[], "finance", &[], false)
+                .unwrap_err()
+                .code,
+            "LOSS_DATE_INVALID"
+        );
+        let mut unknown = source.clone();
+        unknown.events[0].resolved = true;
+        assert_eq!(
+            plan_loss_decision(&unknown, &input, &[], "dispatcher", &[], false)
+                .unwrap_err()
+                .code,
+            "LOSS_REQUEST_NOT_FOUND"
+        );
+        let stale = TransitLossDecisionInput {
+            expected_version: 99,
+            ..input.clone()
+        };
+        assert_eq!(
+            plan_loss_decision(&source, &stale, &[], "dispatcher", &[], false)
+                .unwrap_err()
+                .code,
+            "TRANSIT_SOURCE_CHANGED"
         );
     }
 

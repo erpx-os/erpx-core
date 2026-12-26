@@ -1,6 +1,6 @@
 import 'server-only';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {portalReleaseAllowed} from './portal-release-gate';
 import {nativePortalReadFirst} from './native-owner-read';

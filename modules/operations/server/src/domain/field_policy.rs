@@ -126,8 +126,8 @@ impl DraftPolicy {
     pub fn validate_native(&self) -> Result<(), BusinessError> {
         let area = trimmed(&self.area);
         let bytes = area.as_bytes();
-        if bytes.len() < 2
-            || bytes.len() > 40
+        if area.chars().count() < 2
+            || area.chars().count() > 40
             || !bytes[0].is_ascii_lowercase()
             || !bytes
                 .iter()

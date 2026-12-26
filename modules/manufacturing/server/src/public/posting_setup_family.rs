@@ -5,6 +5,9 @@
 //! admission, locks, transactions, reference snapshots, writer cores and
 //! receipt/commit ports behind these traits, and hashes the contextKey
 //! preimages; consumers never import domain or application internals.
+pub use crate::adapters::posting_setup_family_postgres::{
+    CHARTS_SQL, FamilyActor, PgPostingFamilyCommand, RECEIPT_RECORD_SQL,
+};
 pub use crate::application::posting_setup_family::{
     ExistingConfirmRepository, FamilyCommandRepository, FamilyFuture, FamilySnapshot,
     confirm_existing, create_prerequisite, posting_profiles_view,

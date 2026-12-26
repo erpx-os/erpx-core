@@ -7,7 +7,8 @@ use erpx_collaboration_server::public::inbox::{
     InboxNotificationQuery, InboxScope, PgInboxUnit, UnavailableInboxTargets,
 };
 use erpx_collaboration_server::public::messaging_native::{
-    Change as MessagingChange, MessagingScope, PgMessagingUnit, RoomKind, execute as send_room,
+    BindAttachment, Change as MessagingChange, MessagingScope, PgMessagingUnit, RoomKind,
+    execute as send_room,
 };
 use erpx_collaboration_server::public::messaging_teams::{
     Change as TeamChange, MessagingTeamUnit, PgMessagingTeamUnit, execute as execute_team,
@@ -317,7 +318,8 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             .unwrap()
             .branch(Some("branch"))
             .unwrap()
-            .share_company(true);
+            .share_company(true)
+            .assignment_version(1);
         let change = Change::PublishPost {
             body: "Hello #pg".into(),
             audience: Audience::Branch,
@@ -446,8 +448,9 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
         ));
 
         let room_key = CommandKey::new("messaging-pg-0001").unwrap();
-        let messaging_scope =
-            MessagingScope::new("company", "author", "grant-author", "Author", now).unwrap();
+        let messaging_scope = MessagingScope::new("company", "author", "grant-author", "Author", now)
+            .unwrap()
+            .assignment_version(1);
         let room = {
             let pool = pool.clone();
             let key = room_key.clone();
@@ -521,15 +524,15 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
                         let headers =
                             erpx_platform_runtime_server::public::http_support::HeaderMap::new();
                         match unit
-                            .bind_attachment(
-                                "acme.example.test",
-                                "acme",
-                                &headers,
-                                &room_id,
-                                &["set-1".into()],
-                                None,
-                                None,
-                            )
+                            .bind_attachment(BindAttachment {
+                                host: "acme.example.test",
+                                holding_slug: "acme",
+                                headers: &headers,
+                                room_id: &room_id,
+                                attachment_set_ids: &["set-1".into()],
+                                message_id: None,
+                                files: None,
+                            })
                             .await
                         {
                             Err(PgTransactionError::Business(error))
@@ -597,8 +600,9 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             PgUnitOfWork::new(pool)
                 .run(TransactionOptions::default(), move |connection| {
                     Box::pin(async move {
-                        let scope =
-                            InboxScope::new("company", "author", "grant-author", now).unwrap();
+                        let scope = InboxScope::new("company", "author", "grant-author", now)
+                            .unwrap()
+                            .assignment_version(1);
                         let mut targets = UnavailableInboxTargets;
                         let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                         let summary = unit.summary().await?;
@@ -650,8 +654,9 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             PgUnitOfWork::new(pool)
                 .run(TransactionOptions::default(), move |connection| {
                     Box::pin(async move {
-                        let scope =
-                            InboxScope::new("company", "author", "grant-author", now).unwrap();
+                        let scope = InboxScope::new("company", "author", "grant-author", now)
+                            .unwrap()
+                            .assignment_version(1);
                         let mut targets = UnavailableInboxTargets;
                         let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                         unit.notifications(InboxNotificationQuery {
@@ -671,6 +676,40 @@ async fn collaboration_pg_units_mount_over_real_owner_rows() {
             Err(PgTransactionError::Business(error))
                 if error.code == "INBOX_TARGET_PORT_UNAVAILABLE"
         ));
+
+        let denied_versions = {
+            let pool = pool.clone();
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |connection| {
+                    Box::pin(async move {
+                        let mut codes = Vec::new();
+                        for (company, version) in [
+                            ("company", Some(99)),
+                            ("different", Some(1)),
+                        ] {
+                            let scope = InboxScope::new(company, "author", "grant-author", now)?;
+                            let scope = match version {
+                                Some(version) => scope.assignment_version(version),
+                                None => scope,
+                            };
+                            let mut targets = UnavailableInboxTargets;
+                            let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
+                            match unit.summary().await {
+                                Err(PgTransactionError::Business(error)) => codes.push(error.code),
+                                Ok(_) => panic!("inbox scope must fail closed"),
+                                Err(error) => panic!("inbox scope must fail closed: {error:?}"),
+                            }
+                        }
+                        Ok::<_, Error>(codes)
+                    })
+                })
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            denied_versions,
+            vec!["INBOX_SOURCE_CHANGED", "MEMBERSHIP_REQUIRED"]
+        );
     })
     .await;
 }

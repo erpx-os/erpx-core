@@ -27,8 +27,9 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_accrual_command::{
-    AccrualCommandActor, AccrualCommandFacts, create_accrual_schedule, decide_accrual_schedule,
-    lock_finance_accrual_command_sources, post_accrual_run, prepare_accrual_run,
+    AccrualCommandActor, AccrualCommandFacts, DecideAccrual, create_accrual_schedule,
+    decide_accrual_schedule, lock_finance_accrual_command_sources, post_accrual_run,
+    prepare_accrual_run,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -38,7 +39,7 @@ use erpx_identity_access_server::public::{
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -115,30 +116,38 @@ fn accrual_actor(current: &AuthorizedWorkContext) -> AccrualCommandActor {
     }
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct Inspect<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    capability: &str,
+    capability: &'a str,
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_allowed(
+    c: &mut PgConnection,
+    input: Inspect<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if input.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
+    let inspection = PgCompanyPurchaseReader::new(
+        input.holding.clone(),
+        input.company.clone(),
+        &mut *c,
+        input.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![input.capability.to_owned()],
+            purpose: input.purpose,
+            mode: input.mode,
+        },
+        input.now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -156,19 +165,6 @@ async fn revalidate_allowed(
         .revalidate(witness, now)
         .await?
         .require_allowed()?;
-    Ok(())
-}
-
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
     Ok(())
 }
 
@@ -261,21 +257,23 @@ impl erpx_finance_server::public::finance_accrual_command_http::FinanceAccrualCo
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.accounting",
-                                CapabilityPurpose::NewWork,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.accounting",
+                                    purpose: CapabilityPurpose::NewWork,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_accrual_command_sources(c).await?;
-                            let actor = accrual_actor(&current);
+                            let actor = accrual_actor(current);
                             let facts = AccrualCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -373,21 +371,23 @@ impl erpx_finance_server::public::finance_accrual_command_http::FinanceAccrualCo
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.accounting",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.accounting",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_accrual_command_sources(c).await?;
-                            let actor = accrual_actor(&current);
+                            let actor = accrual_actor(current);
                             let facts = AccrualCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -396,13 +396,15 @@ impl erpx_finance_server::public::finance_accrual_command_http::FinanceAccrualCo
                             };
                             let result = decide_accrual_schedule(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &schedule_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                DecideAccrual {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    schedule_id: &schedule_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -479,21 +481,23 @@ impl erpx_finance_server::public::finance_accrual_command_http::FinanceAccrualCo
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.accounting",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.accounting",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_accrual_command_sources(c).await?;
-                            let actor = accrual_actor(&current);
+                            let actor = accrual_actor(current);
                             let facts = AccrualCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -585,21 +589,23 @@ impl erpx_finance_server::public::finance_accrual_command_http::FinanceAccrualCo
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.accounting",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.accounting",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             lock_finance_accrual_command_sources(c).await?;
-                            let actor = accrual_actor(&current);
+                            let actor = accrual_actor(current);
                             let facts = AccrualCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),

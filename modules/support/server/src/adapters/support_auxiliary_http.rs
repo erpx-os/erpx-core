@@ -154,7 +154,7 @@ fn response_value<T: serde::Serialize>(value: T) -> Result<Value, BusinessError>
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 async fn workspace(
@@ -627,5 +627,12 @@ mod tests {
             error.message,
             "Use exact distinct registered Holding targets."
         );
+    }
+
+    #[test]
+    fn valid_id_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"ก".repeat(200)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"😀".repeat(201)));
     }
 }

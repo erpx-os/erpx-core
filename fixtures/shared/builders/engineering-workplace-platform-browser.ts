@@ -1,5 +1,5 @@
 /** Normal identities and native owner records for one exact disposable cohort. */
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {chmod,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hashPassword} from 'better-auth/crypto';
@@ -33,7 +33,7 @@ type Input={run:string;directory:string;control:PostgresDatabase;h001:PostgresDa
 export type WorkplacePlatformUatUser={key:string;name:string;email:string;userId:string;assignmentId:string;companyId:string;holdingSlug:'simulation'|'erpx';role:string;platformRole?:'platform_admin'|'platform_auditor';platformAssignmentId?:string};
 const key=()=>crypto.randomUUID();
 async function privateJson(path:string,value:unknown){await writeFile(path,JSON.stringify(value,null,2)+'\n',{mode:0o600});await chmod(path,0o600);}
-function exact(db:PostgresDatabase,run:string,binding:string){const url=new URL(String(db.pool.options.connectionString));if(url.hostname!=='127.0.0.1'||url.port!=='5432'||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`)throw new Error('EXACT_WORKPLACE_PLATFORM_UAT_DATABASE_REQUIRED');}
+function exact(db:PostgresDatabase,run:string,binding:string){const url=new URL(String(db.pool.options.connectionString));if(url.hostname!=='127.0.0.1'||!['5432','49152'].includes(url.port)||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`)throw new Error('EXACT_WORKPLACE_PLATFORM_UAT_DATABASE_REQUIRED');}
 export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  if(!/^[a-f0-9]{12}$/.test(input.run))throw new Error('EXACT_WORKPLACE_PLATFORM_UAT_RUN_REQUIRED');
  for(const [binding,db] of [['CONTROL_DB',input.control],['H001_DB',input.h001],['H002_DB',input.h002],['H003_DB',input.h003]] as const)exact(db,input.run,binding);
@@ -42,7 +42,7 @@ export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  await input.h001.prepare("UPDATE organization_nodes SET display_name='Workplace UAT Company · fictional' WHERE id=?").bind(workplace.company).run();
  await input.h003.prepare("UPDATE organization_nodes SET display_name='ERPX UAT Realm · fictional' WHERE id=?").bind(realm.company).run();
  await input.h003.prepare("UPDATE beta_bootstrap SET holding_id='h003' WHERE singleton=1").run();
- await input.control.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h003','erpx','ERPX engineering Realm','H003_DB','H003_READ_DB','H003_FILES','active')").run();
+ await input.control.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h003','erpx','ERPX browser realm','H003_DB','H003_READ_DB','H003_FILES','active') ON CONFLICT(holding_id) DO NOTHING").run();
  async function register(name:string,fixture:typeof workplace,db:PostgresDatabase,holdingId:'h001'|'h003',role='holding_owner',platformRole?:'platform_admin'|'platform_auditor'){
   const actor=await fixture.member(`workplace-uat-${name}`,role,role==='holding_owner'?10:1),holdingSlug=holdingId==='h001'?'simulation':'erpx',modules=role==='holding_owner'?moduleRegistry.map(module=>module.id):businessRoles[role as keyof typeof businessRoles]??[];
   Object.assign(actor,{name:`UAT ${name.replaceAll('-',' ')}`,email:`workplace-${input.run}-${name}@simulation.test`,holdingId,holdingSlug,holdingName:'Synthetic engineering Holding',modules,scope:{kind:'holding',holdingId,holdingSlug,holdingName:'Synthetic engineering Holding',companyId:fixture.company}});
@@ -101,6 +101,16 @@ export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
   input.h001.prepare("INSERT INTO operations_exception_events(id,exception_id,version,action,actor_id,reason,status,details_json,created_at) VALUES(?,?,1,'open',?,?,'open',?,?)").bind(`operations-event-${key()}`,operationalExceptionId,author.userId,'Declared fictional discrepancy awaiting acknowledgement and documented customer confirmation','{}',now),
  ]);
  const operationalException={id:operationalExceptionId},queuePolicy={id:queuePolicyId};
+ const fieldCustomerId=`field-customer-${key()}`,fieldAgreementId=`field-agreement-${key()}`,fieldTicketId=`field-ticket-${key()}`,fieldOrderId=`field-order-${key()}`,fieldScheduledAt=now+86400000,fieldDueDate=new Date(fieldScheduledAt).toISOString().slice(0,10),fieldIssue='Fictional workplace scheduled site visit',fieldSite='Fictional workplace customer site';
+ await input.h001.transaction(async tx=>{
+  await tx.prepare("INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES(?,?,'customer',?,?,'THB',?,?)").bind(fieldCustomerId,workplace.company,`FIELD-${input.run}`,'Fictional workplace field customer',now,now).run();
+  await tx.prepare("INSERT INTO field_service_agreements(id,company_id,branch_id,customer_id,title,start_date,end_date,currency,visit_rate_minor,status,created_by,reviewed_by,reviewed_at,version,created_at,updated_at) VALUES(?,?,?,?,?,'2026-01-01','2099-12-31','THB',10000,'active',?,?,?,2,?,?)").bind(fieldAgreementId,workplace.company,workplace.branch,fieldCustomerId,'Fictional workplace field agreement',author.userId,reviewer.userId,now,now,now).run();
+  await tx.prepare("INSERT INTO field_service_agreement_events(id,agreement_id,version,action,actor_id,reason,status,created_at) VALUES(?,?,2,'activate',?,?,'active',?)").bind(`field-agreement-event-${key()}`,fieldAgreementId,reviewer.userId,'Independent fictional approval',now).run();
+  await tx.prepare("INSERT INTO support_tickets(id,company_id,branch_id,customer_id,title,issue,owner_id,due_date,created_by,created_at,updated_at,source_kind,service_agreement_id,service_order_id,service_order_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,'field_service',?,?,1)").bind(fieldTicketId,workplace.company,workplace.branch,fieldCustomerId,'Fictional workplace field visit',fieldIssue,operator.userId,fieldDueDate,author.userId,now,now,fieldAgreementId,fieldOrderId).run();
+  await tx.prepare("INSERT INTO field_service_orders(id,company_id,branch_id,ticket_id,ticket_version,agreement_id,agreement_version,issue,site,technician_id,scheduled_at,status,created_by,created_at,updated_at) VALUES(?,?,?,?,1,?,2,?,?,?,?, 'scheduled',?,?,?)").bind(fieldOrderId,workplace.company,workplace.branch,fieldTicketId,fieldAgreementId,fieldIssue,fieldSite,operator.userId,fieldScheduledAt,author.userId,now,now).run();
+  await tx.prepare("INSERT INTO field_service_order_events(id,order_id,version,action,actor_id,reason,status,technician_id,scheduled_at,details_json,created_at) VALUES(?,?,1,'create',?,?,?,?,?,?::jsonb,?)").bind(`field-order-event-${key()}`,fieldOrderId,author.userId,fieldIssue,'scheduled',operator.userId,fieldScheduledAt,JSON.stringify({site:fieldSite}),now).run();
+ });
+ const fieldService={agreementId:fieldAgreementId,orderId:fieldOrderId,ticketId:fieldTicketId,status:'scheduled',version:1};
  for(const participant of [author,reviewer,operator]){
   for(const source of [task,showcaseSource,showcaseTarget,exceptionSource])await getTask(input.h001,participant,String(source.id));
   const post=await postView(input.h001,participant,String(socialPost.id)),workspace=await collaborationWorkspace(participant),exception=await operationsExceptionDetail(participant,String(operationalException.id));
@@ -122,7 +132,7 @@ export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  await approveAttachmentPublication(input.h001,reviewer,String(media.id),key());await changeMarketing(reviewer,'asset',String(content.id),{action:'activate',expectedVersion:2,reason:'Independent review of declared content, repository image rights and sanitized public derivative'},key());
  const form=await createMarketingAsset(author,{kind:'form',name:'Fictional workplace equipment inquiry',configuration:{consentRequired:true,contentAssetId:String(content.id),contentVersion:3,mediaPublicationId:String(media.id)},preview:{headline:'Tell the fictional Sales team what you need',summary:'Engineering sample only; no real outreach'}},key());
  await changeMarketing(reviewer,'asset',String(form.id),{action:'activate',expectedVersion:1,reason:'Independent review of the fictional consent fields and inquiry preview'},key());
- const candidate=await createMarketingCandidate(author,{formId:form.id,formVersion:2,branchId:workplace.branch,contactName:'Fictional Bangkok Equipment Team',contactDetail:'equipment-inquiry@simulation.test',consentEvidence:'Declared fictional consent fixture; not a real prospect or outreach authorization',attribution:{campaign:'Engineering equipment demonstration',source:'Declared fictional form fixture'},brief:'Fictional team requests two equipment sets for a reviewable owner handoff'},key());
+ const candidate=await createMarketingCandidate({...author,branchId:workplace.branch},{formId:form.id,formVersion:2,branchId:workplace.branch,contactName:'Fictional Bangkok Equipment Team',contactDetail:'equipment-inquiry@simulation.test',consentEvidence:'Declared fictional consent fixture; not a real prospect or outreach authorization',attribution:{campaign:'Engineering equipment demonstration',source:'Declared fictional form fixture'},brief:'Fictional team requests two equipment sets for a reviewable owner handoff'},key());
  const marketingDraft=await createMarketingAsset(author,{kind:'content',name:'Fictional equipment campaign draft',configuration:{fixture:'Declared engineering content; no connected advertising provider'},preview:{headline:'Fictional workplace equipment demonstration',description:'Draft remains unpublished until a separate reviewer approves'}},key());
  // Sensitive native IAM seeds use a real local credential sign-in and the
  // regular authenticator enrollment/verification service, never fabricated
@@ -131,12 +141,30 @@ export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  const origin=process.env.ERPX_PUBLIC_ORIGIN??'http://127.0.0.1:3104';
  if(!['http://127.0.0.1:3102','http://127.0.0.1:3104'].includes(origin))throw new Error('OWNED_BROWSER_ORIGIN_REQUIRED');
  const auth=await createAuth(origin),login=await auth.api.signInEmail({body:{email:author.email,password},headers:new Headers({Origin:origin})});
- const nativeSession=await input.control.prepare('SELECT id,"expiresAt" FROM session WHERE token=? AND "userId"=?').bind(login.token,author.userId).first<{id:string;expiresAt:string}>();
+ const nativeSession=await input.control.prepare('SELECT id,"expiresAt","createdAt" FROM session WHERE token=? AND "userId"=?').bind(login.token,author.userId).first<{id:string;expiresAt:string;createdAt:string}>();
  if(!nativeSession)throw new Error('NORMAL_IAM_SEED_SESSION_REQUIRED');
  const nativeGrant=await input.h001.prepare('SELECT version FROM assignments WHERE id=? AND user_id=? AND company_id=?').bind(author.assignmentId,author.userId,workplace.company).first<{version:number}>();
  if(!nativeGrant)throw new Error('NORMAL_IAM_SEED_ASSIGNMENT_REQUIRED');
- const selection=await selectWorkRole(input.h001,{sessionId:nativeSession.id,userId:author.userId,companyId:workplace.company,assignmentId:author.assignmentId,assignmentVersion:nativeGrant.version,revision:0,expiresAt:Date.parse(nativeSession.expiresAt)});
- const iamActor:IamActor={...author,sessionId:nativeSession.id,authority:{sessionId:nativeSession.id,revision:selection.revision,assignmentVersion:nativeGrant.version},iam:await loadIamAuthority(input.h001,workplace.company,author.userId,author.role,nativeSession.id),scopeKind:'holding',scopeNodeId:null,platform:false};
+ const workspaceRaw=process.env.ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG;
+ if(!workspaceRaw)throw new Error('NATIVE_WORK_ROLE_SEED_CONFIG_REQUIRED');
+ const seedHolding=(()=>{try{return (JSON.parse(workspaceRaw) as {holdings?:{holdingId?:unknown;origin?:unknown}[]}).holdings?.find(entry=>entry.holdingId==='h001');}catch{return undefined;}})();
+ if(typeof seedHolding?.origin!=='string'||!seedHolding.origin)throw new Error('NATIVE_WORK_ROLE_SEED_HOLDING_REQUIRED');
+ const holdingOrigin=seedHolding.origin,holdingHost=new URL(holdingOrigin).host,parentCreated=Date.parse(nativeSession.createdAt),parentExpires=Date.parse(nativeSession.expiresAt),parentAbsolute=Math.min(parentExpires,parentCreated+12*60*60_000),deviceId=key();
+ await input.control.batch([
+  input.control.prepare("INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES(?,'account','development',NULL,?,?) ON CONFLICT DO NOTHING").bind(nativeSession.id,parentCreated,parentAbsolute),
+  input.control.prepare('INSERT INTO account_device_browsers(id,active_session_id,revision,updated_at) VALUES(?,?,1,?)').bind(deviceId,nativeSession.id,now),
+  input.control.prepare('INSERT INTO account_device_accounts(session_id,browser_id,handle) VALUES(?,?,?)').bind(nativeSession.id,deviceId,key()),
+ ]);
+ const parentBinding=await input.control.prepare('SELECT authenticated_at,absolute_expires_at FROM sso_session_bindings WHERE session_id=?').bind(nativeSession.id).first<{authenticated_at:number|string;absolute_expires_at:number|string}>();
+ if(!parentBinding)throw new Error('NORMAL_IAM_SEED_PARENT_BINDING_REQUIRED');
+ const authenticatedAt=Number(parentBinding.authenticated_at),absoluteExpires=Number(parentBinding.absolute_expires_at),childId=key(),childToken=randomBytes(32).toString('base64url'),childExpires=Math.min(parentExpires,absoluteExpires);
+ await input.control.batch([
+  input.control.prepare('INSERT INTO session(id,token,"userId","createdAt","updatedAt","expiresAt") VALUES(?,?,?,?,?,?)').bind(childId,createHash('sha256').update(childToken).digest('base64url'),author.userId,new Date(authenticatedAt).toISOString(),new Date(now).toISOString(),new Date(childExpires).toISOString()),
+  input.control.prepare("INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES(?,?,'development',?,?,?)").bind(childId,`holding:development:h001:${holdingHost}`,nativeSession.id,authenticatedAt,absoluteExpires),
+ ]);
+ const workHeaders=new Headers({host:holdingHost,origin:holdingHost.endsWith('.erpxbrowser.test')?`http://${holdingHost}`:holdingOrigin,cookie:`__Host-erpx-product=${childToken}`});
+ const selection=await selectWorkRole(input.h001,{sessionId:childId,userId:author.userId,companyId:workplace.company,assignmentId:author.assignmentId,assignmentVersion:nativeGrant.version,revision:0,expiresAt:childExpires},workHeaders);
+ const iamActor:IamActor={...author,sessionId:childId,authority:{sessionId:childId,revision:selection.revision,assignmentVersion:nativeGrant.version},iam:await loadIamAuthority(input.h001,workplace.company,author.userId,author.role,childId),scopeKind:'holding',scopeNodeId:null,platform:false};
  const mfa=iamMfaEnrollment(input.control),enrollment=await mfa.begin(iamActor),counter=Math.floor(Date.now()/30000);await mfa.verify(iamActor,totp(enrollment.secret,counter));
  for(const project of ['desktop','mobile'])await privateJson(join(input.directory,`workplace-platform-mfa-${project}.json`),{[author.userId]:{secret:enrollment.secret,counter}});
  const directoryInput=connectionInput.parse({expectedVersion:0,name:'Declared fictional directory · provider unavailable',provider:'active_directory',config:{mode:'ldaps',secretProfile:'engineering_no_provider_account',authority:'Declared engineering fixture; no live provider account',ldapUrl:'ldaps://directory.engineering.invalid:636',baseDn:'DC=engineering,DC=invalid'}});
@@ -158,7 +186,7 @@ export async function seedEngineeringWorkplacePlatformBrowser(input:Input){
  const meterRefresh=await refreshRecentUsageProjections(input.control,[{id:'h001',slug:'simulation',displayName:'Fictional H001'},{id:'h002',slug:'riverside-lantern',displayName:'Fictional H002'}]);
  if(meterRefresh.unavailable.length)throw new Error('NATIVE_ENGINEERING_METERS_UNAVAILABLE');
  const guide={run:input.run,companyId:workplace.company,realmCompanyId:realm.company,holdingId:'h001',realmHoldingId:'h003',task:{id:task.id,version:task.version},agent:{id:agent.id,versionId:version.id,assignmentId:assignment.id,prompt,allowedSources:['/home','/staff-tasks']},marketing:{formId:form.id,formVersion:2,candidateId:candidate.id,draftId:marketingDraft.id,contentId:content.id,contentVersion:3,publicationId:media.id,creativeSetId:imageSet.id,provider:'No advertising provider account; fictional consent, reviewed native content and scanned repository icon fixture only'},iam:{connectionId:directoryConnection.id,connectionInput:directoryInput,campaignId:campaign.id,itemCount:campaign.itemCount,subjectUserId:iamSubject.userId,subjectAssignmentId:iamSubject.assignmentId,provider:'No directory provider account or credential profile; draft and fail-before-I/O recovery fixture only'},deadLetter:{id:deadLetterEventId,holdingId:'h001',attempts:5,lastError:'DECLARED_ENGINEERING_FAULT'},targetMonth,scope:'Isolated engineering only; fictional Companies and normal authentication; certification remains pending'};
- const demoGuide=Object.assign(guide,{brand:{draftId:brandDraft.id,status:'draft',published:false},social:{draftId:socialDraft.id,postId:socialPost.id,audience:'Selected fictional author, reviewer and operator only'},collaboration:{roomId:room.id,messageId:message.id,relationId:relation.id,actionCardId:card.id,projectId:showcaseProject.id,sourceId:showcaseSource.id,targetId:showcaseTarget.id,participantReadback:['author','reviewer','operator']},operations:{exceptionId:operationalException.id,sourceId:exceptionSource.id,policyId:queuePolicy.id,policyVersion:2,status:'open'}});
+ const demoGuide=Object.assign(guide,{brand:{draftId:brandDraft.id,status:'draft',published:false},social:{draftId:socialDraft.id,postId:socialPost.id,audience:'Selected fictional author, reviewer and operator only'},collaboration:{roomId:room.id,messageId:message.id,relationId:relation.id,actionCardId:card.id,projectId:showcaseProject.id,sourceId:showcaseSource.id,targetId:showcaseTarget.id,participantReadback:['author','reviewer','operator']},operations:{exceptionId:operationalException.id,sourceId:exceptionSource.id,policyId:queuePolicy.id,policyVersion:2,status:'open'},fieldService});
  await privateJson(join(input.directory,'workplace-platform-credentials.json'),{run:input.run,password,users});await privateJson(join(input.directory,'workplace-platform-guide.json'),demoGuide);
  return demoGuide;
 }

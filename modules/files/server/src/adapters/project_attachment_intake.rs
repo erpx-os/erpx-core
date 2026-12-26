@@ -326,7 +326,7 @@ async fn read_set(
     company: &str,
     set_id: &str,
 ) -> Result<ProjectAttachmentSetRead, BusinessError> {
-    let row: (
+    type SetRow = (
         String,
         String,
         String,
@@ -341,7 +341,8 @@ async fn read_set(
         String,
         i64,
         i64,
-    ) = sqlx::query_as(
+    );
+    let row: SetRow = sqlx::query_as(
         "SELECT id,target_type,target_id,component_kind,component_ref,purpose_key,\
          expected_target_version,policy_version,classification,required_count,max_files,state,\
          created_at,updated_at FROM attachment_sets WHERE id=$1 AND company_id=$2",
@@ -357,7 +358,7 @@ async fn read_set(
         )
     })?
     .ok_or_else(set_missing)?;
-    let links: Vec<(
+    type LinkRow = (
         String,
         Option<String>,
         String,
@@ -370,7 +371,8 @@ async fn read_set(
         i64,
         i64,
         Option<i64>,
-    )> = sqlx::query_as(
+    );
+    let links: Vec<LinkRow> = sqlx::query_as(
         "SELECT l.id,l.attachment_id,COALESCE(a.original_name,u.original_name,'file'),\
          COALESCE(a.media_type,u.media_type,'application/octet-stream'),\
          COALESCE(a.bytes,u.declared_bytes),a.source_state,l.state,l.caption,\
@@ -501,7 +503,7 @@ pub async fn create_project_attachment_set(
         .as_deref()
         .map(trim_js)
         .filter(|value| !value.is_empty());
-    if component_ref.is_some_and(|value| value.encode_utf16().count() > 180) {
+    if component_ref.is_some_and(|value| value.chars().count() > 180) {
         return Err(invalid("ATTACHMENT_COMPONENT_REF", "The file context is too long.").into());
     }
     let requested = stable_id("attachment-set", company, user, key);
@@ -670,20 +672,32 @@ pub async fn create_project_attachment_set(
     Ok(set)
 }
 
+pub struct ReserveProject<'a> {
+    pub holding_id: &'a str,
+    pub set_id: &'a str,
+    pub key: &'a str,
+    pub availability: ProjectAttachmentIntakeAvailability,
+    pub storage_limit: Option<i64>,
+    pub now: i64,
+}
+
 /// Reserve one upload intent and its pending content object. `storage_limit`
 /// comes from the Company's purchased policy (composition reads it in this
 /// same unit); `None` keeps the retained unlimited fallback.
 pub async fn reserve_project_attachment_file(
     connection: &mut PgConnection,
     actor: &ProjectAttachmentActor,
-    holding_id: &str,
-    set_id: &str,
     request: &ProjectAttachmentFileRequest,
-    key: &str,
-    availability: ProjectAttachmentIntakeAvailability,
-    storage_limit: Option<i64>,
-    now: i64,
+    call: ReserveProject<'_>,
 ) -> Result<ProjectAttachmentReservation, Error> {
+    let ReserveProject {
+        holding_id,
+        set_id,
+        key,
+        availability,
+        storage_limit,
+        now,
+    } = call;
     serializable(connection)?;
     command_key(key)?;
     if holding_id.is_empty()
@@ -726,7 +740,7 @@ pub async fn reserve_project_attachment_file(
         "attachment-link-{}",
         &upload[upload.len().saturating_sub(32)..]
     );
-    let recorded: Option<(
+    type RecordedRow = (
         String,
         String,
         String,
@@ -735,7 +749,8 @@ pub async fn reserve_project_attachment_file(
         Option<String>,
         Option<String>,
         i64,
-    )> = sqlx::query_as(
+    );
+    let recorded: Option<RecordedRow> = sqlx::query_as(
         "SELECT u.attachment_set_id,u.attachment_link_id,u.original_name,u.media_type,\
          u.declared_bytes,l.caption,l.supersedes_link_id,u.expires_at \
          FROM upload_intents u JOIN attachment_links l ON l.id=u.attachment_link_id \
@@ -823,8 +838,8 @@ pub async fn reserve_project_attachment_file(
         .map(trim_js)
         .filter(|value| !value.is_empty());
     if filename.is_empty()
-        || filename.encode_utf16().count() > 255
-        || caption.is_some_and(|value| value.encode_utf16().count() > 1000)
+        || filename.chars().count() > 255
+        || caption.is_some_and(|value| value.chars().count() > 1000)
     {
         return Err(invalid("ATTACHMENT_METADATA", "Check the filename and caption.").into());
     }
@@ -997,6 +1012,14 @@ pub async fn reserve_project_attachment_file(
     })
 }
 
+pub struct CompleteProject<'a> {
+    pub upload_id: &'a str,
+    pub content_type: &'a str,
+    pub bytes: Vec<u8>,
+    pub availability: ProjectAttachmentIntakeAvailability,
+    pub now: i64,
+}
+
 /// Complete one reserved upload. Bytes are validated and published to the
 /// private quarantine object, then the Files ledger records the source with a
 /// pending native scan attempt. A source is never returned as available without
@@ -1005,12 +1028,15 @@ pub async fn complete_project_attachment_upload(
     connection: &mut PgConnection,
     writer: &LocalFieldQuarantineWriter,
     actor: &ProjectAttachmentActor,
-    upload_id: &str,
-    content_type: &str,
-    bytes: Vec<u8>,
-    availability: ProjectAttachmentIntakeAvailability,
-    now: i64,
+    call: CompleteProject<'_>,
 ) -> Result<ProjectAttachmentUploadCompletion, Error> {
+    let CompleteProject {
+        upload_id,
+        content_type,
+        bytes,
+        availability,
+        now,
+    } = call;
     serializable(connection)?;
     availability.require_writable()?;
     let company = actor.company_id.as_str();

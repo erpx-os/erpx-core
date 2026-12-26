@@ -44,6 +44,13 @@ use crate::adapters::native_r3_profile_media::{
 use crate::domain::malware_scan::MalwareVerdict;
 use crate::domain::media_signature::detected_attachment_media_type;
 
+pub type ProfileMediaStores = (Arc<dyn ProfileMediaRowStore>, Arc<dyn ProfileMediaFileStore>);
+pub type ProfileMediaTargetEntry = (
+    ProfileMediaTarget,
+    Arc<dyn ProfileMediaRowStore>,
+    Arc<dyn ProfileMediaFileStore>,
+);
+
 const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
 const CONTEXT_REVISION: HeaderName = HeaderName::from_static("x-erpx-context-revision");
@@ -425,37 +432,43 @@ impl ProfileMediaImagePorts for NativeProfileMediaImagePorts {
 
 // application: retained upload/remove flow -----------------------------------
 
+pub struct UploadCall {
+    pub kind: MediaKind,
+    pub meta: UploadMeta,
+    pub body: Vec<u8>,
+    pub object_id: String,
+}
+
 /// Full TS `upload` flow including the ready (active-member) gate.
 pub async fn handle_upload(
     rows: &dyn ProfileMediaRowStore,
     files: &dyn ProfileMediaFileStore,
     ports: &dyn ProfileMediaImagePorts,
     actor: &ProfileMediaWriteActor,
-    kind: MediaKind,
-    meta: UploadMeta,
-    body: Vec<u8>,
-    object_id: String,
+    call: UploadCall,
 ) -> Result<i64, BusinessError> {
     rows.ready_write(actor).await?;
     // TS `readyUpload` also resolves the file store (`files.ready()`)
     // before any metadata or body handling; propagate its failure.
     files.ready().await?;
-    upload_after_ready(rows, files, ports, actor, kind, meta, body, object_id).await
+    upload_after_ready(rows, files, ports, actor, call).await
 }
 
 /// TS `upload` after `readyUpload`: sniff, replay, scan, preview, store,
 /// commit with stored-object cleanup on commit failure.
-#[allow(clippy::too_many_arguments)]
 pub async fn upload_after_ready(
     rows: &dyn ProfileMediaRowStore,
     files: &dyn ProfileMediaFileStore,
     ports: &dyn ProfileMediaImagePorts,
     actor: &ProfileMediaWriteActor,
-    kind: MediaKind,
-    meta: UploadMeta,
-    body: Vec<u8>,
-    object_id: String,
+    call: UploadCall,
 ) -> Result<i64, BusinessError> {
+    let UploadCall {
+        kind,
+        meta,
+        body,
+        object_id,
+    } = call;
     if body.len() != meta.size {
         return Err(upload_size_body());
     }
@@ -582,13 +595,7 @@ pub async fn removal_after_ready(
 // adapters: axum transport -----------------------------------------------------
 
 struct WritesState {
-    targets: BTreeMap<
-        (String, String),
-        (
-            Arc<dyn ProfileMediaRowStore>,
-            Arc<dyn ProfileMediaFileStore>,
-        ),
-    >,
+    targets: BTreeMap<(String, String), ProfileMediaStores>,
     authority: Arc<dyn ProfileMediaAuthority>,
     ports: Arc<dyn ProfileMediaImagePorts>,
 }
@@ -666,11 +673,10 @@ fn authority_json(
         ("revision", CONTEXT_REVISION),
         ("assignmentVersion", CONTEXT_ASSIGNMENT_VERSION),
     ] {
-        if let Some(value) = header_value(headers, name) {
-            if let Ok(number) = value.trim().parse::<i64>() {
+        if let Some(value) = header_value(headers, name)
+            && let Ok(number) = value.trim().parse::<i64>() {
                 fields.push((key.to_owned(), serde_json::json!(number)));
             }
-        }
     }
     for (key, name) in [
         ("branchId", WORKSPACE_BRANCH),
@@ -714,18 +720,17 @@ async fn preamble(
             "Not found.",
         ));
     };
-    if let Some(origin) = unique_header(headers, header::ORIGIN)? {
-        if origin != format!("https://{host}") {
+    if let Some(origin) = unique_header(headers, header::ORIGIN)?
+        && origin != format!("https://{host}") {
             return Err(origin_forbidden());
         }
-    }
     let kind = MediaKind::parse(kind_raw).ok_or_else(not_found_kind)?;
     let context = state.authority.context(&host, slug, headers).await?;
     let user_id = unique_header(headers, CONTEXT_USER)?
         .filter(|value| RecordId::new(value.as_str()).is_ok())
         .ok_or_else(|| invalid("PROFILE_MEDIA_INVALID", "Use one bounded request."))?;
     let assignment_id = unique_header(headers, CONTEXT_ASSIGNMENT)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(|| invalid("PROFILE_MEDIA_INVALID", "Use one bounded request."))?;
     let authority = authority_json(&context, &user_id, &assignment_id, headers)?;
     Ok((
@@ -746,11 +751,7 @@ async fn preamble(
 /// stores as the byte read, with native scan/preview ports from the
 /// environment. Never merge per-Holding copies (identical paths panic).
 pub fn profile_media_writes_router_per_target(
-    targets: Vec<(
-        ProfileMediaTarget,
-        Arc<dyn ProfileMediaRowStore>,
-        Arc<dyn ProfileMediaFileStore>,
-    )>,
+    targets: Vec<ProfileMediaTargetEntry>,
     authority: Arc<dyn ProfileMediaAuthority>,
 ) -> Result<Router, BusinessError> {
     profile_media_writes_router_with_ports(
@@ -762,11 +763,7 @@ pub fn profile_media_writes_router_per_target(
 
 /// Constructor with explicit image ports (composition wiring / tests).
 pub fn profile_media_writes_router_with_ports(
-    targets: Vec<(
-        ProfileMediaTarget,
-        Arc<dyn ProfileMediaRowStore>,
-        Arc<dyn ProfileMediaFileStore>,
-    )>,
+    targets: Vec<ProfileMediaTargetEntry>,
     authority: Arc<dyn ProfileMediaAuthority>,
     ports: Arc<dyn ProfileMediaImagePorts>,
 ) -> Result<Router, BusinessError> {
@@ -859,10 +856,12 @@ async fn upload(
             files.as_ref(),
             state.ports.as_ref(),
             &actor,
-            kind,
-            meta,
-            bytes.to_vec(),
-            uuid::Uuid::new_v4().to_string(),
+            UploadCall {
+                kind,
+                meta,
+                body: bytes.to_vec(),
+                object_id: uuid::Uuid::new_v4().to_string(),
+            },
         )
         .await
     }
@@ -1267,10 +1266,12 @@ mod tests {
             &files,
             &ports,
             &actor(),
-            MediaKind::Avatar,
-            meta(body.len()),
-            body,
-            "uuid-1".into(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(body.len()),
+                body: body,
+                object_id: "uuid-1".into(),
+            },
         )
         .await
         .expect("upload succeeds");
@@ -1301,10 +1302,12 @@ mod tests {
             &files,
             &ports,
             &actor(),
-            MediaKind::Avatar,
-            meta(body.len()),
-            body,
-            "uuid-1".into(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(body.len()),
+                body: body,
+                object_id: "uuid-1".into(),
+            },
         )
         .await
         .expect("replay succeeds");
@@ -1328,10 +1331,12 @@ mod tests {
             &files,
             &ports,
             &actor(),
-            MediaKind::Avatar,
-            meta(png.len()),
-            png,
-            "uuid-1".into(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(png.len()),
+                body: png,
+                object_id: "uuid-1".into(),
+            },
         )
         .await
         .unwrap_err();
@@ -1348,10 +1353,12 @@ mod tests {
             &files,
             &dirty,
             &actor(),
-            MediaKind::Avatar,
-            meta(body.len()),
-            body,
-            "uuid-1".into(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(body.len()),
+                body: body,
+                object_id: "uuid-1".into(),
+            },
         )
         .await
         .unwrap_err();
@@ -1381,10 +1388,12 @@ mod tests {
             &files,
             &ports,
             &actor(),
-            MediaKind::Avatar,
-            meta(body.len()),
-            body,
-            "uuid-9".into(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(body.len()),
+                body: body,
+                object_id: "uuid-9".into(),
+            },
         )
         .await
         .unwrap_err();
@@ -1432,6 +1441,62 @@ mod tests {
             files.removed.lock().unwrap().as_slice(),
             ["holding-1/profiles/user-1/avatar/old.webp"]
         );
+    }
+
+    #[tokio::test]
+    async fn removal_commit_failure_keeps_existing_object() {
+        let mut rows = FakeRows::new();
+        rows.image_key = Some("holding-1/profiles/user-1/avatar/existing.webp".into());
+        rows.commit_error = Some(BusinessError::new(
+            FailureKind::Conflict,
+            "PROFILE_VERSION_CHANGED",
+            "changed",
+        ));
+        let commits = rows.commits.clone();
+        let files = FakeFiles::default();
+        let error = handle_removal(
+            &rows,
+            &files,
+            &actor(),
+            MediaKind::Avatar,
+            RemovalMeta {
+                version: 1,
+                command_id: "key-00000002".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROFILE_VERSION_CHANGED");
+        assert_eq!(*commits.lock().unwrap(), 1);
+        assert!(files.removed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn upload_put_existing_key_keeps_existing_object() {
+        let rows = FakeRows::new();
+        let files = FakeFiles::default();
+        let ports = FakePorts {
+            clean: true,
+            scan_calls: Arc::new(Mutex::new(0)),
+            preview: Some((b"webp".to_vec(), "image/webp".into())),
+        };
+        let body = jpeg_bytes();
+        let error = handle_upload(
+            &rows,
+            &files,
+            &ports,
+            &actor(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(body.len()),
+                body,
+                object_id: "existing".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PROFILE_IMAGE_STORAGE");
+        assert!(files.removed.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1491,10 +1556,12 @@ mod tests {
             &files,
             &ports,
             &actor(),
-            MediaKind::Avatar,
-            meta(body.len()),
-            body,
-            "uuid-1".into(),
+            UploadCall {
+                kind: MediaKind::Avatar,
+                meta: meta(body.len()),
+                body: body,
+                object_id: "uuid-1".into(),
+            },
         )
         .await
         .unwrap_err();

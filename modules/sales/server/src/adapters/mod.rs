@@ -8,6 +8,7 @@ pub(crate) mod native_sales_guard_sql;
 pub(crate) mod native_sales_read_sql;
 pub(crate) mod sales_documents;
 pub(crate) mod sales_service_products;
+pub(crate) mod sales_service_products_backend;
 pub(crate) mod sales_service_products_http;
 pub(crate) mod sales_documents_http;
 pub(crate) mod sales_order_cancellation;
@@ -22,6 +23,7 @@ pub(crate) mod followups_http;
 pub(crate) mod notification_commands;
 pub(crate) mod notification_commands_http;
 pub(crate) mod sales_notification_execution;
+pub(crate) mod sales_today_http;
 
 #[cfg(test)]
 #[path = "../../../../../tests/support/rust-postgres.rs"]

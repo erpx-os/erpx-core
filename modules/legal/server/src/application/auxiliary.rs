@@ -1493,8 +1493,18 @@ mod tests {
             })
         );
         assert_eq!(get(&["items", "item-one", "copies"], &[]), None);
-        assert_eq!(get(&["features"], &[]), None);
-        assert_eq!(get(&["export"], &[]), None);
+        assert_eq!(
+            get(&["features"], &[]),
+            Some(LegalAuxiliaryRead::Detail {
+                item_id: "features".into()
+            })
+        );
+        assert_eq!(
+            get(&["export"], &[]),
+            Some(LegalAuxiliaryRead::Detail {
+                item_id: "export".into()
+            })
+        );
     }
 
     #[tokio::test]

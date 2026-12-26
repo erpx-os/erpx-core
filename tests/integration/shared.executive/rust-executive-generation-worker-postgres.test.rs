@@ -17,15 +17,16 @@ use axum::{
 };
 use erpx_agent_server::public::guided_intake_ports::AiProviderEnv;
 use erpx_identity_access_server::public::effective_authority::{
-    HoldingWorkAuthorizer, PgQueuedWorkAuthorizer,
+    AuthorizedWorkContext, HoldingWorkAuthorizer, PgQueuedWorkAuthorizer,
 };
 use erpx_platform_composition::{
     executive_generation::{
-        ExecutiveGenerationFailure, ExecutiveGenerationTarget, ExecutiveProviderOutcome,
-        PreparedExecutiveGeneration, executive_generation_router,
+        ExecutiveGenerationDispatch, ExecutiveGenerationFailure, ExecutiveGenerationTarget,
+        ExecutiveProviderOutcome, PreparedExecutiveGeneration, executive_generation_router,
     },
     executive_generation_worker::{
-        ExecutiveGenerationWorkerOutcome, ExecutiveProviderFuture, run_once_pools,
+        ExecutiveGenerationWorkerOutcome, ExecutiveProviderFuture, RunOncePoolsInput,
+        run_once_pools,
     },
     finance_journal_detail_http::FinanceJournalReadScopeHeaders,
 };
@@ -34,10 +35,11 @@ use erpx_platform_runtime_server::public::{
         ExecutiveGenerationProposal, ExecutiveMetricBinding, ExecutiveMetricBreakdown,
     },
     native_command::FeaturePredicateConfig,
-    postgres::DatabasePool,
+    postgres::{DatabasePool, PgWorkFuture},
 };
-use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, HoldingId};
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -213,9 +215,35 @@ fn ready_outcome() -> ExecutiveProviderOutcome {
         },
     });
     ExecutiveProviderOutcome::Ready {
-        proposal: ExecutiveGenerationProposal::parse(proposal.to_string().as_bytes()).unwrap(),
+        proposal: Box::new(ExecutiveGenerationProposal::parse(proposal.to_string().as_bytes()).unwrap()),
         input_tokens: 12,
         output_tokens: 34,
+    }
+}
+
+fn read_metrics() -> impl for<'c> Fn(
+    &'c mut PgConnection,
+    &'c AuthorizedWorkContext,
+    &'c ExecutiveGenerationDispatch,
+) -> PgWorkFuture<
+    'c,
+    (BTreeSet<ExecutiveMetricBinding>, Value),
+    BusinessError,
+> + Clone
++ Send
++ Sync
++ 'static {
+    move |_connection, current, _dispatch| {
+        assert_eq!(current.user_id().as_str(), "fixture-a");
+        Box::pin(async move {
+            Ok((
+                BTreeSet::from([ExecutiveMetricBinding {
+                    metric: "learning-completions".into(),
+                    breakdown: ExecutiveMetricBreakdown::Month,
+                }]),
+                json!({"catalog": []}),
+            ))
+        })
     }
 }
 
@@ -231,28 +259,17 @@ where
         + Sync
         + 'static,
 {
-    run_once_pools(
-        &fixture.pool,
-        fixture.holding.clone(),
-        "acme",
-        &fixture.queued,
-        fixture.clock.clone(),
-        Arc::new(development_policy()),
-        fixture.provider_env.clone(),
-        |_, current, _| {
-            Box::pin(async move {
-                assert_eq!(current.user_id().as_str(), "fixture-a");
-                Ok((
-                    BTreeSet::from([ExecutiveMetricBinding {
-                        metric: "learning-completions".into(),
-                        breakdown: ExecutiveMetricBreakdown::Month,
-                    }]),
-                    json!({"catalog": []}),
-                ))
-            })
-        },
+    run_once_pools(RunOncePoolsInput {
+        holding_pool: &fixture.pool,
+        holding_id: fixture.holding.clone(),
+        holding_slug: "acme",
+        queued: &fixture.queued,
+        clock: fixture.clock.clone(),
+        policy: Arc::new(development_policy()),
+        provider_env: fixture.provider_env.clone(),
+        read_metrics: read_metrics(),
         provider,
-    )
+    })
     .await
     .unwrap()
 }

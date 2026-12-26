@@ -418,15 +418,19 @@ impl FollowupReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FollowupReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
 }
 
 pub fn replay_result(snapshot: &FollowupReceiptSnapshot) -> Result<FollowupReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: serde_json::Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let id = object.get("id").and_then(serde_json::Value::as_str);
     let version = object.get("version").and_then(serde_json::Value::as_i64);

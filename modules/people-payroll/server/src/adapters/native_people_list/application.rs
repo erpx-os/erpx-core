@@ -19,6 +19,7 @@ pub struct ListPeopleQuery {
     pub department: Option<String>,
     pub level: Option<String>,
     pub filter_department: Option<String>,
+    pub scope: Option<super::http::PeopleListScope>,
 }
 
 impl ListPeopleQuery {
@@ -39,6 +40,7 @@ impl ListPeopleQuery {
             filter_department: filter_department
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned),
+            scope: None,
         }
     }
 

@@ -117,6 +117,7 @@ fn map_application(row: sqlx::postgres::PgRow) -> Result<WorkspaceApplicationRow
             updated_at: row.try_get("updated_at")?,
             job_title: row.try_get("job_title")?,
             candidate_name: row.try_get("candidate_name")?,
+            candidate_status: row.try_get("candidate_status")?,
             owner_eligible: owner_eligible(&row)?,
         })
     })();
@@ -162,10 +163,7 @@ impl<'c> PgTalentWorkspace<'c> {
         Ok(())
     }
 
-    async fn requisitions(
-        &mut self,
-        actor: &TalentActor,
-    ) -> Result<Vec<RequisitionRow>, Error> {
+    async fn requisitions(&mut self, actor: &TalentActor) -> Result<Vec<RequisitionRow>, Error> {
         self.ready().await?;
         let statement = read_statement(RD_WORKSPACE_REQUISITIONS)
             .ok_or_else(|| Error::from(source_invalid()))?;
@@ -190,8 +188,8 @@ impl<'c> PgTalentWorkspace<'c> {
         actor: &TalentActor,
     ) -> Result<Vec<WorkspaceCandidateRow>, Error> {
         self.ready().await?;
-        let statement = read_statement(RD_WORKSPACE_CANDIDATES)
-            .ok_or_else(|| Error::from(source_invalid()))?;
+        let statement =
+            read_statement(RD_WORKSPACE_CANDIDATES).ok_or_else(|| Error::from(source_invalid()))?;
         if statement.bind_count != 1 {
             return Err(source_invalid().into());
         }
@@ -231,8 +229,8 @@ impl<'c> PgTalentWorkspace<'c> {
         now_ms: i64,
     ) -> Result<Vec<WorkspacePersonRow>, Error> {
         self.ready().await?;
-        let statement = read_statement(RD_RECRUITER_REFERENCES)
-            .ok_or_else(|| Error::from(source_invalid()))?;
+        let statement =
+            read_statement(RD_RECRUITER_REFERENCES).ok_or_else(|| Error::from(source_invalid()))?;
         if statement.bind_count != 3 {
             return Err(source_invalid().into());
         }
@@ -329,13 +327,16 @@ mod tests {
         assert_eq!(applications.bind_count, 5);
         assert_eq!(applications.sql.matches('?').count(), 5);
         assert!(applications.sql.contains("candidate_name"));
+        assert!(applications.sql.contains("c.status candidate_status"));
+        assert!(applications
+            .sql
+            .contains("JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id"));
         assert!(applications.sql.contains("owner_eligible"));
         assert!(applications.sql.contains("ORDER BY a.updated_at DESC"));
         // No status filter: terminal rows belong to the workspace read.
         assert!(!applications.sql.contains("NOT IN"));
 
-        let people =
-            read_statement(RD_RECRUITER_REFERENCES).expect("registered people plan");
+        let people = read_statement(RD_RECRUITER_REFERENCES).expect("registered people plan");
         assert_eq!(people.kind, "talent_rd_recruiter_references");
         assert_eq!(people.bind_count, 3);
         assert_eq!(people.sql.matches('?').count(), 3);
@@ -371,7 +372,10 @@ mod tests {
             let sql = positional(statement.sql);
             assert!(!sql.contains('?'), "{kind}");
             for index in 1..=binds {
-                assert!(sql.contains(&format!("${index}")), "{kind} missing ${index}");
+                assert!(
+                    sql.contains(&format!("${index}")),
+                    "{kind} missing ${index}"
+                );
             }
             assert!(!sql.contains(&format!("${}", binds + 1)), "{kind}");
         }

@@ -142,9 +142,9 @@ describe('Identity access read-tail r33 wiring', () => {
 
   test('locks, the newline-shape cancellation grant and earlier-round helpers stay untouched', () => {
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
-    // Lane 142: iam-probe keeps only the live revoked probe; r29/r31/r32 retired.
-    const probeSql = readAbsent('adapters/iam-probe-sql.ts');
-    expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(readAbsent('adapters/record-source-authority.ts')).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =');
     for (const [rel, name] of [
       ['adapters/read-tail-family-r29.ts', 'assignmentActiveProbeSql'],
       ['adapters/read-tail-family-r31.ts', 'workforceActorScopeSql'],

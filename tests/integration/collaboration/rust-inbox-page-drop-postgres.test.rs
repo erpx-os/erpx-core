@@ -116,7 +116,8 @@ async fn page_with_limit(
         .run_once(TransactionOptions::default(), move |connection| {
             Box::pin(async move {
                 let scope = InboxScope::new("co", "user-1", "grant-1", 1)
-                    .map_err(PgTransactionError::Business)?;
+                    .map_err(PgTransactionError::Business)?
+                    .assignment_version(1);
                 let mut targets = PgInboxTargets::with_delegate(None, None, DropProbe);
                 let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                 unit.notifications(InboxNotificationQuery {
@@ -125,6 +126,69 @@ async fn page_with_limit(
                     search: String::new(),
                     cursor: None,
                     limit,
+                })
+                .await
+            })
+        })
+        .await
+}
+
+async fn page_as(
+    pool: DatabasePool,
+    company_id: String,
+    version: Option<i64>,
+) -> Result<
+    erpx_collaboration_server::public::inbox::InboxPageData,
+    PgTransactionError<BusinessError>,
+> {
+    PgUnitOfWork::new(pool)
+        .run_once(TransactionOptions::default(), move |connection| {
+            Box::pin(async move {
+                let scope = InboxScope::new(company_id, "user-1", "grant-1", 1)
+                    .map_err(PgTransactionError::Business)?;
+                let scope = match version {
+                    Some(version) => scope.assignment_version(version),
+                    None => scope,
+                };
+                let mut targets = PgInboxTargets::with_delegate(None, None, DropProbe);
+                let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
+                unit.notifications(InboxNotificationQuery {
+                    view: None,
+                    category: None,
+                    search: String::new(),
+                    cursor: None,
+                    limit: 10,
+                })
+                .await
+            })
+        })
+        .await
+}
+
+async fn scoped_page(
+    pool: DatabasePool,
+    assignment: String,
+    version: i64,
+    pinned: Option<String>,
+) -> Result<
+    erpx_collaboration_server::public::inbox::InboxPageData,
+    PgTransactionError<BusinessError>,
+> {
+    PgUnitOfWork::new(pool)
+        .run_once(TransactionOptions::default(), move |connection| {
+            Box::pin(async move {
+                let scope = InboxScope::new("co", "user-1", assignment, 1)
+                    .map_err(PgTransactionError::Business)?
+                    .assignment_version(version);
+                let mut targets = PgInboxTargets::with_delegate(None, None, DropProbe)
+                    .assignment(pinned.as_deref());
+                let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
+                unit.notifications(InboxNotificationQuery {
+                    view: None,
+                    category: None,
+                    search: String::new(),
+                    cursor: None,
+                    limit: 10,
                 })
                 .await
             })
@@ -154,7 +218,8 @@ async fn summary_counts_only_visible_rows() {
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
                     let scope = InboxScope::new("co", "user-1", "grant-1", 1)
-                        .map_err(PgTransactionError::Business)?;
+                        .map_err(PgTransactionError::Business)?
+                        .assignment_version(1);
                     let mut targets = PgInboxTargets::with_delegate(None, None, DropProbe);
                     let mut unit = PgInboxUnit::new(connection, scope, &mut targets);
                     unit.summary().await
@@ -222,6 +287,108 @@ async fn dropped_rows_refill_across_batches() {
         assert!(data.items.iter().any(|item| item.source_id == "old-1"));
         assert!(data.items.iter().any(|item| item.source_id == "ok-1"));
         assert!(!data.has_more);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unpinned_assignment_version_succeeds_and_stale_fails_closed() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let data = page_as(pool.clone(), "co".to_owned(), None).await.unwrap();
+        assert_eq!(data.items.len(), 1, "only the own-tenant row survives");
+        let error = page_as(pool.clone(), "co".to_owned(), Some(99))
+            .await
+            .expect_err("stale version must fail closed");
+        match error {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.kind, FailureKind::Conflict);
+                assert_eq!(error.code, "INBOX_SOURCE_CHANGED");
+            }
+            other => panic!("expected the source-changed business error, got {other:?}"),
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn other_tenant_rows_never_disclose() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO inbox_events(id,company_id,event_key,source_type,source_id,source_version,category,preview,created_at) VALUES \
+             ('evt-x','co2','key-x','task','x-1',1,'work','secret',9); \
+             INSERT INTO inbox_deliveries(id,event_id,company_id,user_id,delivered_at) VALUES \
+             ('del-x','evt-x','co2','user-1',9)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let data = page(pool.clone()).await.unwrap();
+        assert_eq!(data.items.len(), 1, "only the own-tenant row survives");
+        assert!(data.items.iter().all(|item| item.source_id != "x-1"));
+        let error = page_as(pool.clone(), "co2".to_owned(), Some(1))
+            .await
+            .expect_err("foreign tenant scope must fail closed");
+        match error {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.kind, FailureKind::Forbidden);
+                assert_eq!(error.code, "MEMBERSHIP_REQUIRED");
+            }
+            other => panic!("expected the membership business error, got {other:?}"),
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pinned_assignment_drops_after_revocation_despite_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','reader','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let data = scoped_page(
+            pool.clone(),
+            "grant-1b".to_owned(),
+            2,
+            Some("grant-1".to_owned()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(data.items.len(), 1, "pinned grant-1 resolves over grant-1b");
+        assert_eq!(data.items[0].source_id, "ok-1");
+        assert_eq!(data.items[0].href.as_deref(), Some("/ok/ok-1"));
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let data = scoped_page(
+            pool.clone(),
+            "grant-1b".to_owned(),
+            2,
+            Some("grant-1".to_owned()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            data.items.len(),
+            0,
+            "revoked pinned assignment drops the row despite active grant-1b"
+        );
+        assert!(!data.has_more);
+        let data = scoped_page(pool.clone(), "grant-1b".to_owned(), 2, None)
+            .await
+            .unwrap();
+        assert_eq!(data.items.len(), 1, "unpinned targets resolve via grant-1b");
+        assert_eq!(data.items[0].source_id, "ok-1");
+        assert_eq!(data.items[0].href.as_deref(), Some("/ok/ok-1"));
     })
     .await;
 }

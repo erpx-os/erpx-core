@@ -9,7 +9,7 @@ type ExpenseRoutingGuard = { readonly native: unknown };
 export type ExpenseRoutePlan = { scope: RecordScope; steps: RouteStep[]; blockedReason: string | null; guards?: ExpenseRoutingGuard[] };
 type ExpenseProfileRoster = { people: OrganizationPerson[]; issues(person: OrganizationPerson): string[] };
 type ExpenseSavedParticipant = { stage?: string; requiredRole?: string; candidateUserIds?: string[]; snapshot?: Record<string, unknown> };
-export type ExpenseIdentityActor = Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId">;
+export type ExpenseIdentityActor = Pick<StaffActor, "holdingId" | "holdingSlug" | "companyId"> & Partial<Pick<StaffActor, "userId">>;
 export interface ExpenseRoutingPorts {
   error: ExpenseCommandPort["error"];
   /** Only native policy errors become a blocked route; infrastructure failures propagate. */

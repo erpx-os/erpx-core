@@ -1,4 +1,4 @@
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {withLegalPurchasedCommand,requireLegalItemPurchasedRead,inLegalCanonicalDocumentReadUnit} from '@erpx/legal-server/adapters/purchases';
 import "server-only";
 import {deferLegalCanonicalDocumentSourceRead} from "@erpx/legal-server/adapters/canonical-attachment-read";

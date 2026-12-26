@@ -1,0 +1,7 @@
+# Share Rust product capabilities across independent ERPX applications
+
+Accepted for Foundation on 2026-12-16 under ERPX Master Plan 1.5. [ADR-052](ADR-052-rust-backend-and-domain-aligned-frontend.md) established a modular Rust backend and domain ownership. Preserve those boundaries and [ADR-058](ADR-058-module-first-workspaces.md) while replacing the Next.js presentation target with Dioxus for Core, products and Customer. Keeping the old route tree as the design would bind the desktop experience to browser navigation. Preserve user intent, data, authorization and links through the [test contract](../status/foundation/contracts/testing.md).
+
+A product owns its commands, queries and persistence behind ports. A local adapter and a server adapter implement the same contract. A host discovers independently installed products through a versioned manifest and grants each window a scoped context. Sharing a workspace, target cache or database confers no authority to write another product's data. One owner commits each business change. Queries used to resolve unknown outcomes must be safe to repeat.
+
+Start with Web and macOS. Validate Blitz against the same scenarios as Dioxus Web before selecting the Web renderer for each release. The fallback adds a second verification path. Retain existing clients until replacement evidence and recovery checks are complete. See the [architecture](../status/foundation/architecture.md) and [handoff](../status/foundation/delivery/recovery.md).

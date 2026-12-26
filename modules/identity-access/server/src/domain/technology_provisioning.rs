@@ -14,9 +14,6 @@ pub const MAX_EXCLUDE_CHARS: usize = 500;
 pub const MAX_ENGAGEMENTS: usize = 100;
 pub const MAX_EXCLUDE: usize = 100;
 pub const MAX_REVOKE_IDS: usize = 100;
-pub const APPLY_OPERATION: &str = "technology.provision.apply";
-pub const RETRY_OPERATION: &str = "technology.provision.retry";
-
 pub fn request_invalid() -> BusinessError {
     BusinessError::invalid(
         "PROVISIONING_REQUEST_INVALID",

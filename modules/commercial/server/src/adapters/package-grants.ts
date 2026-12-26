@@ -12,7 +12,7 @@ import { packageGrantBatchCommands, type PackageGrantBatch, type PackageGrantBat
 import { packageWriterFence } from "@erpx/commercial-server/adapters/package-locks";
 import { nativeGrantSave } from "@erpx/commercial-server/adapters/native-wave2";
 import { nativeCommercialOwnerWrite, NativeCommercialOwnerWriteError } from "@erpx/commercial-server/adapters/native-owner-write";
-async function ownerWrite(database: SqlDatabase, kind: any, values: readonly unknown[], recordId: string, key: string, holdId?: string) {
+async function ownerWrite(database: SqlDatabase, kind: Parameters<typeof nativeCommercialOwnerWrite>[0], values: readonly unknown[], recordId: string, key: string, holdId?: string) {
   try { return await nativeCommercialOwnerWrite(kind, values, recordId, 'system', key, holdId, database); }
   catch (error) { if (error instanceof NativeCommercialOwnerWriteError) throw new Error(error.code + ': ' + error.message); throw error; }
 }

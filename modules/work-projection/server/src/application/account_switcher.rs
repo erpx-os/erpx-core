@@ -129,7 +129,7 @@ pub fn front_role_selection(
 
 fn valid_origin(origin: &str) -> bool {
     (origin.starts_with("https://") || origin.starts_with("http://"))
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin
             .chars()

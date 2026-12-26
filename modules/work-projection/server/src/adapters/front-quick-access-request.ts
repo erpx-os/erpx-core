@@ -37,7 +37,7 @@ function pinned(value:unknown):string[]|null|undefined{
   if(!Array.isArray(value)||value.length>6)return undefined;
   const ids:string[]=[];
   for(const item of value){
-    if(typeof item!=='string'||!item||item.length>200||ids.includes(item))return undefined;
+    if(typeof item!=='string'||!item||[...item].length>200||ids.includes(item))return undefined;
     ids.push(item);
   }
   return ids;
@@ -55,7 +55,7 @@ async function nativeSessionPreference(host:string|null,origin:string|null,audie
   if(origin)headers.origin=origin;
   if(audience!==null)headers['x-erpx-preference-audience']=audience;
   const payload=JSON.stringify(change===undefined?scope:{...scope,pinnedIds:change.pinnedIds,expectedVersion:change.expectedVersion,requestKey:change.requestKey});
-  if(new TextEncoder().encode(payload).length>8192)throw new ApiError(413,'REQUEST_TOO_LARGE','This request is too large.');
+  if([...payload].length>8192)throw new ApiError(413,'REQUEST_TOO_LARGE','This request is too large.');
   const path=`/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}/account/session-preferences${change===undefined?'/read':''}`;
   let response:Response;
   try{

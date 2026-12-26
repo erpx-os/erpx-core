@@ -31,6 +31,12 @@ pub struct CatchallReadsTarget {
     pub holding_slug: String,
 }
 
+pub type CatchallReaderTarget = (
+    CatchallReadsTarget,
+    Arc<dyn HireQueueRead>,
+    Arc<dyn TemplatesRead>,
+);
+
 struct ReadsState {
     targets: BTreeMap<(String, String), ReadsPair>,
 }
@@ -167,7 +173,7 @@ pub fn router(
 /// Reader-injection path used by owner-local contract tests. The two
 /// ports may be distinct probes.
 pub fn router_with_readers(
-    targets: Vec<(CatchallReadsTarget, Arc<dyn HireQueueRead>, Arc<dyn TemplatesRead>)>,
+    targets: Vec<CatchallReaderTarget>,
 ) -> Result<Router, BusinessError> {
     Ok(finish(configure(
         targets

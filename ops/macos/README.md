@@ -97,3 +97,42 @@ Add the new hostname's DNS and Tunnel ingress while the old hostname remains ava
 ## Acceptance record
 
 See `.scratch/local-deploy/` for this workstation's build/test logs (not committed, no credentials). Test actual service crash/restart after install without touching other projects. Schedule a full Mac reboot only when the owner is ready; do not reboot automatically. Public registration must remain closed while email verification or HTTPS acceptance is incomplete.
+
+## Local preview bundle (opt-in, unsigned)
+
+`package-launcher-preview.sh` wraps a prebuilt `erpx-launcher` binary in a standard `.app` bundle for local preview. It never builds, signs, installs into system locations, or deploys. The bundle is unsigned, so Gatekeeper may require an explicit local override.
+
+```sh
+ops/macos/package-launcher-preview.sh --binary target/release/erpx-launcher --output /tmp/ERPX.app --dry-run
+ops/macos/package-launcher-preview.sh --binary target/release/erpx-launcher --output /tmp/ERPX.app
+ops/macos/package-launcher-preview.sh --verify /tmp/ERPX.app
+```
+
+Output must be a new `.app` path outside system locations; `--replace` works only when the existing bundle identifier matches. `--verify` checks `Info.plist`, the executable, and the `Contents/Resources/preview.sha256` manifest without writing anything.
+
+## Local preview bundle (opt-in, unsigned)
+
+ wraps a prebuilt  binary in a standard  bundle for local preview. It never builds, signs, installs into system locations, or deploys. The bundle is unsigned, so Gatekeeper may require an explicit local override.
+
+
+
+Output must be a new  path outside system locations;  works only when the existing bundle identifier matches.  checks , the executable, and the  manifest without writing anything.
+
+## Local LAN sharing: dry-run, expiry, and revoke
+
+Preview before writing anything:
+
+```sh
+ops/macos/install-local-api.sh --data-home <owned-data-home> --dry-run --lan-listen <private-ip:port> --lan-days <days>
+ops/macos/install-local-api.sh --data-home <owned-data-home> --revoke-lan --dry-run
+```
+
+General `--dry-run` prints planned actions and the rendered plist and changes nothing; missing prerequisites become warnings. Revoke dry-run validates the existing config and prints the `lanRevokedAt` stamp it would write, without writing. `--verify` is a separate read-only check and cannot be combined with `--dry-run` or `--revoke-lan`.
+
+Keep the three states distinct:
+
+- **Expiry** (`lanExpiresAt`, set at install from `--lan-days`): a time boundary only. LAN requests are allowed only while `now < lanExpiresAt`; at or after that instant they are denied.
+- **Session revoke** (`--revoke-lan`, stamps `lanRevokedAt=now`): immediate operator revocation regardless of expiry. The stamp is atomic, preserves mode 0600, ownership and all other fields, and takes no launchd, database, listener or restart action. A running server re-reads the config on each LAN request, so the next LAN request is denied without a restart. Already-revoked is a no-op success; revoke refuses when sharing is not enabled. There is no un-revoke flag.
+- **Sharing shutdown**: sharing off, or expired/revoked at startup, means no LAN listener is started while loopback service continues. This differs from stopping the whole service, which also stops loopback.
+
+Revoke is a per-request gate, not connection teardown, and no physical-device pass is claimed from code or config checks alone.

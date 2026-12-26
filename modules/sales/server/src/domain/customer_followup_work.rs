@@ -54,7 +54,7 @@ pub const CAPABILITY_QUOTES: &str = "sales.quotes";
 pub const CAPABILITY_ORDERS: &str = "sales.orders";
 
 fn bounded_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 512 && !value.chars().any(char::is_control)
 }
 
 /// Epoch milliseconds of `due_dateT00:00:00Z` — the retained

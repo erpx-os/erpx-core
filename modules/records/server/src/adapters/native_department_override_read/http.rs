@@ -7,6 +7,7 @@
 
 use super::application::{PendingRequestsHandler, PendingRequestsRead};
 use super::domain::{PATH, invalid, missing, valid_company, valid_slug};
+use crate::adapters::native_employee_request_override_read::{OverrideActorFacts, valid_actor};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -76,17 +77,42 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActorBody {
+    #[serde(rename = "userId")]
+    user_id: String,
+    #[serde(rename = "assignmentId")]
+    assignment_id: String,
+    #[serde(rename = "branchId", default)]
+    branch_id: Option<String>,
+    #[serde(rename = "departmentId", default)]
+    department_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadBody {
     #[serde(rename = "companyId")]
     company_id: String,
+    #[serde(default)]
+    actor: Option<ActorBody>,
 }
 
-fn read_body(body: &[u8]) -> Result<String, BusinessError> {
+fn read_body(body: &[u8]) -> Result<(String, Option<OverrideActorFacts>), BusinessError> {
     let parsed: ReadBody = serde_json::from_slice(body).map_err(|_| invalid())?;
     if !valid_company(&parsed.company_id) {
         return Err(invalid());
     }
-    Ok(parsed.company_id)
+    let actor = parsed.actor.map(|actor| OverrideActorFacts {
+        user_id: actor.user_id,
+        assignment_id: actor.assignment_id,
+        branch_id: actor.branch_id,
+        department_id: actor.department_id,
+    });
+    if actor.as_ref().is_some_and(|actor| !valid_actor(actor)) {
+        return Err(invalid());
+    }
+    Ok((parsed.company_id, actor))
 }
 
 fn configured(
@@ -175,12 +201,12 @@ async fn read_pending_requests(
         let bytes = to_bytes(request.into_body(), BODY_LIMIT)
             .await
             .map_err(|_| invalid())?;
-        let body = read_body(&bytes)?;
-        // A caller cannot read a Company other than the one in the scope header.
-        if body != company {
+        let (body_company, actor) = read_body(&bytes)?;
+        if body_company != company {
             return Err(invalid());
         }
-        let rows = handler.read(&company).await?;
+        let actor = actor.as_ref().ok_or_else(missing)?;
+        let rows = handler.read(&company, actor).await?;
         Ok::<_, BusinessError>(serde_json::json!({"data": rows}))
     }
     .await;
@@ -205,7 +231,11 @@ mod tests {
     }
 
     impl PendingRequestsRead for Probe {
-        fn read<'a>(&'a self, company_id: &'a str) -> PendingRequestsFuture<'a> {
+        fn read<'a>(
+            &'a self,
+            company_id: &'a str,
+            _actor: &crate::adapters::native_employee_request_override_read::OverrideActorFacts,
+        ) -> PendingRequestsFuture<'a> {
             let seen = self.seen.clone();
             let company_id = company_id.to_owned();
             let rows = self.rows.clone();
@@ -314,7 +344,11 @@ mod tests {
         .await;
         let (status, body) = http(
             port,
-            request("acme.example.test", "company", "{\"companyId\":\"company\"}"),
+            request(
+                "acme.example.test",
+                "company",
+                "{\"companyId\":\"company\",\"actor\":{\"userId\":\"reviewer\",\"assignmentId\":\"a1\"}}",
+            ),
         )
         .await;
         server.abort();
@@ -324,6 +358,25 @@ mod tests {
         assert_eq!(body["data"][0]["updated_at"], 200);
         assert_eq!(body["data"][0]["department_id"], serde_json::Value::Null);
         assert_eq!(*seen.lock().unwrap(), vec!["company".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn missing_actor_fails_closed() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (port, server) = serve_probe(Arc::new(Probe {
+            seen: seen.clone(),
+            rows: vec![row()],
+        }))
+        .await;
+        let (status, body) = http(
+            port,
+            request("acme.example.test", "company", "{\"companyId\":\"company\"}"),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

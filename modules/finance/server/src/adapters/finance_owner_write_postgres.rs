@@ -6,9 +6,15 @@
 //! same unit. It never opens a transaction, never mints authority and never
 //! accepts caller SQL: values are rendered as escaped literals in fixed
 //! owner-authored statements.
-use crate::adapters::finance_owner_write::statement_sql;
+use crate::adapters::finance_owner_write::{
+    MONEY_SNAPSHOT_BATCH_COLUMNS, MONEY_SNAPSHOT_BATCH_KIND, statement_sql,
+};
 use crate::application::finance_owner_write::{OwnerWriteFuture, OwnerWriteRepository};
-use crate::domain::finance_owner_write::{OwnerWriteEnvelope, unavailable, validate};
+use crate::adapters::finance_actor_context::session_required;
+use crate::domain::finance_owner_write::{
+    ATTACHMENT_VERSION_STEP_PREFIX, OwnerWriteEnvelope, serialization_retryable, unavailable,
+    unsupported_kind, validate,
+};
 use erpx_collaboration_server::public::notification_statement::{
     NotificationStatement, NotificationStatementInput, asset_activate_statement,
     asset_depreciation_insert_statement, asset_depreciation_update_statement,
@@ -72,6 +78,8 @@ pub struct PgFinanceOwnerWriteRepository<'a> {
     connection: &'a mut PgConnection,
     company: CompanyId,
     envelope: OwnerWriteEnvelope,
+    actor_user: String,
+    actor_assignment: String,
 }
 
 impl<'a> PgFinanceOwnerWriteRepository<'a> {
@@ -80,7 +88,26 @@ impl<'a> PgFinanceOwnerWriteRepository<'a> {
             connection,
             company,
             envelope: OwnerWriteEnvelope::default(),
+            actor_user: "system".to_owned(),
+            actor_assignment: "system".to_owned(),
         }
+    }
+
+    pub fn set_actor(&mut self, user_id: &str, assignment_id: &str) -> Result<(), BusinessError> {
+        let (user_id, assignment_id) = actor_pair(user_id, assignment_id)?;
+        self.actor_user = user_id;
+        self.actor_assignment = assignment_id;
+        Ok(())
+    }
+}
+
+fn actor_pair(user_id: &str, assignment_id: &str) -> Result<(String, String), BusinessError> {
+    if crate::adapters::finance_actor_context::valid_id(user_id)
+        && crate::adapters::finance_actor_context::valid_id(assignment_id)
+    {
+        Ok((user_id.to_owned(), assignment_id.to_owned()))
+    } else {
+        Err(session_required())
     }
 }
 
@@ -138,6 +165,19 @@ fn bank_match_propose_count(values: &[Value]) -> Result<usize, BusinessError> {
     Ok(count)
 }
 
+fn bank_import_rows(count: usize, rows_value: Option<&Value>) -> Result<usize, BusinessError> {
+    if count < 16 {
+        return Err(unavailable());
+    }
+    let rows = rows_value
+        .and_then(Value::as_u64)
+        .ok_or_else(unavailable)? as usize;
+    if rows > 1000 || count != 16 + rows * 8 {
+        return Err(unavailable());
+    }
+    Ok(rows)
+}
+
 /// Parsed `collab_bank_match_group_decide` layout: action, bank count
 /// and ids, line count and ids, then the 7 retained decision binds
 /// (the group id is the last bind). `reject` carries no ids.
@@ -154,7 +194,7 @@ fn bank_match_decide_layout(values: &[Value]) -> Result<BankMatchDecideLayout, B
         .and_then(Value::as_str)
         .ok_or_else(unavailable)?
         .to_owned();
-    if !matches!(action.as_str(), "confirm" | "reverse" | "reject") || values.len() < 11 {
+    if !matches!(action.as_str(), "confirm" | "reverse" | "reject") || values.len() < 10 {
         return Err(unavailable());
     }
     let banks = values[1].as_u64().ok_or_else(unavailable)? as usize;
@@ -437,13 +477,7 @@ async fn collaboration_statements(
             );
         }
         "collab_bank_import" => {
-            if count < 17 {
-                return Err(unavailable());
-            }
-            let rows = values[15].as_u64().ok_or_else(unavailable)? as usize;
-            if rows > 1000 || count != 16 + rows * 8 {
-                return Err(unavailable());
-            }
+            let rows = bank_import_rows(count, values.get(15))?;
             for (kind, start, end, arity) in
                 [("finance_stmt_41", 0, 3, 3), ("finance_stmt_42", 3, 15, 12)]
             {
@@ -1609,6 +1643,240 @@ async fn collaboration_statements(
         .map(Some)
 }
 
+fn company_bind_positions(kind: &str) -> &'static [usize] {
+    match kind {
+        "finance_stmt_1" | "finance_stmt_4" | "finance_stmt_5" | "finance_stmt_6"
+        | "finance_stmt_7" | "finance_stmt_8" | "finance_stmt_9" | "finance_stmt_10"
+        | "finance_stmt_17" | "finance_stmt_21" | "finance_stmt_24" | "finance_stmt_38"
+        | "finance_stmt_42" | "finance_stmt_45" => &[1],
+        "finance_stmt_2" | "finance_stmt_12" | "finance_stmt_15" | "finance_stmt_43" => &[2],
+        "finance_stmt_35" => &[0],
+        "finance_stmt_3" | "finance_stmt_22" | "finance_stmt_23" => &[4],
+        "finance_stmt_14" | "finance_stmt_18" => &[3],
+        "finance_stmt_41" | "void_contract_invoice" => &[2],
+        "group_calc_run_decide" => &[5],
+        "money_snapshot_insert" | "money_snapshot_insert2" | "money_snapshot_insert3"
+        | "currency_preference_insert" | "currency_scale_insert" => &[0],
+        "fx_rate_insert" => &[1],
+        "ai_stmt_1" | "ai_stmt_6" => &[1],
+        "ai_stmt_4" => &[0],
+        "ai_stmt_7" => &[2],
+        "ai_stmt_14" => &[1],
+        "ai_stmt_15" => &[0],
+        "ai_stmt_16" => &[2],
+        "commerce_refund_obligation_insert" | "commerce_journal_insert"
+        | "commerce_invoice_insert" | "commerce_payment_insert" | "commerce_allocation_insert"
+        | "commerce_party_insert" | "pos_journal_insert" | "pos_payment_insert"
+        | "pos_party_insert" | "pos_invoice_insert" | "pos_allocation_insert"
+        | "pos_refund_payment_insert" | "expense_employee_party" | "expense_payable_invoice"
+        | "prepare_policy_edition" | "prepare_policy_run"
+        | "prepare_contract" | "prepare_bill" | "prepare_recognition" | "group_calc_run_insert" => {
+            &[1]
+        }
+        "pos_account_insert" | "asset_depreciation_event" | "acquisition_insert"
+        | "ownership_interest_insert" => &[2],
+        _ => &[],
+    }
+}
+
+fn company_predicate_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "finance_stmt_13"
+            | "finance_stmt_16"
+            | "finance_stmt_19"
+            | "finance_stmt_20"
+            | "finance_stmt_25"
+            | "finance_stmt_26"
+            | "finance_stmt_27"
+            | "finance_stmt_28"
+            | "finance_stmt_30"
+            | "finance_stmt_31"
+            | "finance_stmt_33"
+            | "finance_stmt_34"
+            | "finance_stmt_36"
+            | "finance_stmt_39"
+            | "finance_stmt_40"
+            | "finance_stmt_44"
+            | "finance_stmt_47"
+            | "finance_stmt_48"
+            | "finance_stmt_49"
+            | "ai_stmt_2"
+            | "ai_stmt_3"
+            | "ai_stmt_5"
+            | "ai_stmt_8"
+            | "ai_stmt_9"
+            | "ai_stmt_10"
+            | "ai_stmt_11"
+            | "ai_stmt_12"
+            | "ai_stmt_13"
+            | "ai_stmt_18"
+            | "ai_stmt_17"
+            | "supersede_policy_edition"
+            | "decide_policy_edition"
+            | "decide_policy_run"
+            | "update_asset_carrying"
+            | "bump_policy_edition"
+            | "reverse_asset_carrying"
+            | "reverse_policy_version"
+            | "reverse_policy_run"
+            | "supersede_contract"
+            | "decide_contract"
+            | "decide_recognition"
+            | "reverse_recognition"
+            | "approve_no_charge"
+            | "acquisition_supersede"
+            | "acquisition_decide"
+            | "ownership_interest_retire"
+            | "ownership_interest_decide"
+            | "commerce_invoice_outstanding"
+            | "commerce_invoice_adjust"
+            | "commerce_party_update"
+            | "pos_payment_party_update"
+            | "pos_bank_match"
+            | "pos_bank_match_payout"
+            | "expense_journal_reversed"
+            | "expense_invoice_voided"
+            | "expense_reversal_journal"
+    )
+}
+
+fn parent_values_insert(kind: &str) -> Option<(&'static str, usize)> {
+    Some(match kind {
+        "finance_stmt_11" => ("finance_revenue_contracts", 1),
+        "finance_stmt_37" => ("finance_payments", 1),
+        "finance_stmt_46" => ("finance_fx_revaluation_runs", 1),
+        "commerce_journal_lines_insert" | "pos_journal_lines_insert" => ("finance_journals", 1),
+        _ => return None,
+    })
+}
+
+fn statement_error(error: sqlx::Error) -> BusinessError {
+    match error.as_database_error().and_then(|error| error.code()) {
+        Some(code) if code == "40001" || code == "40P01" => serialization_retryable(),
+        _ => unavailable(),
+    }
+}
+
+fn parent_insert_denial(kind: &str, affected: u64) -> Option<BusinessError> {
+    if affected == 0
+        && (parent_values_insert(kind).is_some() || parent_select_insert(kind).is_some())
+    {
+        Some(BusinessError::new(
+            FailureKind::Conflict,
+            "CONFLICT",
+            "The record changed, a reference is unavailable, or this value already exists. Refresh and review again.",
+        ))
+    } else {
+        None
+    }
+}
+
+fn parent_select_insert(kind: &str) -> Option<(&'static str, &'static [usize])> {
+    match kind {
+        "finance_stmt_29" | "finance_stmt_32" | "expense_reversal_lines" => {
+            Some(("finance_journals", &[1, 2]))
+        }
+        _ => None,
+    }
+}
+
+fn holding_scoped_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "consolidation_run_update_approve"
+            | "consolidation_run_update_publish"
+            | "consolidation_run_update_review"
+            | "elimination_approve"
+            | "elimination_event_decide"
+            | "elimination_event_prepare"
+            | "elimination_insert"
+            | "elimination_post"
+            | "group_calc_event_decide"
+            | "group_calc_event_prepare"
+            | "journal_insert"
+            | "journal_lines_credit"
+            | "journal_lines_debit"
+            | "journal_post"
+            | "run_event_decide"
+            | "run_event_prepare"
+            | "run_insert"
+    )
+}
+
+fn company_scoped(
+    kind: &str,
+    sql: String,
+    mut values: Vec<Value>,
+    company: &CompanyId,
+) -> Result<(String, Vec<Value>), BusinessError> {
+    let company_value = Value::String(company.as_str().to_owned());
+    if kind == MONEY_SNAPSHOT_BATCH_KIND {
+        let mut index = 0;
+        while index < values.len() {
+            values[index] = company_value.clone();
+            index += MONEY_SNAPSHOT_BATCH_COLUMNS;
+        }
+    }
+    for position in company_bind_positions(kind) {
+        let slot = values.get_mut(*position).ok_or_else(unsupported_kind)?;
+        *slot = company_value.clone();
+    }
+    if let Some((parent, at)) = parent_values_insert(kind) {
+        let parent_id = values.get(at).cloned().ok_or_else(unsupported_kind)?;
+        let head = sql
+            .strip_suffix(')')
+            .and_then(|sql| sql.rfind(" VALUES(").map(|at| &sql[..at]))
+            .ok_or_else(unsupported_kind)?;
+        let mut scoped = String::with_capacity(head.len() + values.len() * 2 + 64);
+        scoped.push_str(head);
+        scoped.push_str(" SELECT ");
+        for index in 0..values.len() {
+            if index > 0 {
+                scoped.push(',');
+            }
+            scoped.push('?');
+        }
+        scoped.push_str(&format!(
+            " WHERE EXISTS(SELECT 1 FROM {parent} WHERE id=? AND company_id=?)"
+        ));
+        values.push(parent_id);
+        values.push(company_value);
+        return Ok((scoped, values));
+    }
+    if let Some((parent, positions)) = parent_select_insert(kind) {
+        let mut sql = sql;
+        for position in positions {
+            let parent_id = values.get(*position).cloned().ok_or_else(unsupported_kind)?;
+            sql.push_str(&format!(
+                " AND EXISTS(SELECT 1 FROM {parent} WHERE id=? AND company_id=?)"
+            ));
+            values.push(parent_id);
+            values.push(company_value.clone());
+        }
+        return Ok((sql, values));
+    }
+    let mut sql = sql;
+    if kind.starts_with(ATTACHMENT_VERSION_STEP_PREFIX) || company_predicate_kind(kind) {
+        match sql.find(" RETURNING") {
+            Some(at) => sql.insert_str(at, " AND company_id=?"),
+            None => sql.push_str(" AND company_id=?"),
+        }
+        values.push(company_value);
+    }
+    let covered = !company_bind_positions(kind).is_empty()
+        || company_predicate_kind(kind)
+        || parent_values_insert(kind).is_some()
+        || kind.starts_with(ATTACHMENT_VERSION_STEP_PREFIX)
+        || kind == MONEY_SNAPSHOT_BATCH_KIND
+        || kind == "finance_command_receipt"
+        || holding_scoped_kind(kind);
+    if !covered {
+        return Err(unavailable());
+    }
+    Ok((sql, values))
+}
+
 impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
     fn connection(&mut self) -> Option<&mut PgConnection> {
         Some(&mut *self.connection)
@@ -1653,6 +1921,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
                             "The finance owner write kind is not supported.",
                         )
                     })?;
+                    let (sql, values) = company_scoped(kind, sql, values, &self.company)?;
                     vec![NotificationStatement { sql, values }]
                 }
             };
@@ -1665,8 +1934,12 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
                 let result = sqlx::query(AssertSqlSafe(statement))
                     .execute(&mut *self.connection)
                     .await
-                    .map_err(|_| unavailable())?;
-                rows += result.rows_affected();
+                    .map_err(statement_error)?;
+                let affected = result.rows_affected();
+                if let Some(error) = parent_insert_denial(kind, affected) {
+                    return Err(error);
+                }
+                rows += affected;
             }
 
             // Receipt/audit/outbox share the caller's unit with the DML. The
@@ -1700,24 +1973,26 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             let request_hash = quote(&hash_text)?;
             let key_literal = quote(key)?;
             let record_literal = quote(&record_text)?;
+            let actor_user = quote(&self.actor_user)?;
+            let actor_assignment = quote(&self.actor_assignment)?;
             let attribution = format!("{}::jsonb", quote(&result_text)?);
             let authority = format!("{}::jsonb", quote(&authority_text)?);
             sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
-                 VALUES({key_literal},{operation},'system',{request_hash},{record_literal},{attribution},{now},{authority}) \
+                 VALUES({key_literal},{operation},{actor_user},{request_hash},{record_literal},{attribution},{now},{authority}) \
                  ON CONFLICT(command_id) DO NOTHING"
             )))
             .execute(&mut *self.connection)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(statement_error)?;
 
             sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
-                 VALUES(gen_random_uuid()::text,{key_literal},'system','system',{operation},'finance_owner_write',{record_literal},1,{operation},{now},{authority})"
+                 VALUES(gen_random_uuid()::text,{key_literal},{actor_user},{actor_assignment},{operation},'finance_owner_write',{record_literal},1,{operation},{now},{authority})"
             )))
             .execute(&mut *self.connection)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(statement_error)?;
 
             sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) \
@@ -1725,7 +2000,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             )))
             .execute(&mut *self.connection)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(statement_error)?;
 
             Ok(rows)
         })
@@ -1752,6 +2027,23 @@ mod tests {
         assert_eq!(bank_match_propose_count(&values).unwrap(), 2);
         values.pop();
         assert!(bank_match_propose_count(&values).is_err());
+    }
+
+    #[test]
+    fn bank_import_rows_accepts_zero_rows_and_rejects_bad_shapes() {
+        let zero = json!(0);
+        assert_eq!(bank_import_rows(16, Some(&zero)).unwrap(), 0);
+        let one = json!(1);
+        assert_eq!(bank_import_rows(24, Some(&one)).unwrap(), 1);
+        assert_eq!(
+            bank_import_rows(15, Some(&zero)).unwrap_err().code,
+            "FINANCE_OWNER_WRITE_UNAVAILABLE"
+        );
+        assert!(bank_import_rows(16, Some(&one)).is_err());
+        assert!(bank_import_rows(24, Some(&zero)).is_err());
+        assert!(bank_import_rows(16, None).is_err());
+        let many = json!(1001);
+        assert!(bank_import_rows(16 + 1001 * 8, Some(&many)).is_err());
     }
 
     #[test]
@@ -1804,5 +2096,333 @@ mod tests {
         bad.extend(decision());
         assert!(bank_match_decide_layout(&bad).is_err());
         assert!(bank_match_decide_layout(&confirm[..confirm.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn company_scope_binds_actor_company_and_predicates_by_id() {
+        let company = CompanyId::new("company-1").unwrap();
+        let sql = statement_sql("finance_stmt_13", 4).unwrap();
+        let (sql, values) = company_scoped(
+            "finance_stmt_13",
+            sql,
+            vec![json!("user-1"), json!(1), json!(1), json!("journal-foreign")],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.ends_with("AND company_id=?"), "{sql}");
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.last(), Some(&json!("company-1")));
+
+        let sql = statement_sql("ai_stmt_3", 5).unwrap();
+        let (sql, values) = company_scoped(
+            "ai_stmt_3",
+            sql,
+            vec![json!("t"), json!(1), json!(1), json!("p-1"), json!(1)],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.contains("AND company_id=? RETURNING"), "{sql}");
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.last(), Some(&json!("company-1")));
+
+        let attachment_kind = format!("{ATTACHMENT_VERSION_STEP_PREFIX}finance_journal");
+        let sql = statement_sql(&attachment_kind, 3).unwrap();
+        let (sql, values) = company_scoped(
+            &attachment_kind,
+            sql,
+            vec![json!(1), json!("journal-1"), json!(2)],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.ends_with("AND company_id=?"), "{sql}");
+        assert_eq!(values.last(), Some(&json!("company-1")));
+    }
+
+    #[test]
+    fn company_scope_overwrites_caller_company_binds() {
+        let company = CompanyId::new("company-1").unwrap();
+        let sql = statement_sql("finance_stmt_1", 8).unwrap();
+        let (sql, values) = company_scoped(
+            "finance_stmt_1",
+            sql,
+            vec![
+                json!("chart-1"),
+                json!("company-foreign"),
+                json!("n"),
+                json!("THB"),
+                json!("a"),
+                json!("u"),
+                json!(1),
+                json!(1),
+            ],
+            &company,
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[1], json!("company-1"));
+
+        let mut batch = vec![json!("company-foreign")];
+        batch.extend((0..11).map(|_| json!(0)));
+        batch.push(json!("company-foreign"));
+        batch.extend((0..11).map(|_| json!(0)));
+        let sql = statement_sql(MONEY_SNAPSHOT_BATCH_KIND, batch.len()).unwrap();
+        let (sql, values) = company_scoped(MONEY_SNAPSHOT_BATCH_KIND, sql, batch, &company).unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[0], json!("company-1"));
+        assert_eq!(values[12], json!("company-1"));
+    }
+
+    #[test]
+    fn company_scope_covers_ai_policy_binds_and_mass_updates() {
+        let company = CompanyId::new("company-1").unwrap();
+        let (sql, values) = company_scoped(
+            "ai_stmt_14",
+            statement_sql("ai_stmt_14", 4).unwrap(),
+            vec![json!(1), json!("company-foreign"), json!(1), json!(1)],
+            &company,
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[1], json!("company-1"));
+
+        let (sql, values) = company_scoped(
+            "ai_stmt_15",
+            statement_sql("ai_stmt_15", 2).unwrap(),
+            vec![json!("company-foreign"), json!(1)],
+            &company,
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[0], json!("company-1"));
+
+        let (sql, values) = company_scoped(
+            "ai_stmt_16",
+            statement_sql("ai_stmt_16", 4).unwrap(),
+            vec![json!("err"), json!(1), json!("company-foreign"), json!(1)],
+            &company,
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[2], json!("company-1"));
+
+        let (sql, values) = company_scoped(
+            "ai_stmt_12",
+            statement_sql("ai_stmt_12", 2).unwrap(),
+            vec![json!(1), json!(1)],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.ends_with("AND company_id=?"), "{sql}");
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.last(), Some(&json!("company-1")));
+
+        let (sql, values) = company_scoped(
+            "ai_stmt_18",
+            statement_sql("ai_stmt_18", 0).unwrap(),
+            vec![],
+            &company,
+        )
+        .unwrap();
+        assert!(sql.ends_with("AND company_id=?"), "{sql}");
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values, vec![json!("company-1")]);
+    }
+
+    #[test]
+    fn company_scope_requires_parent_ownership_for_child_inserts() {
+        let company = CompanyId::new("company-1").unwrap();
+        let (sql, values) = company_scoped(
+            "finance_stmt_11",
+            statement_sql("finance_stmt_11", 9).unwrap(),
+            vec![
+                json!("obligation-1"),
+                json!("contract-foreign"),
+                json!("d"),
+                json!(1),
+                json!("m"),
+                json!("s"),
+                json!("e"),
+                json!("a"),
+                json!("b"),
+            ],
+            &company,
+        )
+        .unwrap();
+        assert!(
+            sql.contains(
+                "EXISTS(SELECT 1 FROM finance_revenue_contracts WHERE id=? AND company_id=?)"
+            ),
+            "{sql}"
+        );
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[9], json!("contract-foreign"));
+        assert_eq!(values[10], json!("company-1"));
+
+        let (sql, values) = company_scoped(
+            "commerce_journal_lines_insert",
+            statement_sql("commerce_journal_lines_insert", 8).unwrap(),
+            vec![
+                json!("line-1"),
+                json!("journal-foreign"),
+                json!("account-1"),
+                json!(1),
+                json!(0),
+                json!(1),
+                json!(0),
+                json!(0),
+            ],
+            &company,
+        )
+        .unwrap();
+        assert!(
+            sql.contains("EXISTS(SELECT 1 FROM finance_journals WHERE id=? AND company_id=?)"),
+            "{sql}"
+        );
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[8], json!("journal-foreign"));
+        assert_eq!(values[9], json!("company-1"));
+
+        let (sql, values) = company_scoped(
+            "finance_stmt_29",
+            statement_sql("finance_stmt_29", 3).unwrap(),
+            vec![json!("line-"), json!("journal-new"), json!("journal-foreign")],
+            &company,
+        )
+        .unwrap();
+        assert_eq!(
+            sql.matches("EXISTS(SELECT 1 FROM finance_journals WHERE id=? AND company_id=?)")
+                .count(),
+            2,
+            "{sql}"
+        );
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values[3], json!("journal-new"));
+        assert_eq!(values[4], json!("company-1"));
+        assert_eq!(values[5], json!("journal-foreign"));
+        assert_eq!(values[6], json!("company-1"));
+    }
+
+    #[test]
+    fn company_scope_fails_closed_for_uncovered_kind() {
+        let company = CompanyId::new("company-1").unwrap();
+        let error = company_scoped(
+            "future_uncovered_kind",
+            "UPDATE finance_invoices SET status=? WHERE id=?".to_owned(),
+            vec![json!("posted"), json!("invoice-1")],
+            &company,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+        let (sql, values) = company_scoped(
+            "run_insert",
+            statement_sql("run_insert", 9).unwrap(),
+            vec![json!(1); 9],
+            &company,
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+    }
+
+    #[test]
+    fn company_scope_missing_slot_is_invalid_input_not_unavailable() {
+        let company = CompanyId::new("company-1").unwrap();
+        let error = company_scoped(
+            "ai_stmt_15",
+            statement_sql("ai_stmt_15", 2).unwrap(),
+            vec![],
+            &company,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "FINANCE_OWNER_WRITE_KIND_UNSUPPORTED");
+    }
+
+    #[test]
+    fn parent_insert_zero_rows_is_typed_conflict_denial() {
+        for kind in [
+            "finance_stmt_11",
+            "finance_stmt_37",
+            "finance_stmt_46",
+            "commerce_journal_lines_insert",
+            "pos_journal_lines_insert",
+            "finance_stmt_29",
+            "finance_stmt_32",
+            "expense_reversal_lines",
+        ] {
+            let error = parent_insert_denial(kind, 0).unwrap();
+            assert_eq!(error.kind, FailureKind::Conflict, "{kind}");
+            assert_eq!(error.code, "CONFLICT", "{kind}");
+            assert!(parent_insert_denial(kind, 1).is_none(), "{kind}");
+        }
+        assert!(parent_insert_denial("finance_stmt_1", 0).is_none());
+        assert!(parent_insert_denial("run_insert", 0).is_none());
+    }
+
+    #[test]
+    fn actor_pair_rejects_invalid_ids_loudly() {
+        assert_eq!(
+            actor_pair("user-1", "assignment-1").unwrap(),
+            ("user-1".to_owned(), "assignment-1".to_owned())
+        );
+        for (user_id, assignment_id) in [
+            ("", "assignment-1"),
+            ("user-1", ""),
+            ("bad/user", "assignment-1"),
+            ("user-1", "bad assignment"),
+        ] {
+            let error = actor_pair(user_id, assignment_id).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unauthenticated, "{user_id}/{assignment_id}");
+            assert_eq!(error.code, "FINANCE_ACTOR_SESSION_REQUIRED");
+        }
+    }
+
+    #[derive(Debug)]
+    struct DbError(&'static str);
+
+    impl std::fmt::Display for DbError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for DbError {}
+
+    impl sqlx::error::DatabaseError for DbError {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    #[test]
+    fn statement_error_maps_only_serialization_codes_to_retryable() {
+        for code in ["40001", "40P01"] {
+            let error = statement_error(sqlx::Error::Database(Box::new(DbError(code))));
+            assert_eq!(error.kind, FailureKind::Unavailable, "{code}");
+            assert_eq!(error.code, "FINANCE_OWNER_WRITE_SERIALIZATION_RETRYABLE", "{code}");
+        }
+        let error = statement_error(sqlx::Error::Database(Box::new(DbError("23505"))));
+        assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+        let error = statement_error(sqlx::Error::PoolClosed);
+        assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
     }
 }

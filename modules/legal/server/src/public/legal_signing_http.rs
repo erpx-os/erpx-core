@@ -12,5 +12,6 @@ pub use crate::adapters::legal_http_signing::{
     legal_signing_router,
 };
 pub use crate::adapters::postgres_signing::{
-    PgLegalSigning, execute_signing, legal_signing, legal_signing_business_error,
+    PgLegalSigning, execute_signing, execute_signing_with_purchase_controls, legal_signing,
+    legal_signing_business_error,
 };

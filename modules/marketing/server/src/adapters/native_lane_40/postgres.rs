@@ -36,8 +36,8 @@ const SCOPE_TAIL: &str =
 /// Rendered workspace candidate list. `$4` is never emitted: the limit has
 /// already been validated to `1..=5000` by the application layer, so inlining
 /// it cannot introduce query text.
-pub fn candidate_list_sql(enforced: bool, limit: Option<i64>) -> String {
-    let guard = if enforced { PROVENANCE_GUARD } else { "TRUE" };
+pub fn candidate_list_sql(_enforced: bool, limit: Option<i64>) -> String {
+    let guard = PROVENANCE_GUARD;
     let mut sql = format!(
         "SELECT {CANDIDATE_PROJECTION}{CANDIDATE_FROM} WHERE c.company_id=$1 AND {guard}{SCOPE_TAIL} ORDER BY c.updated_at DESC"
     );
@@ -64,7 +64,7 @@ pub fn candidate_history_sql() -> String {
         "SELECT (to_jsonb(e) || jsonb_build_object('company_id',c.company_id))::text AS value ",
         "FROM marketing_engagement_events e ",
         "JOIN marketing_lead_candidates c ON c.id=e.candidate_id AND c.company_id=$2 ",
-        "WHERE e.candidate_id=$1 ORDER BY e.version"
+        "WHERE e.candidate_id=$1 AND ($3::text IS NULL OR c.branch_id=$3) AND ($4::text IS NULL OR c.department_id=$4) ORDER BY e.version"
     )
     .to_owned()
 }
@@ -72,8 +72,8 @@ pub fn candidate_history_sql() -> String {
 /// Rendered attribution aggregate. The `COALESCE` defaults and status
 /// partitioning are byte-equivalent to the retired TypeScript statement;
 /// Rust revalidates the partition before the response is returned.
-pub fn campaign_summary_sql(enforced: bool) -> String {
-    let guard = if enforced { PROVENANCE_GUARD } else { "TRUE" };
+pub fn campaign_summary_sql(_enforced: bool) -> String {
+    let guard = PROVENANCE_GUARD;
     format!(
         "SELECT COALESCE(NULLIF(BTRIM(c.attribution_json::jsonb->>'campaign'),''),'Unspecified') campaign,\
          COALESCE(NULLIF(BTRIM(c.attribution_json::jsonb->>'source'),''),NULLIF(BTRIM(c.attribution_json::jsonb->>'utmSource'),''),'Unspecified') source,\
@@ -139,14 +139,22 @@ fn from_transaction(error: PgTransactionError<BusinessError>) -> BusinessError {
     }
 }
 
+enum Bind {
+    Text(Option<String>),
+    Int(Option<i64>),
+}
+
 async fn fetch_text(
     connection: &mut PgConnection,
     sql: String,
-    binds: Vec<Option<String>>,
+    binds: Vec<Bind>,
 ) -> Result<Vec<Value>, BusinessError> {
     let mut statement = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
     for bind in binds {
-        statement = statement.bind(bind);
+        statement = match bind {
+            Bind::Text(value) => statement.bind(value),
+            Bind::Int(value) => statement.bind(value),
+        };
     }
     statement
         .fetch_all(&mut *connection)
@@ -204,7 +212,11 @@ impl Lane40Reader for PgLane40Reader {
                                 fetch_text(
                                     connection,
                                     candidate_list_sql(request.enforced, request.limit),
-                                    vec![Some(company), branch, department],
+                                    vec![
+                                        Bind::Text(Some(company)),
+                                        Bind::Text(branch),
+                                        Bind::Text(department),
+                                    ],
                                 )
                                 .await
                             }
@@ -212,7 +224,12 @@ impl Lane40Reader for PgLane40Reader {
                                 fetch_text(
                                     connection,
                                     candidate_detail_sql(),
-                                    vec![Some(company), branch, department, request.record_id],
+                                    vec![
+                                        Bind::Text(Some(company)),
+                                        Bind::Text(branch),
+                                        Bind::Text(department),
+                                        Bind::Text(request.record_id),
+                                    ],
                                 )
                                 .await
                             }
@@ -220,7 +237,12 @@ impl Lane40Reader for PgLane40Reader {
                                 fetch_text(
                                     connection,
                                     candidate_history_sql(),
-                                    vec![request.record_id, Some(company)],
+                                    vec![
+                                        Bind::Text(request.record_id),
+                                        Bind::Text(Some(company)),
+                                        Bind::Text(branch),
+                                        Bind::Text(department),
+                                    ],
                                 )
                                 .await
                             }
@@ -244,9 +266,9 @@ impl Lane40Reader for PgLane40Reader {
                                     connection,
                                     sql,
                                     vec![
-                                        Some(company),
-                                        request.asset_id,
-                                        request.version.map(|version| version.to_string()),
+                                        Bind::Text(Some(company)),
+                                        Bind::Text(request.asset_id),
+                                        Bind::Int(request.version),
                                     ],
                                 )
                                 .await
@@ -255,7 +277,10 @@ impl Lane40Reader for PgLane40Reader {
                                 fetch_text(
                                     connection,
                                     public_receipt_sql(),
-                                    vec![Some(company), request.record_id],
+                                    vec![
+                                        Bind::Text(Some(company)),
+                                        Bind::Text(request.record_id),
+                                    ],
                                 )
                                 .await
                             }
@@ -301,14 +326,18 @@ mod tests {
         let plain = candidate_list_sql(false, None);
         assert_eq!(
             plain,
-            concat!(
-                "SELECT (to_jsonb(c) || jsonb_build_object('form_name',a.name))::text AS value",
-                " FROM marketing_lead_candidates c JOIN marketing_assets a ON a.id=c.form_id AND a.company_id=c.company_id",
-                " WHERE c.company_id=$1 AND TRUE",
-                " AND ($2::text IS NULL OR c.branch_id=$2) AND ($3::text IS NULL OR c.department_id=$3)",
-                " ORDER BY c.updated_at DESC"
+            format!(
+                concat!(
+                    "SELECT (to_jsonb(c) || jsonb_build_object('form_name',a.name))::text AS value",
+                    " FROM marketing_lead_candidates c JOIN marketing_assets a ON a.id=c.form_id AND a.company_id=c.company_id",
+                    " WHERE c.company_id=$1 AND {guard}",
+                    " AND ($2::text IS NULL OR c.branch_id=$2) AND ($3::text IS NULL OR c.department_id=$3)",
+                    " ORDER BY c.updated_at DESC"
+                ),
+                guard = PROVENANCE_GUARD
             )
         );
+        assert!(!plain.contains("AND TRUE"));
         assert_eq!(bind_slots(&plain), 3);
         let enforced = candidate_list_sql(true, Some(25));
         assert!(enforced.contains(PROVENANCE_GUARD));
@@ -325,11 +354,13 @@ mod tests {
         let history = candidate_history_sql();
         assert_eq!(
             history,
-            "SELECT (to_jsonb(e) || jsonb_build_object('company_id',c.company_id))::text AS value FROM marketing_engagement_events e JOIN marketing_lead_candidates c ON c.id=e.candidate_id AND c.company_id=$2 WHERE e.candidate_id=$1 ORDER BY e.version"
+            "SELECT (to_jsonb(e) || jsonb_build_object('company_id',c.company_id))::text AS value FROM marketing_engagement_events e JOIN marketing_lead_candidates c ON c.id=e.candidate_id AND c.company_id=$2 WHERE e.candidate_id=$1 AND ($3::text IS NULL OR c.branch_id=$3) AND ($4::text IS NULL OR c.department_id=$4) ORDER BY e.version"
         );
         assert!(history.contains("e.candidate_id=$1"));
         assert!(history.contains("c.company_id=$2"));
-        assert_eq!(bind_slots(&history), 2);
+        assert!(history.contains("($3::text IS NULL OR c.branch_id=$3)"));
+        assert!(history.contains("($4::text IS NULL OR c.department_id=$4)"));
+        assert_eq!(bind_slots(&history), 4);
         let summary = campaign_summary_sql(false);
         assert!(summary.contains("COUNT(*) FILTER (WHERE c.status='pending')"));
         assert!(summary.contains("'Unspecified'"));

@@ -95,7 +95,7 @@ fn legacy_name_end(bytes: &[u8], start: usize) -> Option<usize> {
 /// `erpx-…` spellings and the default `better-auth` spellings do.
 pub fn legacy_session_cookie_name(cookie_header: &str) -> Option<&str> {
     let bytes = cookie_header.as_bytes();
-    let mut candidate =
+    let candidate =
         |start: usize| legacy_name_end(bytes, start).map(|end| &cookie_header[start..end]);
     if let Some(name) = candidate(0) {
         return Some(name);

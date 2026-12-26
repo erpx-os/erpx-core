@@ -7,6 +7,48 @@ const bindings = ['CONTROL_DB', 'CONTROL_READ_DB', ...['H001', 'H002', 'H003'].f
 const files = [['databases.json', 'app'], ['databases-jobs.json', 'jobs'], ['databases-migrations.json', 'migration']] as const;
 type Entry = { binding: string; oldName: string; newName: string; token: string };
 type Leases = { version: 1; key: string; sourceId: string; password: string; entries: Entry[]; complete: boolean };
+export type DevTarget = { holdingId: string; companyId: string; extensionFields: string[]; workspaceSubmission?: boolean };
+const tenants: Record<string, string> = { h001: 'acme-co', h002: 'northstar-co', h003: 'erpx-dev' };
+const fieldOk = (field: string) =>
+  field.length <= 80 &&
+  /^[a-z][a-z0-9_.-]*$/.test(field) &&
+  !field.endsWith('.') &&
+  !field.endsWith('_') &&
+  !field.endsWith('-') &&
+  !field.includes('..') &&
+  !field.split('.').some((segment, i) => segment === 'core' || (i === 0 && segment.split(/[_-]/)[0] === 'core'));
+function failTarget(): never {
+  throw Error('NATIVE_DEV_TARGET_INVALID');
+}
+export function parseDevTargets(input: unknown): DevTarget[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 64) failTarget();
+  const items: unknown[] = input;
+  const seen = new Set<string>();
+  return items.map(raw => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) failTarget();
+    if (Object.keys(raw).some(key => !['holdingId', 'companyId', 'extensionFields', 'workspaceSubmission'].includes(key))) failTarget();
+    const entry: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(raw)) entry[key] = value;
+    const { holdingId, companyId, extensionFields, workspaceSubmission } = entry;
+    if (typeof holdingId !== 'string' || typeof companyId !== 'string' || holdingId.length < 1 || holdingId.length > 200 || companyId.length < 1 || companyId.length > 200 || /[\p{Cc}]/u.test(holdingId) || /[\p{Cc}]/u.test(companyId)) failTarget();
+    if (tenants[holdingId] !== companyId) failTarget();
+    const tenant = `${holdingId}\u0000${companyId}`;
+    if (seen.has(tenant)) failTarget();
+    seen.add(tenant);
+    if (!Array.isArray(extensionFields) || extensionFields.length < 1 || extensionFields.length > 100) failTarget();
+    const fields: string[] = [];
+    for (const field of extensionFields) {
+      if (typeof field !== 'string' || !fieldOk(field)) failTarget();
+      fields.push(field);
+    }
+    if (new Set(fields).size !== fields.length) failTarget();
+    if (workspaceSubmission !== undefined && typeof workspaceSubmission !== 'boolean') failTarget();
+    return workspaceSubmission
+      ? { holdingId, companyId, extensionFields: [...fields], workspaceSubmission: true }
+      : { holdingId, companyId, extensionFields: [...fields] };
+  });
+}
 const ident = (name: string) => { if (!/^[a-z][a-z0-9_]{2,62}$/.test(name)) throw Error('NATIVE_IDENTIFIER_INVALID'); return `"${name}"`; };
 function oldName(binding: string) { return `erpx_dev_${binding.toLowerCase().replace(/_db$/, '').replace(/^(h00[1-3])$/, '$1_write')}`; }
 function privateRead(path: string) { if (!existsSync(path) || (statSync(path).mode & 0o077) !== 0) throw Error('NATIVE_PRIVATE_FILE_REQUIRED'); return readFileSync(path, 'utf8'); }
@@ -38,25 +80,26 @@ export async function prepareNativeLeases(config: string, key: string, sourceId:
     for (const e of state.entries) {
       const check = await pool.query<{datname:string;owner:string;lease:string|null;active:number}>("SELECT d.datname,pg_get_userbyid(d.datdba) owner,shobj_description(d.oid,'pg_database') lease,(SELECT count(*)::int FROM pg_stat_activity a WHERE a.datid=d.oid) active FROM pg_database d WHERE d.datname=ANY($1::text[])", [[e.oldName,e.newName]]);
       if (check.rowCount!==1) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
-      const row=check.rows[0]!, expected=`erpx-rust-test:${e.token}`, migration=`${e.oldName}_migration`;
-      if (row.datname===e.oldName ? state.complete || row.owner!==migration || row.lease!==null || row.active!==0 : ![migration,'erpx_test_admin'].includes(row.owner) || ![null,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease!==expected))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
+      const row=check.rows[0]!, legacy=`erpx-rust-test:${e.token}`, expected=`${legacy}:${e.binding.toLowerCase()}`, migration=`${e.oldName}_migration`;
+      if (row.datname===e.oldName ? state.complete || row.owner!==migration || row.lease!==null || row.active!==0 : ![migration,'erpx_test_admin'].includes(row.owner) || ![null,legacy,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease===null))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
     }
     const role = await pool.query<{rolsuper:boolean;rolcreaterole:boolean;rolcreatedb:boolean;rolcanlogin:boolean}>("SELECT rolsuper,rolcreaterole,rolcreatedb,rolcanlogin FROM pg_roles WHERE rolname='erpx_test_admin'");
     if (role.rowCount !== 1 || role.rows[0]!.rolsuper || role.rows[0]!.rolcreaterole || !role.rows[0]!.rolcreatedb || !role.rows[0]!.rolcanlogin) throw Error('NATIVE_ADMIN_INVALID');
     for (const e of state.entries) {
       const rows=await pool.query<{datname:string;owner:string;lease:string|null}>("SELECT d.datname,pg_get_userbyid(d.datdba) owner,shobj_description(d.oid,'pg_database') lease FROM pg_database d WHERE d.datname=ANY($1::text[])", [[e.oldName,e.newName]]);
       if (rows.rowCount!==1) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
-      const row=rows.rows[0]!, migration=`${e.oldName}_migration`, expected=`erpx-rust-test:${e.token}`;
+      const row=rows.rows[0]!, migration=`${e.oldName}_migration`, legacy=`erpx-rust-test:${e.token}`, expected=`${legacy}:${e.binding.toLowerCase()}`;
       if (row.datname===e.oldName) {
         if (state.complete || row.owner!==migration || row.lease!==null) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
         await pool.query(`ALTER DATABASE ${ident(e.oldName)} RENAME TO ${ident(e.newName)}`);
-      } else if (![migration,'erpx_test_admin'].includes(row.owner) || ![null,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease!==expected))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
+      } else if (![migration,'erpx_test_admin'].includes(row.owner) || ![null,legacy,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease===null))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
       if (!state.complete) {
         await pool.query(`GRANT ${ident(migration)} TO erpx_test_admin`);
         await pool.query(`ALTER DATABASE ${ident(e.newName)} OWNER TO erpx_test_admin`);
         await pool.query(`COMMENT ON DATABASE ${ident(e.newName)} IS '${expected}'`);
       } else {
         const membership=await pool.query('SELECT pg_has_role($1,$2,\'MEMBER\') AS ok',['erpx_test_admin',migration]); if (!membership.rows[0]?.ok) throw Error('NATIVE_ADMIN_MEMBERSHIP_INVALID');
+        if (row.lease!==expected) await pool.query(`COMMENT ON DATABASE ${ident(e.newName)} IS '${expected}'`);
       }
       // The old migration owner loses its implicit CONNECT when ownership moves.
       // Restore only that database's existing migration role; never grant PUBLIC.
@@ -80,7 +123,7 @@ export async function prepareNativeLeases(config: string, key: string, sourceId:
 }
 
 /** Configs are private; the caller decides how to deliver them to non-root containers. */
-export async function writeNativeConfiguration(config: string, state: Leases) {
+export async function writeNativeConfiguration(config: string, state: Leases, targets?: readonly DevTarget[]) {
   const byBinding = new Map(state.entries.map(entry => [entry.binding, entry]));
   function database(binding: string) {
     const entry=byBinding.get(binding); if (!entry) throw Error('NATIVE_BINDING_REQUIRED');
@@ -91,14 +134,15 @@ export async function writeNativeConfiguration(config: string, state: Leases) {
   for (const entry of state.entries) {
     const pool=new Pool({connectionString:database(entry.binding).url,max:1});
     try { const result=await pool.query("SELECT current_database() name,current_user::text role,session_user::text session_role,pg_get_userbyid(d.datdba)::text owner,shobj_description(d.oid,'pg_database') lease,r.rolsuper,r.rolcreaterole FROM pg_database d JOIN pg_roles r ON r.rolname=current_user WHERE d.datname=current_database()");
-      const row=result.rows[0]; if (!row||row.name!==entry.newName||row.role!=='erpx_test_admin'||row.session_role!=='erpx_test_admin'||row.owner!=='erpx_test_admin'||row.lease!==`erpx-rust-test:${entry.token}`||row.rolsuper||row.rolcreaterole) throw Error('NATIVE_LEASE_CHECK_FAILED');
+      const row=result.rows[0]; if (!row||row.name!==entry.newName||row.role!=='erpx_test_admin'||row.session_role!=='erpx_test_admin'||row.owner!=='erpx_test_admin'||row.lease!==`erpx-rust-test:${entry.token}:${entry.binding.toLowerCase()}`||row.rolsuper||row.rolcreaterole) throw Error('NATIVE_LEASE_CHECK_FAILED');
     } finally { await pool.end(); }
   }
   const holdings=[['h001','acme'],['h002','northstar'],['h003','erpx']].map(([id,slug],i)=>({holdingId:id,slug,host:`${id === 'h003' ? 'erpx-internal' : slug}.erpx.localhost:3443`,writeBinding:`H00${i+1}_DB`,readBinding:`H00${i+1}_READ_DB`,filesBinding:`H00${i+1}_FILES`,database:database(`H00${i+1}_DB`),readDatabase:database(`H00${i+1}_READ_DB`)}));
   const filesRoot='/workspace/erpx-native-files', temporaryRoot='/run/erpx-native-files-tmp';
   for (const path of [filesRoot,temporaryRoot]) { mkdirSync(path,{recursive:true,mode:0o700}); const info=lstatSync(path); if(!info.isDirectory()||info.isSymbolicLink())throw Error('NATIVE_FILES_DIRECTORY_INVALID'); chownSync(path,65532,65532); chmodSync(path,0o700); }
   const accountSecurityKey=(label:string)=>createHash('sha256').update(`erpx-dev-account-security:${state.key}:${label}`).digest('hex');
-  const document={version:1,mode:'development',transport:'direct-loopback',listen:'127.0.0.1:44817',accountHost:'account.erpx.localhost:3443',requireEmailVerification:true,passwordWorkers:2,maximumRequests:16,requestTimeoutMs:5000,control:database('CONTROL_DB'),controlRead:database('CONTROL_READ_DB'),holdings,posCompanies:[{holdingId:'h001',companyId:'acme-co'}],crmCompanies:[{holdingId:'h001',companyId:'acme-co'}],operationsCompanies:[{holdingId:'h001',companyId:'acme-co'}],commerceCompanies:[{holdingId:'h001',companyId:'acme-co'}],assetsCompanies:[{holdingId:'h001',companyId:'acme-co'}],inventoryAvailabilityReads:[{holdingId:'h001',companyId:'acme-co'}],platformAdministrationCompanies:[{holdingId:'h003',companyId:'erpx-dev'}],maintenanceCompanies:[{holdingId:'h001',companyId:'acme-co'}],fieldServiceReads:[{holdingId:'h001',companyId:'acme-co'},{holdingId:'h003',companyId:'erpx-dev'}],financeJournalReads:[{holdingId:'h001',companyId:'acme-co'}],fieldServicePartsPostingSetups:['h001'],fieldServicePartsPrerequisites:['h001'],fieldServiceStockSetups:['h001'],fieldServiceWorkspaceReads:['h001'],fieldServiceDetailReads:['h001'],fieldAttachmentLinks:[{holdingId:'h001',mode:'enabled'}],fieldAttachmentBinds:[{holdingId:'h001',mode:'enabled'}],fieldFilesPolicy:{mode:'enabled',uploadsFrozen:false},fieldFilesProviders:{targets:[{holdingId:'h001',companyId:'acme-co',filesBinding:'H001_FILES',filesRoot,temporaryRoot,previewBinary:'/run/erpx-native/bin/erpx-render-preview',heifConvert:'/usr/bin/heif-convert',pdftoppm:'/usr/bin/pdftoppm',clamavSocket:'/run/erpx-scanner/clamd.sock',clamavDatabaseDirectory:'/run/erpx-clamav-definitions',maximumDefinitionAgeMs:86400000,commandTimeoutMs:5000,scanTimeoutMs:30000,concurrentScans:1}]},fieldServiceInitialCounts:[{holdingId:'h001',filesEnabled:true,filesReadOnly:false,uploadsFrozen:false}],accountSecurityKeys:{current:'dev-current',keys:[{id:'dev-current',keyHex:accountSecurityKey('current')},{id:'dev-previous',keyHex:accountSecurityKey('previous')}]},accountBootstrap:true};
+  const dev=parseDevTargets(targets), extFields=dev.map(({holdingId,companyId,extensionFields})=>({holdingId,companyId,extensionFields})), submissions=dev.filter(t=>t.workspaceSubmission).map(({holdingId,companyId})=>({holdingId,companyId}));
+  const document={version:1,mode:'development',transport:'direct-loopback',listen:'127.0.0.1:44817',accountHost:'account.erpx.localhost:3443',requireEmailVerification:true,passwordWorkers:2,maximumRequests:16,requestTimeoutMs:5000,control:database('CONTROL_DB'),controlRead:database('CONTROL_READ_DB'),holdings,posCompanies:[{holdingId:'h001',companyId:'acme-co'}],crmCompanies:[{holdingId:'h001',companyId:'acme-co'}],operationsCompanies:[{holdingId:'h001',companyId:'acme-co'}],commerceCompanies:[{holdingId:'h001',companyId:'acme-co'}],assetsCompanies:[{holdingId:'h001',companyId:'acme-co'}],inventoryAvailabilityReads:[{holdingId:'h001',companyId:'acme-co'}],platformAdministrationCompanies:[{holdingId:'h003',companyId:'erpx-dev'}],maintenanceCompanies:[{holdingId:'h001',companyId:'acme-co'}],fieldServiceReads:[{holdingId:'h001',companyId:'acme-co'},{holdingId:'h003',companyId:'erpx-dev'}],financeJournalReads:[{holdingId:'h001',companyId:'acme-co'}],fieldServicePartsPostingSetups:['h001'],fieldServicePartsPrerequisites:['h001'],fieldServiceStockSetups:['h001'],fieldServiceWorkspaceReads:['h001'],fieldServiceDetailReads:['h001'],fieldAttachmentLinks:[{holdingId:'h001',mode:'enabled'}],fieldAttachmentBinds:[{holdingId:'h001',mode:'enabled'}],fieldFilesPolicy:{mode:'enabled',uploadsFrozen:false},fieldFilesProviders:{targets:[{holdingId:'h001',companyId:'acme-co',filesBinding:'H001_FILES',filesRoot,temporaryRoot,previewBinary:'/run/erpx-native/bin/erpx-render-preview',heifConvert:'/usr/bin/heif-convert',pdftoppm:'/usr/bin/pdftoppm',clamavSocket:'/run/erpx-scanner/clamd.sock',clamavDatabaseDirectory:'/run/erpx-clamav-definitions',maximumDefinitionAgeMs:86400000,commandTimeoutMs:5000,scanTimeoutMs:30000,concurrentScans:1}]},fieldServiceInitialCounts:[{holdingId:'h001',filesEnabled:true,filesReadOnly:false,uploadsFrozen:false}],accountSecurityKeys:{current:'dev-current',keys:[{id:'dev-current',keyHex:accountSecurityKey('current')},{id:'dev-previous',keyHex:accountSecurityKey('previous')}]},accountBootstrap:true,...(extFields.length?{supplementaryMenuExtensionFields:extFields}:{}),...(submissions.length?{workspaceSubmissionTargets:submissions}:{})};
   writeAtomic(`${config}/private-api.json`,document);
   writeAtomic(`${config}/worker.json`,document);
   writeAtomic(`${config}/dev-container-credentials.json`, { maker:{email:'mali@erpx.dev',password:'Mali-ERPX-2026!'}, reviewer:{email:'nisa@erpx.dev',password:'Nisa-ERPX-2026!'} });

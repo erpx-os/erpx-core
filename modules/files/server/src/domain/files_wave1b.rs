@@ -416,19 +416,19 @@ const SQL_RD_FILES_SET_PURPOSES: &str = "SELECT id,purpose_key,component_kind,co
 pub const RD_FILES_PORTAL_OBLIGATION_LOCK: &str = "RD_FILES_PORTAL_OBLIGATION_LOCK";
 const SQL_RD_FILES_PORTAL_OBLIGATION_LOCK: &str = "LOCK TABLE attachment_sets,attachment_links,attachments,upload_intents,attachment_scan_attempts,attachment_publications,attachment_events IN SHARE MODE"; // binds=0
 pub const RD_FILES_PORTAL_OBLIGATION_FACTS: &str = "RD_FILES_PORTAL_OBLIGATION_FACTS";
-const SQL_RD_FILES_PORTAL_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT native.* FROM attachment_sets native,scope WHERE native.company_id=scope.company_id AND native.target_type='customer_access_binding')\n SELECT 'file-link' kind,link.id,to_jsonb(link)||jsonb_build_object('set',to_jsonb(set),'attachment',to_jsonb(attachment),'upload',to_jsonb(upload)) fact,COALESCE(link.state='draft' OR link.state='bound' AND (set.state<>'bound' OR binding.id IS NULL OR binding.company_id<>set.company_id OR attachment.id IS NULL OR attachment.company_id<>set.company_id OR attachment.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts attempt WHERE attempt.attachment_id=attachment.id AND attempt.state IN ('pending','running','error'))),true) pending FROM sets set JOIN attachment_links link ON link.set_id=set.id LEFT JOIN customer_access_bindings binding ON binding.id=set.target_id LEFT JOIN attachments attachment ON attachment.id=link.attachment_id LEFT JOIN upload_intents upload ON upload.id=link.upload_intent_id\n UNION ALL SELECT 'unexpected-publication',publication.id,to_jsonb(publication),publication.state='approved' OR publication.state='draft' AND COALESCE(link.state IN ('draft','bound'),false) FROM attachment_publications publication CROSS JOIN scope LEFT JOIN attachment_links link ON link.id=publication.source_link_id WHERE publication.company_id=scope.company_id AND publication.target_type='customer_access_binding' ORDER BY kind,id"; // binds=1
+const SQL_RD_FILES_PORTAL_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT native.* FROM attachment_sets native,scope WHERE native.company_id=scope.company_id AND native.target_type='customer_access_binding')\n SELECT 'file-link' kind,link.id,to_jsonb(link)||jsonb_build_object('set',to_jsonb(set),'attachment',to_jsonb(attachment),'upload',to_jsonb(upload)) fact,COALESCE(link.state='draft' OR link.state='bound' AND (set.state<>'bound' OR binding.id IS NULL OR binding.company_id<>set.company_id OR attachment.id IS NULL OR attachment.company_id<>set.company_id OR attachment.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts attempt WHERE attempt.attachment_id=attachment.id AND attempt.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=attempt.attachment_id AND newer.attempt>attempt.attempt))),true) pending FROM sets set JOIN attachment_links link ON link.set_id=set.id LEFT JOIN customer_access_bindings binding ON binding.id=set.target_id LEFT JOIN attachments attachment ON attachment.id=link.attachment_id LEFT JOIN upload_intents upload ON upload.id=link.upload_intent_id\n UNION ALL SELECT 'unexpected-publication',publication.id,to_jsonb(publication),publication.state='approved' OR publication.state='draft' AND COALESCE(link.state IN ('draft','bound'),false) FROM attachment_publications publication CROSS JOIN scope LEFT JOIN attachment_links link ON link.id=publication.source_link_id WHERE publication.company_id=scope.company_id AND publication.target_type='customer_access_binding' ORDER BY kind,id"; // binds=1
 pub const RD_FILES_PERFORMANCE_OBLIGATION_LOCK: &str = "RD_FILES_PERFORMANCE_OBLIGATION_LOCK";
 const SQL_RD_FILES_PERFORMANCE_OBLIGATION_LOCK: &str = "LOCK TABLE attachment_sets,attachment_links,attachments,upload_intents,attachment_scan_attempts,attachment_publications,attachment_events IN SHARE MODE"; // binds=0
 pub const RD_FILES_PERFORMANCE_OBLIGATION_FACTS: &str = "RD_FILES_PERFORMANCE_OBLIGATION_FACTS";
-const SQL_RD_FILES_PERFORMANCE_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT s.* FROM attachment_sets s,scope WHERE s.company_id=scope.company_id AND s.target_type='hr_evaluation_assessment')\n SELECT 'file-set' kind,s.id,s.target_id,to_jsonb(s) image,s.state='draft' pending FROM sets s\n UNION ALL SELECT 'file-link',l.id,s.target_id,to_jsonb(l)||jsonb_build_object('set',to_jsonb(s),'attachment',to_jsonb(a),'upload',to_jsonb(u),'scans',(SELECT jsonb_agg(to_jsonb(scan) ORDER BY scan.id) FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id)),\n COALESCE(l.state='draft' OR l.state='bound' AND (s.state<>'bound' OR a.id IS NULL OR a.company_id IS DISTINCT FROM s.company_id OR a.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error'))),true)\n FROM sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id LEFT JOIN upload_intents u ON u.id=l.upload_intent_id\n UNION ALL SELECT 'publication',p.id,p.target_id,to_jsonb(p),p.state IN ('approved','draft') FROM attachment_publications p,scope WHERE p.company_id=scope.company_id AND p.target_type='hr_evaluation_assessment'\n ORDER BY kind,id"; // binds=1
+const SQL_RD_FILES_PERFORMANCE_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT s.* FROM attachment_sets s,scope WHERE s.company_id=scope.company_id AND s.target_type='hr_evaluation_assessment')\n SELECT 'file-set' kind,s.id,s.target_id,to_jsonb(s) image,s.state='draft' pending FROM sets s\n UNION ALL SELECT 'file-link',l.id,s.target_id,to_jsonb(l)||jsonb_build_object('set',to_jsonb(s),'attachment',to_jsonb(a),'upload',to_jsonb(u),'scans',(SELECT jsonb_agg(to_jsonb(scan) ORDER BY scan.id) FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id)),\n COALESCE(l.state='draft' OR l.state='bound' AND (s.state<>'bound' OR a.id IS NULL OR a.company_id IS DISTINCT FROM s.company_id OR a.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=scan.attachment_id AND newer.attempt>scan.attempt))),true)\n FROM sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id LEFT JOIN upload_intents u ON u.id=l.upload_intent_id\n UNION ALL SELECT 'publication',p.id,p.target_id,to_jsonb(p),p.state IN ('approved','draft') FROM attachment_publications p,scope WHERE p.company_id=scope.company_id AND p.target_type='hr_evaluation_assessment'\n ORDER BY kind,id"; // binds=1
 pub const RD_FILES_MARKETING_OBLIGATION_LOCK: &str = "RD_FILES_MARKETING_OBLIGATION_LOCK";
 const SQL_RD_FILES_MARKETING_OBLIGATION_LOCK: &str = "LOCK TABLE attachment_sets,attachment_links,attachments,upload_intents,attachment_scan_attempts,attachment_publications,attachment_events IN SHARE MODE"; // binds=0
 pub const RD_FILES_MARKETING_OBLIGATION_FACTS: &str = "RD_FILES_MARKETING_OBLIGATION_FACTS";
-const SQL_RD_FILES_MARKETING_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT s.* FROM attachment_sets s,scope WHERE s.company_id=scope.company_id AND s.target_type IN ('marketing_asset','marketing_campaign'))\n SELECT 'file-link' kind,l.id,s.target_type,s.target_id,to_jsonb(l)||jsonb_build_object('set',to_jsonb(s),'source',to_jsonb(a),'upload',to_jsonb(u)) fact,\n COALESCE(l.state='draft' OR l.state='bound' AND (s.state<>'bound' OR a.id IS NULL OR a.company_id<>s.company_id OR a.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error'))),true) pending\n FROM sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id LEFT JOIN upload_intents u ON u.id=l.upload_intent_id\n UNION ALL SELECT 'public-creative',p.id,p.target_type,p.target_id,to_jsonb(p)||jsonb_build_object('set',to_jsonb(s),'link',to_jsonb(l)),p.state='approved' OR p.state='draft' AND COALESCE(l.state IN ('draft','bound'),false)\n FROM attachment_publications p CROSS JOIN scope LEFT JOIN attachment_links l ON l.id=p.source_link_id LEFT JOIN sets s ON s.id=l.set_id\n WHERE p.company_id=scope.company_id AND p.target_type IN ('marketing_asset','marketing_campaign') ORDER BY kind,id"; // binds=1
+const SQL_RD_FILES_MARKETING_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT s.* FROM attachment_sets s,scope WHERE s.company_id=scope.company_id AND s.target_type IN ('marketing_asset','marketing_campaign'))\n SELECT 'file-link' kind,l.id,s.target_type,s.target_id,to_jsonb(l)||jsonb_build_object('set',to_jsonb(s),'source',to_jsonb(a),'upload',to_jsonb(u)) fact,\n COALESCE(l.state='draft' OR l.state='bound' AND (s.state<>'bound' OR a.id IS NULL OR a.company_id<>s.company_id OR a.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=scan.attachment_id AND newer.attempt>scan.attempt))),true) pending\n FROM sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id LEFT JOIN upload_intents u ON u.id=l.upload_intent_id\n UNION ALL SELECT 'public-creative',p.id,p.target_type,p.target_id,to_jsonb(p)||jsonb_build_object('set',to_jsonb(s),'link',to_jsonb(l)),p.state='approved' OR p.state='draft' AND COALESCE(l.state IN ('draft','bound'),false)\n FROM attachment_publications p CROSS JOIN scope LEFT JOIN attachment_links l ON l.id=p.source_link_id LEFT JOIN sets s ON s.id=l.set_id\n WHERE p.company_id=scope.company_id AND p.target_type IN ('marketing_asset','marketing_campaign') ORDER BY kind,id"; // binds=1
 pub const RD_FILES_ECOMMERCE_OBLIGATION_LOCK: &str = "RD_FILES_ECOMMERCE_OBLIGATION_LOCK";
 const SQL_RD_FILES_ECOMMERCE_OBLIGATION_LOCK: &str = "LOCK TABLE attachment_sets,attachment_links,attachments,upload_intents,attachment_scan_attempts,attachment_publications,attachment_events IN SHARE MODE"; // binds=0
 pub const RD_FILES_ECOMMERCE_OBLIGATION_FACTS: &str = "RD_FILES_ECOMMERCE_OBLIGATION_FACTS";
-const SQL_RD_FILES_ECOMMERCE_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT s.* FROM attachment_sets s,scope WHERE s.company_id=scope.company_id AND s.target_type='ecommerce_listing')\n SELECT 'file-link' kind,l.id,s.target_id,to_jsonb(l)||jsonb_build_object('set',to_jsonb(s),'source',to_jsonb(a),'upload',to_jsonb(u)) fact,COALESCE(l.state='draft' OR l.state='bound' AND (s.state<>'bound' OR a.id IS NULL OR a.company_id<>s.company_id OR a.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error'))),true) pending\n FROM sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id LEFT JOIN upload_intents u ON u.id=l.upload_intent_id\n UNION ALL SELECT 'publication',p.id,p.target_id,to_jsonb(p)||jsonb_build_object('set',to_jsonb(s),'link',to_jsonb(l)),p.state='approved' OR p.state='draft' AND COALESCE(l.state IN ('draft','bound'),false) FROM attachment_publications p CROSS JOIN scope LEFT JOIN attachment_links l ON l.id=p.source_link_id LEFT JOIN sets s ON s.id=l.set_id WHERE p.company_id=scope.company_id AND p.target_type='ecommerce_listing' ORDER BY kind,id"; // binds=1
+const SQL_RD_FILES_ECOMMERCE_OBLIGATION_FACTS: &str = "WITH scope AS(SELECT $1::text company_id),sets AS MATERIALIZED(SELECT s.* FROM attachment_sets s,scope WHERE s.company_id=scope.company_id AND s.target_type='ecommerce_listing')\n SELECT 'file-link' kind,l.id,s.target_id,to_jsonb(l)||jsonb_build_object('set',to_jsonb(s),'source',to_jsonb(a),'upload',to_jsonb(u)) fact,COALESCE(l.state='draft' OR l.state='bound' AND (s.state<>'bound' OR a.id IS NULL OR a.company_id<>s.company_id OR a.source_state='quarantined' OR EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=scan.attachment_id AND newer.attempt>scan.attempt))),true) pending\n FROM sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id LEFT JOIN upload_intents u ON u.id=l.upload_intent_id\n UNION ALL SELECT 'publication',p.id,p.target_id,to_jsonb(p)||jsonb_build_object('set',to_jsonb(s),'link',to_jsonb(l)),p.state='approved' OR p.state='draft' AND COALESCE(l.state IN ('draft','bound'),false) FROM attachment_publications p CROSS JOIN scope LEFT JOIN attachment_links l ON l.id=p.source_link_id LEFT JOIN sets s ON s.id=l.set_id WHERE p.company_id=scope.company_id AND p.target_type='ecommerce_listing' ORDER BY kind,id"; // binds=1
 
 const SQL_RD_FILES_AGENT_IMAGE_SOURCE: &str = "SELECT a.object_key,a.checksum_sha256,a.media_type,a.bytes FROM attachments a JOIN social_post_drafts d ON d.id=a.owner_id WHERE a.id=$1 AND d.company_id=$2 AND a.owner_type='social_draft' AND (d.published_post_id=$3 OR (d.edit_post_id=$4 AND d.edit_saved_version IS NOT NULL) OR (d.comment_parent_post_id=$5 AND d.published_comment_id=$6)) AND a.revoked_at IS NULL AND a.media_type IN ('image/jpeg','image/png','image/webp')"; // binds=6
 
@@ -485,7 +485,7 @@ const SQL_RD_FILES_APP_RECONCILIATION_READY: &str = "SELECT ready FROM attachmen
 pub const RD_FILES_APP_CANONICAL_LINKS: &str = "RD_FILES_APP_CANONICAL_LINKS";
 const SQL_RD_FILES_APP_CANONICAL_LINKS: &str = "SELECT l.id,s.target_type FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.attachment_id=$1 AND s.company_id=$2 AND l.state IN ('draft','bound') ORDER BY CASE l.state WHEN 'bound' THEN 0 ELSE 1 END,l.created_at"; // binds=2
 pub const RD_FILES_APP_UNIVERSAL_RESERVATION: &str = "RD_FILES_APP_UNIVERSAL_RESERVATION";
-const SQL_RD_FILES_APP_UNIVERSAL_RESERVATION: &str = "SELECT u.declared_bytes,u.media_type,u.attachment_set_id,u.owner_type,u.purpose, s.component_kind,s.component_ref,s.purpose_key,s.expected_target_version, EXISTS(SELECT 1 FROM attachment_events WHERE set_id=s.id AND event.company_id=s.company_id AND event.action='set.created' AND COALESCE((event.details_json::jsonb->>'compatibilityAdapter')::boolean,false)=true) compatibility_adapter FROM upload_intents u JOIN attachment_sets s ON s.id=u.attachment_set_id WHERE u.id=$1 AND u.created_by=$2 AND u.company_id=$3"; // binds=3
+const SQL_RD_FILES_APP_UNIVERSAL_RESERVATION: &str = "SELECT u.declared_bytes,u.media_type,u.attachment_set_id,u.owner_type,u.purpose, s.component_kind,s.component_ref,s.purpose_key,s.expected_target_version, EXISTS(SELECT 1 FROM attachment_events event WHERE set_id=s.id AND event.company_id=s.company_id AND event.action='set.created' AND COALESCE((event.details_json::jsonb->>'compatibilityAdapter')::boolean,false)=true) compatibility_adapter FROM upload_intents u JOIN attachment_sets s ON s.id=u.attachment_set_id WHERE u.id=$1 AND u.created_by=$2 AND u.company_id=$3";
 
 const SQL_RD_FILES_MARKETING_CREATIVE: &str = "SELECT p.id,p.alt_text,p.revision,p.derivative_media_type FROM attachment_publications p WHERE p.id=$1 AND EXISTS(SELECT 1 FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id AND l.state='bound' JOIN attachment_sets s ON s.id=l.set_id AND s.company_id=p.company_id AND s.state='bound' JOIN attachments a ON a.id=l.attachment_id AND a.company_id=p.company_id AND a.source_state='available' WHERE p.id=$2 AND p.company_id=$3 AND p.state='approved' AND p.target_type='marketing_asset' AND p.target_id=$4 AND s.target_type=p.target_type AND s.target_id=p.target_id AND s.purpose_key='creative')"; // binds=4
 pub const RD_FILES_MARKETING_IMAGE: &str = "RD_FILES_MARKETING_IMAGE";
@@ -530,6 +530,8 @@ pub const RD_FILES_LEGAL_LINK_CURRENT: &str = "RD_FILES_LEGAL_LINK_CURRENT";
 const SQL_RD_FILES_LEGAL_LINK_CURRENT: &str = "SELECT 1 FROM attachment_links link JOIN attachment_sets owner ON owner.id=link.set_id WHERE link.id=$1 AND link.attachment_id=$2 AND owner.company_id=$3 AND owner.target_type='legal_item' AND owner.target_id=$4"; // binds=4
 pub const RD_FILES_LEGAL_SOURCE_SHARED: &str = "RD_FILES_LEGAL_SOURCE_SHARED";
 const SQL_RD_FILES_LEGAL_SOURCE_SHARED: &str = "SELECT 1 WHERE EXISTS(SELECT 1 FROM attachment_links link JOIN attachment_sets owner ON owner.id=link.set_id WHERE link.attachment_id=$1 AND link.state IN ('draft','bound') AND (owner.target_type<>'legal_item' OR owner.target_id<>$2 OR owner.company_id<>$3)) OR EXISTS(SELECT 1 FROM (SELECT \"object_key\",\"item_id\",\"source_type\",\"source_id\",\"checksum\",\"created_by\",\"created_at\" FROM legal_file_preservations) preservation WHERE preservation.source_type='attachment' AND preservation.source_id=$4 AND preservation.item_id<>$5) OR EXISTS(SELECT 1 FROM (SELECT \"id\",\"item_id\",\"version\",\"name\",\"media_type\",\"checksum\",\"bytes\",\"body\",\"object_key\",\"locked\",\"created_by\",\"created_at\",\"attachment_link_id\",\"attachment_source_id\" FROM legal_documents) document WHERE document.attachment_source_id=$6 AND document.item_id<>$7) OR EXISTS(SELECT 1 FROM attachment_publications publication JOIN attachment_links link ON link.id=publication.source_link_id WHERE link.attachment_id=$8 AND publication.state='approved')"; // binds=8
+pub const RD_FILES_LEGAL_SOURCE_SHARED_OWNED: &str = "RD_FILES_LEGAL_SOURCE_SHARED_OWNED";
+const SQL_RD_FILES_LEGAL_SOURCE_SHARED_OWNED: &str = "SELECT 1 WHERE EXISTS(SELECT 1 FROM attachment_links link JOIN attachment_sets owner ON owner.id=link.set_id WHERE link.attachment_id=$1 AND link.state IN ('draft','bound') AND (owner.target_type<>'legal_item' OR owner.target_id<>$2 OR owner.company_id<>$3)) OR EXISTS(SELECT 1 FROM attachment_publications publication JOIN attachment_links link ON link.id=publication.source_link_id WHERE link.attachment_id=$4 AND publication.state='approved')";
 pub const RD_FILES_LEGAL_RETAINED_LEDGER: &str = "RD_FILES_LEGAL_RETAINED_LEDGER";
 const SQL_RD_FILES_LEGAL_RETAINED_LEDGER: &str = "SELECT id,object_key,bytes,variant FROM attachment_storage_ledger WHERE attachment_id=$1 AND state IN ('stored','destroyed') ORDER BY id"; // binds=1
 pub const RD_FILES_LEGAL_OBJECT_SHARED: &str = "RD_FILES_LEGAL_OBJECT_SHARED";
@@ -814,8 +816,8 @@ const GUARD_FILES_GUARD_BINDING_LINK_ATTACHMENT: NativeGuard = NativeGuard {
 pub const FILES_GUARD_DOCUMENT_PAGE_COUNT: &str = "files_guard_document_page_count";
 const GUARD_FILES_GUARD_DOCUMENT_PAGE_COUNT: NativeGuard = NativeGuard {
     kind: FILES_GUARD_DOCUMENT_PAGE_COUNT,
-    condition: "NOT EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND (original_checksum!=? OR page_count!=?))",
-    bind_count: 3,
+    condition: "NOT EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND company_id=? AND (original_checksum!=? OR page_count!=?))",
+    bind_count: 4,
 };
 pub const FILES_GUARD_DOCUMENT_STORAGE: &str = "files_guard_document_storage";
 const GUARD_FILES_GUARD_DOCUMENT_STORAGE: NativeGuard = NativeGuard {
@@ -1144,6 +1146,10 @@ pub const READS: &[(&str, &str)] = &[
         SQL_RD_FILES_LEGAL_SOURCE_SHARED,
     ),
     (
+        RD_FILES_LEGAL_SOURCE_SHARED_OWNED,
+        SQL_RD_FILES_LEGAL_SOURCE_SHARED_OWNED,
+    ),
+    (
         RD_FILES_LEGAL_RETAINED_LEDGER,
         SQL_RD_FILES_LEGAL_RETAINED_LEDGER,
     ),
@@ -1385,35 +1391,209 @@ pub const READS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Exact orphan-reference probe for one table/column pair enumerated by
-/// `RD_FILES_ORPHAN_COLUMNS`. The pair is validated here before it is rendered;
-/// no caller SQL, arbitrary identifier or bind list is accepted.
-pub fn orphan_reference_sql(table: &str, column: &str) -> Option<String> {
-    fn identifier(value: &str) -> bool {
-        !value.is_empty()
-            && value.len() <= 63
-            && value.bytes().enumerate().all(|(index, byte)| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_uppercase()
-                    || byte == b'_'
-                    || (index > 0 && byte.is_ascii_digit())
-            })
-    }
-    if !identifier(table)
-        || !identifier(column)
-        || table.starts_with("pg_")
-        || matches!(
-            table,
-            "attachment_orphan_preservations"
-                | "attachment_orphan_preservation_events"
-                | "attachment_reconciliation_runs"
-        )
+pub const ORPHAN_REFERENCE_PAIRS: &[(&str, &[&str])] = &[
+    ("attachments", &["object_key", "preview_object_key"]),
+    ("attachment_derivatives", &["object_key"]),
+    ("attachment_storage_ledger", &["object_key"]),
+    ("attachment_publications", &["derivative_object_key"]),
+    (
+        "upload_intents",
+        &["staging_key", "final_key", "quarantine_key"],
+    ),
+];
+
+pub fn orphan_reference_pair_allowed(table: &str, column: &str) -> bool {
+    ORPHAN_REFERENCE_PAIRS
+        .iter()
+        .any(|(allowed_table, columns)| {
+            *allowed_table == table && columns.contains(&column)
+        })
+}
+
+pub fn orphan_reference_sql(table: &str, column: &str, company: &str) -> Option<String> {
+    if !orphan_reference_pair_allowed(table, column)
+        || company.is_empty()
+        || company.chars().count() > 200
+        || company.bytes().any(|byte| byte.is_ascii_control())
     {
         return None;
     }
     Some(format!(
-        "SELECT candidate.key,COUNT(*)::int rows FROM \"{table}\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"{column}\"::text,candidate.key)>0 GROUP BY candidate.key"
+        "SELECT candidate.key,COUNT(*)::int rows FROM \"{table}\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"{column}\"::text,candidate.key)>0 WHERE source.company_id=$2 GROUP BY candidate.key"
     ))
+}
+
+fn company_bind_at(lower: &[u8], mut position: usize) -> Option<usize> {
+    while position < lower.len() && lower[position] == b' ' {
+        position += 1;
+    }
+    if position >= lower.len() {
+        return None;
+    }
+    match lower[position] {
+        b'=' => position += 1,
+        b'<' if lower.get(position + 1) == Some(&b'>') => position += 2,
+        b'!' if lower.get(position + 1) == Some(&b'=') => position += 2,
+        _ => return None,
+    }
+    while position < lower.len() && lower[position] == b' ' {
+        position += 1;
+    }
+    if position < lower.len() && lower[position] == b'$' {
+        let start = position + 1;
+        let mut end = start;
+        while end < lower.len() && lower[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+        return std::str::from_utf8(&lower[start..end]).ok().and_then(|s| s.parse().ok());
+    }
+    if position < lower.len() && lower[position] == b'?' {
+        return Some(
+            lower[..position]
+                .iter()
+                .filter(|byte| **byte == b'?')
+                .count()
+                + 1,
+        );
+    }
+    None
+}
+
+fn split_top_level(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0_i32;
+    let mut quoted = false;
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quoted {
+            current.push(ch);
+            if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    current.push(chars.next().unwrap());
+                } else {
+                    quoted = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                quoted = true;
+                current.push(ch);
+            }
+            '(' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                current.push(ch);
+            }
+            ',' if depth == 0 => {
+                parts.push(current.trim().to_owned());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current.trim().to_owned());
+    }
+    parts
+}
+
+fn paren_group(text: &str, from: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut position = from;
+    while position < bytes.len() && bytes[position] != b'(' {
+        position += 1;
+    }
+    if position >= bytes.len() {
+        return None;
+    }
+    let start = position + 1;
+    let mut depth = 1_i32;
+    let mut quoted = false;
+    position = start;
+    while position < bytes.len() {
+        let byte = bytes[position];
+        if quoted {
+            if byte == b'\'' {
+                quoted = false;
+            }
+        } else if byte == b'\'' {
+            quoted = true;
+        } else if byte == b'(' {
+            depth += 1;
+        } else if byte == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return Some((text[start..position].to_owned(), position));
+            }
+        }
+        position += 1;
+    }
+    None
+}
+
+fn insert_company_bind(statement: &str) -> Option<usize> {
+    let lower = statement.to_ascii_lowercase();
+    let insert = lower.find("insert into")?;
+    let (columns, after_columns) = paren_group(statement, insert)?;
+    let values_at = lower[after_columns..].find("values")? + after_columns;
+    let (values, _) = paren_group(statement, values_at)?;
+    let column_parts = split_top_level(&columns);
+    let value_parts = split_top_level(&values);
+    let position = column_parts
+        .iter()
+        .position(|column| column.trim().eq_ignore_ascii_case("company_id"))?;
+    let token = value_parts.get(position)?.trim();
+    let token = token.strip_prefix('$')?;
+    let digits: String = token.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+pub fn company_bind_indexes(statement: &str) -> Vec<usize> {
+    let lower = statement.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut indexes = Vec::new();
+    let mut from = 0_usize;
+    while let Some(found) = lower[from..].find("company_id") {
+        let at = from + found;
+        if let Some(index) = company_bind_at(bytes, at + "company_id".len()) {
+            indexes.push(index);
+        }
+        from = at + "company_id".len();
+    }
+    let mut from = 0_usize;
+    while let Some(found) = lower[from..].find("as company_id") {
+        let at = from + found;
+        let prefix = lower[..at].trim_end();
+        if let Some(dollar) = prefix.rfind('$') {
+            let digits: String = prefix[dollar + 1..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            if let Ok(index) = digits.parse::<usize>() {
+                if !indexes.contains(&index) {
+                    indexes.push(index);
+                }
+            }
+        }
+        from = at + "as company_id".len();
+    }
+    if let Some(index) = insert_company_bind(statement)
+        && !indexes.contains(&index)
+    {
+        indexes.push(index);
+    }
+    indexes.sort_unstable();
+    indexes.dedup();
+    indexes
 }
 
 pub fn is_read(kind: &str) -> bool {
@@ -1548,7 +1728,7 @@ const KINDS: &[&str] = &[
     COMMAND_RECEIPT_KIND,
 ];
 pub fn supported(kind: &str) -> bool {
-    is_read(kind) || is_guard(kind) || KINDS.contains(&kind)
+    sql(kind).is_some()
 }
 pub fn sql(kind: &str) -> Option<&'static str> {
     if let Some((_, sql)) = READS.iter().find(|(read, _)| *read == kind) {
@@ -1717,17 +1897,13 @@ mod tests {
 
     #[test]
     fn orphan_reference_probe_is_exact_and_rejects_unlisted_or_unsafe_pairs() {
-        use sha2::{Digest, Sha256};
-        let statement = orphan_reference_sql("attachments", "object_key").expect("owner pair");
+        let statement =
+            orphan_reference_sql("attachments", "object_key", "company").expect("owner pair");
         assert_eq!(
             statement,
-            "SELECT candidate.key,COUNT(*)::int rows FROM \"attachments\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"object_key\"::text,candidate.key)>0 GROUP BY candidate.key"
+            "SELECT candidate.key,COUNT(*)::int rows FROM \"attachments\" source JOIN jsonb_array_elements_text($1::jsonb) candidate(key) ON strpos(source.\"object_key\"::text,candidate.key)>0 WHERE source.company_id=$2 GROUP BY candidate.key"
         );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(statement.as_bytes())),
-            "8438417be5b807d88d5e6ba3c59c318670894caf8958e086658640fbb167da2f"
-        );
-        assert_eq!(statement.matches('$').count(), 1);
+        assert_eq!(statement.matches('$').count(), 2);
         assert!(!statement.contains(';'));
         for (table, column) in [
             ("pg_catalog", "object_key"),
@@ -1736,14 +1912,92 @@ mod tests {
             ("", "object_key"),
             ("attachment_orphan_preservations", "object_key"),
             ("attachment_reconciliation_runs", "report_json"),
-            ("attachments", "x".repeat(64).as_str()),
+            ("attachments", "owner_id"),
+            ("legal_file_preservations", "object_key"),
+            ("companies", "object_key"),
         ] {
             assert!(
-                orphan_reference_sql(table, column).is_none(),
+                orphan_reference_sql(table, column, "company").is_none(),
                 "{table}.{column}"
             );
         }
+        assert!(orphan_reference_sql("attachments", "object_key", "").is_none());
         assert!(is_read(RD_FILES_ORPHAN_REFERENCE));
+        assert!(orphan_reference_pair_allowed("upload_intents", "final_key"));
+        assert!(!orphan_reference_pair_allowed("upload_intents", "owner_id"));
+    }
+
+    #[test]
+    fn company_bind_indexes_cover_comparisons_inserts_and_aliases() {
+        assert_eq!(
+            company_bind_indexes("SELECT * FROM attachment_sets WHERE id=$1 AND company_id=$2"),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indexes(
+                "INSERT INTO attachment_sets(id,company_id,state) VALUES($1,$2,'draft')"
+            ),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indexes("WITH tgt AS (SELECT $2::text AS company_id) SELECT $1"),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE company_id=? AND id=? AND x.company_id=?"),
+            vec![1, 3]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT company_id FROM attachment_sets WHERE id=$1"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            company_bind_indexes(
+                "EXISTS(SELECT 1 FROM attachment_documents WHERE attachment_id=? AND company_id=? AND (original_checksum!=? OR page_count!=?))"
+            ),
+            vec![2]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE owner.company_id<>$3 AND id=$1"),
+            vec![3]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE company_id != ? AND id=?"),
+            vec![1]
+        );
+        assert_eq!(
+            company_bind_indexes("SELECT 1 FROM t WHERE company_id<>$2 OR company_id=$1"),
+            vec![1, 2]
+        );
+        for kind in [
+            RD_FILES_LEGAL_SOURCE_SHARED,
+            RD_FILES_LEGAL_SOURCE_SHARED_OWNED,
+        ] {
+            assert!(
+                company_bind_indexes(sql(kind).expect("owner statement")).contains(&3),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn supported_matches_sql_and_excludes_plan_only_kinds() {
+        assert!(supported(SR_001));
+        assert!(supported(RD_FILES_SET_BY_ID));
+        assert!(!supported(RD_FILES_ORPHAN_REFERENCE));
+        assert!(sql(RD_FILES_ORPHAN_REFERENCE).is_none());
+        for guard in GUARDS {
+            assert!(!supported(guard.kind), "{}", guard.kind);
+            assert!(sql(guard.kind).is_none(), "{}", guard.kind);
+        }
+        for kind in KINDS {
+            assert!(supported(kind), "{kind}");
+            assert!(sql(kind).is_some(), "{kind}");
+        }
+        for (kind, _) in READS {
+            assert!(supported(kind), "{kind}");
+            assert!(sql(kind).is_some(), "{kind}");
+        }
     }
 
     #[test]
@@ -1772,5 +2026,76 @@ mod tests {
                 && !statement.contains("UPDATE")
                 && !statement.contains("DELETE")
         );
+    }
+
+    #[test]
+    fn legal_source_shared_owned_is_files_only_and_shared_keeps_legal_reads() {
+        fn placeholders(statement: &str) -> Vec<usize> {
+            statement
+                .split('$')
+                .skip(1)
+                .filter_map(|fragment| {
+                    let digits: String =
+                        fragment.chars().take_while(char::is_ascii_digit).collect();
+                    digits.parse::<usize>().ok()
+                })
+                .collect()
+        }
+        assert!(is_read(RD_FILES_LEGAL_SOURCE_SHARED_OWNED));
+        let owned = sql(RD_FILES_LEGAL_SOURCE_SHARED_OWNED).expect("owner statement");
+        assert!(!owned.contains("legal_documents"));
+        assert!(!owned.contains("legal_file_preservations"));
+        assert!(owned.contains("attachment_links"));
+        assert!(owned.contains("attachment_sets"));
+        assert!(owned.contains("attachment_publications"));
+        assert!(owned.contains("link.state IN ('draft','bound')"));
+        assert!(owned.contains("owner.target_type<>'legal_item'"));
+        assert!(owned.contains("link.attachment_id=$1"));
+        assert!(owned.contains("owner.target_id<>$2"));
+        assert!(owned.contains("owner.company_id<>$3"));
+        assert!(owned.contains("link.attachment_id=$4"));
+        assert!(owned.contains("publication.state='approved'"));
+        assert_eq!(placeholders(owned), vec![1, 2, 3, 4]);
+        let shared = sql(RD_FILES_LEGAL_SOURCE_SHARED).expect("migration statement");
+        assert!(shared.contains("legal_documents"));
+        assert!(shared.contains("legal_file_preservations"));
+        assert!(shared.contains("link.attachment_id=$1"));
+        assert!(shared.contains("owner.target_id<>$2"));
+        assert!(shared.contains("owner.company_id<>$3"));
+        assert!(shared.contains("preservation.source_id=$4"));
+        assert!(shared.contains("preservation.item_id<>$5"));
+        assert!(shared.contains("document.attachment_source_id=$6"));
+        assert!(shared.contains("document.item_id<>$7"));
+        assert!(shared.contains("link.attachment_id=$8"));
+        assert_eq!(placeholders(shared), (1..=8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn obligation_facts_use_latest_attempt_scan_pending() {
+        fn placeholders(statement: &str) -> Vec<usize> {
+            statement
+                .split('$')
+                .skip(1)
+                .filter_map(|fragment| {
+                    let digits: String = fragment.chars().take_while(char::is_ascii_digit).collect();
+                    digits.parse::<usize>().ok()
+                })
+                .collect()
+        }
+        let scan_fragment = "EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=a.id AND scan.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=scan.attachment_id AND newer.attempt>scan.attempt))";
+        let portal_fragment = "EXISTS(SELECT 1 FROM attachment_scan_attempts attempt WHERE attempt.attachment_id=attachment.id AND attempt.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=attempt.attachment_id AND newer.attempt>attempt.attempt))";
+        for (kind, fragment) in [
+            (RD_FILES_PORTAL_OBLIGATION_FACTS, portal_fragment),
+            (RD_FILES_PERFORMANCE_OBLIGATION_FACTS, scan_fragment),
+            (RD_FILES_MARKETING_OBLIGATION_FACTS, scan_fragment),
+            (RD_FILES_ECOMMERCE_OBLIGATION_FACTS, scan_fragment),
+        ] {
+            let statement = sql(kind).expect("owner statement");
+            assert!(statement.contains(fragment), "{kind}");
+            assert_eq!(statement.matches("newer.attempt>").count(), 1, "{kind}");
+            assert!(!statement.contains("scan.state IN ('pending','running','error'))"), "{kind}");
+            assert!(!statement.contains("attempt.state IN ('pending','running','error'))"), "{kind}");
+            assert_eq!(placeholders(statement), vec![1], "{kind}");
+        }
     }
 }

@@ -8,7 +8,6 @@ import {
   setIdentityControlReadForTest,
 } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 import { currentAssignmentReadScopeArgs as publicScopeArgs, identityAccessWorkforceActorScope } from '../../../modules/identity-access/server/src/public/record-source-authority';
-import { revokedSessionProbeSql } from '../../../modules/identity-access/server/src/adapters/iam-probe-sql';
 import {
   privateFileDenialAuthoritySourceLocks,
   privateFileDenialAuthorityWitness,
@@ -51,9 +50,13 @@ describe('Identity access read-tail r31 byte oracles', () => {
   });
 
   test('quoted-literal company argument renders the original revoked-session probe', async () => {
-    setIdentityControlReadForTest(async kind => ({ sql: guardOracle[kind] ?? '', values: [] }));
-    expect(await revokedSessionProbeSql('?', "'platform'", '?')).toBe(O_REVOKED);
-    expect(await revokedSessionProbeSql('?', "'platform'", '?')).not.toBe(await revokedSessionProbeSql('?', '?', '?'));
+    const platformSql = port.match(/pub const SQL_PLATFORM_REVOKED_SESSION: &str =\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"') ?? '';
+    expect(platformSql).toBe(O_REVOKED);
+    expect(port).toContain('pub const PC_PLATFORM_REVOKED_SESSION: &str = "pc_platform_revoked_session";');
+    expect(port).toContain('bdc7017f774b8e9825460a254dfa6127a335cfef97046cf9325419573df4d83d');
+    setIdentityControlReadForTest(async (_kind, values) => ({ sql: platformSql, values: [...values] }));
+    expect((await planIdentityControlRead('pc_platform_revoked_session', ['session-1', 'user-1'])).sql).toBe(O_REVOKED);
+    expect(platformSql).not.toBe(guardOracle['pc_guard_revoked_session_probe']);
     setIdentityControlReadForTest(undefined);
   });
 });
@@ -78,23 +81,27 @@ describe('Identity access read-tail r31 wiring', () => {
 
   test('revoked probe stays live in record-source-authority; authorization plans its native kind', () => {
     const recordSrc = readAbsent('adapters/record-source-authority.ts');
-    expect(recordSrc).toContain(`revokedSessionProbeSql('?','?','?')`);
+    expect(recordSrc).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(recordSrc).not.toContain('revokedSessionProbeSql');
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(port).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(readAbsent('adapters/native-control-read-plan.ts')).toContain("['pc_guard_revoked_session_probe']: 'e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13'");
     const src = readAbsent('adapters/authorization.ts');
     expect(calls('adapters/authorization.ts', 'revokedSessionProbeSql')).toBe(0);
     expect(src).toContain('pc_platform_revoked_session');
     expect(src).not.toContain(`prepare("SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id='platform'`);
-    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
   });
 
   test('locks, session authority, native kinds and r1-r30 helpers stay untouched', () => {
     const helper = readAbsent('adapters/read-tail-family-r31.ts');
     expect(helper).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    // Lane 142: iam-probe-sql.ts keeps only the live revoked-session probe;
-    // r29 is fully retired (F2 kept only dead imports after wave14).
-    const probeSrc = readAbsent('adapters/iam-probe-sql.ts');
-    expect((probeSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    const recordSrc = readAbsent('adapters/record-source-authority.ts');
+    expect(recordSrc).toContain("identitySourceSql('pc_guard_revoked_session_probe')");
     for (const gone of ['activeRecipientsSql', 'roleAllowsSql', 'samePersonSql', 'grantProbeSql', 'publishedRoleSql', 'sessionExistsSql'])
-      expect((probeSrc.match(new RegExp(`export const ${gone} =`, 'g')) ?? []).length, gone).toBe(0);
+      expect((recordSrc.match(new RegExp(`export const ${gone} =`, 'g')) ?? []).length, gone).toBe(0);
     expect(existsSync(resolve(srcRoot, 'adapters/read-tail-family-r30.ts'))).toBe(false);
     expect((readAbsent('adapters/read-tail-family-r29.ts').match(/export const assignmentUserScopeProbeSql =/g) ?? []).length).toBe(0);
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
@@ -116,10 +123,10 @@ describe('Identity access workforce actor-scope native kinds', () => {
   });
   const authority = { sessionId: 'session-1', revision: 3, assignmentVersion: 7 };
   const shapes = [
-    { kind: 'identity_access_workforce_actor_scope_base', actor: baseActor(), sha: '16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb' },
-    { kind: 'identity_access_workforce_actor_scope_authority', actor: { ...baseActor(), authority }, sha: '044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291' },
-    { kind: 'identity_access_workforce_actor_scope_hr', actor: { ...baseActor(), iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: '0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8' },
-    { kind: 'identity_access_workforce_actor_scope_authority_hr', actor: { ...baseActor(), authority, iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: '5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149' },
+    { kind: 'identity_access_workforce_actor_scope_base', actor: baseActor(), sha: 'c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6' },
+    { kind: 'identity_access_workforce_actor_scope_authority', actor: { ...baseActor(), authority }, sha: '9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25' },
+    { kind: 'identity_access_workforce_actor_scope_hr', actor: { ...baseActor(), iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: '9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b' },
+    { kind: 'identity_access_workforce_actor_scope_authority_hr', actor: { ...baseActor(), authority, iam: { identityVersion: 9, roleRevision: 13, queuedAssignmentVersion: 7, emergencyUntil: null, hrAppointmentVersion: 17 } }, sha: 'e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147' },
   ] as const;
 
   afterEach(() => setIdentityControlReadForTest(undefined));

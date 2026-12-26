@@ -129,8 +129,8 @@ pub fn validate_front_desk_data(
         || data.records.len() > MAX_RECORDS
         || data.ids.len() > PAGE_SIZE
         || data.documents.len() > 200
-        || data.from.len() != 10
-        || data.to.len() != 10
+        || data.from.chars().count() != 10
+        || data.to.chars().count() != 10
         || data.from > data.to
     {
         return Err(read_invalid());
@@ -146,7 +146,7 @@ pub fn validate_front_desk_data(
             !document
                 .get(*key)
                 .and_then(serde_json::Value::as_str)
-                .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+                .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
         }) {
             return Err(read_invalid());
         }

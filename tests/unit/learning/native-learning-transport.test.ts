@@ -127,16 +127,16 @@ describe('native Learning transport',()=>{
     .rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});
  });
 
- it('reads safe-integer course durations and UTF-16 text boundaries',async()=>{
-  const bounded={...course,title:'ก'.repeat(160),description:'ก'.repeat(3000),provider:'😀'.repeat(80),required_for:'😀'.repeat(60),duration_minutes:Number.MAX_SAFE_INTEGER};
+ it('reads safe-integer course durations and Unicode scalar text boundaries',async()=>{
+  const bounded={...course,title:'ก'.repeat(160),description:'ก'.repeat(3000),provider:'😀'.repeat(160),required_for:'😀'.repeat(120),duration_minutes:Number.MAX_SAFE_INTEGER};
   const response=(item:unknown)=>ok({data:{courses:[item],assignments:[],people:[],canWrite:true,canReview:true,actorId:'reviewer'},context});
   const accepted=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(response(bounded)));
   expect((await accepted.workspace(incoming(),actor,input)).courses).toEqual([bounded]);
   for(const invalid of [
    {...bounded,duration_minutes:Number.MAX_SAFE_INTEGER+1},
    {...bounded,duration_minutes:0},
-   {...bounded,title:`${'😀'.repeat(80)}ก`},
-   {...bounded,provider:`${'😀'.repeat(80)}ก`},
+   {...bounded,title:`${'😀'.repeat(160)}ก`},
+   {...bounded,provider:`${'😀'.repeat(160)}ก`},
    {...bounded,title:'bad\u0000title'},
   ]){
    const rejected=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(response(invalid)));
@@ -204,19 +204,20 @@ describe('native Learning transport',()=>{
   await expect(learning.detail(incoming(),actor,'learning-assignment-1',input)).rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});
  });
 
- it('reads Unicode assignment, person, event and evidence within UTF-16 limits',async()=>{
-  const saved={...assignment,course_title:'ก'.repeat(160),learner_name:'😀'.repeat(150),result_evidence:'ก'.repeat(3000),completion_reason:'😀'.repeat(1500)};
-  const member={...person,name:'😀'.repeat(150)};
-  const history={...event,reason:'😀'.repeat(1500)};
+ it('reads Unicode assignment, person, event and evidence within Unicode scalar limits',async()=>{
+  const saved={...assignment,course_title:'😀'.repeat(160),learner_name:'😀'.repeat(300),result_evidence:'ก'.repeat(3000),completion_reason:'😀'.repeat(3000)};
+  const member={...person,name:'😀'.repeat(300)};
+  const history={...event,reason:'😀'.repeat(3000)};
   const payload=(assignmentValue:unknown,historyValue:unknown,personValue:unknown)=>({data:{courses:[course],assignments:[assignmentValue],people:[personValue],canWrite:true,canReview:true,actorId:'reviewer',assignment:assignmentValue,history:[historyValue],handoff:null,certificate:null,benefitContinuation:null},context});
   const accepted=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(ok(payload(saved,history,member))));
   const detail=await accepted.detail(incoming(),actor,'learning-assignment-1',input);
   expect(detail.assignment.result_evidence).toBe(saved.result_evidence);
   expect(detail.history[0].reason).toBe(history.reason);
   for(const data of [
-   payload({...saved,result_evidence:`${'😀'.repeat(1500)}ก`},history,member),
-   payload(saved,{...history,reason:`${'😀'.repeat(1500)}ก`},member),
-   payload(saved,history,{...member,name:`${'😀'.repeat(150)}ก`}),
+   payload({...saved,course_title:`${'😀'.repeat(160)}ก`},history,member),
+   payload({...saved,result_evidence:`${'😀'.repeat(3000)}ก`},history,member),
+   payload(saved,{...history,reason:`${'😀'.repeat(3000)}ก`},member),
+   payload(saved,history,{...member,name:`${'😀'.repeat(300)}ก`}),
   ]){
    const rejected=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(ok(data)));
    await expect(rejected.detail(incoming(),actor,'learning-assignment-1',input)).rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});

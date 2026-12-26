@@ -30,7 +30,9 @@ pub(crate) async fn controls<C: Clock>(
     else {
         return Ok(None);
     };
-    require_scope(&source, current)?;
+    if !in_scope(&source, current) {
+        return Ok(None);
+    }
     let independent = !current.same_person_user(&UserId::new(source.creator()?.to_owned())?)
         && !current.same_person_user(&UserId::new(source.releaser()?.to_owned())?);
     let actor = command_actor(current)?;
@@ -52,15 +54,19 @@ pub(crate) async fn controls<C: Clock>(
     Ok(Some(result))
 }
 
+fn in_scope(source: &CurrentServiceNoCharge, current: &AuthorizedWorkContext) -> bool {
+    let scope = current.selection().workspace();
+    source.scope_matches(
+        scope.branch_id.as_ref().map(|b| b.as_str()),
+        scope.department_id.as_ref().map(|d| d.as_str()),
+    )
+}
+
 pub(crate) fn require_scope(
     source: &CurrentServiceNoCharge,
     current: &AuthorizedWorkContext,
 ) -> Result<(), BusinessError> {
-    let scope = current.selection().workspace();
-    if !source.scope_matches(
-        scope.branch_id.as_ref().map(|b| b.as_str()),
-        scope.department_id.as_ref().map(|d| d.as_str()),
-    ) {
+    if !in_scope(source, current) {
         return Err(changed());
     }
     Ok(())

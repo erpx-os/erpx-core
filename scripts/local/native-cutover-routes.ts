@@ -161,7 +161,7 @@ export function respondToBrandingBrowserMethod(response: ServerResponse, method:
   return true;
 }
 
-const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access'] as const;
+const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access', 'procurement-rfqs', 'supplier-bills', 'stock-transit', 'inventory/native-transfer-list/read'] as const;
 export type DirectHoldingResource = (typeof directHoldingResources)[number] | 'attachment-link-withdraw' | 'staff-work' | 'customer-access-private' | 'finance-project-cost-sources' | 'finance-project-cost-sources-private';
 
 function staffWorkPath(path: string): string | null | undefined {
@@ -219,6 +219,10 @@ export function directHoldingResourceRoute(url: string, method?: string) {
     const nativePath = resource === 'customer-access' ? 'customer-access/browser-ingress/root' : resource;
     return { ...route, url: prefix + nativePath + route.url.slice(path.length), holdingSlug, resource };
   }
+  if (path.startsWith(prefix + 'procurement-rfqs/'))
+    return { ...route, holdingSlug, resource: 'procurement-rfqs' as const };
+  if (path.startsWith(prefix + 'stock-transit/'))
+    return { ...route, holdingSlug, resource: 'stock-transit' as const };
   if (path.startsWith(prefix + 'customer-access/'))
     return { ...route, holdingSlug, resource: 'customer-access-private' as const };
 }
@@ -257,7 +261,9 @@ export function respondToDirectHoldingResourceMethod(res: ServerResponse, method
     return true;
   }
   const allowsPost = resource === 'agents' || resource === 'staff-work' ||
-    resource === 'maintenance' || resource === 'maintenance/plans' || resource === 'customer-access';
+    resource === 'maintenance' || resource === 'maintenance/plans' || resource === 'customer-access' ||
+    resource === 'procurement-rfqs' || resource === 'supplier-bills' || resource === 'stock-transit' ||
+    resource === 'inventory/native-transfer-list/read';
   if (method === 'GET' || method === 'HEAD' || (allowsPost && method === 'POST')) return false;
   if (resource !== 'leave/calendar') {
     if (method === 'OPTIONS') res.writeHead(204, { Allow: allowsPost ? 'GET, HEAD, OPTIONS, POST' : 'GET, HEAD, OPTIONS' });
@@ -380,7 +386,7 @@ export function respondToPostOnlyMethod(response: ServerResponse, method?: strin
   return true;
 }
 
-export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
+export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | "crm-command" | undefined {
   const [path] = url.split("?", 1);
   const prefix = `/api/v1/holdings/${holdingSlug}/`;
   if (!path?.startsWith(prefix)) return;
@@ -393,6 +399,7 @@ export function holdingNativeCutoverPath(url: string, holdingSlug: string, metho
   if (isHoldingHandoverAckPath(url, holdingSlug) && readWrite.includes(method ?? "")) return "handover-ack";
   if (method === "POST" && isHoldingCompanySelectionPath(url, holdingSlug)) return "company-selection";
   if (isHoldingAssignmentSelectionPath(url, holdingSlug) && ["GET", "HEAD", "POST"].includes(method ?? "")) return "assignment-selection";
+  if (owner === "crm" && method === "POST") return "crm-command";
   if (owner === "commerce" && segment === "pending-quotations" && tail.length === 0 && ["GET", "HEAD"].includes(method ?? "")) return "quotation-summary";
   if (owner === "commerce" && segment === "sales-service-products" && tail.length === 0 && ["GET", "HEAD", "POST"].includes(method ?? "")) return "commerce-sales-service-products";
   if (owner === "commerce" && segment === "orders" && method === "POST" && tail.length === 2 && tail[1] === "transition") {

@@ -135,7 +135,7 @@ fn allowed(access: &[CapabilityAccess]) -> bool {
 /// Composition `sales.crm` purchase port over the caller's unit: `None` when
 /// enforcement is disabled, otherwise the three purpose facts from a real
 /// purchase inspection, mirroring the activity workspace read.
-struct CrmWorkPurchase<'c> {
+pub(crate) struct CrmWorkPurchase<'c> {
     connection: &'c mut PgConnection,
     holding: HoldingId,
     company: CompanyId,
@@ -143,7 +143,7 @@ struct CrmWorkPurchase<'c> {
 }
 
 impl<'c> CrmWorkPurchase<'c> {
-    fn new(
+    pub(crate) fn new(
         connection: &'c mut PgConnection,
         holding: HoldingId,
         company: CompanyId,
@@ -202,7 +202,7 @@ impl CrmWorkPurchasePort for CrmWorkPurchase<'_> {
 
 /// Distinct entry ids in first-seen order, as the retained
 /// `[...new Set(ids)]` stage deduplicated them.
-fn dedup_ids(entries: &[CrmWorkEntry]) -> Vec<String> {
+pub(crate) fn dedup_ids(entries: &[CrmWorkEntry]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for entry in entries {
         if !ids.contains(&entry.id) {
@@ -212,7 +212,7 @@ fn dedup_ids(entries: &[CrmWorkEntry]) -> Vec<String> {
     ids
 }
 
-fn scope_actor(current: &AuthorizedWorkContext) -> ActivityActor {
+pub(crate) fn scope_actor(current: &AuthorizedWorkContext) -> ActivityActor {
     let workspace = current.selection().workspace();
     ActivityActor {
         user_id: current.user_id().as_str().to_owned(),
@@ -326,7 +326,7 @@ impl<C: Clock + Send + Sync + 'static> CrmWorkService<C> {
                         }
                         current.require_permission("commerce.read")?;
                         let now = clock.now();
-                        let actor = scope_actor(&current);
+                        let actor = scope_actor(current);
                         if !actor.has_read {
                             return Ok(Vec::new());
                         }

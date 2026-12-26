@@ -24,7 +24,7 @@ pub struct LegalMaintenanceScope {
 }
 pub(crate) fn require_failure_code(code: &str) -> Result<(), BusinessError> {
     if code.is_empty()
-        || code.len() > 100
+        || code.chars().count() > 100
         || !code
             .bytes()
             .all(|v| v.is_ascii_uppercase() || v.is_ascii_digit() || v == b'_')

@@ -80,11 +80,6 @@ pub fn lock_statement(kind: &str) -> Option<&'static NativeLockStatement> {
     LOCKS.iter().find(|lock| lock.kind == kind)
 }
 
-/// Whether a discriminator is an owner lock kind.
-pub fn is_lock(kind: &str) -> bool {
-    lock_statement(kind).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,7 +98,7 @@ mod tests {
             );
             assert_eq!(lock.sql.matches('?').count(), lock.bind_count, "{}", lock.kind);
             assert_eq!(lock_statement(lock.kind).map(|item| item.kind), Some(lock.kind));
-            assert!(is_lock(lock.kind));
+            assert!(lock_statement(lock.kind).is_some());
         }
         assert!(lock_statement("crm_lock_unknown").is_none());
     }

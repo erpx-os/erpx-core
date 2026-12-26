@@ -206,6 +206,53 @@ async fn arbitrary_labels_missing_origin_and_mismatched_company_creator_or_sourc
 }
 
 #[tokio::test]
+async fn cross_company_post_same_id_denied_and_journal_unchanged() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping journal_source_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        review::setup(&pool, false).await;
+        create(&pool, "cross-company", false, false).await.unwrap();
+        let result = PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), |c| {
+                Box::pin(async move {
+                    lock_journal_review_sources(c).await?;
+                    let mut actor = review::actor();
+                    actor.company_id = CompanyId::new("outside-company").unwrap();
+                    let policy = Mutex::new(review::Policy::default());
+                    let clock = review::FixedClock;
+                    let mut ids = review::Ids;
+                    let mut ports = PgJournalReview::new(
+                        actor.holding_id.clone(),
+                        actor.company_id.clone(),
+                        c,
+                        &policy,
+                        &clock,
+                        &mut ids,
+                    )
+                    .map_err(convert)?;
+                    review_journal(
+                        &mut ports,
+                        &actor,
+                        &command("journal-cross-company", "cross-company-post"),
+                    )
+                    .await
+                    .map_err(convert)?;
+                    Ok(())
+                })
+            })
+            .await;
+        denied(result, "FINANCE_SOURCE_ACCESS_CHANGED");
+        let scope = inspect(&pool, "journal-cross-company").await.unwrap();
+        assert_eq!(scope.journal_status(), "draft");
+        assert_eq!(scope.journal_version(), 1);
+        assert_eq!(counts(&pool, "cross-company-post").await, (0, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn forged_inventory_transit_loss_label_is_not_a_journal_source() {
     if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
         eprintln!("skipping journal_source_postgres: ERPX_TEST_ADMIN_URL absent");
@@ -808,15 +855,21 @@ async fn initial_history_marker_roots_match_actual_legacy_book_company_rule() {
         assert_eq!(initial_b.roots(),["initial-book-foreign-secondary"]);assert_eq!(generic_b.roots(),["initial-book-foreign-secondary","initial-company-primary"]);
         let missing=observe_canonical_finance_attachment_target(&mut tx,FinanceAttachmentTargetKind::Journal,&company,"initial-missing").await.unwrap();assert!(inspect_finance_initial_marker_roots(&mut tx,&missing).await.unwrap().roots().is_empty());
         let payment=observe_canonical_finance_attachment_target(&mut tx,FinanceAttachmentTargetKind::Payment,&company,"initial-missing").await.unwrap();assert!(inspect_finance_initial_marker_roots(&mut tx,&payment).await.is_err());
-        // The three checked-in TS owners now delegate their book-root union to
-        // the shared r23 fragment; the retired inline `const roots=` literals
-        // are gone. Render that one fragment and prove every owner delegates.
+        // The three TS owners now delegate their book-root union to the native
+        // Finance read registry; the shared r23 fragment and the retired inline
+        // `const roots=` literals are gone. Pin that one fragment and prove
+        // every owner delegates to it.
         sqlx::query("DROP TABLE pg_temp.finance_book_postings").execute(&mut *tx).await.unwrap();
-        let node=std::env::var("ERPX_NODE_BIN").unwrap_or_else(|_|"node".into());let dir=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters");
-        let script=r#"const fs=require('node:fs'),m=require('node:module');if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');const owners=process.argv.slice(1,4),shared=process.argv[4];const delegates=owners.map(p=>{const s=fs.readFileSync(p,'utf8');if(s.includes('const roots='))throw Error('RETIRED_ROOTS_STILL_INLINE:'+p);if(!s.includes('bookRootUnionSql('))throw Error('ROOTS_DELEGATION_MISSING:'+p);return true});const s=fs.readFileSync(shared,'utf8'),a=s.indexOf('export const bookRootUnionSql'),b=s.indexOf('\n',a);if(a<0||b<0)throw Error('SOURCE_REQUIRED');const roots=new Function(m.stripTypeScriptTypes(s.slice(a,b).replace(/^export /,''))+';return bookRootUnionSql')()('d');process.stdout.write(JSON.stringify({roots,delegates}));"#;
-        let output=std::process::Command::new(node).arg("-e").arg(script).arg(dir.join("service-initial-stock-journal-sources.ts")).arg(dir.join("pos-initial-stock-journal-sources.ts")).arg(dir.join("manufacturing-initial-stock-journal-sources.ts")).arg(dir.join("finance-read-tail-r23-sql.ts")).output().expect("pinned Node legacy roots oracle");assert!(output.status.success(),"Node roots oracle: {}",String::from_utf8_lossy(&output.stderr));
-        let sources:serde_json::Value=serde_json::from_slice(&output.stdout).unwrap();assert_eq!(sources["delegates"],serde_json::json!([true,true,true]));
-        let oracle=format!("SELECT r.id FROM public.finance_journals d CROSS JOIN LATERAL ({}) r WHERE d.id=$1 AND d.company_id=$2 ORDER BY r.id COLLATE \"C\"",sources["roots"].as_str().unwrap());
+        let plan=erpx_finance_server::public::native_finance_read::read_statement("finance_rd_document_book_roots_d").expect("registered document book roots plan");
+        assert_eq!(plan.bind_count,0,"the book roots plan must stay zero-bind");
+        let dir=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters");
+        for owner in ["service-initial-stock-journal-sources.ts","pos-initial-stock-journal-sources.ts","manufacturing-initial-stock-journal-sources.ts"] {
+            let s=std::fs::read_to_string(dir.join(owner)).unwrap();
+            assert!(s.contains("finance_rd_document_book_roots_d"),"{owner} must delegate book roots to the native plan");
+            assert!(!s.contains("const roots="),"{owner} retired roots literal must stay retired");
+            assert!(!s.contains("bookRootUnionSql"),"{owner} retired shared fragment must stay retired");
+        }
+        let oracle=format!("SELECT r.id FROM public.finance_journals d CROSS JOIN LATERAL ({}) r WHERE d.id=$1 AND d.company_id=$2 ORDER BY r.id COLLATE \"C\"",plan.sql);
         for (id,witness) in [("initial-book-company-secondary",&initial_a),("initial-book-foreign-secondary",&initial_b)] {let expected:Vec<String>=sqlx::query_scalar(sqlx::AssertSqlSafe(oracle.as_str())).bind(id).bind("company").fetch_all(&mut *tx).await.unwrap();assert_eq!(witness.roots(),expected.as_slice());witness.require_current(&mut tx).await.unwrap();}
         let late_target=observe_canonical_finance_attachment_target(&mut tx,FinanceAttachmentTargetKind::Journal,&company,"initial-late-secondary").await.unwrap();let late=inspect_finance_initial_marker_roots(&mut tx,&late_target).await.unwrap();assert_eq!(late.roots(),["initial-late-secondary"]);
         sqlx::query("SAVEPOINT initial_marker_book_change").execute(&mut *tx).await.unwrap();sqlx::query("INSERT INTO public.finance_book_postings(primary_journal_id,secondary_journal_id,rule_id,company_id,source_version,created_at) VALUES('initial-late-primary','initial-late-secondary','initial-rule','company',1,0)").execute(&mut *tx).await.unwrap();assert!(late.require_current(&mut tx).await.is_err());let next=inspect_finance_initial_marker_roots(&mut tx,&late_target).await.unwrap();let expected:Vec<String>=sqlx::query_scalar(sqlx::AssertSqlSafe(oracle.as_str())).bind("initial-late-secondary").bind("company").fetch_all(&mut *tx).await.unwrap();assert_eq!(next.roots(),expected.as_slice());sqlx::query("ROLLBACK TO SAVEPOINT initial_marker_book_change").execute(&mut *tx).await.unwrap();late.require_current(&mut tx).await.unwrap();

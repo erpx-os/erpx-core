@@ -19,11 +19,10 @@ use erpx_customer_360_server::public::customer_activity_metric::{
 };
 use erpx_customer_360_server::public::customer_activity_metric_http::{
     CustomerActivityMetricHttpBackend, CustomerActivityMetricHttpFuture,
-    CustomerActivityMetricHttpReadRequest, CustomerActivityMetricHttpTarget,
+    CustomerActivityMetricHttpReadRequest,
 };
 use erpx_customer_360_server::public::customer_directory_http::{
     CustomerDirectoryHttpBackend, CustomerDirectoryHttpFuture, CustomerDirectoryHttpReadRequest,
-    CustomerDirectoryHttpTarget,
 };
 use erpx_customer_360_server::public::customer_timeline::{
     CustomerTimelineActor, CustomerTimelineQuery, CustomerTimelineSupportEntitlement,
@@ -61,7 +60,7 @@ use erpx_identity_access_server::public::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use serde_json::Value;
 use sqlx::PgConnection;

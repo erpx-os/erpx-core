@@ -1,29 +1,40 @@
 //! Bind an RFQ receipt comparison to the current Identity-selected actor.
 //! This does not authorize replay or perform purchase admission.
+#[cfg(test)]
 use erpx_commercial_server::public::purchase_command_boundary::{
     PurchaseCommandBoundary, PurchaseCommandReceipt, PurchaseCommandScope,
 };
+#[cfg(test)]
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseInspection, PurchaseRequest, PurchaseWriteSourceLocks,
 };
+#[cfg(test)]
 use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, CommandIamMetadata,
 };
+#[cfg(test)]
 use erpx_identity_access_server::public::work_context::WorkScopeKind;
+#[cfg(test)]
 use erpx_procurement_server::public::{
     rfq_transition::RfqTransitionAction, rfq_transition_normalization::NormalizedRfqTransition,
 };
+#[cfg(test)]
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+#[cfg(test)]
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
+#[cfg(test)]
 use erpx_workflow_server::public::{
     commands::CommandField,
     rfq_command_receipt::{CurrentRfqReceipt, RfqReceiptMatch},
     source_ordered_json::{ScopedWorkAuthority, SourceOrderedFingerprintActor},
 };
+#[cfg(test)]
 use sqlx::PgConnection;
+#[cfg(test)]
 type Error = PgTransactionError<BusinessError>;
 
+#[cfg(test)]
 #[derive(Clone, PartialEq, Eq)]
 struct ActorImage {
     holding: String,
@@ -48,6 +59,7 @@ struct ActorImage {
     modules: Vec<String>,
     iam: CommandIamMetadata,
 }
+#[cfg(test)]
 fn actor_image(current: &AuthorizedWorkContext) -> ActorImage {
     let s = current.selection();
     let a = s.assignment();
@@ -76,6 +88,7 @@ fn actor_image(current: &AuthorizedWorkContext) -> ActorImage {
         iam: current.command_iam_metadata().clone(),
     }
 }
+#[cfg(test)]
 fn require_actor(expected: &ActorImage, current: &AuthorizedWorkContext) -> Result<(), Error> {
     if *expected != actor_image(current) {
         return Err(BusinessError::new(
@@ -88,43 +101,59 @@ fn require_actor(expected: &ActorImage, current: &AuthorizedWorkContext) -> Resu
     Ok(())
 }
 /// Pending read-phase decision; it is not the original target/source guard.
+#[cfg(test)]
 pub(crate) struct PendingRfqPurchase {
     actor: ActorImage,
     boundary: PurchaseCommandBoundary,
     read: PurchaseInspection,
 }
+#[cfg(test)]
 pub(crate) struct ActiveRfqPurchase {
     actor: ActorImage,
     boundary: PurchaseCommandBoundary,
 }
 
+#[cfg(test)]
+pub(crate) struct PrepareRfqPurchase<'a> {
+    pub mode: PackageEnforcementMode,
+    pub input: &'a NormalizedRfqTransition,
+    pub receipt: Option<&'a CurrentRfqReceipt>,
+    pub locks: Option<&'a PurchaseWriteSourceLocks>,
+    pub catalogue: &'a CommercialCatalogue,
+    pub boundary_key: &'a str,
+    pub now: TimestampMillis,
+}
+
 /// The outer coordinator must acquire all owner utility locks before taking any
 /// snapshot; a lock witness proves presence and unit, not acquisition timing.
+#[cfg(test)]
 pub(crate) async fn prepare_rfq_purchase(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
-    mode: PackageEnforcementMode,
-    input: &NormalizedRfqTransition,
-    receipt: Option<&CurrentRfqReceipt>,
-    locks: Option<&PurchaseWriteSourceLocks>,
-    catalogue: &CommercialCatalogue,
-    boundary_key: &str,
-    now: TimestampMillis,
+    prep: &PrepareRfqPurchase<'_>,
 ) -> Result<Option<PendingRfqPurchase>, Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if prep.mode == PackageEnforcementMode::Disabled {
         return Ok(None);
     }
-    let locks = locks.ok_or_else(|| {
+    let locks = prep.locks.ok_or_else(|| {
         erpx_platform_runtime_server::public::postgres::PersistenceError::new("RFQ_PURCHASE_LOCKS_REQUIRED")
     })?;
     locks.require_current(&mut *c).await?;
-    let inspection = inspect_rfq_purchase(&mut *c, current, mode, input, receipt, catalogue, now)
-        .await?
-        .ok_or_else(|| {
-            erpx_platform_runtime_server::public::postgres::PersistenceError::new(
-                "RFQ_PURCHASE_INSPECTION_REQUIRED",
-            )
-        })?;
+    let inspection = inspect_rfq_purchase(
+        &mut *c,
+        current,
+        prep.mode,
+        prep.input,
+        prep.receipt,
+        prep.catalogue,
+        prep.now,
+    )
+    .await?
+    .ok_or_else(|| {
+        erpx_platform_runtime_server::public::postgres::PersistenceError::new(
+            "RFQ_PURCHASE_INSPECTION_REQUIRED",
+        )
+    })?;
     let purpose = inspection
         .access
         .first()
@@ -139,7 +168,7 @@ pub(crate) async fn prepare_rfq_purchase(
         capability: "supply.purchasing".into(),
         purpose,
     };
-    let boundary = PurchaseCommandBoundary::new(mode, boundary_key, scope)?.ok_or_else(|| {
+    let boundary = PurchaseCommandBoundary::new(prep.mode, prep.boundary_key, scope)?.ok_or_else(|| {
         erpx_platform_runtime_server::public::postgres::PersistenceError::new(
             "RFQ_PURCHASE_BOUNDARY_REQUIRED",
         )
@@ -151,6 +180,7 @@ pub(crate) async fn prepare_rfq_purchase(
         read: inspection,
     }))
 }
+#[cfg(test)]
 impl PendingRfqPurchase {
     /// Caller emits the retained shadow read observation before starting the
     /// boundary. This value is scoped decision data, never an authority token.
@@ -178,6 +208,7 @@ impl PendingRfqPurchase {
         })
     }
 }
+#[cfg(test)]
 impl ActiveRfqPurchase {
     /// Caller revalidates the real RFQ, Records, Identity and Workflow effects
     /// before this final guard and must consume returned shadow telemetry.
@@ -199,6 +230,7 @@ impl ActiveRfqPurchase {
     }
 }
 
+#[cfg(test)]
 fn operation(action: RfqTransitionAction) -> &'static str {
     match action {
         RfqTransitionAction::Submit => "procurement.rfq.submit",
@@ -211,6 +243,7 @@ fn operation(action: RfqTransitionAction) -> &'static str {
 /// Disabled mode must call this without first inspecting the receipt. Enabled
 /// modes classify history by stored operation/actor/company before hash replay,
 /// matching the retained purchase wrapper. This is not a purchase decision.
+#[cfg(test)]
 pub(crate) async fn rfq_purchase_purpose(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -247,6 +280,7 @@ pub(crate) async fn rfq_purchase_purpose(
 /// locks in the reviewed pre-snapshot order. This is only the TS read-phase
 /// gate: the purchase boundary, shadow telemetry and post-effects checks must
 /// still run before any command can commit.
+#[cfg(test)]
 pub(crate) async fn inspect_rfq_purchase(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -292,6 +326,7 @@ pub(crate) async fn inspect_rfq_purchase(
 
 /// Caller retains the actual Identity authorizer transaction, revalidates it
 /// and performs the original purchase decision before treating a match as replay.
+#[cfg(test)]
 pub(crate) async fn compare_rfq_receipt<'a>(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -330,6 +365,7 @@ pub(crate) async fn compare_rfq_receipt<'a>(
 /// Fresh-only observation. A matching historical receipt still needs replay
 /// authorization and is never converted to this witness. This is not a
 /// purchase, request approval or command-writer grant.
+#[cfg(test)]
 pub(crate) struct FreshRfqReplayWitness<'a> {
     actor: &'a AuthorizedWorkContext,
     receipt: &'a CurrentRfqReceipt,
@@ -337,6 +373,7 @@ pub(crate) struct FreshRfqReplayWitness<'a> {
     key: String,
     record_id: String,
 }
+#[cfg(test)]
 impl FreshRfqReplayWitness<'_> {
     pub(crate) async fn require_for(
         &self,
@@ -361,6 +398,7 @@ impl FreshRfqReplayWitness<'_> {
         ))
     }
 }
+#[cfg(test)]
 pub(crate) async fn fresh_rfq_replay_witness<'a>(
     c: &mut PgConnection,
     actor: &'a AuthorizedWorkContext,
@@ -385,6 +423,7 @@ pub(crate) async fn fresh_rfq_replay_witness<'a>(
 
 /// Combines only the historical assertion and fresh receipt observations. It
 /// remains non-authorizing and cannot be passed to an owner writer.
+#[cfg(test)]
 pub(crate) async fn rfq_observations_match(
     c: &mut PgConnection,
     fresh: &FreshRfqReplayWitness<'_>,

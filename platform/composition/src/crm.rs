@@ -21,8 +21,9 @@ use erpx_crm_server::public::activities_http::{
 };
 use erpx_crm_server::public::activities_native::{
     ActivityActor, ActivityChangeInput, ActivityChangePlan, ActivityCreateInput,
-    ActivityCreatePlan, ActivityFacts, PgCrmActivityCommands, PreparedCrmActivityReassign,
-    RetainedCrmActivityReassign, create_record_id, require_lead_open, validate_change,
+    ActivityCreatePlan, ActivityFacts, InsertActivityArgs, PgCrmActivityCommands,
+    PreparedCrmActivityReassign, RetainedCrmActivityReassign, UpdateActivityArgs,
+    create_record_id, require_lead_open, validate_change,
     validate_create,
 };
 use erpx_crm_server::public::activity_source::{
@@ -36,7 +37,8 @@ use erpx_crm_server::public::leads_http::{
     CrmLeadCommandHttpTarget, crm_lead_command_http_router,
 };
 use erpx_crm_server::public::leads_native::{
-    ChangedCrmLeadFacts, ChangedCrmOpportunityFacts, LeadActor, LeadChangeInput, LeadChangeReceipt,
+    ChangedCrmLeadFacts, ChangedCrmOpportunityFacts, CrmQualificationArgs, LeadActor,
+    LeadChangeInput, LeadChangeReceipt,
     OpportunityChangeInput, OpportunityChangeReceipt, OwnedCrmQualificationRetention,
     PgCrmLeadCommands, PreparedLeadChange, PreparedOpportunityChange, QualifiedCrmLeadFacts,
     RetainedCrmLeadChange, RetainedCrmOpportunityChange, apply_crm_qualification_retained,
@@ -49,8 +51,8 @@ use erpx_crm_server::public::pipeline::{
     PgCrmPipelineRead, crm_pipeline,
 };
 use erpx_crm_server::public::pipeline_http::{
-    CrmPipelineHttpBackend, CrmPipelineHttpFuture, CrmPipelineHttpReadRequest,
-    CrmPipelineHttpResponse,
+    CrmPipelineHttpBackend, CrmPipelineHttpCloseRequest, CrmPipelineHttpFuture,
+    CrmPipelineHttpReadRequest, CrmPipelineHttpResponse,
 };
 use erpx_finance_server::public::field_service_customer::{
     lock_field_service_customer_sources, read_current_field_service_customer,
@@ -765,6 +767,7 @@ pub struct CrmBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     service: Arc<CrmService<C>>,
+    commands: Arc<CrmCommandService<C>>,
 }
 
 impl<C: Clock + Send + Sync + 'static> CrmBackend<C> {
@@ -773,10 +776,16 @@ impl<C: Clock + Send + Sync + 'static> CrmBackend<C> {
         scopes: Arc<dyn BusinessScopeSlugs>,
         service: Arc<CrmService<C>>,
     ) -> Self {
+        let commands = Arc::new(CrmCommandService::new(
+            service.authorizer.clone(),
+            service.configuration.clone(),
+            service.clock.clone(),
+        ));
         Self {
             policy,
             scopes,
             service,
+            commands,
         }
     }
 
@@ -802,6 +811,51 @@ impl<C: Clock + Send + Sync + 'static> CrmBackend<C> {
     }
 }
 
+fn require_pipeline_close(
+    lead_id: &str,
+    command: &OpportunityChangeInput,
+) -> Result<(), BusinessError> {
+    if lead_id.is_empty() || command.expected_version < 1 || command.lead_version < 1 {
+        return Err(command_request_invalid());
+    }
+    let extra_free = command.quote_id.is_none()
+        && command.quote_version.is_none()
+        && command.reservation_id.is_none()
+        && command.property_id.is_none();
+    match command.action.as_str() {
+        "win" => {
+            let sales_id = command.sales_id.as_deref().filter(|value| {
+                !value.is_empty()
+                    && value.chars().count() <= 200
+                    && !value.chars().any(char::is_control)
+            });
+            if !extra_free
+                || command.loss_reason.is_some()
+                || sales_id.is_none()
+                || command.sales_version.is_none_or(|value| value < 1)
+            {
+                return Err(command_request_invalid());
+            }
+        }
+        "lose" => {
+            if !extra_free
+                || command.sales_id.is_some()
+                || command.sales_version.is_some()
+                || !command.loss_reason.as_deref().is_some_and(|value| {
+                    matches!(
+                        value,
+                        "price" | "availability" | "competitor" | "timing" | "no_response" | "other"
+                    )
+                })
+            {
+                return Err(command_request_invalid());
+            }
+        }
+        _ => return Err(command_request_invalid()),
+    }
+    Ok(())
+}
+
 impl<C: Clock + Send + Sync + 'static> CrmPipelineHttpBackend for CrmBackend<C> {
     fn read<'a>(
         &'a self,
@@ -809,11 +863,80 @@ impl<C: Clock + Send + Sync + 'static> CrmPipelineHttpBackend for CrmBackend<C> 
     ) -> CrmPipelineHttpFuture<'a, CrmPipelineHttpResponse> {
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
+            if let Some(id) = request.lead_id {
+                let detail = self.service
+                    .workspace_detail(
+                        request.host,
+                        proof,
+                        selection,
+                        Some(id.to_owned()),
+                        request.include_support,
+                    )
+                    .await
+                    .map_err(business)?;
+                return Ok(CrmPipelineHttpResponse {
+                    data: detail.data,
+                    context: detail.context,
+                });
+            }
             let query = request.query.clone();
             self.service
                 .read(request.host, proof, move || Ok(selection), query)
                 .await
                 .map_err(business)
+        })
+    }
+
+    fn close<'a>(
+        &'a self,
+        request: CrmPipelineHttpCloseRequest<'a>,
+    ) -> CrmPipelineHttpFuture<'a, CrmPipelineHttpResponse> {
+        Box::pin(async move {
+            let (proof, mut selection) = command_context(
+                self.policy.as_ref(),
+                self.scopes.as_ref(),
+                self.service.company(),
+                request.headers,
+            )?;
+            selection.mutation = true;
+            require_pipeline_close(request.lead_id, request.command)?;
+            let expected_stage = match request.command.action.as_str() {
+                "win" => "won",
+                _ => "lost",
+            };
+            let version = request
+                .command
+                .expected_version
+                .checked_add(1)
+                .ok_or_else(command_changed)?;
+            let lead_version = request
+                .command
+                .lead_version
+                .checked_add(1)
+                .ok_or_else(command_changed)?;
+            let data = self
+                .commands
+                .change_opportunity(
+                    request.host,
+                    proof,
+                    selection,
+                    request.key.clone(),
+                    request.lead_id.to_owned(),
+                    request.command.clone(),
+                )
+                .await
+                .map_err(business)?;
+            if data.get("id").and_then(Value::as_str) != Some(request.lead_id)
+                || data.get("version").and_then(Value::as_i64) != Some(version)
+                || data.get("leadVersion").and_then(Value::as_i64) != Some(lead_version)
+                || data.get("stage").and_then(Value::as_str) != Some(expected_stage)
+            {
+                return Err(command_changed());
+            }
+            Ok(CrmPipelineHttpResponse {
+                data,
+                context: serde_json::json!({"companyId": self.service.company().as_str()}),
+            })
         })
     }
 }
@@ -1401,7 +1524,7 @@ impl<W: Clock + Sync> Effects<'_, W> {
         let locks = self
             .recipient_locks
             .as_ref()
-            .ok_or_else(|| command_changed())?;
+            .ok_or_else(command_changed)?;
         let recipient = inspect_sales_recipient(
             c,
             locks,
@@ -1781,13 +1904,15 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                 let actor = actor_for(self.current)?;
                 let retained = apply_crm_qualification_retained(
                     c,
-                    &actor,
-                    self.command.lead_id(),
-                    &command_key,
-                    &input,
-                    &currency,
-                    &link,
-                    now,
+                    CrmQualificationArgs {
+                        actor: &actor,
+                        lead_id: self.command.lead_id(),
+                        command_key: &command_key,
+                        input: &input,
+                        currency: &currency,
+                        link: &link,
+                        now,
+                    },
                 )
                 .await?;
                 let facts = qualified_lead_notification_facts(retained.facts());
@@ -2089,6 +2214,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
                         {
                             return Err(scope().into());
                         }
+                        current.require_permission("commerce.sales")?;
                         current.require_permission("commerce.read")?;
                         let command = CrmLeadCommand::Opportunity {
                             key,
@@ -2824,15 +2950,15 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for ActivityEffects<'_, W> {
             PreparedActivity::Create(prepared) => {
                 let id = create_record_id(&command_key);
                 PgCrmActivityCommands::new(c)
-                    .insert_activity(
-                        &actor.company_id,
-                        &id,
-                        &command_key,
-                        &actor.user_id,
-                        &prepared.plan,
-                        &prepared.input,
+                    .insert_activity(InsertActivityArgs {
+                        company_id: &actor.company_id,
+                        record_id: &id,
+                        command_key: &command_key,
+                        created_by: &actor.user_id,
+                        plan: &prepared.plan,
+                        input: &prepared.input,
                         now,
-                    )
+                    })
                     .await?;
                 let source = StoredActivityNotice {
                     facts: CrmActivityNotificationFacts {
@@ -2859,16 +2985,16 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for ActivityEffects<'_, W> {
             PreparedActivity::Change(prepared) => {
                 let activity_id = self.command.record_id();
                 PgCrmActivityCommands::new(c)
-                    .update_activity(
-                        &actor.company_id,
-                        &activity_id,
-                        &command_key,
-                        &actor.user_id,
-                        &prepared.record,
-                        &prepared.input,
-                        &prepared.plan,
+                    .update_activity(UpdateActivityArgs {
+                        company_id: &actor.company_id,
+                        record_id: &activity_id,
+                        command_key: &command_key,
+                        actor_id: &actor.user_id,
+                        record: &prepared.record,
+                        input: &prepared.input,
+                        plan: &prepared.plan,
                         now,
-                    )
+                    })
                     .await?;
                 let source = StoredActivityNotice {
                     facts: CrmActivityNotificationFacts {
@@ -4096,5 +4222,166 @@ impl<C: Clock + Send + Sync + 'static>
                 .await
                 .map_err(business)
         })
+    }
+}
+
+fn identities_access(purchases: &CrmWorkspacePurchases) -> (bool, bool, bool) {
+    let crm = purchases
+        .crm
+        .as_ref()
+        .is_some_and(|controls| controls.history);
+    let hotel = purchases
+        .hotel
+        .as_ref()
+        .is_some_and(|controls| controls.history);
+    (
+        !purchases.enforced || crm,
+        !purchases.enforced || hotel,
+        purchases.enforced,
+    )
+}
+
+impl<C: Clock + Send + Sync + 'static> CrmService<C> {
+    pub async fn identities(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+    ) -> Result<
+        erpx_crm_server::public::identities::CrmIdentitiesHttpResponse,
+        Error,
+    > {
+        use erpx_crm_server::public::identities::{
+            CrmIdentitiesActor, PgCrmIdentities, crm_identities,
+        };
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(move || Ok(selection)),
+                Self::access(),
+                CrmSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let now = clock.now();
+                        let purchases =
+                            workspace_purchases(&mut *connection, &holding, &company, now)
+                                .await?;
+                        let (crm_purchased, hotel_history, filtered) =
+                            identities_access(&purchases);
+                        let workspace = current.selection().workspace();
+                        let actor = CrmIdentitiesActor {
+                            user_id: current.user_id().as_str().to_owned(),
+                            company_id: workspace.company_id.clone(),
+                            branch_id: workspace
+                                .branch_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            department_id: workspace
+                                .department_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            modules: current.modules().to_vec(),
+                            crm_purchased,
+                            hotel_history,
+                            filtered,
+                            expires_at: current.expires_at(),
+                        };
+                        let mut repository = PgCrmIdentities::new(connection);
+                        let view = crm_identities(&actor, &mut repository, now).await?;
+                        let data = serde_json::to_value(&view).map_err(|_| unavailable())?;
+                        Ok(
+                            erpx_crm_server::public::identities::CrmIdentitiesHttpResponse {
+                                data,
+                                context: serde_json::json!({
+                                    "companyId": actor.company_id.as_str()
+                                }),
+                            },
+                        )
+                    })
+                },
+            )
+            .await
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static>
+    erpx_crm_server::public::identities::CrmIdentitiesHttpBackend for CrmBackend<C>
+{
+    fn read<'a>(
+        &'a self,
+        request: erpx_crm_server::public::identities::CrmIdentitiesReadRequest<'a>,
+    ) -> erpx_crm_server::public::identities::CrmIdentitiesHttpFuture<
+        'a,
+        erpx_crm_server::public::identities::CrmIdentitiesHttpResponse,
+    > {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .identities(request.host, proof, selection)
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+#[cfg(test)]
+mod identities_tests {
+    use super::*;
+    use erpx_crm_server::public::pipeline::CrmPurchaseControls;
+
+    fn controls(history: bool) -> Option<CrmPurchaseControls> {
+        Some(CrmPurchaseControls {
+            new_work: history,
+            settle_existing: history,
+            history,
+            revision: "revision-1".to_owned(),
+        })
+    }
+
+    fn purchases(
+        enforced: bool,
+        crm: Option<CrmPurchaseControls>,
+        hotel: Option<CrmPurchaseControls>,
+    ) -> CrmWorkspacePurchases {
+        CrmWorkspacePurchases {
+            enforced,
+            crm,
+            marketing: None,
+            hotel,
+        }
+    }
+
+    #[test]
+    fn billing_disabled_keeps_unfiltered_identified_access() {
+        let access = identities_access(&CrmWorkspacePurchases::billing_disabled());
+        assert_eq!(access, (true, true, false));
+    }
+
+    #[test]
+    fn enforced_history_decides_purchase_and_hotel_flags() {
+        let access = identities_access(&purchases(true, controls(true), controls(false)));
+        assert_eq!(access, (true, false, true));
+        let access = identities_access(&purchases(true, controls(false), controls(true)));
+        assert_eq!(access, (false, true, true));
+    }
+
+    #[test]
+    fn enforced_missing_control_fails_closed() {
+        let access = identities_access(&purchases(true, None, None));
+        assert_eq!(access, (false, false, true));
     }
 }

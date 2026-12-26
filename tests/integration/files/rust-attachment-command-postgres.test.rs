@@ -5,11 +5,21 @@
 use erpx_files_server::public::attachment_command::{
     AttachmentWithdrawAuthority, WithdrawAttachmentRequest, WithdrawTarget, withdraw_attachment,
 };
+use erpx_files_server::public::attachment_create_set::{
+    AttachmentCreateSetAuthority, AttachmentIntakeReadiness,
+};
+use erpx_files_server::public::attachment_read::{
+    AttachmentReader, AttachmentTarget, AttachmentTargetScope,
+};
+use erpx_files_server::public::attachment_reserve::{
+    AttachmentReserveEnvironment, PostgresAttachmentReserve, ReserveFileInput,
+    reserve_attachment_file,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PgWorkFuture,
     TransactionOptions, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use sqlx::{Connection, PgConnection};
 use std::sync::{
     Arc,
@@ -922,6 +932,185 @@ async fn withdraw_replay_requires_the_original_audit_receipt() {
         .await
         .unwrap();
         assert!(replay.replay);
+    })
+    .await;
+}
+
+#[derive(Clone)]
+struct StaleVersionAuthority {
+    version: i64,
+    calls: Arc<AtomicUsize>,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl StaleVersionAuthority {
+    fn scope(
+        &self,
+        reader: &AttachmentReader,
+        target: &AttachmentTarget<'_>,
+    ) -> AttachmentTargetScope {
+        self.seen.lock().unwrap().push(format!(
+            "{}|{}|{}|{}",
+            target.target_type, target.target_id, target.purpose_key, target.component_kind
+        ));
+        AttachmentTargetScope {
+            company_id: reader.company_id().clone(),
+            branch_id: reader.branch_id().map(str::to_owned),
+            department_id: reader.department_id().map(str::to_owned),
+            version: self.version,
+        }
+    }
+}
+
+impl AttachmentCreateSetAuthority for StaleVersionAuthority {
+    fn authorize_read<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        reader: &'a AttachmentReader,
+        target: &'a AttachmentTarget<'a>,
+    ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.scope(reader, target))
+        })
+    }
+
+    fn authorize_write<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        reader: &'a AttachmentReader,
+        target: &'a AttachmentTarget<'a>,
+    ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.scope(reader, target))
+        })
+    }
+
+    fn lock_leave_mutation<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        reader: &'a AttachmentReader,
+        target: &'a AttachmentTarget<'a>,
+        _: i64,
+    ) -> PgWorkFuture<'a, Option<AttachmentTargetScope>, BusinessError> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(self.scope(reader, target)))
+        })
+    }
+
+    fn intake_readiness<'a>(
+        &'a self,
+        v2_enabled_effective: bool,
+    ) -> PgWorkFuture<'a, AttachmentIntakeReadiness, BusinessError> {
+        Box::pin(async move {
+            Ok(AttachmentIntakeReadiness {
+                enabled: v2_enabled_effective,
+                ready: true,
+                preview_ready: true,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn reserve_rejects_stale_target_version_without_minting() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (set, _) = seed(
+            &pool,
+            "stale-reserve",
+            "company",
+            "asset",
+            "asset-1",
+            "draft",
+            "draft",
+            "actor",
+            None,
+            None,
+        )
+        .await;
+        let authority = StaleVersionAuthority {
+            version: 4,
+            calls: Arc::new(AtomicUsize::new(0)),
+            seen: Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let reader = AttachmentReader::new(
+            "actor",
+            CompanyId::new("company").unwrap(),
+            Some("branch".into()),
+            None,
+            9_999_999_999_999,
+        )
+        .unwrap();
+        let input = ReserveFileInput {
+            filename: "evidence.pdf".into(),
+            media_type: "application/pdf".into(),
+            bytes: 100,
+            caption: None,
+            supersedes_link_id: None,
+        };
+        let error = run(&pool, {
+            let authority = authority.clone();
+            let set = set.clone();
+            move |c| {
+                Box::pin(async move {
+                    let ports = PostgresAttachmentReserve::new(authority);
+                    reserve_attachment_file(
+                        c,
+                        &ports,
+                        &reader,
+                        "holding-1",
+                        &set,
+                        &input,
+                        "reserve-key-1",
+                        "/uploads",
+                        &AttachmentReserveEnvironment {
+                            v2_enabled: true,
+                            uploads_frozen: false,
+                        },
+                        5_000,
+                    )
+                    .await
+                })
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(BusinessError {
+                kind: FailureKind::Conflict,
+                code: "ATTACHMENT_TARGET_CHANGED",
+                ..
+            })
+        ));
+        assert_eq!(authority.calls.load(Ordering::SeqCst), 1);
+        let seen = authority.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0], "asset|asset-1|manual|record");
+        let intents: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM upload_intents WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(intents, 0);
+        let links: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM attachment_links WHERE set_id=$1")
+                .bind(&set)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(links, 1);
+        let reserved_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM attachment_events WHERE set_id=$1 AND action='file.reserved'",
+        )
+        .bind(&set)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(reserved_events, 0);
     })
     .await;
 }

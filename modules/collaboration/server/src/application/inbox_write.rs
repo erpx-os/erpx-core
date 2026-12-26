@@ -64,6 +64,37 @@ pub struct CandidateFacts {
     pub source_id: String,
 }
 
+pub struct CommitNotice<'a> {
+    pub connection: Option<&'a mut PgConnection>,
+    pub actor: &'a InboxActor,
+    pub key: &'a str,
+    pub operation: &'a str,
+    pub fingerprint: &'a str,
+    pub result: &'a NoticeReceipt,
+    pub now: i64,
+}
+
+pub struct InsertNotice<'a> {
+    pub connection: Option<&'a mut PgConnection>,
+    pub notice_id: &'a str,
+    pub actor: &'a InboxActor,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub audience_json: &'a str,
+    pub recipient_count: i64,
+    pub now: i64,
+}
+
+pub struct InsertEvent<'a> {
+    pub connection: Option<&'a mut PgConnection>,
+    pub event_id: &'a str,
+    pub actor: &'a InboxActor,
+    pub key: &'a str,
+    pub source_id: &'a str,
+    pub preview: &'a str,
+    pub now: i64,
+}
+
 /// Owner repository port. The Postgres adapter in this crate implements
 /// the collaboration-owned statements and the ledger rows; the identity /
 /// organization statements stay composition ports reached through the
@@ -82,13 +113,7 @@ pub trait InboxWriteRepository: Send {
 
     fn commit_notice<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        actor: &'a InboxActor,
-        key: &'a str,
-        operation: &'a str,
-        fingerprint: &'a str,
-        result: &'a NoticeReceipt,
-        now: i64,
+        commit: CommitNotice<'a>,
     ) -> InboxWriteFuture<'a, ()>;
 
     /// `pc_role_allows_query(role, company, "inbox.notice.broadcast")`.
@@ -134,25 +159,12 @@ pub trait InboxWriteRepository: Send {
 
     fn insert_notice<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        notice_id: &'a str,
-        actor: &'a InboxActor,
-        title: &'a str,
-        body: &'a str,
-        audience_json: &'a str,
-        recipient_count: i64,
-        now: i64,
+        insert: InsertNotice<'a>,
     ) -> InboxWriteFuture<'a, ()>;
 
     fn insert_event<'a>(
         &'a mut self,
-        connection: Option<&'a mut PgConnection>,
-        event_id: &'a str,
-        actor: &'a InboxActor,
-        key: &'a str,
-        source_id: &'a str,
-        preview: &'a str,
-        now: i64,
+        insert: InsertEvent<'a>,
     ) -> InboxWriteFuture<'a, ()>;
 
     fn event_id_by_key<'a>(
@@ -359,16 +371,16 @@ pub async fn send_notice<R: InboxWriteRepository>(
         None => named_audience_text(&ids),
     };
     repository
-        .insert_notice(
-            connection.as_deref_mut(),
-            &id,
+        .insert_notice(InsertNotice {
+            connection: connection.as_deref_mut(),
+            notice_id: &id,
             actor,
-            &input.title,
-            &input.body,
-            &audience_json,
-            ids.len() as i64,
+            title: &input.title,
+            body: &input.body,
+            audience_json: &audience_json,
+            recipient_count: ids.len() as i64,
             now,
-        )
+        })
         .await?;
 
     // Retained publishInboxEvent for the notice row: one event keyed
@@ -377,15 +389,15 @@ pub async fn send_notice<R: InboxWriteRepository>(
     let event_key = format!("notice:{id}");
     let provisional_event_id = format!("notice-event-{id}");
     repository
-        .insert_event(
-            connection.as_deref_mut(),
-            &provisional_event_id,
+        .insert_event(InsertEvent {
+            connection: connection.as_deref_mut(),
+            event_id: &provisional_event_id,
             actor,
-            &event_key,
-            &id,
-            &notice_preview(&input.title, &input.body),
+            key: &event_key,
+            source_id: &id,
+            preview: &notice_preview(&input.title, &input.body),
             now,
-        )
+        })
         .await?;
     let event_id = repository
         .event_id_by_key(connection.as_deref_mut(), actor, &event_key)
@@ -411,15 +423,15 @@ pub async fn send_notice<R: InboxWriteRepository>(
     }
 
     repository
-        .commit_notice(
-            connection.as_deref_mut(),
+        .commit_notice(CommitNotice {
+            connection,
             actor,
             key,
-            NOTICE_SEND_OPERATION,
-            &fingerprint,
-            &result,
+            operation: NOTICE_SEND_OPERATION,
+            fingerprint: &fingerprint,
+            result: &result,
             now,
-        )
+        })
         .await?;
     Ok(result)
 }
@@ -458,10 +470,18 @@ async fn resolve_visible<R: InboxWriteRepository, V: InboxVisibilityPort>(
                 return Ok(false);
             }
             visibility
-                .staff_visible(connection.as_deref_mut(), actor, candidate)
+                .staff_visible(connection, actor, candidate)
                 .await
         }
     }
+}
+
+pub struct StateChange<'a> {
+    pub actor: &'a InboxActor,
+    pub id: &'a str,
+    pub state: InboxStateInput,
+    pub key: &'a str,
+    pub now: i64,
 }
 
 /// Retained `changeInboxState` including the adapter's native-owned
@@ -471,12 +491,15 @@ pub async fn change_inbox_state<R: InboxWriteRepository, V: InboxVisibilityPort,
     repository: &mut R,
     visibility: &mut V,
     field: &mut F,
-    actor: &InboxActor,
-    id: &str,
-    state: InboxStateInput,
-    key: &str,
-    now: i64,
+    change: StateChange<'_>,
 ) -> InboxWriteResult<InboxStateReceipt> {
+    let StateChange {
+        actor,
+        id,
+        state,
+        key,
+        now,
+    } = change;
     if repository
         .delivery_native_owned(connection.as_deref_mut(), actor, id)
         .await?
@@ -503,7 +526,7 @@ pub async fn change_inbox_state<R: InboxWriteRepository, V: InboxVisibilityPort,
         .await?;
     if candidate.event_id.starts_with("legacy:") {
         repository
-            .change_legacy_state(connection.as_deref_mut(), actor, id, read_at)
+            .change_legacy_state(connection, actor, id, read_at)
             .await?;
     }
     Ok(InboxStateReceipt {
@@ -567,13 +590,7 @@ mod tests {
         }
         fn commit_notice<'a>(
             &'a mut self,
-            _c: Option<&'a mut PgConnection>,
-            _a: &'a InboxActor,
-            _k: &'a str,
-            _o: &'a str,
-            _f: &'a str,
-            _r: &'a NoticeReceipt,
-            _n: i64,
+            _commit: CommitNotice<'a>,
         ) -> InboxWriteFuture<'a, ()> {
             Box::pin(async move { unreachable!("send path is not exercised here") })
         }
@@ -621,26 +638,13 @@ mod tests {
         }
         fn insert_notice<'a>(
             &'a mut self,
-            _c: Option<&'a mut PgConnection>,
-            _id: &'a str,
-            _a: &'a InboxActor,
-            _t: &'a str,
-            _b: &'a str,
-            _aj: &'a str,
-            _rc: i64,
-            _now: i64,
+            _insert: InsertNotice<'a>,
         ) -> InboxWriteFuture<'a, ()> {
             Box::pin(async move { unreachable!("send path is not exercised here") })
         }
         fn insert_event<'a>(
             &'a mut self,
-            _c: Option<&'a mut PgConnection>,
-            _eid: &'a str,
-            _a: &'a InboxActor,
-            _k: &'a str,
-            _sid: &'a str,
-            _p: &'a str,
-            _now: i64,
+            _insert: InsertEvent<'a>,
         ) -> InboxWriteFuture<'a, ()> {
             Box::pin(async move { unreachable!("send path is not exercised here") })
         }
@@ -820,14 +824,16 @@ mod tests {
             &mut repo,
             &mut visibility,
             &mut field,
-            &actor(),
-            "d-1",
-            InboxStateInput {
-                read: Some(true),
-                archived: None,
+            StateChange {
+                actor: &actor(),
+                id: "d-1",
+                state: InboxStateInput {
+                    read: Some(true),
+                    archived: None,
+                },
+                key: "key-1",
+                now: 100,
             },
-            "key-1",
-            100,
         )
         .await
         .unwrap();
@@ -856,14 +862,16 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                InboxStateInput {
-                    read: Some(true),
-                    archived: None,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state: InboxStateInput {
+                        read: Some(true),
+                        archived: None,
+                    },
+                    key: "key-1",
+                    now: 100,
                 },
-                "key-1",
-                100,
             )
             .await
             .unwrap_err(),
@@ -885,14 +893,16 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                InboxStateInput {
-                    read: Some(true),
-                    archived: None,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state: InboxStateInput {
+                        read: Some(true),
+                        archived: None,
+                    },
+                    key: "key-1",
+                    now: 100,
                 },
-                "key-1",
-                100,
             )
             .await
             .unwrap_err(),
@@ -909,14 +919,16 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                InboxStateInput {
-                    read: Some(true),
-                    archived: None,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state: InboxStateInput {
+                        read: Some(true),
+                        archived: None,
+                    },
+                    key: "key-1",
+                    now: 100,
                 },
-                "key-1",
-                100,
             )
             .await
             .unwrap_err(),
@@ -934,14 +946,16 @@ mod tests {
             &mut repo,
             &mut visibility,
             &mut field,
-            &actor(),
-            "d-1",
-            InboxStateInput {
-                read: Some(true),
-                archived: None,
+            StateChange {
+                actor: &actor(),
+                id: "d-1",
+                state: InboxStateInput {
+                    read: Some(true),
+                    archived: None,
+                },
+                key: "key-1",
+                now: 100,
             },
-            "key-1",
-            100,
         )
         .await
         .unwrap();
@@ -964,14 +978,16 @@ mod tests {
             &mut repo,
             &mut visibility,
             &mut field,
-            &actor(),
-            "d-1",
-            InboxStateInput {
-                read: Some(false),
-                archived: Some(false),
+            StateChange {
+                actor: &actor(),
+                id: "d-1",
+                state: InboxStateInput {
+                    read: Some(false),
+                    archived: Some(false),
+                },
+                key: "key-1",
+                now: 100,
             },
-            "key-1",
-            100,
         )
         .await
         .unwrap();
@@ -995,11 +1011,13 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                state,
-                "key-1",
-                100,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state,
+                    key: "key-1",
+                    now: 100,
+                },
             )
             .await
             .unwrap_err(),
@@ -1013,11 +1031,13 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                state,
-                "key-1",
-                100,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state,
+                    key: "key-1",
+                    now: 100,
+                },
             )
             .await
             .unwrap_err(),
@@ -1036,14 +1056,16 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                InboxStateInput {
-                    read: Some(true),
-                    archived: None,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state: InboxStateInput {
+                        read: Some(true),
+                        archived: None,
+                    },
+                    key: "key-1",
+                    now: 100,
                 },
-                "key-1",
-                100,
             )
             .await
             .unwrap_err(),
@@ -1068,11 +1090,13 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                state,
-                "key-1",
-                100,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state,
+                    key: "key-1",
+                    now: 100,
+                },
             )
             .await
             .unwrap_err(),
@@ -1088,11 +1112,13 @@ mod tests {
             &mut repo,
             &mut visibility,
             &mut field,
-            &actor(),
-            "d-1",
-            state,
-            "key-1",
-            100,
+            StateChange {
+                actor: &actor(),
+                id: "d-1",
+                state,
+                key: "key-1",
+                now: 100,
+            },
         )
         .await
         .unwrap();
@@ -1113,14 +1139,16 @@ mod tests {
             &mut repo,
             &mut visibility,
             &mut field,
-            &actor(),
-            "d-1",
-            InboxStateInput {
-                read: Some(true),
-                archived: None,
+            StateChange {
+                actor: &actor(),
+                id: "d-1",
+                state: InboxStateInput {
+                    read: Some(true),
+                    archived: None,
+                },
+                key: "key-1",
+                now: 100,
             },
-            "key-1",
-            100,
         )
         .await
         .unwrap();
@@ -1139,14 +1167,16 @@ mod tests {
             &mut repo,
             &mut visibility,
             &mut field,
-            &actor(),
-            "d-1",
-            InboxStateInput {
-                read: Some(false),
-                archived: Some(true),
+            StateChange {
+                actor: &actor(),
+                id: "d-1",
+                state: InboxStateInput {
+                    read: Some(false),
+                    archived: Some(true),
+                },
+                key: "key-1",
+                now: 100,
             },
-            "key-1",
-            100,
         )
         .await
         .unwrap();
@@ -1168,14 +1198,16 @@ mod tests {
                 &mut repo,
                 &mut visibility,
                 &mut field,
-                &actor(),
-                "d-1",
-                InboxStateInput {
-                    read: Some(true),
-                    archived: None,
+                StateChange {
+                    actor: &actor(),
+                    id: "d-1",
+                    state: InboxStateInput {
+                        read: Some(true),
+                        archived: None,
+                    },
+                    key: "key-1",
+                    now: 100,
                 },
-                "key-1",
-                100,
             )
             .await
             .unwrap_err(),
@@ -1268,14 +1300,15 @@ mod tests {
         }
         fn commit_notice<'a>(
             &'a mut self,
-            _c: Option<&'a mut PgConnection>,
-            _a: &'a InboxActor,
-            key: &'a str,
-            operation: &'a str,
-            _f: &'a str,
-            result: &'a NoticeReceipt,
-            now: i64,
+            commit: CommitNotice<'a>,
         ) -> InboxWriteFuture<'a, ()> {
+            let CommitNotice {
+                key,
+                operation,
+                result,
+                now,
+                ..
+            } = commit;
             Box::pin(async move {
                 self.commits.push((
                     key.to_owned(),
@@ -1346,15 +1379,17 @@ mod tests {
         }
         fn insert_notice<'a>(
             &'a mut self,
-            _c: Option<&'a mut PgConnection>,
-            id: &'a str,
-            _a: &'a InboxActor,
-            title: &'a str,
-            body: &'a str,
-            audience_json: &'a str,
-            recipient_count: i64,
-            now: i64,
+            insert: InsertNotice<'a>,
         ) -> InboxWriteFuture<'a, ()> {
+            let InsertNotice {
+                notice_id: id,
+                title,
+                body,
+                audience_json,
+                recipient_count,
+                now,
+                ..
+            } = insert;
             Box::pin(async move {
                 self.notices.push((
                     id.to_owned(),
@@ -1369,14 +1404,16 @@ mod tests {
         }
         fn insert_event<'a>(
             &'a mut self,
-            _c: Option<&'a mut PgConnection>,
-            event_id: &'a str,
-            _a: &'a InboxActor,
-            key: &'a str,
-            source_id: &'a str,
-            preview: &'a str,
-            now: i64,
+            insert: InsertEvent<'a>,
         ) -> InboxWriteFuture<'a, ()> {
+            let InsertEvent {
+                event_id,
+                key,
+                source_id,
+                preview,
+                now,
+                ..
+            } = insert;
             Box::pin(async move {
                 self.events.push((
                     event_id.to_owned(),

@@ -53,7 +53,7 @@ pub(crate) fn decimal_units_with_max(
     {
         return Err("Money must be a decimal string.".into());
     }
-    if fraction.len() > usize::from(scale)
+    if fraction.chars().count() > usize::from(scale)
         && fraction.as_bytes()[usize::from(scale)..]
             .iter()
             .any(|byte| *byte != b'0')

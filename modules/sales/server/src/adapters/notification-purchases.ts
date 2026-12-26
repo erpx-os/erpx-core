@@ -4,7 +4,7 @@ import type {WorkContext} from '@erpx/identity-access-server/public/authorizatio
 import {samePerson} from '@erpx/platform-contracts/iam';
 import {requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';
 import {checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {nativeSalesReadRows} from "./native-sales-read";

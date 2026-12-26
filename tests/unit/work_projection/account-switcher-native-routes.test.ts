@@ -7,9 +7,9 @@ import { readFile } from "node:fs/promises";
  * `rust-account-switcher-http.test.rs`; this test pins the shared wire
  * contract (paths, cache header, gate/error codes and CAS ordering facts)
  * between the TS adapter being retired and its Rust successor so the two
- * cannot drift silently. `accountContinueRequest` has no Rust successor in
- * this slice (documented blocker in the Rust adapter), so its TS export is
- * pinned as still present for the lead's follow-up slice.
+ * cannot drift silently. The `accountContinueRequest` successor is
+ * `GET /account/continue` in the Rust adapter; its TS export is pinned as
+ * still present until the TS adapter retires.
  */
 const read = (relative: string) =>
   readFile(new URL(`../../../${relative}`, import.meta.url), "utf8");
@@ -96,12 +96,15 @@ describe("native account-switcher routes", () => {
     expect(tsSource).toContain("8192");
   });
 
-  it("documents continue as blocked, with the TS export still present", async () => {
+  it("registers the continue page route with the TS export still present", async () => {
     const [rustSource, tsSource] = await Promise.all([rust(), ts()]);
     expect(rustSource).toContain("accountContinueRequest");
     expect(rustSource).toContain("account-switcher.ts:110-139");
+    expect(rustSource).toContain('"/account/continue"');
+    expect(rustSource).toContain("get(continue_handler)");
     expect(tsSource).toContain("export async function accountContinueRequest");
-    // No Rust route is registered for the redirect layer in this slice.
+    expect(tsSource).toContain("erpx:account-resumed");
+    expect(rustSource).toContain("erpx:account-resumed");
     expect(rustSource).not.toContain('"/api/v1/account/continue"');
   });
 });

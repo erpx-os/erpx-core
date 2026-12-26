@@ -91,6 +91,7 @@ impl<C: Clock + Send + Sync>
         let actor = self.current;
         if actor.holding_id() != &self.config.holding
             || actor.selection().workspace().company_id != self.config.company
+            || actor.selection().assignment().company_id != self.config.company
             || self.clock.now().get() >= actor.expires_at()
         {
             return Err(changed().into());
@@ -169,6 +170,7 @@ impl<'a, C: Clock + Send + Sync> FinanceFieldJournalIntakeAuthority<'a, C> {
         if !std::ptr::eq(current, self.current)
             || current.holding_id() != &self.config.holding
             || current.selection().workspace().company_id != self.config.company
+            || current.selection().assignment().company_id != self.config.company
             || self.clock.now().get() >= current.expires_at()
         {
             return Err(changed());

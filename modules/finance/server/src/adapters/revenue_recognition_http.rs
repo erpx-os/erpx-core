@@ -45,6 +45,7 @@ pub trait RevenueRecognitionHttpBackend: Send + Sync {
 pub struct RevenueRecognitionHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
@@ -52,7 +53,7 @@ pub struct RevenueRecognitionHttpTarget {
 }
 
 struct RevenueRecognitionHttpState {
-    targets: BTreeMap<(String, String), RevenueRecognitionHttpTarget>,
+    targets: BTreeMap<(String, String, String), RevenueRecognitionHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -115,9 +116,17 @@ pub fn revenue_recognition_router(
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
+            || target.company_id.is_empty()
             || !valid_origin(&target.origin)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(BusinessError::invalid(
@@ -185,10 +194,40 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(
+        headers,
+        HeaderName::from_static("x-erpx-context-company"),
+    )?;
+    if let Some(company) = requested {
+        if let Some(target) =
+            state
+                .targets
+                .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+        {
+            return Ok(target);
+        }
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(if requested.is_some() {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            )
+        } else {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            )
+        });
+    }
+    Ok(target)
 }
 
 async fn recognize(
@@ -325,6 +364,7 @@ mod tests {
         let router = revenue_recognition_router(vec![RevenueRecognitionHttpTarget {
             host: HOST.into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: ORIGIN.into(),
             backend: fake,
         }])
@@ -775,12 +815,100 @@ mod tests {
         assert!(body.is_empty());
     }
 
+    #[tokio::test]
+    async fn revenue_recognition_router_routes_by_context_company_and_rejects_closed() {
+        let alpha = Arc::new(Fake::default());
+        let beta = Arc::new(Fake::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = revenue_recognition_router(vec![
+            RevenueRecognitionHttpTarget {
+                host: HOST.into(),
+                holding_slug: "acme".into(),
+                company_id: "acme-co".into(),
+                origin: ORIGIN.into(),
+                backend: alpha.clone(),
+            },
+            RevenueRecognitionHttpTarget {
+                host: HOST.into(),
+                holding_slug: "acme".into(),
+                company_id: "beacon-co".into(),
+                origin: ORIGIN.into(),
+                backend: beta.clone(),
+            },
+        ])
+        .unwrap();
+        tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let company_request = |company: Option<&str>| {
+            let company_header =
+                company.map_or_else(String::new, |v| format!("X-Erpx-Context-Company: {v}\r\n"));
+            let mut raw = format!(
+                "POST {ROUTE} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\n{company_header}Idempotency-Key: {KEY}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                VALID_BODY.len()
+            )
+            .into_bytes();
+            raw.extend_from_slice(VALID_BODY);
+            raw
+        };
+        let (status, _head, _body) =
+            http_raw(addr, &company_request(Some("beacon-co"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(beta.seen.lock().unwrap().len(), 1);
+        assert!(alpha.seen.lock().unwrap().is_empty());
+        let (status, _head, _body) =
+            http_raw(addr, &company_request(Some("acme-co"))).await;
+        assert_eq!(status, 200);
+        assert_eq!(alpha.seen.lock().unwrap().len(), 1);
+        let (status, _head, body) =
+            http_raw(addr, &company_request(Some("other-co"))).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            body,
+            exact_error(
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting."
+            )
+            .as_bytes()
+        );
+        let (status, _head, body) = http_raw(addr, &company_request(None)).await;
+        assert_eq!(status, 409);
+        assert_eq!(
+            body,
+            exact_error(
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace."
+            )
+            .as_bytes()
+        );
+        assert_eq!(alpha.seen.lock().unwrap().len(), 1);
+        assert_eq!(beta.seen.lock().unwrap().len(), 1);
+    }
+
     #[test]
     fn revenue_recognition_router_config_rejects_bad_targets() {
         fn target(host: &str, slug: &str, origin: &str) -> RevenueRecognitionHttpTarget {
             RevenueRecognitionHttpTarget {
                 host: host.into(),
                 holding_slug: slug.into(),
+                company_id: "acme-co".into(),
+                origin: origin.into(),
+                backend: Arc::new(Fake::default()),
+            }
+        }
+
+        fn target_company(
+            host: &str,
+            slug: &str,
+            company_id: &str,
+            origin: &str,
+        ) -> RevenueRecognitionHttpTarget {
+            RevenueRecognitionHttpTarget {
+                host: host.into(),
+                holding_slug: slug.into(),
+                company_id: company_id.into(),
                 origin: origin.into(),
                 backend: Arc::new(Fake::default()),
             }
@@ -802,11 +930,19 @@ mod tests {
             ])
             .is_ok()
         );
+        assert!(
+            revenue_recognition_router(vec![
+                target(HOST, "acme", ORIGIN),
+                target_company(HOST, "acme", "beacon-co", ORIGIN),
+            ])
+            .is_ok()
+        );
 
         let invalid: Vec<Vec<RevenueRecognitionHttpTarget>> = vec![
             vec![target(HOST, "acme", ORIGIN), target(HOST, "acme", ORIGIN)],
             vec![target("", "acme", ORIGIN)],
             vec![target(HOST, "", ORIGIN)],
+            vec![target_company(HOST, "acme", "", ORIGIN)],
             vec![target(HOST, "acme", "http://acme.erpx.localhost:3443")],
             vec![target(
                 HOST,

@@ -201,10 +201,10 @@ pub(crate) fn current_assignment_values(
     actor: &WorkforceRecordScopeActor,
     permission: Option<&str>,
 ) -> (String, Vec<Value>) {
-    if let Some(permission) = permission {
-        if !actor.has_permission(permission) {
-            return ("FALSE".to_owned(), Vec::new());
-        }
+    if let Some(permission) = permission
+        && !actor.has_permission(permission)
+    {
+        return ("FALSE".to_owned(), Vec::new());
     }
     let assignment_version = actor
         .authority

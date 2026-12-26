@@ -103,7 +103,7 @@ impl PlanningPackageObligationsSession for HeaderPlanningPackageObligationsSessi
 
 /// The one value of a header, or `None` when it is absent, duplicated or
 /// not visible-ASCII text, so callers fail closed on every drift shape.
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
@@ -121,7 +121,7 @@ pub(crate) fn actor_from_headers(
     company_id: &str,
 ) -> Result<PlanningPackageObligationsActor, BusinessError> {
     let user_id = unique_header(headers, CONTEXT_USER)
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(session_required)?
         .to_owned();
     let company = unique_header(headers, CONTEXT_COMPANY)
@@ -229,7 +229,7 @@ fn validate_actor(
     actor: &PlanningPackageObligationsActor,
     company_id: &str,
 ) -> Result<(), BusinessError> {
-    if actor.user_id.is_empty() || actor.user_id.len() > 200 {
+    if actor.user_id.is_empty() || actor.user_id.chars().count() > 200 {
         return Err(session_required());
     }
     if actor.company_id != company_id {
@@ -657,5 +657,16 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, SESSION_CODE);
         assert_eq!(calls.lock().unwrap().len(), 1, "no second transaction ran");
+    }
+
+    #[test]
+    fn actor_user_bounds_count_unicode_scalars() {
+        let actor = |user_id: &str| PlanningPackageObligationsActor {
+            user_id: user_id.to_owned(),
+            company_id: COMPANY.to_owned(),
+        };
+        assert!(validate_actor(&actor(&"ก".repeat(200)), COMPANY).is_ok());
+        assert!(validate_actor(&actor(&"ก".repeat(201)), COMPANY).is_err());
+        assert!(validate_actor(&actor(""), COMPANY).is_err());
     }
 }

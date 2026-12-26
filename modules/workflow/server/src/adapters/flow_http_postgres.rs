@@ -1,7 +1,8 @@
 //! PostgreSQL adapter for the owner-local flow HTTP ingress.
 //!
-//! Runs each resolve/assign on one caller-owned connection through the
-//! composition-bound [`FlowHttpPort`]: the per-kind purchase guard, flow
+//! Runs resolve on one caller-owned connection and assign through the
+//! serializable unit of work, both via the composition-bound
+//! [`FlowHttpPort`]: the per-kind purchase guard, flow
 //! read and command commit (replay, serializable verdict, receipt,
 //! audit, outbox) stay with their owners behind that port, exactly as
 //! the retained TS route composes `requireFlowAccess` + `resolveFlow` /
@@ -16,10 +17,12 @@ use crate::domain::flow_http::AssignFlowInput;
 use crate::domain::flow_resolution::FlowResolutionActor;
 use crate::domain::routing_attention::FlowKind;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
-use sqlx::{Acquire, PgConnection, PgPool};
+use sqlx::PgConnection;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -126,17 +129,45 @@ fn special_kind(kind: FlowKind) -> bool {
     )
 }
 
+struct AssignContext<'a, P> {
+    port: &'a P,
+    context: &'a FlowHttpContext,
+    kind: FlowKind,
+    id: &'a str,
+    input: &'a AssignFlowInput,
+    key: &'a str,
+}
+
+async fn assign_in_tx<P: FlowHttpPort>(
+    connection: &mut PgConnection,
+    ctx: &AssignContext<'_, P>,
+) -> Result<FlowHttpResponse, PgTransactionError<BusinessError>> {
+    if special_kind(ctx.kind)
+        && let Some(special) = ctx
+            .port
+            .assign_special(connection, ctx.context, ctx.kind, ctx.id, ctx.input, ctx.key)
+            .await?
+    {
+        return Ok(special.into());
+    }
+    Ok(FlowHttpResponse::data(
+        ctx.port
+            .assign(connection, ctx.context, ctx.kind, ctx.id, ctx.input, ctx.key)
+            .await?,
+    ))
+}
+
 pub type FlowHttpActorOf =
     Arc<dyn Fn(&HeaderMap) -> Result<FlowHttpContext, BusinessError> + Send + Sync>;
 
 pub struct PgFlowHttpBackend<P> {
-    pool: PgPool,
+    pool: DatabasePool,
     port: P,
     actor_of: FlowHttpActorOf,
 }
 
 impl<P: FlowHttpPort> PgFlowHttpBackend<P> {
-    pub fn new(pool: PgPool, port: P, actor_of: FlowHttpActorOf) -> Self {
+    pub fn new(pool: DatabasePool, port: P, actor_of: FlowHttpActorOf) -> Self {
         Self {
             pool,
             port,
@@ -164,9 +195,14 @@ impl<P: FlowHttpPort> FlowHttpBackend for PgFlowHttpBackend<P> {
     fn execute<'a>(&'a self, request: FlowHttpRequest<'a>) -> FlowHttpFuture<'a, FlowHttpResponse> {
         Box::pin(async move {
             let context = (self.actor_of)(request.headers)?;
-            let mut connection = self.pool.acquire().await.map_err(|_| unavailable())?;
             let reply = match &request.command {
                 FlowHttpCommand::Resolve { kind, id } => {
+                    let mut connection = self
+                        .pool
+                        .raw()
+                        .acquire()
+                        .await
+                        .map_err(|_| unavailable())?;
                     // Retained TS dispatch order: special branches
                     // (stock_count service probe, field journal,
                     // service invoice) ahead of the generic resolver.
@@ -192,24 +228,24 @@ impl<P: FlowHttpPort> FlowHttpBackend for PgFlowHttpBackend<P> {
                     input,
                     key,
                 } => {
-                    let mut tx = connection.begin().await.map_err(|_| unavailable())?;
-                    if special_kind(*kind)
-                        && let Some(special) = self
-                            .port
-                            .assign_special(&mut tx, &context, *kind, id, input, key)
-                            .await
-                            .map_err(business)?
-                    {
-                        tx.commit().await.map_err(|_| unavailable())?;
-                        return Ok(special.into());
-                    }
-                    let data = self
-                        .port
-                        .assign(&mut tx, &context, *kind, id, input, key)
+                    let mut ctx = AssignContext {
+                        port: &self.port,
+                        context: &context,
+                        kind: *kind,
+                        id: id.as_str(),
+                        input,
+                        key: key.as_str(),
+                    };
+                    PgUnitOfWork::new(self.pool.clone())
+                        .run_with_context::<_, BusinessError, _, _>(
+                            TransactionOptions::default(),
+                            &mut ctx,
+                            |connection, ctx| {
+                                Box::pin(async move { assign_in_tx(connection, ctx).await })
+                            },
+                        )
                         .await
-                        .map_err(business)?;
-                    tx.commit().await.map_err(|_| unavailable())?;
-                    FlowHttpResponse::data(data)
+                        .map_err(business)?
                 }
             };
             Ok(reply)
@@ -221,7 +257,9 @@ impl<P: FlowHttpPort> FlowHttpBackend for PgFlowHttpBackend<P> {
 mod tests {
     use super::*;
     use crate::domain::flow_resolution::FlowResolutionActor;
-    use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PgWorkFuture, PoolLimits, connect_pool_lazy,
+    };
     use std::sync::Mutex;
 
     struct Port {
@@ -258,7 +296,11 @@ mod tests {
         seen: Arc<Mutex<Vec<String>>>,
         actor_error: Option<BusinessError>,
     ) -> PgFlowHttpBackend<Port> {
-        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/erpx").unwrap();
+        let pool = connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://127.0.0.1:1/erpx").unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap();
         let actor_of: FlowHttpActorOf = Arc::new(move |_headers| match &actor_error {
             Some(error) => Err(error.clone()),
             None => Ok(FlowHttpContext {
@@ -349,5 +391,34 @@ mod tests {
         let error = backend.execute(request(&headers)).await.unwrap_err();
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, "NATIVE_WORKFLOW_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn dead_pool_assign_pins_unavailable_without_port() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let backend = backend(seen.clone(), None);
+        let headers = HeaderMap::new();
+        let request = FlowHttpRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers: &headers,
+            command: FlowHttpCommand::Assign {
+                kind: FlowKind::Order,
+                id: "ord-1".into(),
+                input: AssignFlowInput {
+                    step_key: "review".into(),
+                    user_id: "u2".into(),
+                    expected_version: 4,
+                    record_version: 3,
+                    reason: "Approver left".into(),
+                    save_default: false,
+                },
+                key: "k1".into(),
+            },
+        };
+        let error = backend.execute(request).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "NATIVE_WORKFLOW_UNAVAILABLE");
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

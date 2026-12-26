@@ -1,4 +1,4 @@
-import { peoplePackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
+import { peoplePackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativePeoplePayrollReadAll } from "./native-people-payroll-read";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import "server-only";

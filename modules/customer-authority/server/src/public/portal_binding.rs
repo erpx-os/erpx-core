@@ -8,6 +8,10 @@
 //! `attachment-withdraw-proof.ts`, `portal-read-purchases.ts`,
 //! `portal-release-gate.ts`) stay in place until composition binds this port;
 //! no Next route is removed here.
+pub use crate::adapters::portal_binding_backend::{
+    PgPortalBindingActors, PgPortalBindingSources, PortalBindingActor, PortalBindingActorPort,
+    PortalBindingHttpBackend, PortalBindingSourceBox, PortalBindingSourceFactory,
+};
 pub use crate::adapters::portal_binding_http::{
     CUSTOMER_PORTAL_BINDING_FACTS_PATH, CUSTOMER_PORTAL_BINDING_PATH,
     CUSTOMER_PORTAL_WITHDRAW_PROOF_PATH, PortalBindingBackend, PortalBindingCommand,

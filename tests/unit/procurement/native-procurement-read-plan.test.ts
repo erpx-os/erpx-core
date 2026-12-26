@@ -28,8 +28,25 @@ const foreignBillReceiptWitness = (alias: string) =>
   `NOT EXISTS(${billMatchReceiptHead('br')} LEFT JOIN commerce_fulfillments f ON f.id=br.fulfillment_id LEFT JOIN commerce_orders o ON o.id=f.order_id WHERE br.match_id=${alias}.id AND (o.id IS NULL OR o.kind<>'purchase' OR o.company_id<>${alias}.company_id OR o.party_id<>${alias}.supplier_id OR o.currency<>${alias}.currency))`;
 const supplierBillOwnerPredicate = (alias: string) =>
   `EXISTS(SELECT 1 FROM commerce_fulfillments primary_receipt JOIN commerce_orders primary_order ON primary_order.id=primary_receipt.order_id WHERE primary_receipt.id=${alias}.fulfillment_id AND primary_receipt.order_id=${alias}.order_id AND primary_order.company_id=${alias}.company_id AND primary_order.kind='purchase' AND primary_order.party_id=${alias}.supplier_id AND primary_order.currency=${alias}.currency) AND ${billReceiptBinding(false, 'br', alias)} AND ${foreignBillReceiptWitness(alias)}`;
-import { platformOwnerProjectionSources as commerceSources } from '../../../modules/commerce/server/src/adapters/platform-owner-projection-sources';
-import { platformOwnerProjectionSources as financeSources } from '../../../modules/finance/server/src/adapters/platform-owner-projection-sources';
+const rustText = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+const rustSql = (text: string, name: string): string => {
+  const sql = new RegExp(`const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(text)?.[1];
+  if (sql === undefined) throw new Error(`missing ${name}`);
+  return sql;
+};
+const commerceText = rustText('../../../modules/commerce/server/src/adapters/native_commerce_read_sql.rs');
+const financeText = rustText('../../../modules/finance/server/src/adapters/native_finance_read_sql.rs');
+const commerce = {
+  commerce_fulfillments: rustSql(commerceText, 'SQL_DEDUPE_FULFILLMENTS'),
+  commerce_orders: rustSql(commerceText, 'SQL_DEDUPE_ORDERS'),
+  commerce_order_lines: rustSql(commerceText, 'SQL_DEDUPE_ORDER_LINES'),
+  commerce_products: rustSql(commerceText, 'SQL_DEDUPE_PRODUCTS'),
+  commerce_settings: rustSql(commerceText, 'SQL_DEDUPE_SETTINGS'),
+  commerce_warehouses: rustSql(commerceText, 'SQL_DEDUPE_WAREHOUSES'),
+};
+const finance = {
+  finance_parties: rustSql(financeText, 'SQL_FINANCE_RD_OWNER_PROJECTION_FINANCE_PARTIES'),
+};
 
 const envKey = 'ERPX_NATIVE_PROCUREMENT_CONFIG';
 const original = process.env[envKey];
@@ -819,32 +836,32 @@ describe('native Procurement caller-unit read plan', () => {
       expect(body.values).toEqual([...values]);
       expect(JSON.stringify(body)).not.toContain('SELECT');
     }
-    const parties = financeSources.finance_parties;
+    const parties = finance.finance_parties;
     expect(`SELECT o.*,p.name supplier_name FROM procurement_rfq_offers o JOIN (${parties}) p ON p.id=o.supplier_id WHERE o.rfq_id=? ORDER BY o.rfq_version DESC`) // lane 168: orderedRead retired, literal oracle
       .toBe(planned['procurement_rd_rfq_offers']);
-    expect(`SELECT id,sku,name,unit FROM (${commerceSources.commerce_products}) commerce_products WHERE company_id=? AND status='active' ORDER BY sku`)
+    expect(`SELECT id,sku,name,unit FROM (${commerce.commerce_products}) commerce_products WHERE company_id=? AND status='active' ORDER BY sku`)
       .toBe(planned['procurement_rd_rfq_active_products']);
-    expect(`SELECT id,name,branch_id FROM (${commerceSources.commerce_warehouses}) commerce_warehouses WHERE company_id=? AND status='active' AND (?::text IS NULL OR branch_id=?) ORDER BY name`)
+    expect(`SELECT id,name,branch_id FROM (${commerce.commerce_warehouses}) commerce_warehouses WHERE company_id=? AND status='active' AND (?::text IS NULL OR branch_id=?) ORDER BY name`)
       .toBe(planned['procurement_rd_rfq_active_warehouses']);
     expect(`SELECT id,name FROM (${parties}) finance_parties WHERE company_id=? AND kind='supplier' AND status='active' ORDER BY name`)
       .toBe(planned['procurement_rd_rfq_active_suppliers']);
-    expect(`SELECT currency FROM (${commerceSources.commerce_settings}) commerce_settings WHERE company_id=?`).toBe(planned['procurement_rd_rfq_currency']); // lane 147: settingsRead retired, literal oracle
-    expect(`SELECT * FROM (${commerceSources.commerce_warehouses}) commerce_warehouses WHERE id=? AND company_id=? AND status='active' AND (?::text IS NULL OR branch_id=?)`) // lane 168: pointRead retired, literal oracle
+    expect(`SELECT currency FROM (${commerce.commerce_settings}) commerce_settings WHERE company_id=?`).toBe(planned['procurement_rd_rfq_currency']); // lane 147: settingsRead retired, literal oracle
+    expect(`SELECT * FROM (${commerce.commerce_warehouses}) commerce_warehouses WHERE id=? AND company_id=? AND status='active' AND (?::text IS NULL OR branch_id=?)`) // lane 168: pointRead retired, literal oracle
       .toBe(planned['procurement_rd_rfq_warehouse']);
-    expect(`SELECT * FROM (${commerceSources.commerce_products}) commerce_products WHERE id=? AND company_id=? AND status='active'`)
+    expect(`SELECT * FROM (${commerce.commerce_products}) commerce_products WHERE id=? AND company_id=? AND status='active'`)
       .toBe(planned['procurement_rd_rfq_product']);
     expect(`SELECT * FROM (${parties}) finance_parties WHERE id=? AND company_id=? AND kind='supplier' AND status='active' AND currency=?`)
       .toBe(planned['procurement_rd_rfq_supplier']);
     expect(`SELECT br.*,f.number receipt_number,f.fulfillment_date,f.version current_version,f.invoice_id,o.id order_id,o.number order_number
-      FROM procurement_bill_match_receipts br JOIN (${commerceSources.commerce_fulfillments}) f ON f.id=br.fulfillment_id
-      JOIN (${commerceSources.commerce_orders}) o ON o.id=f.order_id
+      FROM procurement_bill_match_receipts br JOIN (${commerce.commerce_fulfillments}) f ON f.id=br.fulfillment_id
+      JOIN (${commerce.commerce_orders}) o ON o.id=f.order_id
       WHERE br.match_id=? ORDER BY f.fulfillment_date,f.id
     `).toBe(planned['procurement_rd_supplier_bill_detail_receipts']); // lane 147: supplierDetailSelect retired, literal oracle
-    expect(`SELECT DISTINCT o.id,o.number,o.state,o.created_at FROM (${commerceSources.commerce_orders}) o WHERE o.company_id=? AND o.kind='purchase' AND (o.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders l WHERE l.request_id=? AND l.order_id=o.id)) ORDER BY o.created_at DESC,o.id DESC`) // lane 168: requestOrderLink retired, literal oracle
+    expect(`SELECT DISTINCT o.id,o.number,o.state,o.created_at FROM (${commerce.commerce_orders}) o WHERE o.company_id=? AND o.kind='purchase' AND (o.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders l WHERE l.request_id=? AND l.order_id=o.id)) ORDER BY o.created_at DESC,o.id DESC`) // lane 168: requestOrderLink retired, literal oracle
       .toBe(planned['procurement_rd_progress_orders']);
-    expect(`SELECT COALESCE(SUM(l.quantity_milli),0) ordered_milli,COALESCE(SUM(l.fulfilled_milli),0) received_milli FROM (${commerceSources.commerce_order_lines}) l JOIN (${commerceSources.commerce_orders}) o ON o.id=l.order_id WHERE o.company_id=? AND (o.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=o.id))`)
+    expect(`SELECT COALESCE(SUM(l.quantity_milli),0) ordered_milli,COALESCE(SUM(l.fulfilled_milli),0) received_milli FROM (${commerce.commerce_order_lines}) l JOIN (${commerce.commerce_orders}) o ON o.id=l.order_id WHERE o.company_id=? AND (o.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=o.id))`)
       .toBe(planned['procurement_rd_progress_quantities']);
-    expect(`SELECT COUNT(*) receipt_count FROM (${commerceSources.commerce_fulfillments}) f JOIN (${commerceSources.commerce_orders}) o ON o.id=f.order_id WHERE o.company_id=? AND (o.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=o.id))`)
+    expect(`SELECT COUNT(*) receipt_count FROM (${commerce.commerce_fulfillments}) f JOIN (${commerce.commerce_orders}) o ON o.id=f.order_id WHERE o.company_id=? AND (o.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=o.id))`)
       .toBe(planned['procurement_rd_progress_receipts']);
 
     const rfqs = readFileSync(
@@ -900,17 +917,17 @@ describe('native Procurement caller-unit read plan', () => {
       .toBe(planned['procurement_rd_supplier_bill_handoff_guard']);
     expect("EXISTS(SELECT 1 FROM procurement_bill_matches WHERE id=? AND version=? AND status='invoiced' AND invoice_id=?)")
       .toBe(planned['procurement_rd_supplier_bill_post_guard']);
-    expect(`EXISTS(${billMatchReceiptHead("br")} JOIN (${commerceSources.commerce_fulfillments}) f ON f.id=br.fulfillment_id WHERE br.id=? AND br.match_id=? AND br.active=TRUE AND f.version=br.captured_version AND f.invoice_id IS NULL)`)
+    expect(`EXISTS(${billMatchReceiptHead("br")} JOIN (${commerce.commerce_fulfillments}) f ON f.id=br.fulfillment_id WHERE br.id=? AND br.match_id=? AND br.active=TRUE AND f.version=br.captured_version AND f.invoice_id IS NULL)`)
       .toBe(planned['procurement_rd_supplier_bill_receipt_guard']);
     expect(`EXISTS(SELECT 1 FROM procurement_rfqs r WHERE r.id=? AND r.version=? AND r.status=? AND ${rfqScope})`)
       .toBe(planned['procurement_rd_rfq_version_guard']);
-    expect(`EXISTS(SELECT 1 FROM (${commerceSources.commerce_settings}) commerce_settings WHERE company_id=? AND currency=?)`)
+    expect(`EXISTS(SELECT 1 FROM (${commerce.commerce_settings}) commerce_settings WHERE company_id=? AND currency=?)`)
       .toBe(planned['procurement_rd_rfq_currency_guard']); // lane 147: settingsRead retired, literal oracle
-    expect(`EXISTS(SELECT 1 FROM (${commerceSources.commerce_warehouses}) commerce_warehouses WHERE id=? AND company_id=? AND status='active' AND version=?)`)
+    expect(`EXISTS(SELECT 1 FROM (${commerce.commerce_warehouses}) commerce_warehouses WHERE id=? AND company_id=? AND status='active' AND version=?)`)
       .toBe(planned['procurement_rd_rfq_warehouse_guard']); // lane 147: pointVersionGuard retired, literal oracle
-    expect(`EXISTS(SELECT 1 FROM (${commerceSources.commerce_products}) commerce_products WHERE id=? AND company_id=? AND version=? AND status='active')`)
+    expect(`EXISTS(SELECT 1 FROM (${commerce.commerce_products}) commerce_products WHERE id=? AND company_id=? AND version=? AND status='active')`)
       .toBe(planned['procurement_rd_rfq_product_guard']);
-    expect(`EXISTS(SELECT 1 FROM (${financeSources.finance_parties}) finance_parties WHERE id=? AND company_id=? AND version=? AND status='active' AND currency=?)`)
+    expect(`EXISTS(SELECT 1 FROM (${finance.finance_parties}) finance_parties WHERE id=? AND company_id=? AND version=? AND status='active' AND currency=?)`)
       .toBe(planned['procurement_rd_rfq_supplier_guard']);
     expect(`EXISTS(SELECT 1 FROM procurement_rfqs r JOIN commerce_orders o ON o.id=r.order_id AND o.company_id=r.company_id AND o.kind='purchase' WHERE r.id=? AND o.id=? AND jsonb_build_object('record',to_jsonb(r)-'updated_at','lines',(SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM procurement_rfq_lines line WHERE line.rfq_id=r.id),'offers',(SELECT jsonb_agg(to_jsonb(offer) ORDER BY offer.id) FROM procurement_rfq_offers offer WHERE offer.rfq_id=r.id),'offerLines',(SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id) FROM procurement_rfq_offer_lines line JOIN procurement_rfq_offers offer ON offer.id=line.offer_id WHERE offer.rfq_id=r.id))=?::jsonb)`)
       .toBe(planned['procurement_rd_rfq_handoff_source_guard']); // lane 147: rfqLinesAgg/rfqOffersAgg/rfqOfferLinesAgg retired, literal oracle

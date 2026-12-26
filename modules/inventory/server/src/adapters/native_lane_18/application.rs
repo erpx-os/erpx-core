@@ -38,9 +38,11 @@ pub async fn read_stock_availability(
     reader: &dyn StockAvailabilityRead,
     scope: Scope<'_>,
 ) -> Result<StockAvailabilityResponse, BusinessError> {
-    validate_scope(scope).map_err(|_| invalid())?;
+    if !validate_scope(scope) {
+        return Err(invalid());
+    }
     let rows = reader.rows(scope).await?;
-    project(rows).map_err(|_| unavailable())
+    project(rows).ok_or_else(unavailable)
 }
 
 #[cfg(test)]

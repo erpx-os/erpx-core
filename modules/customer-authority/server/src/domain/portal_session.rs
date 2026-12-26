@@ -64,14 +64,6 @@ pub fn session_required() -> BusinessError {
     )
 }
 
-pub fn session_revoked() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unauthenticated,
-        "SESSION_REVOKED",
-        "Sign in again to open this private document.",
-    )
-}
-
 pub fn email_unverified() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -96,14 +88,15 @@ pub fn invalid_request() -> BusinessError {
 }
 
 fn bounded(value: &str, maximum: usize) -> bool {
-    !value.is_empty() && value.len() <= maximum
+    !value.is_empty() && value.chars().count() <= maximum
 }
 
 /// Trims and lowercases one practical email. The session user email and the
 /// enrolled binding email must both pass this exact normalization.
 pub fn normalize_email(value: &str) -> Option<String> {
     let value = value.trim();
-    if value.is_empty() || value.len() > MAX_EMAIL || value.contains(char::is_whitespace) {
+    if value.is_empty() || value.chars().count() > MAX_EMAIL || value.contains(char::is_whitespace)
+    {
         return None;
     }
     let mut parts = value.split('@');
@@ -167,4 +160,19 @@ pub fn proof_is_current(
         && session_email.is_some()
         && session_email == proof_email
         && proof.holding_id.as_deref() == Some(request.holding_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        assert!(bounded(&"😀".repeat(MAX_HOLDING_ID), MAX_HOLDING_ID));
+        assert!(!bounded(&"ก".repeat(MAX_HOLDING_ID + 1), MAX_HOLDING_ID));
+        let email = format!("{}@a.b", "ก".repeat(MAX_EMAIL - 4));
+        assert!(normalize_email(&email).is_some());
+        let too_long = format!("{}@a.b", "ก".repeat(MAX_EMAIL - 3));
+        assert!(normalize_email(&too_long).is_none());
+    }
 }

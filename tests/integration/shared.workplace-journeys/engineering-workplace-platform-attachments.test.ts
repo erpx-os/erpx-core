@@ -14,7 +14,7 @@ import {attachmentContent,attachmentLinkStatus,attestAttachmentSetSanitized,bind
 import {uploadDocument,documentExport} from "@erpx/legal-server/public/legal/documents";
 import {legalCommand,detail as legalDetail} from "@erpx/legal-server/public/legal/service";
 import {portalUpload} from "@erpx/legal-server/public/legal/portal";
-import {portalDetail} from "@erpx/legal-server/adapters/legal/portal";
+import {portalSnapshot} from "@erpx/legal-server/adapters/legal/portal";
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
 // Declared clean scanner fixture only. Bytes, signature detection, real preview
@@ -136,9 +136,9 @@ describe('Workplace and Platform File Sources owner intake',()=>{
     expect(await attachmentBindingState(db,`attachment-set-legal-portal-${command}`)).toMatchObject({set_state:'draft',link_state:'draft',bound_command_id:null});
    } finally {await db.exec(`DROP TRIGGER ${fault} ON outbox_events;DROP FUNCTION ${fault}();`);}
    const receipt=await portalUpload(env.H001_DB,env.H001_FILES,portal,shareId,'synthetic-counterparty.pdf','application/pdf',bytes,command);expect(await portalUpload(env.H001_DB,env.H001_FILES,portal,shareId,'synthetic-counterparty.pdf','application/pdf',bytes,command)).toEqual(receipt);
-   const external=(await db.prepare('SELECT attachment_source_id,attachment_link_id,checksum FROM legal_external_uploads WHERE id=?').bind(command).first())!;sourceId=String(external.attachment_source_id);linkId=String(external.attachment_link_id);setId=String(await db.prepare('SELECT set_id FROM attachment_links WHERE id=?').bind(linkId).first('set_id'));expect(external.checksum).toBe(createHash('sha256').update(bytes).digest('hex'));expect((await portalDetail(db,portal,shareId)).doc).toMatchObject({id:document.id});
+   const external=(await db.prepare('SELECT attachment_source_id,attachment_link_id,checksum FROM legal_external_uploads WHERE id=?').bind(command).first())!;sourceId=String(external.attachment_source_id);linkId=String(external.attachment_link_id);setId=String(await db.prepare('SELECT set_id FROM attachment_links WHERE id=?').bind(linkId).first('set_id'));expect(external.checksum).toBe(createHash('sha256').update(bytes).digest('hex'));expect((await portalSnapshot(db,portal,shareId)).initialDetail!.doc).toMatchObject({id:document.id});
    version=(await legalDetail(db,actor,owner.id)).item.version;expect(version).toBe(4);await legalCommand(db,actor,{action:'share.revoke',id:owner.id,expectedVersion:version,shareId},key());version++;
-   await expect(portalDetail(db,portal,shareId)).rejects.toMatchObject({status:404});await expect(portalUpload(env.H001_DB,env.H001_FILES,portal,shareId,'synthetic-counterparty.pdf','application/pdf',bytes,command)).rejects.toMatchObject({status:404});
+   await expect(portalSnapshot(db,portal,shareId)).rejects.toMatchObject({status:404});await expect(portalUpload(env.H001_DB,env.H001_FILES,portal,shareId,'synthetic-counterparty.pdf','application/pdf',bytes,command)).rejects.toMatchObject({status:404});
   }
   await storedEvidence(sourceId,actor,tuple.targetType,owner.id,tuple.purposeKey,bytes);expect(await attachmentBindingState(db,setId)).toMatchObject({set_state:'bound',link_state:'bound',binding_type:tuple.componentKind==='record'?'legal_document':'legal_portal_submission',bound_command_id:command});expect(await db.prepare('SELECT version FROM legal_items WHERE id=?').bind(owner.id).first('version')).toBe(version);
   expect((await listAttachmentSets(db,actor,{targetType:'legal_item',targetId:owner.id,purposeKey:tuple.purposeKey})).find(row=>row.id===setId)).toMatchObject({state:'bound',links:[expect.objectContaining({sourceId,linkState:'bound',sourceState:'available'})]});expect(Buffer.from(await (await attachmentContent(db,env.H001_FILES,actor,linkId,'original')).object.arrayBuffer())).toEqual(Buffer.from(bytes));

@@ -58,17 +58,17 @@ impl ExactHoldingHostResolver {
         let mut map = BTreeMap::new();
         for (host, holding_id, holding_slug) in entries {
             if host.is_empty()
-                || host.len() > 253
+                || host.chars().count() > 253
                 || !host
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
                 || holding_id.is_empty()
-                || holding_id.len() > 200
+                || holding_id.chars().count() > 200
                 || !holding_id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
                 || holding_slug.is_empty()
-                || holding_slug.len() > 200
+                || holding_slug.chars().count() > 200
                 || !holding_slug
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
@@ -355,10 +355,10 @@ async fn webhook(
     if route.holding_id == NATIVE_PROVIDER_HOLDING_ID {
         return respond_failure(Failure::NativeRequired);
     }
-    if let Some(expected) = &expected_holding_id {
-        if *expected != route.holding_id {
-            return respond_failure(Failure::HoldingMismatch);
-        }
+    if let Some(expected) = &expected_holding_id
+        && *expected != route.holding_id
+    {
+        return respond_failure(Failure::HoldingMismatch);
     }
     match target.backend.accept(&event, &route).await {
         Ok(()) => respond_json(StatusCode::OK, serde_json::json!({"received": true})),

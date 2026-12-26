@@ -410,17 +410,30 @@ fn key_guard(key: &str) -> Result<(), BusinessError> {
     }
 }
 
-fn finish_request(
-    actor: &CoreWriteActor,
-    key: &str,
-    operation: &str,
-    record_id: &str,
-    record_type: &str,
+struct FinishRequestArgs<'a> {
+    actor: &'a CoreWriteActor,
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    record_type: &'a str,
     hash: String,
-    result: &Value,
+    result: &'a Value,
     version: i64,
     now: i64,
-) -> FinishRequest {
+}
+
+fn finish_request(args: FinishRequestArgs<'_>) -> FinishRequest {
+    let FinishRequestArgs {
+        actor,
+        key,
+        operation,
+        record_id,
+        record_type,
+        hash,
+        result,
+        version,
+        now,
+    } = args;
     FinishRequest {
         key: key.to_owned(),
         operation: operation.to_owned(),
@@ -458,7 +471,8 @@ async fn replay<S: CoreWriteStore>(
             "This command key belongs to a different request.",
         ));
     }
-    serde_json::from_str(&row.result_json)
+    let result_json = row.result_json.ok_or_else(unavailable)?;
+    serde_json::from_str(&result_json)
         .map(Some)
         .map_err(|_| unavailable())
 }
@@ -547,17 +561,17 @@ pub async fn create_person<S: CoreWriteStore>(
         .insert_hr_receipt(key, operation, &digest, &result_json, now)
         .await?;
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestArgs {
             actor,
             key,
             operation,
-            person_id,
-            "hr_person",
+            record_id: person_id,
+            record_type: "hr_person",
             hash,
-            &result_value,
-            1,
+            result: &result_value,
+            version: 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result_value)
 }
@@ -638,17 +652,17 @@ pub async fn create_engagement<S: CoreWriteStore>(
         .insert_hr_receipt(key, operation, &digest, &result_json, now)
         .await?;
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestArgs {
             actor,
             key,
             operation,
-            engagement_id,
-            "hr_engagement",
+            record_id: engagement_id,
+            record_type: "hr_engagement",
             hash,
-            &result_value,
-            1,
+            result: &result_value,
+            version: 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result_value)
 }
@@ -692,17 +706,17 @@ pub async fn create_pay_group<S: CoreWriteStore>(
         .insert_hr_receipt(key, operation, &digest, &result_json, now)
         .await?;
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestArgs {
             actor,
             key,
             operation,
-            group_id,
-            "hr_pay_group",
+            record_id: group_id,
+            record_type: "hr_pay_group",
             hash,
-            &result_value,
-            1,
+            result: &result_value,
+            version: 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result_value)
 }
@@ -840,17 +854,17 @@ pub async fn create_compensation<S: CoreWriteStore>(
     let result_value = serde_json::to_value(&result).map_err(|_| unavailable())?;
     let hash = request_hash(actor, operation, &id, &input_value);
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestArgs {
             actor,
             key,
             operation,
-            &id,
-            "hr_compensation_revision",
+            record_id: &id,
+            record_type: "hr_compensation_revision",
             hash,
-            &result_value,
-            1,
+            result: &result_value,
+            version: 1,
             now,
-        ))
+        }))
         .await?;
     Ok(result_value)
 }
@@ -940,17 +954,17 @@ pub async fn assign_pay_group<S: CoreWriteStore>(
     let result_value = serde_json::to_value(&result).map_err(|_| unavailable())?;
     let hash = request_hash(actor, operation, engagement_id, &input_value);
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestArgs {
             actor,
             key,
             operation,
-            engagement_id,
-            "hr_engagement",
+            record_id: engagement_id,
+            record_type: "hr_engagement",
             hash,
-            &result_value,
-            result.version,
+            result: &result_value,
+            version: result.version,
             now,
-        ))
+        }))
         .await?;
     Ok(result_value)
 }
@@ -1052,6 +1066,26 @@ pub async fn transition_compensation<S: CoreWriteStore>(
     store
         .update_compensation(&input.status, &actor.user_id, now, compensation_id)
         .await?;
+    let result = TransitionResult {
+        id: compensation_id.to_owned(),
+        status: input.status.clone(),
+        version: input.expected_version + 1,
+    };
+    let result_value = serde_json::to_value(&result).map_err(|_| unavailable())?;
+    let hash = request_hash(actor, operation, compensation_id, &input_value);
+    store
+        .finish(&finish_request(FinishRequestArgs {
+            actor,
+            key,
+            operation,
+            record_id: compensation_id,
+            record_type: "hr_compensation_revision",
+            hash,
+            result: &result_value,
+            version: result.version,
+            now,
+        }))
+        .await?;
     let digest = sha256_hex(&input.json_image());
     store
         .insert_decision_evidence(
@@ -1065,26 +1099,6 @@ pub async fn transition_compensation<S: CoreWriteStore>(
             &digest,
             now,
         )
-        .await?;
-    let result = TransitionResult {
-        id: compensation_id.to_owned(),
-        status: input.status.clone(),
-        version: input.expected_version + 1,
-    };
-    let result_value = serde_json::to_value(&result).map_err(|_| unavailable())?;
-    let hash = request_hash(actor, operation, compensation_id, &input_value);
-    store
-        .finish(&finish_request(
-            actor,
-            key,
-            operation,
-            compensation_id,
-            "hr_compensation_revision",
-            hash,
-            &result_value,
-            result.version,
-            now,
-        ))
         .await?;
     Ok(result_value)
 }
@@ -1157,13 +1171,13 @@ async fn validate_staff<S: CoreWriteStore>(
             && report.manager_person_id.as_deref() == Some(candidate.person_id.as_str())
             && report.status == "active"
             && report.level_number.is_some()
+            && candidate.level_number.is_some()
+            && report.level_number <= candidate.level_number
         {
-            if candidate.level_number.is_some() && report.level_number <= candidate.level_number {
-                return Err(unprocessable(
-                    "MANAGER_LEVEL_INVALID",
-                    "Reassign direct reports before changing their manager to an equal or less senior level.",
-                ));
-            }
+            return Err(unprocessable(
+                "MANAGER_LEVEL_INVALID",
+                "Reassign direct reports before changing their manager to an equal or less senior level.",
+            ));
         }
     }
     if !issues.is_empty() {
@@ -1299,12 +1313,12 @@ pub async fn transition_engagement<S: CoreWriteStore>(
         .update_engagement_transition(&input.status, input.end_date.as_deref(), now, engagement_id)
         .await?;
     store.sync_employee_status(&row.person_id).await?;
-    if input.status != "active" {
-        if let Some(user_id) = row.user_id.as_deref() {
-            store
-                .revoke_assignments(now, user_id, &actor.company_id, &row.person_id)
-                .await?;
-        }
+    if input.status != "active"
+        && let Some(user_id) = row.user_id.as_deref()
+    {
+        store
+            .revoke_assignments(now, user_id, &actor.company_id, &row.person_id)
+            .await?;
     }
     let result = TransitionResult {
         id: engagement_id.to_owned(),
@@ -1314,17 +1328,17 @@ pub async fn transition_engagement<S: CoreWriteStore>(
     let result_value = serde_json::to_value(&result).map_err(|_| unavailable())?;
     let hash = request_hash(actor, operation, engagement_id, &input_value);
     store
-        .finish(&finish_request(
+        .finish(&finish_request(FinishRequestArgs {
             actor,
             key,
             operation,
-            engagement_id,
-            "hr_engagement",
+            record_id: engagement_id,
+            record_type: "hr_engagement",
             hash,
-            &result_value,
-            result.version,
+            result: &result_value,
+            version: result.version,
             now,
-        ))
+        }))
         .await?;
     Ok(result_value)
 }
@@ -1643,9 +1657,10 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "person-1".into(),
                 request_hash: hash,
-                result_json:
+                result_json: Some(
                     r#"{"id":"person-1","legalName":"Jane Doe","status":"active","version":1}"#
                         .into(),
+                ),
             }),
             ..Default::default()
         };

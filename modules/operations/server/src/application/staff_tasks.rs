@@ -12,8 +12,8 @@ use crate::domain::staff_tasks::{
     TaskDetail, TaskReceipt, TaskRow, TaskScope, TaskSourceWitness, TransitionPlan,
     TransitionTaskCommand, can_attach, can_configure, delegation_record_id, delegation_required,
     fingerprint_json, idempotency_conflict, incomplete_receipt, invalid_receipt, is_assigned,
-    missing_delegation, permitted_actions, plan_transition, require_scope, task_access_denied,
-    task_not_found, task_record_id,
+    missing_delegation, permitted_actions, plan_transition, require_scope, scope_mismatch,
+    task_access_denied, task_not_found, task_record_id,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::future::Future;
@@ -96,7 +96,7 @@ pub struct SaveTaskPlan {
 #[derive(Clone, Debug)]
 pub enum SaveTaskMode {
     Standard,
-    Routine(RoutineTaskWrite),
+    Routine(Box<RoutineTaskWrite>),
 }
 
 /// Template snapshot and retained occurrence facts supplied by the routine run
@@ -389,8 +389,8 @@ pub(crate) fn replay(
         || stored.record_id != record_id
         || stored.request_fingerprint != request_fingerprint
         || stored.company_id != actor.company_id
-        || stored.branch_id != actor.branch_id
-        || stored.department_id != actor.department_id
+        || scope_mismatch(&actor.branch_id, &stored.branch_id)
+        || scope_mismatch(&actor.department_id, &stored.department_id)
         || stored.actor_id != actor.user_id
     {
         return Err(idempotency_conflict());
@@ -538,14 +538,8 @@ where
     let mut visible = Vec::new();
     for row in rows {
         if row.company_id != actor.company_id
-            || row
-                .branch_id
-                .as_deref()
-                .is_some_and(|branch| actor.branch_id.as_deref() != Some(branch))
-            || row
-                .department_id
-                .as_deref()
-                .is_some_and(|department| actor.department_id.as_deref() != Some(department))
+            || scope_mismatch(&actor.branch_id, &row.branch_id)
+            || scope_mismatch(&actor.department_id, &row.department_id)
         {
             continue;
         }

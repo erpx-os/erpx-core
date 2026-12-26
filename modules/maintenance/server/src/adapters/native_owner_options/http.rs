@@ -3,6 +3,7 @@
 use super::application;
 use super::domain::{self, OwnerScope};
 use super::postgres::PgOwnerOptionRead;
+use crate::adapters::actor::{ActorResolver, DenyActorResolver};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -20,6 +21,7 @@ pub struct OwnerOptionTarget {
 
 struct OwnerOptionState {
     readers: BTreeMap<(String, String), Arc<dyn application::OwnerOptionRead>>,
+    actors: Arc<dyn ActorResolver>,
 }
 
 fn missing() -> BusinessError {
@@ -33,6 +35,14 @@ fn invalid() -> BusinessError {
     )
 }
 
+fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MAINTENANCE_OWNER_OPTIONS_CONTEXT_MISMATCH",
+        "The request context does not match the current actor.",
+    )
+}
+
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "MAINTENANCE_OWNER_OPTIONS_CONFIG_INVALID",
@@ -42,7 +52,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
@@ -112,16 +122,21 @@ impl OwnerOptionState {
             .readers
             .get(&(host.to_owned(), holding_slug.to_owned()))
             .ok_or_else(missing)?;
+        let actor = self.actors.actor(headers).await?;
         let company = unique_header(headers, CONTEXT_COMPANY)?
             .filter(|value| domain::valid_id(value))
             .ok_or_else(invalid)?;
-        let scope = OwnerScope::new(company)?;
+        if company != actor.company_id {
+            return Err(forbidden());
+        }
+        let scope = OwnerScope::new(&actor.company_id)?;
         application::handle(reader.as_ref(), scope).await
     }
 }
 
 fn state_with_readers(
     targets: Vec<(OwnerOptionTarget, Arc<dyn application::OwnerOptionRead>)>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<OwnerOptionState, BusinessError> {
     let mut readers = BTreeMap::new();
     for (target, reader) in targets {
@@ -137,7 +152,7 @@ fn state_with_readers(
     if readers.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(OwnerOptionState { readers })
+    Ok(OwnerOptionState { readers, actors })
 }
 
 fn new_router(state: OwnerOptionState) -> Router {
@@ -149,30 +164,41 @@ fn new_router(state: OwnerOptionState) -> Router {
         .with_state(Arc::new(state))
 }
 
-/// Build the router with one injected reader shared by every target. Retained
-/// for tests and single-pool deployments.
 pub fn router_with_reader(
     reader: Arc<dyn application::OwnerOptionRead>,
     targets: Vec<OwnerOptionTarget>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(reader, targets, Arc::new(DenyActorResolver))
+}
+
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn application::OwnerOptionRead>,
+    targets: Vec<OwnerOptionTarget>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<Router, BusinessError> {
     let state = state_with_readers(
         targets
             .into_iter()
             .map(|target| (target, reader.clone()))
             .collect(),
+        actors,
     )?;
     Ok(new_router(state))
 }
 
-/// Build the router with a single pool shared by all targets.
 pub fn router(pool: DatabasePool, targets: Vec<OwnerOptionTarget>) -> Result<Router, BusinessError> {
     router_with_reader(Arc::new(PgOwnerOptionRead::new(pool)), targets)
 }
 
-/// Build the router with one distinct pool per registered Holding. The map is
-/// keyed by `(host, holding_slug)`, so no cross-Holding pool reuse is possible.
 pub fn router_for_holdings(
     targets: Vec<(OwnerOptionTarget, DatabasePool)>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, Arc::new(DenyActorResolver))
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(OwnerOptionTarget, DatabasePool)>,
+    actors: Arc<dyn ActorResolver>,
 ) -> Result<Router, BusinessError> {
     let state = state_with_readers(
         targets
@@ -185,6 +211,7 @@ pub fn router_for_holdings(
                 )
             })
             .collect(),
+        actors,
     )?;
     Ok(new_router(state))
 }
@@ -226,11 +253,35 @@ mod tests {
         }
     }
 
+    struct AllowActor;
+
+    impl ActorResolver for AllowActor {
+        fn actor<'a>(
+            &'a self,
+            _headers: &'a HeaderMap,
+        ) -> crate::adapters::actor::ActorFuture<'a> {
+            Box::pin(async {
+                Ok(crate::adapters::actor::ValidatedActor {
+                    holding_id: "holding-acme".to_owned(),
+                    company_id: "company-acme".to_owned(),
+                    branch_id: None,
+                    department_id: None,
+                    user_id: "user-1".to_owned(),
+                    assignment_id: "assignment-1".to_owned(),
+                    role: "maintainer".to_owned(),
+                })
+            })
+        }
+    }
+
     fn state() -> OwnerOptionState {
-        state_with_readers(vec![(
-            target(),
-            Arc::new(Fake) as Arc<dyn application::OwnerOptionRead>,
-        )])
+        state_with_readers(
+            vec![(
+                target(),
+                Arc::new(Fake) as Arc<dyn application::OwnerOptionRead>,
+            )],
+            Arc::new(AllowActor),
+        )
         .unwrap()
     }
 
@@ -287,13 +338,32 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn rejects_company_header_mismatch_and_missing_actor() {
+        let mut foreign = headers();
+        foreign.insert(CONTEXT_COMPANY, HeaderValue::from_static("company-foreign"));
+        assert_eq!(state().read(&foreign, "acme").await.status(), StatusCode::FORBIDDEN);
+        let denied = state_with_readers(
+            vec![(
+                target(),
+                Arc::new(Fake) as Arc<dyn application::OwnerOptionRead>,
+            )],
+            Arc::new(DenyActorResolver),
+        )
+        .unwrap();
+        assert_eq!(denied.read(&headers(), "acme").await.status(), StatusCode::UNAUTHORIZED);
+    }
+
     #[test]
     fn configuration_rejects_empty_and_duplicate_targets() {
-        assert!(state_with_readers(Vec::new()).is_err());
-        assert!(state_with_readers(vec![
-            (target(), Arc::new(Fake) as Arc<dyn application::OwnerOptionRead>),
-            (target(), Arc::new(Fake) as Arc<dyn application::OwnerOptionRead>),
-        ])
+        assert!(state_with_readers(Vec::new(), Arc::new(AllowActor)).is_err());
+        assert!(state_with_readers(
+            vec![
+                (target(), Arc::new(Fake) as Arc<dyn application::OwnerOptionRead>),
+                (target(), Arc::new(Fake) as Arc<dyn application::OwnerOptionRead>),
+            ],
+            Arc::new(AllowActor),
+        )
         .is_err());
         assert!(router_with_reader(Arc::new(Fake), Vec::new()).is_err());
     }

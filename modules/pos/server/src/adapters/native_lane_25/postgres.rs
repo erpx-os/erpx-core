@@ -189,10 +189,10 @@ pub fn render(query: &EvidenceQuery) -> Result<(String, Vec<Bind>), BusinessErro
     let (source_sql, mut values) = source;
 
     let offset = values.len();
-    let cursor_sql = if query.cursor.is_some() {
-        values.push(Bind::Text(query.cursor.as_ref().unwrap().event_date.clone()));
-        values.push(Bind::Text(query.cursor.as_ref().unwrap().event_date.clone()));
-        values.push(Bind::Text(query.cursor.as_ref().unwrap().id.clone()));
+    let cursor_sql = if let Some(cursor) = &query.cursor {
+        values.push(Bind::Text(cursor.event_date.clone()));
+        values.push(Bind::Text(cursor.event_date.clone()));
+        values.push(Bind::Text(cursor.id.clone()));
         format!(
             "WHERE (event_date < ${}::date OR (event_date = ${}::date AND id < ${}))",
             offset + 1,

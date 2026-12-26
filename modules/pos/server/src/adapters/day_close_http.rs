@@ -107,7 +107,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -136,7 +136,7 @@ fn parse_command(operation: &'static str, body: &[u8]) -> Result<DayCloseCommand
                 .get("businessDate")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(malformed)?;
-            if branch_id.is_empty() || branch_id.len() > 200 || business_date.len() != 10 {
+            if branch_id.is_empty() || branch_id.chars().count() > 200 || business_date.chars().count() != 10 {
                 return Err(malformed());
             }
             Ok(DayCloseCommand::Prepare {
@@ -156,7 +156,7 @@ fn parse_command(operation: &'static str, body: &[u8]) -> Result<DayCloseCommand
                 .get("expectedVersion")
                 .and_then(serde_json::Value::as_i64)
                 .ok_or_else(malformed)?;
-            if id.is_empty() || id.len() > 200 || expected_version < 1 {
+            if id.is_empty() || id.chars().count() > 200 || expected_version < 1 {
                 return Err(malformed());
             }
             Ok(DayCloseCommand::Confirm {
@@ -174,7 +174,7 @@ impl DayCloseHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -275,7 +275,7 @@ impl DayCloseHttpState {
             .data
             .get("id")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|id| !id.is_empty() && id.len() <= 200);
+            .is_some_and(|id| !id.is_empty() && id.chars().count() <= 200);
         let valid_state = matches!(
             response
                 .data

@@ -11,7 +11,9 @@ use erpx_identity_access_server::public::iam_overview_sources::{
 };
 use erpx_identity_access_server::public::native_lane_11::PersonIdentityQuery;
 use erpx_identity_access_server::public::native_lane_11::application::PersonIdentityFuture;
-use erpx_identity_access_server::public::native_lane_11::domain::{RoleRevision, SuccessorRow};
+use erpx_identity_access_server::public::native_lane_11::domain::{
+    ActorScope, RoleRevision, SuccessorRow,
+};
 use erpx_identity_access_server::public::native_lane_45::{
     SessionListFuture, SessionListRead, SessionRow, invalid as session_invalid,
 };
@@ -276,6 +278,13 @@ impl SessionListRead for SessionProbe {
             }])
         })
     }
+    fn session_owner<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _user_id: &'a str,
+    ) -> SessionListFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 #[tokio::test]
@@ -389,6 +398,19 @@ impl PersonIdentityQuery for Lane11Probe {
     fn role_ids<'a>(&'a self, _c: &'a str) -> PersonIdentityFuture<'a, Vec<String>> {
         Box::pin(async move { Ok(vec!["finance_role".into()]) })
     }
+    fn actor_scope<'a>(
+        &'a self,
+        _c: &'a str,
+        actor: &'a str,
+    ) -> PersonIdentityFuture<'a, ActorScope> {
+        let can_manage = actor == "manager-1";
+        Box::pin(async move {
+            Ok(ActorScope {
+                active: true,
+                can_manage,
+            })
+        })
+    }
 }
 
 #[tokio::test]
@@ -397,15 +419,15 @@ async fn lane11_shaping_forwards_company_kind_and_can_manage() {
     let seen = probe.directory.clone();
     let shaping = Lane11ConsoleShaping::new(probe);
     let restricted = shaping
-        .connections("co-1", false)
+        .connections("co-1", "user-1")
         .await
         .expect("restricted");
     assert_eq!(
         restricted.rows,
         vec![json!({"id": "conn-1", "name": "Main"})]
     );
-    shaping.groups("co-1", true).await.expect("manage");
-    shaping.identities("co-1", false).await.expect("identities");
+    shaping.groups("co-1", "manager-1").await.expect("manage");
+    shaping.identities("co-1", "user-1").await.expect("identities");
     assert_eq!(
         seen.lock().unwrap().as_slice(),
         &[
@@ -414,10 +436,10 @@ async fn lane11_shaping_forwards_company_kind_and_can_manage() {
             ("co-1".to_owned(), "identities".to_owned(), false),
         ]
     );
-    let role = shaping.role("co-1", "finance_role").await.expect("role");
+    let role = shaping.role("co-1", "user-1", "finance_role").await.expect("role");
     assert_eq!(role.role.expect("published").permissions, ["finance.read"]);
     assert_eq!(
-        shaping.role_ids("co-1").await.expect("role ids").ids,
+        shaping.role_ids("co-1", "user-1").await.expect("role ids").ids,
         ["finance_role"]
     );
 }
@@ -434,12 +456,12 @@ async fn lane11_shaping_rejects_unknown_kind_and_bad_company_before_the_source()
         )
     };
     let err = shaping
-        .directory("co-1", "everything", true)
+        .directory("co-1", "user-1", "everything")
         .await
         .expect_err("bad kind");
     assert_eq!(err, invalid());
     let err = shaping
-        .connections("bad company", true)
+        .connections("bad company", "user-1")
         .await
         .expect_err("bad company");
     assert_eq!(err, invalid());

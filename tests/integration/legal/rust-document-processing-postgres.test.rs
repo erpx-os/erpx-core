@@ -471,3 +471,43 @@ async fn a_partial_or_indeterminate_provider_report_cannot_become_a_successful_o
     })
     .await;
 }
+#[tokio::test]
+async fn duplicate_retention_of_same_computed_result_is_denied_without_second_inspection() {
+    fixture::with_database(3, |pool| async move {
+        let bridge = setup(&pool, false).await;
+        let clock = clock();
+        let prepared = prepare(&pool, bridge.clone(), clock.clone()).await;
+        let directory = private_directory();
+        let computed = compute_prepared_legal_extraction(
+            prepared,
+            &extractor(directory.path()),
+            clock.as_ref(),
+        )
+        .await
+        .unwrap();
+        let result = retain(&pool, bridge.clone(), clock.clone(), computed.clone())
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            LegalExtractionRetention::Completed(_)
+        ));
+        let persisted: (String, String) = sqlx::query_as(
+            "SELECT (SELECT result_json FROM legal_processing_jobs WHERE id='job'),(SELECT id FROM legal_document_inspections)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts(&pool).await, (1, 1, "completed".into()));
+        assert!(retain(&pool, bridge, clock, computed).await.is_err());
+        assert_eq!(counts(&pool).await, (1, 1, "completed".into()));
+        let after: (String, String) = sqlx::query_as(
+            "SELECT (SELECT result_json FROM legal_processing_jobs WHERE id='job'),(SELECT id FROM legal_document_inspections)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after, persisted);
+    })
+    .await;
+}

@@ -126,7 +126,8 @@
   {
     "id": "it_admin",
     "modules": [
-      "collaboration"
+      "collaboration",
+      "identity_access"
     ]
   },
   {
@@ -140,14 +141,16 @@
     "id": "people_manager",
     "modules": [
       "people_payroll",
-      "collaboration"
+      "collaboration",
+      "talent"
     ]
   },
   {
     "id": "hr_admin",
     "modules": [
       "people_payroll",
-      "collaboration"
+      "collaboration",
+      "talent"
     ]
   },
   {
@@ -237,7 +240,8 @@
     "modules": [
       "finance",
       "people_payroll",
-      "inventory"
+      "inventory",
+      "identity_access"
     ]
   }
 ]

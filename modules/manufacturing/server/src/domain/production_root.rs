@@ -59,8 +59,18 @@ pub fn encode_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
-            | b'\'' | b'(' | b')' => out.push(byte as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -78,7 +88,9 @@ pub fn classify(body: &Value) -> RootDispatch {
     let entity = text(body, "entity");
     let id = body.get("id");
     match entity {
-        Some("resource") | Some("resource-calendar") | Some("scenario")
+        Some("resource")
+        | Some("resource-calendar")
+        | Some("scenario")
         | Some("recommendation") => {
             let path = match entity {
                 Some("resource") if id.and_then(Value::as_str).is_some() => {
@@ -106,7 +118,10 @@ pub fn classify(body: &Value) -> RootDispatch {
         };
         return RootDispatch::Specification(path);
     }
-    if matches!(text(body, "action"), Some("issue" | "pass-qc" | "cancel" | "scrap")) {
+    if matches!(
+        text(body, "action"),
+        Some("issue" | "pass-qc" | "cancel" | "scrap")
+    ) {
         return RootDispatch::NativeOrder(format!(
             "/manufacturing/orders/{}/{}",
             enc(id),
@@ -194,7 +209,10 @@ mod tests {
 
     #[test]
     fn accounting_kind_mirrors_the_route() {
-        assert_eq!(classify(&json!({"entity": "accounting"})), RootDispatch::Accounting(None));
+        assert_eq!(
+            classify(&json!({"entity": "accounting"})),
+            RootDispatch::Accounting(None)
+        );
         assert_eq!(
             classify(&json!({"entity": "accounting", "id": 7})),
             RootDispatch::Accounting(None)

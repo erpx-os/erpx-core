@@ -244,7 +244,8 @@ macro_rules! package_clock {
 const PLAN_PACKAGE_CLOCK: &str =
     "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms";
 const PLAN_FS_SOURCE_ROWS: &str =
-    "SELECT id,company_id,branch_id,department_id,lifecycle_status,warranty_end,version FROM operational_assets";
+    "SELECT id,company_id,branch_id,department_id,lifecycle_status,warranty_end,version FROM operational_assets WHERE company_id=?";
+const PLAN_PKG_LINKS: &str = "SELECT link.* FROM operational_asset_finance_links link JOIN operational_assets asset ON asset.id=link.asset_id WHERE asset.company_id=?";
 macro_rules! field_service_asset_attachment_source_sql {
     ($asset:literal, $company:literal) => {
         concat!(
@@ -300,7 +301,7 @@ macro_rules! asset_sources {
         )
     };
 }
-const PLAN_ASSET_SOURCES: &str = asset_sources!();
+const PLAN_ASSET_SOURCES_SCOPED: &str = concat!(asset_sources!(), " WHERE asset.company_id=?");
 
 macro_rules! obligations {
     ($refs:expr) => {
@@ -340,6 +341,11 @@ const OBLIGATION_SCOPE: ScopeRequirement = ScopeRequirement {
     asset: false,
     company: true,
     is_base: true,
+};
+const COMPANY_SCOPE: ScopeRequirement = ScopeRequirement {
+    asset: false,
+    company: true,
+    is_base: false,
 };
 const FS_CROSS: &[&str] = &[];
 const PKG_CROSS_PREVENTIVE: &[&str] = &[
@@ -431,8 +437,8 @@ const PLAN_METRIC_PERMISSION: &str = concat!(
     assignment_read!("asset_metric_scope", "records.read"),
     " allowed FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) asset_metric_scope"
 );
-const PLAN_METRIC_SOURCE_OPEN_ASSETS: &str = "SELECT * FROM operational_assets";
-const PLAN_METRIC_SOURCE_OPEN_WORK: &str = "SELECT * FROM maintenance_work_orders";
+const PLAN_METRIC_SOURCE_OPEN_ASSETS: &str = "SELECT * FROM operational_assets WHERE company_id=?";
+const PLAN_METRIC_SOURCE_OPEN_WORK: &str = "SELECT * FROM maintenance_work_orders WHERE company_id=?";
 /// Byte-exact enforced metric source retired from TypeScript: metric clock
 /// CTE, assignment-read authority and the history purchase predicate (the
 /// `assets` base package v1 for register, maintenance and downtime alike).
@@ -485,9 +491,7 @@ const PLAN_OWNER_FILE_SOURCE_GUARD: &str = concat!("(", owner_source!("to_jsonb(
 /// Maintenance `iamScopeGuardSql` for the Work/Plan purchase source.
 macro_rules! maintenance_owner_eligible {
     () => {
-        concat!(
-            "EXISTS(SELECT 1 FROM assignments assignment JOIN hr_people person ON person.user_id=assignment.user_id AND person.company_id=assignment.company_id JOIN hr_engagements engagement ON engagement.person_id=person.id AND engagement.company_id=person.company_id WHERE assignment.company_id=r.company_id AND assignment.user_id=r.owner_id AND iam_assignment_active(assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(assignment.user_id,assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(assignment.role,assignment.company_id,'records.write') AND (assignment.scope_kind='holding' OR assignment.scope_kind='branch' AND assignment.scope_node_id=r.branch_id OR assignment.scope_kind='department' AND assignment.scope_node_id=r.department_id) AND person.status='active' AND person.merged_into_id IS NULL AND engagement.status='active' AND engagement.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (engagement.end_date IS NULL OR engagement.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))"
-        )
+        "EXISTS(SELECT 1 FROM assignments assignment JOIN hr_people person ON person.user_id=assignment.user_id AND person.company_id=assignment.company_id JOIN hr_engagements engagement ON engagement.person_id=person.id AND engagement.company_id=person.company_id WHERE assignment.company_id=r.company_id AND assignment.user_id=r.owner_id AND iam_assignment_active(assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(assignment.user_id,assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(assignment.role,assignment.company_id,'records.write') AND (assignment.scope_kind='holding' OR assignment.scope_kind='branch' AND assignment.scope_node_id=r.branch_id OR assignment.scope_kind='department' AND assignment.scope_node_id=r.department_id) AND person.status='active' AND person.merged_into_id IS NULL AND engagement.status='active' AND engagement.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (engagement.end_date IS NULL OR engagement.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))"
     };
 }
 macro_rules! maintenance_owner_source {
@@ -653,8 +657,8 @@ pub const PLAN_FS_SOURCE_ROWS_READ: ReadPlan = ReadPlan {
     kind: RD_FS_ASSET_SOURCE_ROWS,
     caller: "field_service.asset-source",
     sql: PLAN_FS_SOURCE_ROWS,
-    binds: &[],
-    scope: NO_SCOPE,
+    binds: &[BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: FS_CROSS,
     authority: FS_LOCKS,
 };
@@ -671,18 +675,18 @@ pub const PLAN_FS_IMAGE_READ: ReadPlan = ReadPlan {
 pub const PLAN_ASSET_SOURCES_READ: ReadPlan = ReadPlan {
     kind: RD_PKG_ASSET_SOURCES,
     caller: "assets.package-obligations",
-    sql: PLAN_ASSET_SOURCES,
-    binds: &[],
-    scope: NO_SCOPE,
+    sql: PLAN_ASSET_SOURCES_SCOPED,
+    binds: &[BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: &[placements!()],
     authority: PKG_LOCKS,
 };
 pub const PLAN_LINKS_READ: ReadPlan = ReadPlan {
     kind: RD_PKG_LINKS,
     caller: "assets.package-obligations",
-    sql: links!(),
-    binds: &[],
-    scope: NO_SCOPE,
+    sql: PLAN_PKG_LINKS,
+    binds: &[BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: &[],
     authority: PKG_LOCKS,
 };
@@ -778,8 +782,8 @@ pub const PLAN_METRIC_SOURCE_OPEN_ASSETS_READ: ReadPlan = ReadPlan {
     kind: RD_METRIC_SOURCE_OPEN_ASSETS,
     caller: "assets.metric-source",
     sql: PLAN_METRIC_SOURCE_OPEN_ASSETS,
-    binds: &[],
-    scope: NO_SCOPE,
+    binds: &[BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: &[],
     authority: "operational_assets",
 };
@@ -787,8 +791,8 @@ pub const PLAN_METRIC_SOURCE_OPEN_WORK_READ: ReadPlan = ReadPlan {
     kind: RD_METRIC_SOURCE_OPEN_WORK,
     caller: "assets.metric-source",
     sql: PLAN_METRIC_SOURCE_OPEN_WORK,
-    binds: &[],
-    scope: NO_SCOPE,
+    binds: &[BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: &[],
     authority: "maintenance_work_orders",
 };
@@ -845,27 +849,27 @@ pub const PLAN_PURCHASE_PERMISSION_WRITE_READ: ReadPlan = ReadPlan {
 pub const PLAN_ASSET_EXISTS_READ: ReadPlan = ReadPlan {
     kind: RD_ASSET_EXISTS,
     caller: "records.asset-source-exists",
-    sql: "SELECT 1 FROM operational_assets WHERE id=?",
-    binds: &[BindField::TargetId],
-    scope: NO_SCOPE,
+    sql: "SELECT 1 FROM operational_assets WHERE id=? AND company_id=?",
+    binds: &[BindField::TargetId, BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: &[],
     authority: EMPTY_AUTHORITY,
 };
 pub const PLAN_WORK_EXISTS_READ: ReadPlan = ReadPlan {
     kind: RD_WORK_EXISTS,
     caller: "records.maintenance-work-source-exists",
-    sql: "SELECT 1 FROM maintenance_work_orders WHERE id=?",
-    binds: &[BindField::TargetId],
-    scope: NO_SCOPE,
+    sql: "SELECT 1 FROM maintenance_work_orders WHERE id=? AND company_id=?",
+    binds: &[BindField::TargetId, BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: &[],
     authority: EMPTY_AUTHORITY,
 };
 pub const PLAN_PLAN_EXISTS_READ: ReadPlan = ReadPlan {
     kind: RD_PLAN_EXISTS,
     caller: "records.maintenance-plan-source-exists",
-    sql: "SELECT 1 FROM maintenance_preventive_plans WHERE id=?",
-    binds: &[BindField::TargetId],
-    scope: NO_SCOPE,
+    sql: "SELECT 1 FROM maintenance_preventive_plans WHERE id=? AND company_id=?",
+    binds: &[BindField::TargetId, BindField::CompanyId],
+    scope: COMPANY_SCOPE,
     cross_owner: &[],
     authority: EMPTY_AUTHORITY,
 };
@@ -2102,6 +2106,49 @@ mod tests {
     }
 
     #[test]
+    fn company_scoped_full_table_and_exists_plans_bind_company() {
+        for kind in [
+            RD_FS_ASSET_SOURCE_ROWS,
+            RD_PKG_ASSET_SOURCES,
+            RD_PKG_LINKS,
+            RD_METRIC_SOURCE_OPEN_ASSETS,
+            RD_METRIC_SOURCE_OPEN_WORK,
+        ] {
+            let entry = plan(kind).unwrap();
+            assert_eq!(entry.binds, [BindField::CompanyId], "{kind}");
+            assert_eq!(entry.sql.matches('?').count(), 1, "{kind}");
+            assert!(entry.sql.contains("company_id=?"), "{kind}");
+            assert!(entry.scope.company, "{kind}");
+        }
+        for (kind, table) in [
+            (RD_ASSET_EXISTS, "operational_assets"),
+            (RD_WORK_EXISTS, "maintenance_work_orders"),
+            (RD_PLAN_EXISTS, "maintenance_preventive_plans"),
+        ] {
+            let entry = plan(kind).unwrap();
+            assert_eq!(
+                entry.sql,
+                format!("SELECT 1 FROM {table} WHERE id=? AND company_id=?"),
+                "{kind}"
+            );
+            assert_eq!(
+                entry.binds,
+                [BindField::TargetId, BindField::CompanyId],
+                "{kind}"
+            );
+            assert!(entry.scope.company, "{kind}");
+        }
+        assert!(plan(RD_PKG_LINKS)
+            .unwrap()
+            .sql
+            .contains("JOIN operational_assets asset ON asset.id=link.asset_id"));
+        assert!(plan(RD_FS_ASSET_SOURCE_ROWS)
+            .unwrap()
+            .sql
+            .ends_with("WHERE company_id=?"));
+    }
+
+    #[test]
     fn record_source_reads_are_byte_exact_and_bind_in_scope_order() {
         for (plan, table) in [
             (PLAN_RECORD_ASSET_SOURCE_READ, "operational_assets"),
@@ -2243,10 +2290,10 @@ mod tests {
     #[test]
     fn metric_source_plans_are_byte_exact_to_the_retired_typescript_composition() {
         const TS_METRIC: &str = include_str!("../adapters/metric-purchases.ts");
-        assert_eq!(plan(RD_METRIC_SOURCE_OPEN_ASSETS).unwrap().sql, "SELECT * FROM operational_assets");
-        assert_eq!(plan(RD_METRIC_SOURCE_OPEN_WORK).unwrap().sql, "SELECT * FROM maintenance_work_orders");
-        assert!(plan(RD_METRIC_SOURCE_OPEN_ASSETS).unwrap().binds.is_empty());
-        assert!(plan(RD_METRIC_SOURCE_OPEN_WORK).unwrap().binds.is_empty());
+        assert_eq!(plan(RD_METRIC_SOURCE_OPEN_ASSETS).unwrap().sql, "SELECT * FROM operational_assets WHERE company_id=?");
+        assert_eq!(plan(RD_METRIC_SOURCE_OPEN_WORK).unwrap().sql, "SELECT * FROM maintenance_work_orders WHERE company_id=?");
+        assert_eq!(plan(RD_METRIC_SOURCE_OPEN_ASSETS).unwrap().binds, [BindField::CompanyId]);
+        assert_eq!(plan(RD_METRIC_SOURCE_OPEN_WORK).unwrap().binds, [BindField::CompanyId]);
         let enforced_binds: &[BindField] = &[BindField::AssignmentId, BindField::UserId, BindField::Role];
         for kind in [RD_METRIC_SOURCE_ENFORCED_ASSETS, RD_METRIC_SOURCE_ENFORCED_WORK] {
             let entry = plan(kind).unwrap();

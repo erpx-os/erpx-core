@@ -10,9 +10,9 @@ use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{PgPool, Row};
 
-pub const COUNT_SQL: &str = r#"SELECT c.id,c.number::text,c.status,c.version,c.count_date::text,c.reason,c.warehouse_id::text,COALESCE(w.name,'') warehouse_name,c.created_by,c.prepared_by,c.journal_id::text FROM inventory_counts c LEFT JOIN commerce_warehouses w ON w.id=c.warehouse_id WHERE c.id=$1 AND c.company_id=$2 AND ($3::text IS NULL OR c.branch_id=$3) AND EXISTS (SELECT 1 FROM command_receipts r WHERE r.operation='inventory.count.create' AND r.record_id=c.id AND jsonb_exists(r.result_json,'_posInitialPhysicalStockCount'))"#;
+pub const COUNT_SQL: &str = r#"SELECT c.id,c.number::text,c.status,c.version,c.count_date::text,c.reason,c.warehouse_id::text,COALESCE(w.name,'') warehouse_name,c.created_by,c.prepared_by,c.journal_id::text FROM inventory_counts c LEFT JOIN commerce_warehouses w ON w.id=c.warehouse_id WHERE c.id=$1 AND c.company_id=$2 AND ($3::text IS NULL OR c.branch_id=$3) AND EXISTS (SELECT 1 FROM command_receipts r WHERE r.operation='inventory.count.create' AND r.record_id=c.id AND jsonb_exists(r.result_json::jsonb,'_posInitialPhysicalStockCount'))"#;
 
-pub const LINE_SQL: &str = r#"SELECT l.product_id::text,p.sku,l.description,l.unit,COALESCE(p.tracking_mode,l.tracking_mode) tracking_mode,l.counted_quantity_milli,l.counted_value_minor,l.unit_cost_minor FROM inventory_count_lines l LEFT JOIN commerce_products p ON p.id=l.product_id WHERE l.count_id=$1 ORDER BY l.ordinal LIMIT 2"#;
+pub const LINE_SQL: &str = r#"SELECT l.product_id::text,p.sku,l.description,l.unit,COALESCE(p.tracking_mode,'none') tracking_mode,l.counted_quantity_milli,l.counted_value_minor,l.unit_cost_minor FROM inventory_count_lines l LEFT JOIN commerce_products p ON p.id=l.product_id WHERE l.count_id=$1 ORDER BY l.ordinal LIMIT 2"#;
 
 pub const LOT_SQL: &str = r#"SELECT lot.lot_code::text,lot.serial_number::text,lot.manufactured_date::text,lot.expiry_date::text,lot.counted_quantity_milli,lot.unit_cost_minor FROM inventory_count_lot_lines lot JOIN inventory_count_lines l ON l.id=lot.count_line_id WHERE l.count_id=$1 ORDER BY lot.id"#;
 

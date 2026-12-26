@@ -35,7 +35,7 @@ fn configuration_invalid() -> BusinessError {
 
 pub(crate) fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -50,7 +50,7 @@ pub(crate) fn valid_origin(origin: &str) -> bool {
         !host.is_empty()
             && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -172,14 +172,12 @@ async fn read(
             .lanes
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-            if origin != lane.target.origin {
-                return Err(BusinessError::new(
-                    FailureKind::Forbidden,
-                    "ORIGIN_FORBIDDEN",
-                    "Use the registered application origin.",
-                ));
-            }
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)? && origin != lane.target.origin {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the registered application origin.",
+            ));
         }
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| valid_id(value))

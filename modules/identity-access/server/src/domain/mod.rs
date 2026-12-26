@@ -66,3 +66,6 @@ pub(crate) mod user_management;
 
 pub(crate) mod erpx_manage_authority;
 pub(crate) mod native_r3_account_work_context;
+pub(crate) mod field_sharing;
+pub(crate) mod pair_inbox_sync;
+pub(crate) mod workflow_access;

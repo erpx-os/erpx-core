@@ -44,8 +44,10 @@ pub struct RecoveryTarget {
     pub origin: String,
 }
 
+type Targets = BTreeMap<(String, String), (RecoveryTarget, Arc<RecoveryPorts>)>;
+
 struct RecoveryState {
-    targets: BTreeMap<(String, String), (RecoveryTarget, Arc<RecoveryPorts>)>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -130,7 +132,7 @@ fn actor(headers: &HeaderMap) -> Result<RecoveryActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (RecoveryTarget, Arc<RecoveryPorts>)>,
-) -> Result<BTreeMap<(String, String), (RecoveryTarget, Arc<RecoveryPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -374,13 +376,12 @@ async fn recognize_h(
 #[cfg(test)]
 mod tests {
     use super::super::application::{
-        JournalPort, ModulePort, MoneyPort, RecognizePlan, RecoveryFuture, RecoveryReads,
-        RecoveryUnit, RequestPlan,
+        ConsentCommit, JournalPort, JournalPrepare, ModulePort, MoneyPort, MoneySnapshot,
+        RecognizeCommit, RecoveryFuture, RecoveryReads, RecoveryUnit, RequestPlan, ReviewCommit,
     };
     use super::super::domain::{
-        ConsentInput, ConsentResult, EmployeeRow, JournalLine, JournalPlan, MoneyPlan, OriginRow,
-        PaidRow, RecognizeInput, RecognizeResult, RecoveryActor, RecoveryRow, RequestInput,
-        RequestResult, ReviewInput, ReviewResult, SlipRow, Stmt,
+        ConsentResult, EmployeeRow, JournalPlan, MoneyPlan, OriginRow, PaidRow, RecognizeResult,
+        RecoveryActor, RecoveryRow, RequestInput, RequestResult, ReviewResult, SlipRow, Stmt,
     };
     use super::*;
 
@@ -506,14 +507,7 @@ mod tests {
     impl MoneyPort for ProbeMoney {
         fn snapshot<'a>(
             &'a self,
-            _a: &'a RecoveryActor,
-            _t: &'a str,
-            _s: &'a str,
-            _k: &'a str,
-            _d: &'a str,
-            _c: &'a str,
-            _sc: i64,
-            _u: &'a str,
+            _snapshot: &MoneySnapshot<'a>,
         ) -> RecoveryFuture<'a, MoneyPlan> {
             Box::pin(async move {
                 Ok(MoneyPlan {
@@ -532,16 +526,7 @@ mod tests {
     impl JournalPort for ProbeJournal {
         fn prepare<'a>(
             &'a self,
-            _a: &'a RecoveryActor,
-            _ch: &'a str,
-            _p: &'a str,
-            _e: &'a str,
-            _c: &'a str,
-            _m: &'a str,
-            _t: &'a str,
-            _s: &'a str,
-            _l: &'a [JournalLine],
-            _k: &'a str,
+            _prepare: &JournalPrepare<'a>,
         ) -> RecoveryFuture<'a, JournalPlan> {
             Box::pin(async move {
                 Ok(JournalPlan {
@@ -618,17 +603,11 @@ mod tests {
         }
         fn commit_consent<'a>(
             &'a self,
-            _a: &'a RecoveryActor,
-            id: &'a str,
-            input: &'a ConsentInput,
-            _h: Option<&'a str>,
-            checksum: Option<&'a str>,
-            _k: &'a str,
-            _n: i64,
+            commit: &ConsentCommit<'a>,
         ) -> RecoveryFuture<'a, ConsentResult> {
-            let id = id.to_owned();
-            let version = input.expected_version + 1;
-            let checksum = checksum.map(str::to_owned);
+            let id = commit.id.to_owned();
+            let version = commit.input.expected_version + 1;
+            let checksum = commit.checksum.map(str::to_owned);
             Box::pin(async move {
                 Ok(ConsentResult {
                     id,
@@ -640,17 +619,10 @@ mod tests {
         }
         fn commit_review<'a>(
             &'a self,
-            _a: &'a RecoveryActor,
-            id: &'a str,
-            input: &'a ReviewInput,
-            _p: &'a str,
-            _s: &'a str,
-            _d: &'a str,
-            _k: &'a str,
-            _n: i64,
+            commit: &ReviewCommit<'a>,
         ) -> RecoveryFuture<'a, ReviewResult> {
-            let id = id.to_owned();
-            let version = input.expected_version + 1;
+            let id = commit.id.to_owned();
+            let version = commit.input.expected_version + 1;
             Box::pin(async move {
                 Ok(ReviewResult {
                     id,
@@ -661,17 +633,11 @@ mod tests {
         }
         fn commit_recognize<'a>(
             &'a self,
-            _a: &'a RecoveryActor,
-            id: &'a str,
-            _i: &'a RecognizeInput,
-            _r: &'a RecoveryRow,
-            plan: &'a RecognizePlan,
-            _k: &'a str,
-            _n: i64,
+            commit: &RecognizeCommit<'a>,
         ) -> RecoveryFuture<'a, RecognizeResult> {
-            let id = id.to_owned();
-            let journal_id = plan.journal_id.clone();
-            let advance_id = plan.advance_id.clone();
+            let id = commit.id.to_owned();
+            let journal_id = commit.plan.journal_id.clone();
+            let advance_id = commit.plan.advance_id.clone();
             Box::pin(async move {
                 Ok(RecognizeResult {
                     id,

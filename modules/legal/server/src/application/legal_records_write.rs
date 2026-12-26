@@ -186,6 +186,7 @@ pub trait LegalRecordsWritePorts {
     #[allow(clippy::too_many_arguments)]
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -342,7 +343,7 @@ pub async fn execute_settings_command<P: LegalRecordsWritePorts>(
     };
     let company = actor.company_id.as_str();
     if let Some(prior) = ports
-        .replay(key, request_hash, SETTINGS_OPERATION, company, raw)
+        .replay(actor, key, request_hash, SETTINGS_OPERATION, company, raw)
         .await?
     {
         return Ok(prior);
@@ -424,7 +425,7 @@ pub async fn execute_create_command<P: LegalRecordsWritePorts>(
         .into());
     }
     if let Some(prior) = ports
-        .replay(key, request_hash, CREATE_OPERATION, key.as_str(), &item)
+        .replay(actor, key, request_hash, CREATE_OPERATION, key.as_str(), &item)
         .await?
     {
         return Ok(prior);
@@ -463,7 +464,7 @@ pub async fn execute_update_command<P: LegalRecordsWritePorts>(
         .map_err(OperationsError::from)?;
     let record = ports.access(actor, &id, EDIT_PERMISSION).await?;
     if let Some(prior) = ports
-        .replay(key, request_hash, UPDATE_OPERATION, &id, raw)
+        .replay(actor, key, request_hash, UPDATE_OPERATION, &id, raw)
         .await?
     {
         return Ok(prior);
@@ -517,8 +518,8 @@ pub async fn execute_update_command<P: LegalRecordsWritePorts>(
             .into());
         }
     }
-    let branch = record.branch_id.as_ref().map(|v| v.as_str());
-    let department = record.department_id.as_ref().map(|v| v.as_str());
+    let branch = record.branch_id.as_deref();
+    let department = record.department_id.as_deref();
     let owner_id = item_text(&item, "ownerId").to_owned();
     if !ports.eligible(actor, &owner_id, branch, department).await? {
         return Err(invalid(PERSON_INVALID).into());
@@ -659,6 +660,11 @@ mod tests {
         calls: Vec<&'static str>,
         enabled: bool,
         replay: Option<Value>,
+        replay_actor: Option<LegalAuxiliaryActor>,
+        replay_operation: Option<String>,
+        replay_aggregate: Option<String>,
+        commit_operation: Option<String>,
+        commit_aggregate: Option<String>,
         record: Option<LegalRecord>,
         configured: Option<(bool, bool, Option<String>)>,
     }
@@ -693,13 +699,17 @@ mod tests {
         }
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
-            _: &'a str,
-            _: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _: &'a Value,
         ) -> OperationsFuture<'a, Option<Value>> {
             self.calls.push("replay");
+            self.replay_actor = Some(actor.clone());
+            self.replay_operation = Some(operation.to_owned());
+            self.replay_aggregate = Some(aggregate.to_owned());
             let prior = self.replay.take();
             Box::pin(async move { Ok(prior) })
         }
@@ -835,13 +845,15 @@ mod tests {
             _: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
-            _: &'a str,
-            _: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _: i64,
             result: Value,
             _: i64,
         ) -> OperationsFuture<'a, Value> {
             self.calls.push("commit");
+            self.commit_operation = Some(operation.to_owned());
+            self.commit_aggregate = Some(aggregate.to_owned());
             Box::pin(async move { Ok(result) })
         }
     }
@@ -1016,5 +1028,79 @@ mod tests {
         .unwrap_err();
         assert_eq!(Fake::code(&error), "LEGAL_VERSION_CONFLICT");
         assert_eq!(ports.calls, ["access", "replay"]);
+    }
+
+    fn update_raw() -> Value {
+        json!({
+            "action": "update", "id": "item-1", "expectedVersion": 2,
+            "item": {
+                "kind": "matter", "title": "Renamed matter", "ownerId": "user-1",
+                "data": {"parties": "Acme"}
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn replay_receives_caller_actor_operation_and_aggregate() {
+        let mut ports = Fake {
+            record: Some(record()),
+            ..Fake::default()
+        };
+        let home = actor(&["legal.edit"], "legal_manager");
+        let result = execute_update_command(
+            &mut ports,
+            &home,
+            &key(),
+            "hash",
+            &update_raw(),
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["version"], 3);
+        assert_eq!(ports.replay_actor.as_ref(), Some(&home));
+        assert_eq!(ports.replay_operation.as_deref(), Some(UPDATE_OPERATION));
+        assert_eq!(ports.replay_aggregate.as_deref(), Some("item-1"));
+        let mut foreign = home.clone();
+        foreign.user_id = UserId::new("user-2").unwrap();
+        foreign.company_id = CompanyId::new("company-2").unwrap();
+        foreign.assignment_id = AssignmentId::new("assignment-2").unwrap();
+        ports.record = Some(record());
+        let _ = execute_update_command(
+            &mut ports,
+            &foreign,
+            &key(),
+            "hash",
+            &update_raw(),
+            1000,
+        )
+        .await;
+        assert_eq!(ports.replay_actor.as_ref(), Some(&foreign));
+        assert_eq!(ports.replay_operation.as_deref(), Some(UPDATE_OPERATION));
+        assert_eq!(ports.replay_aggregate.as_deref(), Some("item-1"));
+    }
+
+    #[tokio::test]
+    async fn replay_operation_and_aggregate_match_commit() {
+        let mut ports = Fake {
+            record: Some(record()),
+            ..Fake::default()
+        };
+        assert!(
+            execute_update_command(
+                &mut ports,
+                &actor(&["legal.edit"], "legal_manager"),
+                &key(),
+                "hash",
+                &update_raw(),
+                1000,
+            )
+            .await
+            .is_ok()
+        );
+        assert_eq!(ports.replay_operation, ports.commit_operation);
+        assert_eq!(ports.replay_aggregate, ports.commit_aggregate);
+        assert_eq!(ports.replay_operation.as_deref(), Some(UPDATE_OPERATION));
+        assert_eq!(ports.replay_aggregate.as_deref(), Some("item-1"));
     }
 }

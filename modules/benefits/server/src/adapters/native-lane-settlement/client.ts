@@ -30,7 +30,7 @@ const unavailable = (code: string, message: string): never => {
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 
 function settlementConfiguration(raw: string | undefined): Config {
   if (!raw) return unavailable('BENEFIT_SETTLEMENT_EVENTS_READ_UNAVAILABLE', 'The native Benefits settlement reader is not configured.');
@@ -116,9 +116,9 @@ function validEvent(value: unknown): value is SettlementEvent {
   return record(value)
     && Object.keys(value).length === 2
     && typeof value.kind === 'string'
-    && value.kind.length <= 32
+    && [...value.kind].length <= 32
     && typeof value.image === 'string'
-    && new TextEncoder().encode(value.image).length <= 2_000_000;
+    && [...value.image].length <= 2_000_000;
 }
 
 function readSettlementEventsReply(value: unknown): SettlementEvent[] {

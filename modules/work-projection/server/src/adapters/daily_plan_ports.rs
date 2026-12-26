@@ -129,7 +129,7 @@ fn slug_header(
     for name in names {
         if let Some(value) = unique_request_header(headers, name)? {
             if value.is_empty()
-                || value.len() > 128
+                || value.chars().count() > 128
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -491,16 +491,31 @@ fn historical_actor(authority_json: Option<&str>, user_id: &str) -> Option<Comma
 /// record binding, rebuild the historical actor, verify the stored
 /// hash against the current input (with the retained guest-account
 /// legacy spelling as the second try), then decode the prior result.
+#[derive(Clone, Copy)]
+struct ReplayDecision<'a> {
+    stored_hash: &'a str,
+    result_json: Option<&'a str>,
+    stored_actor: &'a str,
+    stored_record: &'a str,
+    authority_json: Option<&'a str>,
+    actor: &'a DailyPlanActor,
+    record_id: &'a str,
+    input: &'a DailyPlanSave,
+}
+
 fn replay_decision(
-    stored_hash: &str,
-    result_json: &str,
-    stored_actor: &str,
-    stored_record: &str,
-    authority_json: Option<&str>,
-    actor: &DailyPlanActor,
-    record_id: &str,
-    input: &DailyPlanSave,
+    decision: &ReplayDecision<'_>,
 ) -> Result<Option<DailyPlanResult>, BusinessError> {
+    let ReplayDecision {
+        stored_hash,
+        result_json,
+        stored_actor,
+        stored_record,
+        authority_json,
+        actor,
+        record_id,
+        input,
+    } = *decision;
     if stored_actor != actor.user_id || stored_record != record_id {
         return Err(idempotency_conflict());
     }
@@ -518,6 +533,7 @@ fn replay_decision(
     if !matches {
         return Err(idempotency_conflict());
     }
+    let result_json = result_json.ok_or_else(unavailable)?;
     let result: serde_json::Value = serde_json::from_str(result_json).map_err(|_| unavailable())?;
     let date = result
         .get("date")
@@ -579,7 +595,7 @@ impl DailyPlanReplayPort for PgDailyPlanReplayPort {
                     };
                     let business = |_| PgTransactionError::Business(unavailable());
                     let stored_hash: String = row.try_get("request_hash").map_err(business)?;
-                    let result_json: String = row.try_get("result_json").map_err(business)?;
+                    let result_json: Option<String> = row.try_get("result_json").map_err(business)?;
                     let stored_actor: String = row.try_get("actor_id").map_err(business)?;
                     let stored_record: String = row.try_get("record_id").map_err(business)?;
                     let authority_json: Option<String> =
@@ -588,16 +604,16 @@ impl DailyPlanReplayPort for PgDailyPlanReplayPort {
                         company_id: company.clone(),
                         user_id: user,
                     };
-                    let decision = replay_decision(
-                        &stored_hash,
-                        &result_json,
-                        &stored_actor,
-                        &stored_record,
-                        authority_json.as_deref(),
-                        &actor,
-                        &record,
-                        &parsed,
-                    )
+                    let decision = replay_decision(&ReplayDecision {
+                        stored_hash: &stored_hash,
+                        result_json: result_json.as_deref(),
+                        stored_actor: &stored_actor,
+                        stored_record: &stored_record,
+                        authority_json: authority_json.as_deref(),
+                        actor: &actor,
+                        record_id: &record,
+                        input: &parsed,
+                    })
                     .map_err(PgTransactionError::Business)?;
                     Ok(decision)
                 })
@@ -676,16 +692,16 @@ mod tests {
     #[test]
     fn replay_decision_round_trips_the_stamped_receipt() {
         let (hash, authority, actor, record, input) = stamped();
-        let prior = replay_decision(
-            &hash,
-            r#"{"date":"2026-09-26","version":4}"#,
-            "user-1",
-            &record,
-            Some(&authority),
-            &actor,
-            &record,
-            &input,
-        )
+        let prior = replay_decision(&ReplayDecision {
+            stored_hash: &hash,
+            result_json: Some(r#"{"date":"2026-09-26","version":4}"#),
+            stored_actor: "user-1",
+            stored_record: &record,
+            authority_json: Some(&authority),
+            actor: &actor,
+            record_id: &record,
+            input: &input,
+        })
         .unwrap();
         assert_eq!(
             prior,
@@ -703,35 +719,42 @@ mod tests {
 
         let mut changed = input.clone();
         changed.items[0].source_updated_at = 11;
-        let error = replay_decision(
-            &hash,
-            result,
-            "user-1",
-            &record,
-            Some(&authority),
-            &actor,
-            &record,
-            &changed,
-        )
+        let error = replay_decision(&ReplayDecision {
+            stored_hash: &hash,
+            result_json: Some(result),
+            stored_actor: "user-1",
+            stored_record: &record,
+            authority_json: Some(&authority),
+            actor: &actor,
+            record_id: &record,
+            input: &changed,
+        })
         .unwrap_err();
         assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
 
-        let error = replay_decision(
-            &hash,
-            result,
-            "user-2",
-            &record,
-            Some(&authority),
-            &actor,
-            &record,
-            &input,
-        )
+        let error = replay_decision(&ReplayDecision {
+            stored_hash: &hash,
+            result_json: Some(result),
+            stored_actor: "user-2",
+            stored_record: &record,
+            authority_json: Some(&authority),
+            actor: &actor,
+            record_id: &record,
+            input: &input,
+        })
         .unwrap_err();
         assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
 
-        let error = replay_decision(
-            &hash, result, "user-1", &record, None, &actor, &record, &input,
-        )
+        let error = replay_decision(&ReplayDecision {
+            stored_hash: &hash,
+            result_json: Some(result),
+            stored_actor: "user-1",
+            stored_record: &record,
+            authority_json: None,
+            actor: &actor,
+            record_id: &record,
+            input: &input,
+        })
         .unwrap_err();
         assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
     }

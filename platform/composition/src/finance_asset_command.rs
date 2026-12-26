@@ -42,9 +42,8 @@ use erpx_identity_access_server::public::{
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
-use crate::finance_accounting_profiles_command::finance_reference_capabilities;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -110,16 +109,27 @@ fn asset_actor(current: &AuthorizedWorkContext, company: &CompanyId) -> AssetAcc
     }
 }
 
+struct PurchaseScope<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
+    mode: PackageEnforcementMode,
+    now: TimestampMillis,
+}
+
 async fn inspect_allowed(
     c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
+    scope: &PurchaseScope<'_>,
     capability: &str,
     purpose: CapabilityPurpose,
-    now: TimestampMillis,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
+    let PurchaseScope {
+        holding,
+        company,
+        catalogue,
+        mode,
+        now,
+    } = *scope;
     if mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
@@ -154,19 +164,6 @@ async fn revalidate_allowed(
     Ok(())
 }
 
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
-    Ok(())
-}
-
 /// Shared-configuration / alternative-capability selection,
 /// generalized from `finance_dimension_command.rs`: in Enforced
 /// mode the selected capability is the first candidate GRANTED at
@@ -176,14 +173,17 @@ async fn revalidate_witnesses(
 /// witness (dimension precedent for Shadow).
 async fn inspect_candidates(
     c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
+    scope: &PurchaseScope<'_>,
     candidates: &[String],
     purpose: CapabilityPurpose,
-    now: TimestampMillis,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
+    let PurchaseScope {
+        holding,
+        company,
+        catalogue,
+        mode,
+        now,
+    } = *scope;
     if mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
@@ -232,29 +232,6 @@ async fn inspect_candidates(
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
-}
-
-async fn inspect_reference(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
-    purpose: CapabilityPurpose,
-    now: TimestampMillis,
-) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    let candidates = finance_reference_capabilities(catalogue);
-    inspect_candidates(
-        c,
-        holding,
-        company,
-        catalogue,
-        mode,
-        &candidates,
-        purpose,
-        now,
-    )
-    .await
 }
 
 pub struct FinanceAssetCommandBackend {
@@ -359,23 +336,25 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_candidates(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
+                                &PurchaseScope {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    now: clock.now(),
+                                },
                                 &[
                                     "finance.accounting".to_owned(),
                                     "finance.asset-recognition".to_owned(),
                                 ],
                                 CapabilityPurpose::NewWork,
-                                clock.now(),
                             )
                             .await?;
-                            let actor = asset_actor(&current, &company);
+                            let actor = asset_actor(current, &company);
                             let facts = AssetCommandFacts {
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -468,23 +447,25 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_candidates(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
+                                &PurchaseScope {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    now: clock.now(),
+                                },
                                 &[
                                     "finance.accounting".to_owned(),
                                     "finance.asset-recognition".to_owned(),
                                 ],
                                 CapabilityPurpose::NewWork,
-                                clock.now(),
                             )
                             .await?;
-                            let actor = asset_actor(&current, &company);
+                            let actor = asset_actor(current, &company);
                             let facts = AssetCommandFacts {
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -576,23 +557,25 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_candidates(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
+                                &PurchaseScope {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    now: clock.now(),
+                                },
                                 &[
                                     "finance.accounting".to_owned(),
                                     "finance.asset-recognition".to_owned(),
                                 ],
                                 CapabilityPurpose::SettleExisting,
-                                clock.now(),
                             )
                             .await?;
-                            let actor = asset_actor(&current, &company);
+                            let actor = asset_actor(current, &company);
                             let facts = AssetCommandFacts {
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -684,23 +667,25 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let (purchased, witness) = inspect_candidates(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
+                                &PurchaseScope {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    now: clock.now(),
+                                },
                                 &[
                                     "finance.accounting".to_owned(),
                                     "finance.asset-recognition".to_owned(),
                                 ],
                                 CapabilityPurpose::SettleExisting,
-                                clock.now(),
                             )
                             .await?;
-                            let actor = asset_actor(&current, &company);
+                            let actor = asset_actor(current, &company);
                             let facts = AssetCommandFacts {
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -792,20 +777,22 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
+                                &PurchaseScope {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    now: clock.now(),
+                                },
                                 "finance.accounting",
                                 CapabilityPurpose::SettleExisting,
-                                clock.now(),
                             )
                             .await?;
-                            let actor = asset_actor(&current, &company);
+                            let actor = asset_actor(current, &company);
                             let facts = AssetCommandFacts {
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -897,23 +884,25 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_candidates(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
+                                &PurchaseScope {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    now: clock.now(),
+                                },
                                 &[
                                     "finance.accounting".to_owned(),
                                     "finance.asset-disposal".to_owned(),
                                 ],
                                 CapabilityPurpose::SettleExisting,
-                                clock.now(),
                             )
                             .await?;
-                            let actor = asset_actor(&current, &company);
+                            let actor = asset_actor(current, &company);
                             let facts = AssetCommandFacts {
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -1017,23 +1006,25 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
                             let (purchased, witness) = inspect_candidates(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
+                                &PurchaseScope {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    now: clock.now(),
+                                },
                                 &[
                                     "finance.accounting".to_owned(),
                                     "finance.asset-disposal".to_owned(),
                                 ],
                                 CapabilityPurpose::SettleExisting,
-                                clock.now(),
                             )
                             .await?;
-                            let actor = asset_actor(&current, &company);
+                            let actor = asset_actor(current, &company);
                             let facts = AssetCommandFacts {
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,

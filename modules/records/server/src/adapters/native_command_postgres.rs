@@ -3,10 +3,94 @@
 //! the caller-owned serializable connection and never opens a transaction.
 use crate::application::native_command::{NativeCommandFuture, NativeCommandRepository};
 use crate::domain::native_command;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
-use sqlx::query::Query;
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::{Arguments, AssertSqlSafe, Connection, PgConnection};
+
+pub const MAX_TEXT: usize = 64 * 1024;
+
+fn bounded(text: &str) -> Result<(), BusinessError> {
+    if text.chars().count() > MAX_TEXT {
+        return Err(native_command::invalid());
+    }
+    Ok(())
+}
+
+pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
+    let mut arguments = PgArguments::default();
+    for value in values {
+        match value {
+            Value::Null => arguments
+                .add(Option::<String>::None)
+                .map_err(|_| native_command::invalid())?,
+            Value::Bool(flag) => arguments
+                .add(*flag)
+                .map_err(|_| native_command::invalid())?,
+            Value::Number(number) => {
+                if let Some(integer) = number.as_i64() {
+                    arguments
+                        .add(integer)
+                        .map_err(|_| native_command::invalid())?;
+                } else if let Some(float) = number.as_f64().filter(|v| v.is_finite()) {
+                    arguments
+                        .add(float)
+                        .map_err(|_| native_command::invalid())?;
+                } else {
+                    return Err(native_command::invalid());
+                }
+            }
+            Value::String(text) => {
+                bounded(text)?;
+                arguments
+                    .add(text.clone())
+                    .map_err(|_| native_command::invalid())?;
+            }
+            Value::Array(items) => {
+                if items.iter().all(|item| matches!(item, Value::String(_))) {
+                    let mut texts = Vec::with_capacity(items.len());
+                    for item in items {
+                        let text = item.as_str().unwrap_or_default();
+                        bounded(text)?;
+                        texts.push(text.to_owned());
+                    }
+                    arguments
+                        .add(texts)
+                        .map_err(|_| native_command::invalid())?;
+                } else if let Some(ints) =
+                    items.iter().map(Value::as_i64).collect::<Option<Vec<_>>>()
+                {
+                    arguments.add(ints).map_err(|_| native_command::invalid())?;
+                } else if items.iter().all(|item| item.is_number()) {
+                    let floats: Vec<f64> = items
+                        .iter()
+                        .map(|item| item.as_f64().unwrap_or_default())
+                        .collect();
+                    if floats.iter().any(|v| !v.is_finite()) {
+                        return Err(native_command::invalid());
+                    }
+                    arguments
+                        .add(floats)
+                        .map_err(|_| native_command::invalid())?;
+                } else {
+                    let text = value.to_string();
+                    bounded(&text)?;
+                    arguments
+                        .add(text)
+                        .map_err(|_| native_command::invalid())?;
+                }
+            }
+            Value::Object(_) => {
+                let text = value.to_string();
+                bounded(&text)?;
+                arguments
+                    .add(text)
+                    .map_err(|_| native_command::invalid())?;
+            }
+        }
+    }
+    Ok(arguments)
+}
 
 pub struct PgNativeCommandRepository<'a> {
     connection: &'a mut PgConnection,
@@ -18,47 +102,6 @@ impl<'a> PgNativeCommandRepository<'a> {
     }
 }
 
-type BoundQuery<'q> = Query<'q, sqlx::Postgres, PgArguments>;
-
-fn bind(query: BoundQuery<'_>, value: Value) -> BoundQuery<'_> {
-    match value {
-        Value::Null => query.bind(Option::<&str>::None),
-        Value::Bool(flag) => query.bind(flag),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.as_f64().unwrap_or(0.0)),
-        },
-        Value::String(text) => query.bind(text),
-        Value::Array(items) => {
-            if items.iter().all(|i| matches!(i, Value::String(_))) {
-                query.bind(
-                    items
-                        .into_iter()
-                        .map(|i| i.as_str().unwrap_or_default().to_owned())
-                        .collect::<Vec<_>>(),
-                )
-            } else if items.iter().all(|i| matches!(i, Value::Number(_))) {
-                query.bind(
-                    items
-                        .into_iter()
-                        .filter_map(|i| i.as_i64())
-                        .collect::<Vec<_>>(),
-                )
-            } else {
-                query.bind(Value::Array(items).to_string())
-            }
-        }
-        Value::Object(_) => query.bind(value.to_string()),
-    }
-}
-
-fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
-    for value in values {
-        query = bind(query, value);
-    }
-    query
-}
-
 impl NativeCommandRepository for PgNativeCommandRepository<'_> {
     fn connection(&mut self) -> Option<&mut PgConnection> {
         Some(&mut *self.connection)
@@ -68,14 +111,45 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
         &'a mut self,
         sql: &'static str,
         values: Vec<Value>,
-        _key: &'a str,
+        key: &'a str,
     ) -> NativeCommandFuture<'a, u64> {
         Box::pin(async move {
             if !self.connection.is_in_transaction() {
                 return Err(native_command::unavailable());
             }
-            let query = bind_batch(sqlx::query(AssertSqlSafe(sql)), values);
-            let result = query
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(key)
+                .execute(&mut *self.connection)
+                .await
+                .map_err(|_| native_command::unavailable())?;
+            let receipt: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT result_json FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(key)
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(|_| native_command::unavailable())?;
+            if let Some(result_json) = receipt {
+                let expected = crate::adapters::native_command_sql::kind_for_sql(sql)
+                    .unwrap_or_default();
+                let replayed = result_json
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .filter(|value| value.get("kind").and_then(Value::as_str) == Some(expected))
+                    .and_then(|value| value.get("rows").and_then(Value::as_u64));
+                match replayed {
+                    Some(rows) => return Ok(rows),
+                    None => {
+                        return Err(BusinessError::new(
+                            FailureKind::Conflict,
+                            "IDEMPOTENCY_CONFLICT",
+                            "This command key belongs to a different request.",
+                        ))
+                    }
+                }
+            }
+            let arguments = bind_values(&values)?;
+            let result = sqlx::query_with(AssertSqlSafe(sql), arguments)
                 .execute(&mut *self.connection)
                 .await
                 .map_err(|_| native_command::unavailable())?;
@@ -91,10 +165,7 @@ mod tests {
 
     #[test]
     fn scalar_and_array_values_are_accepted_by_the_binder() {
-        let mut query = sqlx::query(AssertSqlSafe(
-            "UPDATE t SET a=$1,b=$2,c=$3,d=$4,e=$5 WHERE id=$6",
-        ));
-        for value in [
+        let values = vec![
             json!("text"),
             json!(42),
             json!(1.5),
@@ -102,9 +173,19 @@ mod tests {
             json!(["a", "b"]),
             json!(null),
             json!({"k": 1}),
-        ] {
-            query = bind(query, value);
-        }
-        let _ = query;
+            json!([1.5, 2]),
+            json!([1, 2]),
+        ];
+        assert!(bind_values(&values).is_ok());
+    }
+
+    #[test]
+    fn binder_counts_text_in_unicode_scalars() {
+        assert!(bind_values(&[json!("\u{1f600}".repeat(MAX_TEXT))]).is_ok());
+        assert!(bind_values(&[json!("\u{00e9}".repeat(MAX_TEXT))]).is_ok());
+        assert!(bind_values(&[json!("\u{00e9}".repeat(MAX_TEXT + 1))]).is_err());
+        assert!(bind_values(&[json!(vec!["\u{1f600}".repeat(MAX_TEXT)])]).is_ok());
+        assert!(bind_values(&[json!(vec!["\u{00e9}".repeat(MAX_TEXT + 1)])]).is_err());
+        assert!(bind_values(&[json!({"k": "\u{00e9}".repeat(MAX_TEXT)})]).is_err());
     }
 }

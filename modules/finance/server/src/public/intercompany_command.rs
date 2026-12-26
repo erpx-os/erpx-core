@@ -2,8 +2,9 @@
 //! document pairs).
 pub use crate::adapters::intercompany_command::{
     GroupEntityCommandResult, GroupEntityInput, IntercompanyCommandActor, IntercompanyCommandFacts,
-    IntercompanyCommandResult, IntercompanyDecisionInput, IntercompanyPairCommandResult,
-    IntercompanyPairInput, IntercompanyPairSideInput, IntercompanyTransactionInput,
+    IntercompanyCommandResult, IntercompanyDecideParams, IntercompanyDecisionInput,
+    IntercompanyPairCommandResult, IntercompanyPairDecideParams, IntercompanyPairInput,
+    IntercompanyPairSideInput, IntercompanyTransactionInput,
     PreparedGroupEntity, PreparedIntercompanyCreate, PreparedIntercompanyDecision,
     PreparedIntercompanyPair, TransitionRule, create_group_entity, create_intercompany,
     decide_intercompany, decide_intercompany_pair, lock_intercompany_command_sources,

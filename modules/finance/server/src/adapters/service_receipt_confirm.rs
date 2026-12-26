@@ -858,7 +858,7 @@ pub fn normalize_service_receipt_confirm_input(
             || whole.is_empty()
             || !whole.bytes().all(|b| b.is_ascii_digit())
             || fraction.is_some_and(|v| {
-                v.is_empty() || v.len() > 6 || !v.bytes().all(|b| b.is_ascii_digit())
+                v.is_empty() || v.chars().count() > 6 || !v.bytes().all(|b| b.is_ascii_digit())
             })
         {
             return Err(bad());

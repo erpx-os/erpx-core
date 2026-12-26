@@ -146,10 +146,12 @@ const pos: PosWorkspace = {
   companyId: actor.companyId, branchId: null, branches: [], dayCloses: [], accounts: [], charts: [], bankAccounts: [], settlementConnection: null, connection: null, settlements: [],
   frontSetup: { hasProducts: true, blockedRegisters: [] }, frontReady: true,
 };
+const posFront = () => ({ hotelLinks: [], currency: 'THB', salesPage: null, permissions: { 'pos.read': true, 'pos.sell': true, 'pos.kitchen': false, 'pos.approve': false }, userId: actor.userId, settings: { enabled: true, currency: 'THB', timezone: 'Asia/Bangkok' }, commerce: null, availableTenderMethods: ['cash'], roomChargeEnabled: false, registers: [{ id: 'original-register', name: 'Original seeded register', active: true }], products: [], warehouses: [], shifts: [], tables: [], sales: [{ id: 'original-receipt', number: 'ORIGINAL-RECEIPT-1', state: 'completed', currency: 'THB', total_minor: 10000, business_date: '2026-10-16' }], sale: null, taxDocumentInvoiceId: null, lines: [], payments: [], transferEvidence: [], roomCharge: null, roomChargeStays: [], kitchen: [], refunds: [], cashMovements: [], stock: [], jobs: [], reports: [], paymentMix: [], companyName: company.companyName, bankTransactions: [], customers: [], receipt: null, companyId: actor.companyId, branchId: actor.branchId, branches: [], dayCloses: [], accounts: [], charts: [], bankAccounts: [], settlementConnection: null, connection: null, settlements: [], frontSetup: { hasProducts: true, accountingReady: true, blockedRegisters: [] }, frontReady: true, purchases: null });
 const fetcher = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async () => { throw Error('SSR must use its original owner seed, without HTTP reads or commands.'); });
 beforeEach(async () => {
   server = await startNativeTransport();
   vi.stubEnv('ERPX_NATIVE_PMS_CONFIG', pmsReadConfig(server, [{ origin: 'https://pms-dev-erpx.jesadakorn.com', holdingSlug: actor.holdingSlug, holdingId: actor.holdingId }]));
+  vi.stubEnv('ERPX_NATIVE_POS_CASH_CONFIG', JSON.stringify({ privateBaseUrl: server.baseUrl, timeoutMs: 1000, holdings: [{ origin: 'https://pos-dev-erpx.jesadakorn.com', holdingSlug: actor.holdingSlug, holdingId: actor.holdingId }] }));
   vi.clearAllMocks(); owner.cookies.clear(); owner.shells.length = 0; owner.pickers.length = 0; owner.homes.length = 0; owner.consoles.length = 0;
   owner.sourceDetail=null;owner.sourceId='';
   owner.actions.mockReturnValue([]);
@@ -187,6 +189,8 @@ function assertPreference(language: 'en' | 'th', appearance: 'light' | 'dark', h
   expect(fetcher).not.toHaveBeenCalled(); expect(owner.push).not.toHaveBeenCalled(); expect(owner.replace).not.toHaveBeenCalled();
 }
 it.each(['today', 'sale', 'history'] as const)('renders actual %s caller/widgets with current Account language/theme over stale Front cookies', async screen => {
+  const front = screen === 'today' ? undefined : posFront();
+  if (front) replyNative(front);
   const html = await renderScreen(screen); assertPreference('th', 'dark', html);
   expect(owner.company.mock.calls).toEqual([[actor.holdingSlug, company.companySlug, owner.app]]);
   expect(owner.work.mock.calls).toEqual([[{ kind: 'holding', holdingSlug: actor.holdingSlug }]]);
@@ -194,15 +198,21 @@ it.each(['today', 'sale', 'history'] as const)('renders actual %s caller/widgets
     expect(owner.home.mock.calls).toEqual([[actor]]); expect(owner.homes).toHaveLength(1); expect(owner.homes[0].initial).toBe(home);
     expect(html).toContain('Original seeded hotel'); expect(html).toContain('วันนี้ งานเดินหน้าไปด้วยกัน'); expect(owner.pos).not.toHaveBeenCalled();
   } else {
-    expect(owner.pos.mock.calls).toEqual([[actor, undefined, '', screen, undefined, true]]);
-    expect(owner.consoles).toHaveLength(1); expect(owner.consoles[0]).toMatchObject({ initial: pos, initialTab: screen, frontMode: true, commandScopeKey: 'holding', initialRead: { q: '', tab: screen } });
+    expect(owner.pos).not.toHaveBeenCalled();
+    const native = lastNative();
+    expect(native.request.path).toBe('/api/v1/holdings/fictional-holding/pos/front-workspace');
+    expect(native.params.get('tab')).toBe(screen); expect(native.params.get('q')).toBe('');
+    expect(native.request.headers.host).toBe('pos-dev-erpx.jesadakorn.com');
+    expect(owner.consoles).toHaveLength(1); expect(owner.consoles[0]).toMatchObject({ initial: front, initialTab: screen, frontMode: true, commandScopeKey: 'holding', initialRead: { q: '', tab: screen } });
     expect(html).toContain(screen === 'history' ? 'ORIGINAL-RECEIPT-1' : 'Original seeded register'); expect(owner.home).not.toHaveBeenCalled();
   }
   expect(html).not.toContain('Loading the point of sale'); expect(owner.pms).not.toHaveBeenCalled(); expect(owner.catalogue).not.toHaveBeenCalled();
 });
 it.each(['today', 'sale', 'history'] as const)('retains the original %s Front cookie fallback when Account preferences have never been saved', async screen => {
   owner.profile.mockResolvedValue({ profile: { preferences: { language: 'th', appearance: 'dark', version: 0 } } });
+  if (screen !== 'today') replyNative(posFront());
   assertPreference('en', 'light', await renderScreen(screen));
+  expect(owner.pos).not.toHaveBeenCalled();
 });
 it.each(['today', 'sale'] as const)('renders the actual %s location picker from current scoped locations with Account preferences and no business reader', async screen => {
   const html = await renderScreen(screen, true); assertPreference('th', 'dark', html);
@@ -496,6 +506,6 @@ import FrontNotificationsSnapshotScreen from '@erpx/platform-workplace/routes/fr
 it.each(['pms','pos','notifications','base'] as const)('binds the actual %s Front SSR boundary snapshot to current public user/role/location metadata',async screen=>{
  owner.app=screen==='pms'?'pms':'pos';const segment=screen==='pms'?'today':screen==='notifications'?'notifications':screen==='pos'?'sale':undefined;owner.path=`/${actor.holdingSlug}/${company.companySlug}/holding${segment?'/'+segment:''}`;owner.actions.mockReturnValue([]);
  let roleObservedAt=0;owner.role.mockImplementation(async()=>{roleObservedAt=Date.now();return {options:[{id:actor.assignmentId,role:actor.role}]};});
- const component=screen==='pms'?PmsTodayScreen:screen==='pos'?PosSaleScreen:screen==='notifications'?FrontNotificationsSnapshotScreen:FrontEntryScreen,node=await component({params:Promise.resolve({holdingSlug:actor.holdingSlug,companySlug:company.companySlug,app:owner.app,path:['holding',...(segment?[segment]:[])]}),searchParams:Promise.resolve({})}),found:ComponentProps<typeof FrontInitialContextBoundary>[]=[];
+ if(screen==='pos')replyNative(posFront());const component=screen==='pms'?PmsTodayScreen:screen==='pos'?PosSaleScreen:screen==='notifications'?FrontNotificationsSnapshotScreen:FrontEntryScreen,node=await component({params:Promise.resolve({holdingSlug:actor.holdingSlug,companySlug:company.companySlug,app:owner.app,path:['holding',...(segment?[segment]:[])]}),searchParams:Promise.resolve({})}),found:ComponentProps<typeof FrontInitialContextBoundary>[]=[];
  function walk(value:InitialContextNode){if(Array.isArray(value)){value.forEach(walk);return;}if(!isInitialContextElement<{children?:InitialContextNode}>(value))return;if(value.type===FrontInitialContextBoundary)found.push(value.props as ComponentProps<typeof FrontInitialContextBoundary>);walk(value.props.children);}walk(node);expect(found).toHaveLength(1);const props=found[0],initial=props.initialCurrent;expect(props.userId).toBe(actor.userId);expect(initial).toEqual({version:2,base:props.base,userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId,revision:actor.authority!.revision,assignmentVersion:actor.authority!.assignmentVersion,checkedAt:expect.any(Number),frontApp:owner.app,frontLocation:'holding',frontRoleEndpoint:`/api/v1/front/${actor.holdingSlug}/${company.companySlug}/${owner.app}`});expect(initial!.checkedAt).toBeLessThanOrEqual(roleObservedAt);expect(Object.keys(initial!).sort()).toEqual(['assignmentId','assignmentVersion','base','checkedAt','companyId','frontApp','frontLocation','frontRoleEndpoint','revision','userId','version']);expect(JSON.stringify(initial)).not.toContain('current-session');expect(owner.role).toHaveBeenCalledExactlyOnceWith(actor.holdingSlug,actor.companyId,owner.app,'holding');expect(owner.work).toHaveBeenCalledExactlyOnceWith({kind:'holding',holdingSlug:actor.holdingSlug});expect(fetcher).not.toHaveBeenCalled();
 });

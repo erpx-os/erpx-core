@@ -165,7 +165,9 @@ let usageHistoryBootstrapped = false;
 export async function billingWork(env: JobEnv) {
   if(!env.CONTROL_DB)return;
   const controlDb=env.CONTROL_DB;
-  await isolate('billing_failed',undefined,async()=>{await (await import("@erpx/billing-server/public/billing-jobs")).drainBilling(env as import("@erpx/billing-server/public/billing-jobs").BillingJobEnv);});
+  const billingDrainOwner=typeof env.ERPX_BILLING_DRAIN_OWNER==='string'?env.ERPX_BILLING_DRAIN_OWNER:process.env.ERPX_BILLING_DRAIN_OWNER;
+  if(billingDrainOwner===undefined||billingDrainOwner==='typescript') await isolate('billing_failed',undefined,async()=>{await (await import("@erpx/billing-server/public/billing-jobs")).drainBilling(env as import("@erpx/billing-server/public/billing-jobs").BillingJobEnv);});
+  else if(billingDrainOwner!=='rust-sandbox') console.warn(JSON.stringify({event:'billing_drain_owner_misconfigured',code:'ERPX_BILLING_DRAIN_OWNER_INVALID'}));
   await isolate('billing_evidence_scans_failed',undefined,async()=>{
     const bindings=(await controlDb.prepare(jobsActiveHoldingBindingsSql)
       .all<{id:string;slug:string}>()).results
@@ -175,8 +177,13 @@ export async function billingWork(env: JobEnv) {
     const {nativeDrainBillingEvidenceScans}=await import("@erpx/billing-server/public/billing-attachments");
     for(const binding of bindings){
       const host=hosts.get(binding.slug); if(!host) continue;
-      const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
-      if(drained.processed>0) console.warn(JSON.stringify({event:'billing_evidence_scans_drained',holdingId:binding.id,processed:drained.processed}));
+      try {
+        const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
+        if(drained.processed>0) console.warn(JSON.stringify({event:'billing_evidence_scans_drained',holdingId:binding.id,processed:drained.processed}));
+      } catch(error) {
+        const code=String((error as {code?:string}).code ?? (error instanceof Error?error.name:'BillingEvidenceScanError')).slice(0,64);
+        console.warn(JSON.stringify({event:'billing_evidence_scans_failed',holdingId:binding.id,code}));
+      }
     }
   });
   if(Date.now()>=usageProjectionNextAt) {
@@ -210,6 +217,17 @@ export async function billingWork(env: JobEnv) {
 }
 
 let attachmentCleanupAt = 0;
+function trustedHoldingSlug(holdingId: string): string {
+  let slugs: string[] = [];
+  try {
+    const parsed = JSON.parse(process.env.ERPX_NATIVE_FILES_CONFIG ?? "") as { holdings?: unknown };
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.holdings)) slugs = [...new Set(parsed.holdings.flatMap(entry => entry && typeof entry === "object" && "holdingId" in entry && entry.holdingId === holdingId && "holdingSlug" in entry && typeof entry.holdingSlug === "string" && entry.holdingSlug ? entry.holdingSlug : []))];
+  } catch { slugs = []; }
+  if (slugs.length > 1) throw new Error(`HOLDING_SLUG_AMBIGUOUS:${holdingId}`);
+  const slug = slugs[0];
+  if (!slug) throw new Error(`HOLDING_SLUG_UNRESOLVED:${holdingId}`);
+  return slug;
+}
 export async function attachmentWork(env: JobEnv) {
   let attachments: Awaited<typeof import("@erpx/files-server/public/attachments/service")>;
   try { attachments = await import("@erpx/files-server/public/attachments/service"); }
@@ -220,9 +238,11 @@ export async function attachmentWork(env: JobEnv) {
   for (const slot of await activeSlots(env)) {
     try {
       const { write, files } = registeredResources(env, slot.id);
-      for (let processed = 0; processed < 25 && await attachments.drainAttachmentScans(write, files); processed++);
+      const feature = await import("@erpx/files-server/public/attachments/feature");
+      const selector = feature.attachmentsV2Enabled() && !feature.attachmentUploadsFrozen() ? {holdingId:slot.id,holdingSlug:trustedHoldingSlug(slot.id)} : undefined;
+      for (let processed = 0; processed < 25 && await attachments.drainAttachmentScans(write, files, undefined, selector); processed++);
       if (cleanupDue) {
-        await attachments.cleanupAttachmentDrafts(write, files);
+        await attachments.cleanupAttachmentDrafts(write, files, selector);
         cleaned = true;
       }
     } catch (error) {

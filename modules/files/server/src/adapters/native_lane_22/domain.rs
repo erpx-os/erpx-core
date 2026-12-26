@@ -70,12 +70,12 @@ pub fn valid_id(value: &str) -> bool {
 
 /// Parse the rollback feature flag carried on the wire. Missing means the
 /// normal (draft+bound) read; any other token than `true`/`false` is invalid.
-pub fn parse_read_only(value: Option<&str>) -> Result<bool, ()> {
+pub fn parse_read_only(value: Option<&str>) -> Option<bool> {
     match value {
-        None => Ok(false),
-        Some("false") => Ok(false),
-        Some("true") => Ok(true),
-        Some(_) => Err(()),
+        None => Some(false),
+        Some("false") => Some(false),
+        Some("true") => Some(true),
+        Some(_) => None,
     }
 }
 
@@ -142,11 +142,11 @@ mod tests {
 
     #[test]
     fn read_only_flag_fails_closed_on_unknown_token() {
-        assert_eq!(parse_read_only(None), Ok(false));
-        assert_eq!(parse_read_only(Some("false")), Ok(false));
-        assert_eq!(parse_read_only(Some("true")), Ok(true));
-        assert_eq!(parse_read_only(Some("TRUE")), Err(()));
-        assert_eq!(parse_read_only(Some("1")), Err(()));
+        assert_eq!(parse_read_only(None), Some(false));
+        assert_eq!(parse_read_only(Some("false")), Some(false));
+        assert_eq!(parse_read_only(Some("true")), Some(true));
+        assert_eq!(parse_read_only(Some("TRUE")), None);
+        assert_eq!(parse_read_only(Some("1")), None);
     }
 
     #[test]

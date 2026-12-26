@@ -93,6 +93,7 @@ pub struct FeatureCommand {
 pub trait LegalFeaturePorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -264,20 +265,18 @@ pub fn parse_feature_command(raw: &Value) -> Result<FeatureCommand, BusinessErro
         .category
         .filter(|v| feature_spec(v).is_some())
         .ok_or_else(|| invalid("Choose a current Legal feature category."))?;
-    if let Some(version) = wire.feature_version {
-        if version <= 0 {
+    if let Some(version) = wire.feature_version
+        && version <= 0 {
             return Err(invalid("Use a current workflow version."));
         }
-    }
     let reason = wire.reason.clone().unwrap_or_default();
-    if reason.chars().count() > 4000 {
+    if reason.encode_utf16().count() > 4000 {
         return Err(invalid("Explain the decision in at most 4,000 characters."));
     }
-    if let Some(data) = &wire.data {
-        if data.values().any(|v| v.chars().count() > 12000) {
+    if let Some(data) = &wire.data
+        && data.values().any(|v| v.encode_utf16().count() > 12000) {
             return Err(invalid("Use smaller workflow fields."));
         }
-    }
     Ok(FeatureCommand {
         action,
         id,
@@ -293,16 +292,23 @@ pub fn parse_feature_command(raw: &Value) -> Result<FeatureCommand, BusinessErro
 
 /// Retained `parseFeature` input shape plus domain data validation for the
 /// create path. Returns `(title, owner_id, due_date, data)`.
+struct FeatureInput {
+    title: String,
+    owner_id: String,
+    due_date: Option<String>,
+    data: BTreeMap<String, String>,
+}
+
 fn parse_feature_input(
     raw: &Value,
     category: &str,
     now: i64,
-) -> Result<(String, String, Option<String>, BTreeMap<String, String>), BusinessError> {
+) -> Result<FeatureInput, BusinessError> {
     let wire: FeatureWire = serde_json::from_value(raw.clone())
         .map_err(|_| invalid("Use a current Legal feature action."))?;
     let title = wire.title.unwrap_or_default();
     let trimmed = title.trim();
-    if !(3..=200).contains(&trimmed.chars().count()) {
+    if !(3..=200).contains(&trimmed.encode_utf16().count()) {
         return Err(legal_invalid("Name the workflow in 3 to 200 characters."));
     }
     let owner_id = wire
@@ -318,7 +324,12 @@ fn parse_feature_input(
         .data
         .ok_or_else(|| legal_invalid("Complete the workflow fields."))?;
     validate_feature_data(category, &data, now)?;
-    Ok((trimmed.to_owned(), owner_id, due_date, data))
+    Ok(FeatureInput {
+        title: trimmed.to_owned(),
+        owner_id,
+        due_date,
+        data,
+    })
 }
 
 /// Retained `parseFeature` re-validation of merged update data: the stored
@@ -330,14 +341,13 @@ fn validate_merged_feature(
     now: i64,
 ) -> Result<(), BusinessError> {
     let title = row.title.trim();
-    if !(3..=200).contains(&title.chars().count()) || row.owner_id.is_empty() {
+    if !(3..=200).contains(&title.encode_utf16().count()) || row.owner_id.is_empty() {
         return Err(legal_invalid("Name the workflow in 3 to 200 characters."));
     }
-    if let Some(due) = &row.due_date {
-        if !valid_calendar_date(due) {
+    if let Some(due) = &row.due_date
+        && !valid_calendar_date(due) {
             return Err(legal_invalid("Use a valid calendar date."));
         }
-    }
     validate_feature_data(category, data, now)
 }
 
@@ -379,20 +389,36 @@ fn budget_amount(item_data: &Value) -> Result<i128, BusinessError> {
         .map_err(|_| legal_invalid("Use a valid counsel budget."))
 }
 
-fn snapshot_json(
-    id: &str,
-    item_id: &str,
-    category: &str,
-    title: &str,
-    owner_id: &str,
-    due_date: Option<&str>,
-    state: &str,
+struct FeatureSnapshot<'a> {
+    id: &'a str,
+    item_id: &'a str,
+    category: &'a str,
+    title: &'a str,
+    owner_id: &'a str,
+    due_date: Option<&'a str>,
+    state: &'a str,
     version: i64,
-    data: &BTreeMap<String, String>,
-    created_by: &str,
-    updated_by: &str,
+    data: &'a BTreeMap<String, String>,
+    created_by: &'a str,
+    updated_by: &'a str,
     updated_at: i64,
-) -> String {
+}
+
+fn snapshot_json(req: FeatureSnapshot<'_>) -> String {
+    let FeatureSnapshot {
+        id,
+        item_id,
+        category,
+        title,
+        owner_id,
+        due_date,
+        state,
+        version,
+        data,
+        created_by,
+        updated_by,
+        updated_at,
+    } = req;
     json!({
         "id": id,
         "item_id": item_id,
@@ -449,7 +475,7 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
         .into());
     }
     if let Some(prior) = ports
-        .replay(key, request_hash, operation, &command.id, raw)
+        .replay(actor, key, request_hash, operation, &command.id, raw)
         .await?
     {
         return Ok(prior);
@@ -508,7 +534,12 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
 
     let (snapshot_id, snapshot_title, snapshot_state, snapshot_version, snapshot);
     if command.action == FeatureAction::Create {
-        let (title, owner_id, due_date, data) = parse_feature_input(raw, &command.category, now)?;
+        let FeatureInput {
+            title,
+            owner_id,
+            due_date,
+            data,
+        } = parse_feature_input(raw, &command.category, now)?;
         let branch = item.branch_id.as_deref();
         let department = item.department_id.as_deref();
         if !ports
@@ -563,20 +594,20 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                 now,
             )
             .await?;
-        snapshot = snapshot_json(
-            &id,
-            &command.id,
-            &command.category,
-            &title,
-            &owner_id,
-            due_date.as_deref(),
-            spec.initial,
-            1,
-            &data,
-            actor.user_id.as_str(),
-            actor.user_id.as_str(),
-            now,
-        );
+        snapshot = snapshot_json(FeatureSnapshot {
+            id: &id,
+            item_id: &command.id,
+            category: &command.category,
+            title: &title,
+            owner_id: &owner_id,
+            due_date: due_date.as_deref(),
+            state: spec.initial,
+            version: 1,
+            data: &data,
+            created_by: actor.user_id.as_str(),
+            updated_by: actor.user_id.as_str(),
+            updated_at: now,
+        });
         snapshot_id = id;
         snapshot_title = title;
         snapshot_state = spec.initial.to_owned();
@@ -603,9 +634,9 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
             }
         }
         validate_merged_feature(&command.category, &row, &data, now)?;
-        if owner_response {
-            if let Some(provided) = &command.data {
-                if provided.iter().any(|(k, v)| {
+        if owner_response
+            && let Some(provided) = &command.data
+                && provided.iter().any(|(k, v)| {
                     !["response", "evidence"].contains(&k.as_str()) && row.data.get(k) != Some(v)
                 }) {
                     return Err(legal_invalid(
@@ -613,8 +644,6 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                     )
                     .into());
                 }
-            }
-        }
         if command.action == FeatureAction::Update && !EDITABLE_STATES.contains(&row.state.as_str())
         {
             return Err(
@@ -665,8 +694,8 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                     )
                     .into());
                 }
-                if let Some(provided) = &command.data {
-                    if provided.iter().any(|(field, value)| {
+                if let Some(provided) = &command.data
+                    && provided.iter().any(|(field, value)| {
                         field != "evidence" && value.as_str() != data_text(&row.data, field)
                     }) {
                         return Err(conflict(
@@ -675,10 +704,9 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                         )
                         .into());
                     }
-                }
             }
-            if command.category == "privacy_case" {
-                if let Some(error) = privacy_decision_error(&data, &target) {
+            if command.category == "privacy_case"
+                && let Some(error) = privacy_decision_error(&data, &target) {
                     return Err(BusinessError::new(
                         FailureKind::Conflict,
                         "LEGAL_PRIVACY_REVIEW_REQUIRED",
@@ -686,7 +714,6 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                     )
                     .into());
                 }
-            }
             if command.category == "counsel_entry"
                 && data_text(&data, "entryType") != "conflict"
                 && target == "approved"
@@ -699,9 +726,14 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                 }
                 if ["fee", "invoice"].contains(&data_text(&data, "entryType")) {
                     let total = ports.approved_fees(&command.id, &row.id).await?;
-                    let amount: i128 = data_text(&data, "amount").trim().parse().map_err(|_| {
-                        legal_invalid("Use nonnegative whole units for numeric workflow fields.")
-                    })?;
+                    let amount_text = data_text(&data, "amount").trim();
+                    let amount: i128 = if amount_text.is_empty() {
+                        0
+                    } else {
+                        amount_text.parse().map_err(|_| {
+                            legal_invalid("Use nonnegative whole units for numeric workflow fields.")
+                        })?
+                    };
                     if i128::from(total) + amount > budget_amount(&item.data)? {
                         return Err(legal_invalid(
                             "Approved fees would exceed the counsel budget. Update and review the budget first.",
@@ -739,20 +771,20 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                 now,
             )
             .await?;
-        snapshot = snapshot_json(
-            &row.id,
-            &command.id,
-            &command.category,
-            &row.title,
-            &row.owner_id,
-            row.due_date.as_deref(),
-            &state,
+        snapshot = snapshot_json(FeatureSnapshot {
+            id: &row.id,
+            item_id: &command.id,
+            category: &command.category,
+            title: &row.title,
+            owner_id: &row.owner_id,
+            due_date: row.due_date.as_deref(),
+            state: &state,
             version,
-            &data,
-            &row.created_by,
-            actor.user_id.as_str(),
-            now,
-        );
+            data: &data,
+            created_by: &row.created_by,
+            updated_by: actor.user_id.as_str(),
+            updated_at: now,
+        });
         snapshot_id = row.id.clone();
         snapshot_title = row.title.clone();
         snapshot_state = state;
@@ -839,6 +871,11 @@ mod tests {
         fees: i64,
         created: bool,
         committed: Option<Value>,
+        replay_actor: Option<LegalAuxiliaryActor>,
+        replay_operation: Option<String>,
+        replay_aggregate: Option<String>,
+        commit_operation: Option<String>,
+        commit_aggregate: Option<String>,
     }
 
     macro_rules! ok {
@@ -850,12 +887,16 @@ mod tests {
     impl LegalFeaturePorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _a: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _r: &'a Value,
         ) -> FeaturesFuture<'a, Option<Value>> {
+            self.replay_actor = Some(actor.clone());
+            self.replay_operation = Some(operation.to_owned());
+            self.replay_aggregate = Some(aggregate.to_owned());
             ok!(self.replay.clone())
         }
         fn item<'a>(
@@ -969,8 +1010,8 @@ mod tests {
             _a: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _ag: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _v: i64,
             _e: i64,
             _ev: &'a str,
@@ -978,6 +1019,8 @@ mod tests {
             result: Value,
             _now: i64,
         ) -> FeaturesFuture<'a, Value> {
+            self.commit_operation = Some(operation.to_owned());
+            self.commit_aggregate = Some(aggregate.to_owned());
             self.committed = Some(result.clone());
             ok!(result)
         }
@@ -1180,5 +1223,104 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn replay_receives_caller_actor_operation_and_aggregate() {
+        let mut fake = intake_fake();
+        fake.replay = Some(json!({"id": "item-one", "version": 3}));
+        let raw = json!({
+            "action":"feature.create","id":"item-one","expectedVersion":2,
+            "category":"intake","title":"Provide details","ownerId":"owner-one",
+            "dueDate":null,"data":{"question":"Details?"}
+        });
+        let home = actor(&["legal.read", "legal.edit"]);
+        let out = run(&mut fake, &home, raw.clone()).unwrap();
+        assert_eq!(out["version"], 3);
+        assert_eq!(fake.replay_actor.as_ref(), Some(&home));
+        assert_eq!(fake.replay_operation.as_deref(), Some("feature.create"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
+        let mut foreign = home.clone();
+        foreign.company_id = CompanyId::new("company-two").unwrap();
+        foreign.user_id = UserId::new("user-two").unwrap();
+        foreign.assignment_id = AssignmentId::new("assignment-two").unwrap();
+        let _ = run(&mut fake, &foreign, raw);
+        assert_eq!(fake.replay_actor.as_ref(), Some(&foreign));
+        assert_eq!(fake.replay_operation.as_deref(), Some("feature.create"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
+    }
+
+    #[test]
+    fn replay_operation_and_aggregate_match_commit() {
+        let mut fake = intake_fake();
+        let raw = json!({
+            "action":"feature.create","id":"item-one","expectedVersion":2,
+            "category":"intake","title":"Provide details","ownerId":"owner-one",
+            "dueDate":null,"data":{"question":"Details?"}
+        });
+        assert!(
+            run(&mut fake, &actor(&["legal.read", "legal.edit"]), raw).is_ok()
+        );
+        assert_eq!(fake.replay_operation, fake.commit_operation);
+        assert_eq!(fake.replay_aggregate, fake.commit_aggregate);
+        assert_eq!(fake.replay_operation.as_deref(), Some("feature.create"));
+        assert_eq!(fake.replay_aggregate.as_deref(), Some("item-one"));
+        assert_eq!(fake.committed, Some(json!({"id": "item-one", "version": 3})));
+    }
+
+    #[test]
+    fn blank_fee_amount_approves_at_zero_and_non_numeric_fails() {
+        let mut fake = intake_fake();
+        fake.item = Some(FeatureItemRow {
+            kind: "counsel".into(),
+            data: json!({"budget": "1000"}),
+            ..fake.item.clone().unwrap()
+        });
+        fake.conflict = true;
+        fake.row = Some(FeatureRow {
+            id: "feature-one".into(),
+            title: "Fee entry".into(),
+            owner_id: "owner-one".into(),
+            due_date: None,
+            state: "submitted".into(),
+            version: 1,
+            data: [
+                ("entryType".to_owned(), "fee".to_owned()),
+                ("description".to_owned(), "Work".to_owned()),
+                ("amount".to_owned(), String::new()),
+            ]
+            .into(),
+            created_by: "creator-one".into(),
+            updated_by: "creator-one".into(),
+        });
+        let raw = json!({
+            "action":"feature.transition","id":"item-one","expectedVersion":2,
+            "category":"counsel_entry","featureId":"feature-one","featureVersion":1,
+            "state":"approved"
+        });
+        let approver = actor(&["legal.read", "legal.edit", "legal.approve"]);
+        assert!(run(&mut fake, &approver, raw.clone()).is_ok());
+        fake.row
+            .as_mut()
+            .unwrap()
+            .data
+            .insert("amount".into(), "12.5".into());
+        let err = run(&mut fake, &approver, raw).unwrap_err();
+        assert_eq!(err.code, "LEGAL_INVALID");
+    }
+
+    #[test]
+    fn reason_length_counts_utf16_units() {
+        let raw = json!({
+            "action":"feature.update","id":"item-one","expectedVersion":2,
+            "category":"intake","reason":"\u{1f600}".repeat(2001)
+        });
+        let err = parse_feature_command(&raw).unwrap_err();
+        assert_eq!(err.code, "LEGAL_REQUEST_INVALID");
+        let raw = json!({
+            "action":"feature.update","id":"item-one","expectedVersion":2,
+            "category":"intake","reason":"\u{1f600}".repeat(2000)
+        });
+        assert!(parse_feature_command(&raw).is_ok());
     }
 }

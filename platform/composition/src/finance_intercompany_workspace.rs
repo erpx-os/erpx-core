@@ -17,6 +17,7 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::downstream_reads::ReadFacts;
+use erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIntercompanyWorkspaceHttpResponse;
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
     account_inbound_http::{parse_inbound_account_request, unique_request_header},
@@ -44,6 +45,23 @@ fn scope() -> BusinessError {
         "COMPANY_FINANCE_REQUIRED",
         "Use a current Company Finance assignment.",
     )
+}
+
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_INTERCOMPANY_WORKSPACE_CONTEXT_INVALID",
+        "The Finance intercompany workspace context is unavailable.",
+    )
+}
+
+fn context(current: &AuthorizedWorkContext) -> Result<Value, BusinessError> {
+    serde_json::to_value(crate::finance_journal_detail::rendered(current)?)
+        .map_err(|_| context_invalid())
+}
+
+fn response(data: Value, context: Value) -> FinanceIntercompanyWorkspaceHttpResponse {
+    FinanceIntercompanyWorkspaceHttpResponse { data, context }
 }
 
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -101,7 +119,7 @@ impl erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIn
     fn intercompany_workspace<'a>(
         &'a self,
         request: erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIntercompanyWorkspaceHttpRequest<'a>,
-    ) -> erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIntercompanyWorkspaceHttpFuture<'a, Value>
+    ) -> erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIntercompanyWorkspaceHttpFuture<'a, FinanceIntercompanyWorkspaceHttpResponse>
     {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
@@ -202,7 +220,7 @@ impl erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIn
                             let facts =
                                 erpx_finance_server::public::finance_intercompany_workspace::IntercompanyReadFacts {
                                     read: read_facts,
-                                    holding_scoped: holding_scope(&current),
+                                    holding_scoped: holding_scope(current),
                                     history_enforced,
                                     can_write: current.has_permission("finance.write"),
                                     can_approve: current.has_permission("finance.approve"),
@@ -227,12 +245,35 @@ impl erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIn
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(response(rows, context(current)?))
                         })
                     },
                 )
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_keeps_context_out_of_data() {
+        let out = response(
+            serde_json::json!({"companyId": "co-1", "transactions": [], "entities": []}),
+            serde_json::json!({
+                "userId": "user-9",
+                "companyId": "co-1",
+                "role": "accountant",
+                "permissions": ["finance.read", "finance.write"]
+            }),
+        );
+        assert!(out.data.get("transactions").is_some());
+        assert!(out.data.get("context").is_none());
+        assert_eq!(out.context["companyId"], out.data["companyId"]);
+        assert_eq!(out.context["userId"], "user-9");
+        assert_eq!(out.context["permissions"][0], "finance.read");
     }
 }

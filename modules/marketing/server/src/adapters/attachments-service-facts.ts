@@ -18,16 +18,18 @@ function ownerVersionGuard(db: SqlDatabase, commandId: string, targetType: strin
         throw new ApiError(422, "ATTACHMENT_TARGET_UNSUPPORTED", "This file target has no atomic version guard.");
     return nativeMarketingGuard(db, commandId, `attachment-owner-${index}`, "marketing_guard_attachment_campaign_version", [targetId, companyId, version]);
 }
-function ownerVersionStep(db: SqlDatabase, targetType: string, targetId: string, expectedVersion: number, now: number) {
+function ownerVersionStep(db: SqlDatabase, targetType: string, targetId: string, expectedVersion: number, now: number, companyId: string) {
     if (!allowedTargets.has(targetType))
         return null;
+    if (!companyId)
+        throw new ApiError(422, "ATTACHMENT_COMPANY_REQUIRED", "This file target requires a company scope.");
     void now;
-    return nativeMarketingStatement(db, "marketing_attachment_campaign_version_step", [targetId, expectedVersion]);
+    return nativeMarketingStatement(db, "marketing_attachment_campaign_version_step", [targetId, companyId, expectedVersion]);
 }
 export function attachmentServiceMarketingFacts(db: SqlDatabase) {
     return { versionGuard: (...args: Parameters<typeof ownerVersionGuard> extends [
             SqlDatabase,
             ...infer Rest
         ] ? Rest : never) => ownerVersionGuard(db, ...args),
-        versionStep: (targetType: string, targetId: string, expectedVersion: number, now: number) => ownerVersionStep(db, targetType, targetId, expectedVersion, now) };
+        versionStep: (targetType: string, targetId: string, expectedVersion: number, now: number, companyId: string) => ownerVersionStep(db, targetType, targetId, expectedVersion, now, companyId) };
 }

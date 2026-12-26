@@ -7,7 +7,6 @@ import {createStaffPageService} from "@erpx/work-projection-server/application/s
 import {createNavigationContextService} from "@erpx/work-projection-server/application/navigation-context";
 import {createNavigationCountService} from "@erpx/work-projection-server/application/navigation-counts";
 import {createStorefrontIconService} from "@erpx/work-projection-server/application/front-icon";
-import {createPageLayoutService,type PageLayoutUnit} from "@erpx/work-projection-server/application/page-layouts";
 import {createFlowSettingsHubQuery} from "@erpx/work-projection-server/application/flow-settings-hub";
 import {createRequestAdministrationQuery} from "@erpx/records-server/application/request-administration";
 import type {WorkContext,AccountAccessContext} from "@erpx/identity-access-server/public/authorization";
@@ -16,6 +15,9 @@ import type {WorkspaceHoldingChoice} from "@erpx/work-projection-ui/lib/workspac
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {nativeSocialPageDataSSR} from "@erpx/collaboration-server/public/native-social-page";
 import * as nativeHttp from "@erpx/platform-runtime-server/public/native-http";
+import {BusinessDocumentBranding} from "@erpx/brand-ui/components/business-document";
+const brandMocks=vi.hoisted(()=>({recordBranch:vi.fn(),document:vi.fn()}));
+vi.mock("@erpx/brand-ui/adapters/server/native-brand-presentation",()=>({nativeBrandRecordBranch:brandMocks.recordBranch,nativeResolveDocumentBrand:brandMocks.document}));
 type FrontPorts = Parameters<typeof createFrontAppService>[0];
 type FlowSettingsHubPorts = Parameters<typeof createFlowSettingsHubQuery>[0];
 function only<T>(values:Partial<T>):T {return new Proxy(values,{get(target,name){if(name==="then")return undefined;if(name in target)return Reflect.get(target,name);throw Error(`Unexpected port ${String(name)}`);}}) as T;}
@@ -85,8 +87,8 @@ it("retains the staff projection's expected absence while exposing unexpected fa
 it("does not load unavailable application catalogue in a non-production navigation projection",async()=>{
  const availableApps=vi.fn();const service=createNavigationContextService({administration:async()=>({sections:[],manageOrganization:false,managePeople:false,owner:false,manageAiProviders:false}),prepare:async()=>{},base:()=>"/holdings/acme",production:false,availableApps,financeV2:()=>true,executiveVisible:async()=>false});expect(await service(actor)).toMatchObject({financeWorkspaceV2:true,executiveVisible:false});expect(availableApps).not.toHaveBeenCalled();
 });
-it("keeps Home read cursor scope and injected time consistent with the feed count",async()=>{const mark=vi.fn(async()=>{}),unread=vi.fn(async()=>3);const service=createNavigationCountService({now:()=>123,base:()=>"scope-base",mark,unread});await service.markHomeRead(actor);expect(mark).toHaveBeenCalledWith(actor,"scope-base",123);expect(await service.unreadHomeCount(actor,124)).toBe(3);expect(unread).toHaveBeenCalledWith(actor,"scope-base",124);});
-function staff(overrides:Partial<StaffApiPorts>={}){return createStaffApiService(only<StaffApiPorts>({requireWorkContext:async()=>actor,prepare:async()=>{},now:()=>123,error,requestPublicOrigin:()=>"https://app.test.invalid",...overrides}));}
+it("keeps Home unread scope and injected time consistent with the feed count",async()=>{const unread=vi.fn(async()=>3);const service=createNavigationCountService({now:()=>123,base:()=>"scope-base",unread});expect("markHomeRead" in service).toBe(false);expect(await service.unreadHomeCount(actor,124)).toBe(3);expect(unread).toHaveBeenCalledWith(actor,"scope-base",124);const fs=await import('node:fs');const {resolve}=await import('node:path');const http=fs.readFileSync(resolve(import.meta.dirname,'../../../modules/work-projection/server/src/adapters/work_navigation_http.rs'),'utf8');expect(http).toContain('{"action": "read-home"}');});
+function staff(overrides:Partial<StaffApiPorts>={}){return createStaffApiService(only<StaffApiPorts>({requireWorkContext:async()=>actor,openUnit:async()=>{},now:()=>123,error,requestPublicOrigin:()=>"https://app.test.invalid",...overrides}));}
 function request(path:string,method="GET",headers:Record<string,string>={}){return {request:new Request("https://app.test.invalid/api/"+path,{method,headers,...(method==="GET"?{}:{body:"{}"})}),context:{params:Promise.resolve({holdingSlug:"acme",path:path.split("/")})}};}
 it("rejects staff-tasks shapes the native owner does not serve instead of reaching the retired application",async()=>{
  const r={request:new Request("https://app.test.invalid/api/staff-tasks/task/unknown"),context:{params:Promise.resolve({holdingSlug:"acme",path:["task","unknown"]})}};
@@ -96,14 +98,24 @@ it("rejects mutation origin and missing receipt key before dispatching owner com
 it("marks only the current user's company notification through the owner port",async()=>{const notificationRead=vi.fn(async()=>{}),r=request("notifications/n/read","POST",{"Idempotency-Key":"key"});expect(await staff({markNotificationRead:notificationRead})("staff",r.request,r.context)).toEqual({id:"n"});expect(notificationRead).toHaveBeenCalledWith(actor,"n","key",123);});
 it("guards approval queue projection with live company authority",async()=>{const r=request("pending");await expect(staff({companyAuthority:async()=>false})("approvals",r.request,r.context)).rejects.toMatchObject({code:"NOT_FOUND"});});
 it("loads project ownership before projecting its members and tasks",async()=>{const order:string[]=[];const r=request("project");const service=staff({getProject:async()=>{order.push("project-authority");return {} as Awaited<ReturnType<StaffApiPorts["getProject"]>>;},facts:only<StaffApiPorts["facts"]>({projectMembers:async()=>{order.push("members");return {results:[]};}}),listTasks:async()=>{order.push("tasks");return [] as unknown as Awaited<ReturnType<StaffApiPorts["listTasks"]>>;}});await service("projects",r.request,r.context);expect(order).toEqual(["project-authority","members","tasks"]);});
-it("keeps layout receipt replay inside the transaction and filters now-unavailable widgets",async()=>{
- const snapshot={personal:{schemaVersion:1,widgets:[{id:"current-profiles",columns:6,height:320,hidden:false},{id:"removed-widget",columns:6,height:320,hidden:false}]},organization:null,version:1,organizationVersion:0,canPublish:true};
- type LayoutPorts=Parameters<typeof createPageLayoutService<string>>[0];
- const transactionMock=vi.fn(async(action:(tx:PageLayoutUnit<string>)=>Promise<unknown>)=>action(only<PageLayoutUnit<string>>({lock:async()=>{},workGuards:()=>[],iamGuards:()=>[],clearAssertions:async()=>"clear",batch:async()=>{},receipt:async()=>({request_hash:"hash",result_json:JSON.stringify(snapshot)})})));
- const transaction=transactionMock as LayoutPorts["transaction"];
- const session={session:{user:{id:"user"},session:{id:"session"}}} as unknown as Awaited<ReturnType<LayoutPorts["currentSession"]>>;
- const service=createPageLayoutService<string>(only<LayoutPorts>({error,now:()=>123,hash:()=>"hash",currentSession:async()=>session,requireWorkContext:async()=>({...actor,role:"holding_owner"}),navigation:async()=>({workspaceBase:"/holdings/acme",scopeKind:"holding",role:"holding_owner",adminSections:["people","organization"]}),base:()=>"/holdings/acme",prepare:async()=>{},unit:()=>only<PageLayoutUnit<string>>({companyAuthority:async()=>false}),transaction}));
- const replay=await service("POST",async()=>({key:"key",input:{action:"save",expectedVersion:0,layout:{schemaVersion:1,widgets:[]}}}),"people-directory","acme");expect(replay).toMatchObject({canPublish:false,version:1});expect(replay.personal?.widgets.map(widget=>widget.id)).toEqual(["current-profiles"]);expect(transactionMock).toHaveBeenCalledOnce();
+it("serves page layouts from the native holdings router and refilters receipt replay", async () => {
+ const fs = await import('node:fs');
+ const {resolve} = await import('node:path');
+ const root = resolve(import.meta.dirname, '../../..');
+ const read = (path: string) => fs.readFileSync(resolve(root, path), 'utf8');
+ expect(fs.existsSync(resolve(root, 'modules/work-projection/server/src/application/page-layouts.ts'))).toBe(false);
+ const http = read('modules/work-projection/server/src/adapters/page_layouts_http.rs');
+ expect(http).toContain('"/api/v1/holdings/{holding_slug}/page-layouts/{page_key}"');
+ expect(http).toContain('get(read_handler).post(command_handler)');
+ const domain = read('modules/work-projection/server/src/adapters/native_r3_page_layouts_read/domain.rs');
+ expect(domain).toContain('pub fn replay_snapshot');
+ expect(domain).toContain('pub fn project_snapshot');
+ expect(domain).toContain('allowed_widget_ids.contains');
+ expect(domain).toContain('assert_eq!(replay["canPublish"], false)');
+ const application = read('modules/work-projection/server/src/adapters/native_r3_page_layouts_read/application.rs');
+ expect(application).toContain('pub async fn handle_command');
+ expect(application).toContain('command_hash(&query)');
+ expect(read('platform/composition/src/private_development_api.rs')).toContain('native_r3_page_layouts_read::router_for_holdings_with_command(');
 });
 
 function flowSettingsPorts(overrides: Partial<FlowSettingsHubPorts> = {}) {
@@ -187,6 +199,16 @@ it("recovers Home personal-summary failure without hiding either feed stream", a
   } finally { request.mockRestore(); vi.unstubAllEnvs(); }
 });
 
+it("resolves the document's recorded Branch before applying requested print mode", async () => {
+  const { recordBranch, document } = brandMocks;
+  recordBranch.mockResolvedValue("recorded-branch");
+  document.mockResolvedValue({ mode: "both" });
+  await BusinessDocumentBranding({ actor, kind: "invoice", recordId: "invoice", branchId: "ambient-branch", requestedMode: "both", title: "Invoice", printing: false });
+  expect(recordBranch).toHaveBeenCalledExactlyOnceWith(actor, "invoice", "invoice");
+  expect(document).toHaveBeenLastCalledWith(actor, { branchId: "recorded-branch", requestedMode: "both" });
+  await BusinessDocumentBranding({ actor, branchId: "provided-branch", title: "Invoice", printing: false });
+  expect(recordBranch).toHaveBeenCalledTimes(1); expect(document).toHaveBeenLastCalledWith(actor, { branchId: "provided-branch", requestedMode: undefined });
+});
 it("filters inactive request routing and loads resource candidates only for blocked equipment work", async () => {
   type Request = Awaited<ReturnType<Parameters<typeof createRequestAdministrationQuery>[0]["list"]>>[number];
   type Detail = Awaited<ReturnType<Parameters<typeof createRequestAdministrationQuery>[0]["detail"]>>;
@@ -213,29 +235,27 @@ it("retains a specifically requested healthy routing record instead of requiring
 });
 
 
-import {readFileSync as frontRoleRead} from 'node:fs';
-import {resolve as frontRoleResolve} from 'node:path';
-import {createRequire as frontRoleRequire} from 'node:module';
-import {errorResponse as frontRoleErrorResponse} from '@erpx/platform-runtime-server/public/http';
-import {canonicalDestinationLinks as frontRoleLinks} from '@erpx/work-projection-ui/lib/destination-links';
-type FrontRoleGet=(request:Request,context:{params:Promise<{holdingSlug:string;companySlug:string;app:string;path:string[]}>})=>Promise<Response>;
-function actualFrontRoleGet(service:ReturnType<typeof front>){
- const require=frontRoleRequire(import.meta.url),ts=require('typescript') as typeof import('typescript'),source=frontRoleRead(frontRoleResolve("platform/workplace/src/routes/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route.ts"),'utf8'),tree=ts.createSourceFile('actual-front-route.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),declarations:import('typescript').FunctionDeclaration[]=[];ts.forEachChild(tree,node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='GET')declarations.push(node);});expect(declarations).toHaveLength(1);const declaration=declarations[0];if(!declaration)throw Error('Actual Front GET missing');
- const code=ts.transpileModule(declaration.getText(tree).replace(/^export\s+/,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const load=new Function('ports',`const {frontCompanyBrand,ensureFrontRole,ApiError,errorResponse,canonicalDestinationLinks,frontPmsAttachmentPaths}=ports;\n${code}\nreturn GET;`) as (ports:Record<string,unknown>)=>FrontRoleGet;
- // Only the exact roles branch is exercised. Real Front application authority,
- // canonical JSON and error adapters run; no other owner API is substituted.
- return load({frontCompanyBrand:async()=>({companyId:'company'}),ensureFrontRole:service.ensureFrontRole,ApiError,errorResponse:frontRoleErrorResponse,canonicalDestinationLinks:frontRoleLinks,frontPmsAttachmentPaths:new Set<string>()});
-}
-it.each(['pos','pms'] as const)('returns public current-user metadata from the original %s role owner without an IAM/session snapshot',async app=>{
- const accountAccess=vi.fn<FrontPorts['accountAccess']>(async()=>access),roles=vi.fn<FrontPorts['roles']>(async()=>new Map([['owner',{permissions:['pos.read','pms.read']}]])),service=front({accountAccess,roles}),get=actualFrontRoleGet(service),response=await get(new Request(`https://${app}-dev-erpx.jesadakorn.com/api/v1/front/acme/hotel/${app}/roles`,{headers:{'x-erpx-front-location':'holding'}}),{params:Promise.resolve({holdingSlug:'acme',companySlug:'hotel',app,path:['roles']})});
- expect(response.status).toBe(200);expect(response.headers.get('Cache-Control')).toBe('private, no-store');const body=await response.json();expect(body).toEqual({data:{valid:true,userId:access.userId,revision:selection.revision,assignmentVersion:selection.assignment_version,assignmentId:selection.assignment_id,companyId:'company'}});expect(Object.keys(body.data).sort()).toEqual(['assignmentId','assignmentVersion','companyId','revision','userId','valid']);expect(JSON.stringify(body)).not.toContain('session');expect(accountAccess).toHaveBeenCalledExactlyOnceWith({kind:'holding',holdingSlug:'acme'},{companyId:'company'});expect(roles).toHaveBeenCalledExactlyOnceWith('company',access.assignments.map(row=>row.role));
+it("serves Front roles from the native catch-all behind the private cache contract", async () => {
+ const fs = await import('node:fs');
+ const {resolve} = await import('node:path');
+ const root = resolve(import.meta.dirname, '../../..');
+ const read = (path: string) => fs.readFileSync(resolve(root, path), 'utf8');
+ expect(fs.existsSync(resolve(root, 'platform/workplace/src/routes/api/v1/front/[holdingSlug]/[companySlug]/[app]/[[...path]]/route.ts'))).toBe(false);
+ const http = read('modules/work-projection/server/src/adapters/front_catchall_http.rs');
+ expect(http).toContain('"/api/v1/front/{*tail}"');
+ expect(http).toContain('get(front_get).post(front_post).put(front_put)');
+ expect(http).toContain('"private, no-store"');
+ const domain = read('modules/work-projection/server/src/domain/front_catchall.rs');
+ expect(domain).toContain('pub fn classify_get');
+ expect(domain).toContain('return FrontGetRoute::Roles;');
+ const application = read('modules/work-projection/server/src/application/front_catchall.rs');
+ expect(application).toContain('FrontGetRoute::Roles =>');
+ expect(application).toContain('"valid": state.selected_assignment_id.is_some()');
+ expect(application).toContain('"assignmentVersion": state.selection_assignment_version');
+ expect(application).toContain('"assignmentId": state.selection_assignment_id');
+ expect(application).toContain('"companyId": brand.company_id');
+ expect(read('platform/composition/src/private_development_api.rs')).toContain('front_catchall::front_catch_all_router(');
 });
-it.each(['revoked-session','revoked-role'] as const)('keeps the actual Front %s refusal before returning role identity metadata',async kind=>{
- const roles=vi.fn<FrontPorts['roles']>(async()=>new Map()),accountAccess=vi.fn<FrontPorts['accountAccess']>(async()=>{if(kind==='revoked-session')throw error(401,'SESSION_REVOKED','Current session is revoked.');return access;}),get=actualFrontRoleGet(front({accountAccess,roles})),response=await get(new Request('https://pos-dev-erpx.jesadakorn.com/api/v1/front/acme/hotel/pos/roles'),{params:Promise.resolve({holdingSlug:'acme',companySlug:'hotel',app:'pos',path:['roles']})}),body=await response.json();
- expect(response.status).toBe(kind==='revoked-session'?401:403);expect(body.error.code).toBe(kind==='revoked-session'?'SESSION_REVOKED':'FRONT_ACCESS_DENIED');expect(body.data).toBeUndefined();expect(accountAccess).toHaveBeenCalledExactlyOnceWith({kind:'holding',holdingSlug:'acme'},{companyId:'company'});if(kind==='revoked-session')expect(roles).not.toHaveBeenCalled();
-});
-
 
 it("timestamps the named Front role snapshot before current authority without repeating the native read", async () => {
  const order:string[]=[];

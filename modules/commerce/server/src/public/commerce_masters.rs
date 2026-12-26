@@ -1,6 +1,7 @@
 //! Native Commerce product/party/warehouse master owner writes.
 pub use crate::adapters::commerce_masters::{
-    MasterProbe, WarehouseMasterProbe, party_master_probe, product_master_probe, save_party_master,
+    MasterProbe, SavePartyMaster, WarehouseMasterProbe, party_master_probe, product_master_probe,
+    save_party_master,
     save_product_master, save_warehouse_master, warehouse_master_probe,
 };
 pub use crate::domain::commerce_masters::{

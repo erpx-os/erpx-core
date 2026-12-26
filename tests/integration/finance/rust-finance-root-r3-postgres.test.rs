@@ -173,13 +173,61 @@ async fn finance_root_requires_session_and_retains_chart_query_contract() {
             app.clone().oneshot(stale).await.unwrap().status(),
             StatusCode::OK
         );
-        let mut foreign = get("/api/v1/holdings/acme/finance", &cookie);
+        sqlx::raw_sql("INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at)VALUES('foreign-chart','foreign','Foreign ledger','THB','fixture-a',0,0);INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at)VALUES('foreign-party','foreign','customer','F1','Foreign Party','THB',0,0);INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,created_by,created_at,updated_at)VALUES('foreign-invoice','foreign','foreign-party','receivable','INV-F1','2026-01-01','2026-01-31','THB',500,500,500,'cash','sales','fixture-a',0,0);INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,created_by,created_at,updated_at)VALUES('foreign-payment','foreign','foreign-party','receipt','PAY-F1','2026-01-01','THB',500,0,'fixture-a',0,0)")
+            .execute(p.system.holdings[0].raw())
+            .await
+            .unwrap();
+        let mut foreign = get("/api/v1/holdings/acme/finance?chartId=chart", &cookie);
         foreign
             .headers_mut()
             .insert("x-erpx-context-company", "foreign".parse().unwrap());
-        assert_ne!(
-            app.clone().oneshot(foreign).await.unwrap().status(),
-            StatusCode::OK
+        let denied = app.clone().oneshot(foreign).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let denied = body(denied).await;
+        assert_eq!(denied["error"]["code"], "COMPANY_FINANCE_REQUIRED");
+        assert!(denied.get("data").is_none());
+        let response = app
+            .clone()
+            .oneshot(
+                get("/api/v1/holdings/acme/finance?chartId=foreign-chart", &cookie),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let denied = body(response).await;
+        assert_eq!(denied["error"]["code"], "CHART_NOT_FOUND");
+        assert!(denied.get("data").is_none());
+        let response = app
+            .clone()
+            .oneshot(get("/api/v1/holdings/acme/finance", &cookie))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data = body(response).await;
+        assert_eq!(data["data"]["charts"].as_array().unwrap().len(), 2);
+        assert_eq!(data["data"]["invoices"].as_array().unwrap().len(), 0);
+        assert_eq!(data["data"]["payments"].as_array().unwrap().len(), 0);
+        for (rows, id) in [
+            ("charts", "foreign-chart"),
+            ("invoices", "foreign-invoice"),
+            ("payments", "foreign-payment"),
+        ] {
+            assert!(
+                data["data"][rows]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["id"] != id),
+                "foreign {rows} row leaked"
+            );
+        }
+        assert!(
+            data["data"]["journals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == "journal-root-journal-1"),
+            "own journal unchanged after cross-company denial"
         );
         sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='finance-fixture-a'")
             .execute(p.system.holdings[0].raw())

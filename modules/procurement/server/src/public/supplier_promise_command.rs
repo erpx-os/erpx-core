@@ -6,7 +6,8 @@ pub use crate::adapters::supplier_promise_command::{
 };
 pub use crate::application::supplier_promise_command::{
     StoredSupplierPromiseReceipt, SupplierPromiseCommandFuture, SupplierPromiseCommandRepository,
-    SupplierPromiseCommitPlan, promise_line_id, record_supplier_promise,
+    SupplierPromiseCommitPlan, SupplierPromiseInsertReceipt, promise_line_id,
+    record_supplier_promise,
 };
 pub use crate::domain::supplier_promise_command::{
     MAX_ATTACHMENTS, MAX_LINES, MAX_SAFE, OPERATION, PreparedPromiseLine, PreparedSupplierPromise,

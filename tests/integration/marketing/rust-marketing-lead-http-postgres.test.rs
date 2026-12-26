@@ -278,20 +278,18 @@ async fn marketing_lead_http_reads_assets_and_detail_with_same_unit_purchase_his
         } else {
             assert_eq!(detail["data"]["purchase"]["history"], true);
             assert!(
-                detail["data"]["purchase"]["revision"]
+                !detail["data"]["purchase"]["revision"]
                     .as_str()
                     .unwrap()
-                    .len()
-                    > 0
+                    .is_empty()
             );
             assert!(detail["data"]["canWrite"].is_boolean(), "{detail}");
             assert!(detail["data"]["canHandoff"].is_boolean(), "{detail}");
             assert!(
-                detail["data"]["handoffPurchase"]["revision"]
+                !detail["data"]["handoffPurchase"]["revision"]
                     .as_str()
                     .unwrap_or_default()
-                    .len()
-                    > 0,
+                    .is_empty(),
                 "{detail}"
             );
         }

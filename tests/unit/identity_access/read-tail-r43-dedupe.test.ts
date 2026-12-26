@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import {
@@ -81,11 +81,13 @@ describe('Identity access read-tail r43 plan wiring', () => {
   test('access-diagnosis no longer inlines the three statements and plans each read', () => {
     const source = read('adapters/access-diagnosis.ts');
     for (const o of ORACLES) expect(source, o.name).not.toContain(o.sql);
-    expect((source.match(/planIdentityControlRead\(/g) ?? []).length).toBe(3);
+    expect((source.match(/planIdentityControlRead\(/g) ?? []).length).toBe(5);
     expect((source.match(/executeNativeAll</g) ?? []).length).toBe(2);
     expect((source.match(/executeNativeFirst\(/g) ?? []).length).toBe(1);
     for (const symbol of ["'pc_diagnosis_platform_assignments'", "'pc_diagnosis_member_probe'", "'pc_diagnosis_assignments'"])
       expect(source, symbol).toContain(symbol);
+    expect(source).toContain("'pc_access_diagnosis_node'");
+    expect(source).toContain("'pc_access_diagnosis_parent'");
     // Lane 669: the unused organization snapshot assignment is removed.
     expect(source).not.toContain('organizationSources.access_diagnosis_organization_nodes_n_from');
     expect(source).not.toContain('organizationSources.access_diagnosis_organization_nodes_from');

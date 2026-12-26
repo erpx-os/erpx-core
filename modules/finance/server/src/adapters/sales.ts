@@ -44,7 +44,7 @@ async function prepareDefaults(tx:SqlDatabase,actor:WorkContext,input:z.infer<ty
  const accounts=await validateDefaults(tx,actor,input),now=Date.now();
  // The native owner write carries receipt/audit/outbox for this command.
  await tx.batch([
-  ...accounts.map((account,index)=>nativeFinanceGuard('finance_guard_active_account_version',key,`account-${index}`,[account.id,actor.companyId,account.version])),
+  ...await Promise.all(accounts.map((account,index)=>nativeFinanceGuard('finance_guard_active_account_version',key,`account-${index}`,[account.id,actor.companyId,account.version]).withContext({db:tx,companyId:actor.companyId}).planStatement())),
   await financeSalesDefaults(tx,actor.companyId).create({id,companyId:actor.companyId,chartId:input.chartId,currency:input.currency,receivableAccountId:input.receivableAccountId,revenueAccountId:input.revenueAccountId,taxAccountId:input.taxAccountId??null,reason:input.reason,userId:actor.userId,now}),
  ]);
  return {id,status:'draft' as const,version:1 as const};
@@ -58,7 +58,7 @@ async function decideDefaults(tx:SqlDatabase,actor:WorkContext,id:string,input:z
  const status=input.action==='approve'?'approved' as const:'rejected' as const,now=Date.now();
  // Native owner writes carry receipt/audit/outbox for this decision.
  await tx.batch([
-  ...(status==='approved'?[await financeSalesDefaults(tx,actor.companyId).supersede({now,companyId:actor.companyId,currency:row.currency})]:[]),
+  ...(status==='approved'?[await financeSalesDefaults(tx,actor.companyId).supersede({now,companyId:actor.companyId,currency:row.currency,userId:actor.userId})]:[]),
   await financeSalesDefaults(tx,actor.companyId).decide({status,userId:actor.userId,reason:input.reason,now,id}),
  ]);
  return {id,status,version:input.expectedVersion+1};
@@ -113,6 +113,10 @@ export async function invoiceSalesCompletion(actor: WorkContext, invoiceId: stri
   const db = await database(actor);
   const receipt = await nativeFinanceReadFirst<{result_json:string}>('finance_rd_sales_completion_receipt', [invoiceId, actor.companyId, ...scopeArgs(actor)], db);
   return receipt ? (JSON.parse(receipt.result_json).completionEvidence ?? null) as { note: string; confirmedBy: string; confirmedAt: number; invoiceRevision: number } | null : null;
+}
+export async function invoiceCustomerReceipts(actor: WorkContext, invoiceId: string) {
+  const db = await database(actor);
+  return (await nativeFinanceReadAll<Row>('finance_rd_sales_customer_receipts', [invoiceId, actor.companyId, ...scopeArgs(actor)], db)).results;
 }
 
 

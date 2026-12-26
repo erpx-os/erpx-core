@@ -12,8 +12,7 @@ import {DraftFormDrawer} from '@erpx/platform-ui/components/draft-form-drawer';
 import {useEffect,useRef,useState} from 'react';
 import {registerUnsavedWork} from '@erpx/work-projection-ui/lib/context-switch';
 import type { HandbookRevision } from "@erpx/collaboration-server/public/handbook";
-import type { createHandbookService } from "@erpx/collaboration-server/public/handbook";
-type handbookEditorOptions = ReturnType<typeof createHandbookService>["handbookEditorOptions"];
+import type { HandbookEditorOptions } from "@erpx/collaboration-server/public/handbook";
 import styles from "@erpx/platform-workplace/components/services.module.css";
 import { Card } from "@erpx/platform-ui/components/foundation";
 export function HandbookEditor({
@@ -155,7 +154,7 @@ export function HandbookEditors({
   base: string;
   companyId: string;
   userId: string;
-  options: Awaited<ReturnType<typeof handbookEditorOptions>>;
+  options: HandbookEditorOptions;
   members: { id: string; name: string }[];
   purchase?:HandbookPurchaseControls;
   contextKey?:string;

@@ -5,7 +5,7 @@ import { readablePmsSourceIds } from "@erpx/pms-server/public/pms/source";
 import { headers } from 'next/headers';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { posPackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
+import { posPackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativeSupportReadAll } from "@erpx/support-server/adapters/native-support-read";
 
 /** Owned asset source facts for aggregate readers. The native Assets register
@@ -56,7 +56,7 @@ async function readAssetSources(settings: AssetIdsSettings, actor: WorkContext, 
     const h = new Headers({ host, accept: 'application/json', 'cache-control': 'no-cache' });
     const cookie = incoming.get('cookie');
     if (cookie) {
-        if (new TextEncoder().encode(cookie).length > 8192) return fail(503, 'NATIVE_ASSET_SOURCE_READ_COOKIE_LIMIT');
+        if ([...cookie].length > 8192) return fail(503, 'NATIVE_ASSET_SOURCE_READ_COOKIE_LIMIT');
         h.set('cookie', cookie);
     }
     h.set('x-erpx-context-company', actor.companyId);

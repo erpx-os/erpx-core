@@ -34,7 +34,6 @@ const payV1 = `EXISTS(SELECT 1 FROM (${A}) attachments WHERE owner_type='expense
 
 type Row = {
   file: string;
-  render: () => string;
   literal: string;
   call: string;
   bindCall: string;
@@ -44,32 +43,32 @@ type Row = {
 // Binds are the original call-site arrays, in original order; ? count is checked.
 const oracles: Row[] = [
   {
-    file: 'expense-requirements.ts', render: () => ppRd55AttachmentPresenceV2('probe', false, false, false),
+    file: 'expense-requirements.ts',
     literal: reqV2, call: "ppRd55AttachmentPresenceV2('probe', false, false, false)",
     bindCall: '.bind(row.id).first()', inline: '${filesProjectionSources.attachments}) a JOIN (${filesProjectionSources.attachment_links})',
   },
   {
-    file: 'expense-requirements.ts', render: () => ppRd55AttachmentPresenceV1('probe', false, false, false),
+    file: 'expense-requirements.ts',
     literal: reqV1, call: "ppRd55AttachmentPresenceV1('probe', false, false, false)",
     bindCall: '.bind(row.id).first()', inline: '${filesProjectionSources.attachments}) attachments WHERE owner_type=',
   },
   {
-    file: 'expense-batch-facts.ts', render: () => ppRd55AttachmentPresenceV2('distinct', false, false, true),
+    file: 'expense-batch-facts.ts',
     literal: batchV2, call: "ppRd55AttachmentPresenceV2('distinct', false, false, true)",
     bindCall: '.bind(receiptEncoded).all<{id:string}>()', inline: '${filesSources.attachments}) a JOIN (${filesSources.attachment_links})',
   },
   {
-    file: 'expense-batch-facts.ts', render: () => ppRd55AttachmentPresenceV1('distinct', false, false, true),
+    file: 'expense-batch-facts.ts',
     literal: batchV1, call: "ppRd55AttachmentPresenceV1('distinct', false, false, true)",
     bindCall: '.bind(receiptEncoded).all<{id:string}>()', inline: '${filesSources.attachments}) attachments WHERE owner_type=',
   },
   {
-    file: 'expense-payments.ts', render: () => ppRd55AttachmentPresenceV2('exists', true, true, false),
+    file: 'expense-payments.ts',
     literal: payV2, call: "ppRd55AttachmentPresenceV2('exists', true, true, false)",
     bindCall: `SELECT 1 WHERE \${paymentSlipExistsSql()}\`).bind(id).first()`, inline: 'a.media_type IN (',
   },
   {
-    file: 'expense-payments.ts', render: () => ppRd55AttachmentPresenceV1('exists', true, true, false),
+    file: 'expense-payments.ts',
     literal: payV1, call: "ppRd55AttachmentPresenceV1('exists', true, true, false)",
     bindCall: '.bind(id).first()', inline: 'media_type IN (',
   },

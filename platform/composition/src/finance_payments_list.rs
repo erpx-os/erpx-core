@@ -24,7 +24,7 @@ use erpx_identity_access_server::public::{
     effective_authority::{
         HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     },
-    work_context::HoldingWorkspaceRequest,
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
@@ -54,6 +54,10 @@ fn scope() -> BusinessError {
         "COMPANY_FINANCE_REQUIRED",
         "Use a current Company Finance assignment for payments.",
     )
+}
+
+fn company_wide(branch: bool, department: bool, kind: WorkScopeKind) -> bool {
+    !branch && !department && kind == WorkScopeKind::Holding
 }
 
 fn unavailable() -> BusinessError {
@@ -135,8 +139,14 @@ impl FinancePaymentsListHttpBackend for FinancePaymentsListBackend {
                         let catalogue = catalogue.clone();
                         let clock = clock.clone();
                         Box::pin(async move {
+                            let workspace = current.selection().workspace();
                             if current.holding_id() != &holding
-                                || current.selection().workspace().company_id != company
+                                || workspace.company_id != company
+                                || !company_wide(
+                                    workspace.branch_id.is_some(),
+                                    workspace.department_id.is_some(),
+                                    current.selection().assignment().scope_kind,
+                                )
                             {
                                 return Err(scope().into());
                             }
@@ -203,5 +213,19 @@ impl FinancePaymentsListHttpBackend for FinancePaymentsListBackend {
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn company_wide_rejects_branch_and_department_scopes() {
+        assert!(company_wide(false, false, WorkScopeKind::Holding));
+        assert!(!company_wide(true, false, WorkScopeKind::Holding));
+        assert!(!company_wide(false, true, WorkScopeKind::Holding));
+        assert!(!company_wide(false, false, WorkScopeKind::Branch));
+        assert!(!company_wide(false, false, WorkScopeKind::Department));
     }
 }

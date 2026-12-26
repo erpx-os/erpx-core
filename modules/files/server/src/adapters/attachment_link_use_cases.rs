@@ -47,6 +47,17 @@ pub struct InsertLinkFacts<'a> {
 /// implemented by `PostgresAttachmentLink`; owning-record authority and the
 /// Leave row lock stay composition ports because their SQL and grants
 /// belong to those owners.
+pub struct ReuseEvent<'a> {
+    pub event_id: &'a str,
+    pub company_id: &'a str,
+    pub attachment_id: &'a str,
+    pub link_id: &'a str,
+    pub set_id: &'a str,
+    pub user_id: &'a str,
+    pub details_json: &'a str,
+    pub now: i64,
+}
+
 pub trait AttachmentLinkPorts<C>: Send + Sync {
     fn authorize_write<'a>(
         &'a self,
@@ -141,14 +152,7 @@ pub trait AttachmentLinkPorts<C>: Send + Sync {
     fn insert_reuse_event<'a>(
         &'a self,
         c: &'a mut C,
-        event_id: &'a str,
-        company_id: &'a str,
-        attachment_id: &'a str,
-        link_id: &'a str,
-        set_id: &'a str,
-        user_id: &'a str,
-        details_json: &'a str,
-        now: i64,
+        call: ReuseEvent<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError>;
 }
 
@@ -382,14 +386,16 @@ where
     ports
         .insert_reuse_event(
             c,
-            &reuse_event_id(company, idempotency_key),
-            company,
-            &source.attachment_id,
-            &id,
-            set_id,
-            reader.user_id(),
-            &details,
-            now,
+            ReuseEvent {
+                event_id: &reuse_event_id(company, idempotency_key),
+                company_id: company,
+                attachment_id: &source.attachment_id,
+                link_id: &id,
+                set_id,
+                user_id: reader.user_id(),
+                details_json: &details,
+                now,
+            },
         )
         .await?;
     Ok(LinkExistingResult {
@@ -566,15 +572,13 @@ mod tests {
         fn insert_reuse_event<'a>(
             &'a self,
             _: &'a mut (),
-            event_id: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            _: &'a str,
-            details_json: &'a str,
-            _: i64,
+            call: ReuseEvent<'a>,
         ) -> PgWorkFuture<'a, (), BusinessError> {
+            let ReuseEvent {
+                event_id,
+                details_json,
+                ..
+            } = call;
             self.events
                 .lock()
                 .unwrap()

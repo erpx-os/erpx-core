@@ -54,7 +54,9 @@ pub struct CountPageQuery {
 
 impl CountPageQuery {
     pub fn validate(&self) -> Result<(), BusinessError> {
-        if self.q.len() > MAX_PAGE_QUERY_LEN || self.status.len() > MAX_PAGE_STATUS_LEN {
+        if self.q.chars().count() > MAX_PAGE_QUERY_LEN
+            || self.status.chars().count() > MAX_PAGE_STATUS_LEN
+        {
             return Err(invalid_request("INVENTORY_COUNT_READ_REQUEST_INVALID"));
         }
         Ok(())
@@ -201,7 +203,7 @@ pub fn decode_page_cursor(
     if raw.is_empty() {
         return Ok(None);
     }
-    if raw.len() > 4096 {
+    if raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64url_decode(raw)?;
@@ -219,7 +221,7 @@ pub const COUNT_CAPABILITIES: [&str; 1] = ["supply.counts"];
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -227,7 +229,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -416,6 +418,25 @@ mod tests {
         let mut bad_status = ok;
         bad_status.status = "s".repeat(MAX_PAGE_STATUS_LEN + 1);
         assert!(bad_status.validate().is_err());
+    }
+
+    #[test]
+    fn page_query_bounds_count_unicode_scalars() {
+        let at_limit = CountPageQuery {
+            q: "ก".repeat(MAX_PAGE_QUERY_LEN),
+            status: "ก".repeat(MAX_PAGE_STATUS_LEN),
+            cursor: None,
+        };
+        assert!(at_limit.validate().is_ok());
+        let mut long_q = at_limit.clone();
+        long_q.q = "😀".repeat(MAX_PAGE_QUERY_LEN + 1);
+        assert_eq!(
+            long_q.validate().expect_err("denied").code,
+            "INVENTORY_COUNT_READ_REQUEST_INVALID"
+        );
+        let mut long_status = at_limit;
+        long_status.status = "😀".repeat(MAX_PAGE_STATUS_LEN + 1);
+        assert!(long_status.validate().is_err());
     }
 
     #[test]

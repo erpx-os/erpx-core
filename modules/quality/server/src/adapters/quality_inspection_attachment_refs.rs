@@ -8,7 +8,11 @@ use sqlx::{Connection, PgConnection, Row};
 type Error = PgTransactionError<BusinessError>;
 type Unit = (String, i32, String, String);
 const MAX_REFS: i64 = 5000;
-const MAX_ID_BYTES: i64 = 4096;
+const MAX_ID_SCALARS: i64 = 4096;
+
+fn within_id_bound(id: &str) -> bool {
+    id.chars().count() <= MAX_ID_SCALARS as usize
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QualityInspectionAttachmentRef {
@@ -59,7 +63,7 @@ async fn reference_revision(c: &mut PgConnection, company: &CompanyId, branch: O
     match branch { Some(branch) => { hash.update([1]); frame(&mut hash, branch.as_str().as_bytes()); }, None => hash.update([0]) }
     frame(&mut hash, hold.as_str().as_bytes());
     let mut rows = sqlx::query("SELECT CASE WHEN octet_length(ia.inspection_id)<=$2 THEN ia.inspection_id END inspection_id,CASE WHEN octet_length(ia.attachment_id)<=$2 THEN ia.attachment_id END attachment_id,CASE WHEN ia.ordinal BETWEEN -9007199254740991 AND 9007199254740991 THEN ia.ordinal END ordinal,i.created_at FROM inventory_quality_inspection_attachments ia JOIN inventory_quality_inspections i ON i.id=ia.inspection_id WHERE i.hold_id=$1 ORDER BY i.created_at,ia.ordinal,ia.inspection_id COLLATE \"C\",ia.attachment_id COLLATE \"C\"")
-        .bind(hold.as_str()).bind(MAX_ID_BYTES).fetch(&mut *c);
+        .bind(hold.as_str()).bind(MAX_ID_SCALARS).fetch(&mut *c);
     let mut count = 0_u64;
     while let Some(row) = rows.try_next().await? {
         let inspection: String = row.try_get::<Option<String>, _>("inspection_id")?.ok_or_else(unavailable)?;
@@ -83,8 +87,8 @@ pub async fn inspect_quality_inspection_attachment_ref_page(
 ) -> Result<CurrentQualityInspectionAttachmentRefPage, Error> {
     let current_unit = unit(c).await?;
     if !(1..=200).contains(&limit) || (after.is_some() && expected_revision.is_none())
-        || expected_revision.is_some_and(|v| v.len()!=69 || !v.starts_with("qir1:") || !v[5..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        || after.is_some_and(|v| v.inspection_id.len()>MAX_ID_BYTES as usize || v.attachment_id.len()>MAX_ID_BYTES as usize || !(-9007199254740991..=9007199254740991).contains(&v.ordinal)) {
+        || expected_revision.is_some_and(|v| v.chars().count()!=69 || !v.starts_with("qir1:") || !v[5..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        || after.is_some_and(|v| !within_id_bound(&v.inspection_id) || !within_id_bound(&v.attachment_id) || !(-9007199254740991..=9007199254740991).contains(&v.ordinal)) {
         return Err(BusinessError::invalid("QUALITY_INSPECTION_REFS_CURSOR_INVALID", "Reload Quality inspection evidence.").into());
     }
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inventory_quality_holds WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3))")
@@ -93,7 +97,7 @@ pub async fn inspect_quality_inspection_attachment_ref_page(
     let revision = reference_revision(c, company, branch, hold).await?;
     if expected_revision.is_some_and(|expected| expected != revision) { return Err(changed()); }
     let rows = sqlx::query("SELECT CASE WHEN octet_length(ia.inspection_id)<=$2 THEN ia.inspection_id END inspection_id,CASE WHEN octet_length(ia.attachment_id)<=$2 THEN ia.attachment_id END attachment_id,CASE WHEN ia.ordinal BETWEEN -9007199254740991 AND 9007199254740991 THEN ia.ordinal END ordinal,i.created_at FROM inventory_quality_inspection_attachments ia JOIN inventory_quality_inspections i ON i.id=ia.inspection_id WHERE i.hold_id=$1 AND ($3::bigint IS NULL OR (i.created_at,ia.ordinal,ia.inspection_id COLLATE \"C\",ia.attachment_id COLLATE \"C\") > ($3,$4,$5::text COLLATE \"C\",$6::text COLLATE \"C\")) ORDER BY i.created_at,ia.ordinal,ia.inspection_id COLLATE \"C\",ia.attachment_id COLLATE \"C\" LIMIT $7")
-        .bind(hold.as_str()).bind(MAX_ID_BYTES).bind(after.map(|v|v.inspection_created_at)).bind(after.map(|v|v.ordinal)).bind(after.map(|v|v.inspection_id.as_str())).bind(after.map(|v|v.attachment_id.as_str())).bind((limit+1) as i64).fetch_all(&mut *c).await?;
+        .bind(hold.as_str()).bind(MAX_ID_SCALARS).bind(after.map(|v|v.inspection_created_at)).bind(after.map(|v|v.ordinal)).bind(after.map(|v|v.inspection_id.as_str())).bind(after.map(|v|v.attachment_id.as_str())).bind((limit+1) as i64).fetch_all(&mut *c).await?;
     let has_more = rows.len() > limit;
     let refs = rows.into_iter().take(limit).map(|row| Ok(QualityInspectionAttachmentRef {
         inspection_id: row.try_get::<Option<String>, _>("inspection_id")?.ok_or_else(unavailable)?,
@@ -146,7 +150,7 @@ async fn capture(c: &mut PgConnection, company: &CompanyId, branch: Option<&Reco
     // Project oversized identifiers as NULL so PostgreSQL does not transfer
     // an unbounded historic value. Exceeding either bound is explicit failure.
     let rows = sqlx::query("SELECT CASE WHEN octet_length(ia.inspection_id)<=$2 THEN ia.inspection_id END inspection_id, CASE WHEN octet_length(ia.attachment_id)<=$2 THEN ia.attachment_id END attachment_id,CASE WHEN ia.ordinal BETWEEN -9007199254740991 AND 9007199254740991 THEN ia.ordinal END ordinal,i.created_at FROM inventory_quality_inspection_attachments ia JOIN inventory_quality_inspections i ON i.id=ia.inspection_id WHERE i.hold_id=$1 ORDER BY i.created_at,ia.ordinal LIMIT $3")
-        .bind(hold.as_str()).bind(MAX_ID_BYTES).bind(MAX_REFS + 1).fetch_all(&mut *c).await?;
+        .bind(hold.as_str()).bind(MAX_ID_SCALARS).bind(MAX_REFS + 1).fetch_all(&mut *c).await?;
     if rows.len() > MAX_REFS as usize { return Err(unavailable()); }
     let mut refs = Vec::with_capacity(rows.len());
     for row in rows {
@@ -178,4 +182,17 @@ pub async fn inspect_quality_inspection_attachment_refs(c: &mut PgConnection, co
     let unit = unit(c).await?;
     let refs = capture(c, company, branch, hold).await?.ok_or_else(|| BusinessError::new(FailureKind::NotFound, "QUALITY_HOLD_NOT_FOUND", "Quality hold not found."))?;
     Ok(CurrentQualityInspectionAttachmentRefs { unit, company: company.clone(), branch: branch.cloned(), hold: hold.clone(), refs })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_ids_count_unicode_scalars() {
+        assert!(within_id_bound(&"ก".repeat(4096)));
+        assert!(within_id_bound(&"😀".repeat(4096)));
+        assert!(!within_id_bound(&"ก".repeat(4097)));
+        assert!(!within_id_bound(&"😀".repeat(4097)));
+    }
 }

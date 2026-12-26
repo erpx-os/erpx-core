@@ -50,15 +50,15 @@ impl CustomerTimelineActivityQuery {
         if self.from < 0 || self.to <= self.from || self.to - self.from > MAX_RANGE_MS {
             return Err(query_invalid());
         }
-        if let Some(customer_id) = &self.customer_id {
-            if RecordId::new(customer_id.clone()).is_err() {
-                return Err(query_invalid());
-            }
+        if let Some(customer_id) = &self.customer_id
+            && RecordId::new(customer_id.clone()).is_err()
+        {
+            return Err(query_invalid());
         }
         if self
             .query
             .as_deref()
-            .is_some_and(|value| value.len() > MAX_QUERY_LEN || value.chars().any(char::is_control))
+            .is_some_and(|value| value.chars().count() > MAX_QUERY_LEN || value.chars().any(char::is_control))
         {
             return Err(query_invalid());
         }
@@ -98,9 +98,9 @@ impl CustomerTimelineActivityRow {
         .validate()?;
         if RecordId::new(self.customer_id.clone()).is_err()
             || self.customer_name.is_empty()
-            || self.customer_name.len() > NAME_LIMIT
+            || self.customer_name.chars().count() > NAME_LIMIT
             || self.customer_name.chars().any(char::is_control)
-            || self.id.len() > ID_LIMIT
+            || self.id.chars().count() > ID_LIMIT
         {
             return Err(activity_invalid());
         }

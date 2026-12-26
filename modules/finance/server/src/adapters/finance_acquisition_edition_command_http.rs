@@ -22,7 +22,7 @@
 //! registered origin; non-production additionally admits the
 //! local `:3443` origin on `.erpx.localhost` hosts.
 use super::finance_acquisition_edition_command::{
-    AcquisitionCalculationResult, AcquisitionEditionDecisionInput, AcquisitionEditionInput,
+    AcquisitionEditionDecisionInput, AcquisitionEditionInput,
     DecidedAcquisitionEditionResult, PreparedAcquisitionEditionResult, validate_acquisition_input,
     validate_decision_input,
 };
@@ -240,7 +240,7 @@ impl FinanceAcquisitionEditionCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -460,6 +460,7 @@ pub fn finance_acquisition_edition_command_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::finance_acquisition_edition_command::AcquisitionCalculationResult;
     use std::sync::Mutex;
 
     const HOST: &str = "acme.example.com";

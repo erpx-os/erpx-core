@@ -28,7 +28,6 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 pub const DRAIN_LIMIT: i64 = 2;
 /// Lease window in milliseconds, matching the retained `now + 90000`.
 pub const LEASE_WINDOW_MS: i64 = 90_000;
-/// Maximum accepted `request_id` filter length (UTF-16 code units).
 pub const MAX_REQUEST_ID: usize = 180;
 
 fn invalid(code: &'static str, message: &'static str) -> BusinessError {
@@ -70,13 +69,12 @@ pub fn transaction_required() -> BusinessError {
 /// Validate the optional `request_id` drain filter. `None` drains every due
 /// proposal; `Some` drains only that request. The bound mirrors the
 /// Records `validate_id` precedent (non-empty, no NUL, at most 180
-/// UTF-16 code units).
 pub fn validate_request_filter(request_id: Option<&str>) -> Result<Option<String>, BusinessError> {
     match request_id {
         None => Ok(None),
         Some(value) => {
             if value.is_empty()
-                || value.encode_utf16().count() > MAX_REQUEST_ID
+                || value.chars().count() > MAX_REQUEST_ID
                 || value.contains('\0')
             {
                 return Err(request_filter_invalid());
@@ -140,7 +138,7 @@ fn actor_invalid() -> BusinessError {
 fn bounded_text(value: &serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::String(text)
-            if !text.is_empty() && text.encode_utf16().count() <= MAX_REQUEST_ID =>
+            if !text.is_empty() && text.chars().count() <= MAX_REQUEST_ID =>
         {
             Some(text.clone())
         }
@@ -235,7 +233,7 @@ pub fn validate_result_json(text: &str) -> Result<(), BusinessError> {
         match object.get(key) {
             Some(serde_json::Value::Null) => Ok(()),
             Some(serde_json::Value::String(text)) => {
-                let units = text.encode_utf16().count();
+                let units = text.chars().count();
                 if units > max {
                     return Err(invalid(
                         "REQUEST_AI_RESULT_INVALID",
@@ -255,7 +253,7 @@ pub fn validate_result_json(text: &str) -> Result<(), BusinessError> {
     check_text("category", 120)?;
     match object.get("summary") {
         Some(serde_json::Value::String(summary)) => {
-            let units = summary.encode_utf16().count();
+            let units = summary.chars().count();
             if units == 0 || units > 2000 {
                 return Err(invalid(
                     "REQUEST_AI_RESULT_INVALID",
@@ -296,6 +294,8 @@ mod tests {
         assert!(validate_request_filter(Some("bad\0id")).is_err());
         assert!(validate_request_filter(Some(&"x".repeat(180))).is_ok());
         assert!(validate_request_filter(Some(&"x".repeat(181))).is_err());
+        assert!(validate_request_filter(Some(&"ก".repeat(180))).is_ok());
+        assert!(validate_request_filter(Some(&"😀".repeat(181))).is_err());
         assert!(validate_now(0).is_ok());
         assert!(validate_now(-1).is_err());
     }

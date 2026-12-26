@@ -13,5 +13,8 @@ pub mod postgres;
 
 pub use application::{OwnerOptionRead, OwnerOptionReadFuture, handle};
 pub use domain::{OwnerOption, OwnerScope, OWNER_OPTIONS_SQL, valid_id};
-pub use http::{OwnerOptionTarget, router, router_for_holdings, router_with_reader};
+pub use http::{
+    OwnerOptionTarget, router, router_for_holdings, router_for_holdings_with_actor,
+    router_with_reader, router_with_reader_and_actor,
+};
 pub use postgres::{PgOwnerOptionRead, read_owner_options_in_unit};

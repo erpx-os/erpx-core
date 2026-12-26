@@ -50,7 +50,7 @@ export type CalendarRemindersUnit<Effect> = {
         value4: string;
         value5: number;
     }): Promise<Record<string, unknown> | null>;
-    publish(input: import("@erpx/collaboration-server/domain/inbox").InboxEventInput): Promise<string>;
+    publish(input: import("@erpx/collaboration-server/public/inbox").InboxEventInput): Promise<string>;
     transaction<T>(callback: (tx: CalendarRemindersUnit<Effect>) => Promise<T>): Promise<T>;
     deliver?(row:Row,occurrence:{key:string;startsAt:number;due:number;now:number},callback:(tx:CalendarRemindersUnit<Effect>)=>Promise<boolean>):Promise<boolean>;
 };

@@ -29,7 +29,6 @@ use super::native_finance_read_sql::{
     RD_PROFILE_APPROVED_EXISTS, read_statement,
 };
 use crate::application::finance_owner_write::{OwnerWriteRepository, execute_command};
-use crate::domain::finance_owner_write::OwnerWriteEnvelope;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -52,6 +51,7 @@ const DEPRECIATION_POLICY: &str = "straight_line";
 /// and the calendar date.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct AccountingProfileInput {
     pub statutory_chart_id: String,
     pub standard: String,
@@ -64,21 +64,6 @@ pub struct AccountingProfileInput {
     pub depreciation_policy: String,
 }
 
-impl Default for AccountingProfileInput {
-    fn default() -> Self {
-        Self {
-            statutory_chart_id: String::new(),
-            standard: String::new(),
-            fiscal_start_month: 0,
-            effective_date: String::new(),
-            eligibility_evidence: String::new(),
-            policy_evidence: String::new(),
-            tax_basis: String::new(),
-            inventory_policy: String::new(),
-            depreciation_policy: String::new(),
-        }
-    }
-}
 
 /// Exact browser request shape of `accountingProfileDecisionSchema`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -155,14 +140,6 @@ fn unavailable() -> Error {
         FailureKind::Unavailable,
         "FINANCE_ACCOUNTING_PROFILE_COMMAND_UNAVAILABLE",
         "The accounting profile command is unavailable.",
-    )
-    .into()
-}
-
-fn invalid_prepare() -> Error {
-    BusinessError::invalid(
-        "VALIDATION_FAILED",
-        "Review the statutory accounting profile details.",
     )
     .into()
 }
@@ -302,7 +279,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && time::Date::parse(
             value,
             &time::macros::format_description!("[year]-[month]-[day]"),
@@ -658,21 +635,28 @@ fn decide_values(
     ]
 }
 
+struct Commit<'a> {
+    actor: &'a ProfileCommandActor,
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a AccountingProfileCommandResult,
+}
+
 /// Commit one admitted owner write with its workflow receipt envelope on
 /// the caller's unit. The stored result must be the envelope result the
 /// TS transport verified (`sameJson` parity in `nativeFinanceCommand`).
 async fn commit(
     c: &mut PgConnection,
-    actor: &ProfileCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &AccountingProfileCommandResult,
+    req: Commit<'_>,
 ) -> Result<AccountingProfileCommandResult, Error> {
+    let Commit {
+        actor, kind, values, key, now, operation, record_id, request_hash, result,
+    } = req;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = json!({
         "id": result.id,
@@ -738,17 +722,29 @@ pub async fn prepare_accounting_profile(
     };
     commit(
         c,
-        actor,
-        CREATE_KIND,
-        create_values(&prepared, actor, &id, now),
-        command,
-        now,
-        PREPARE_OPERATION,
-        &id,
-        &request_hash,
-        &result,
+        Commit {
+            actor,
+            kind: CREATE_KIND,
+            values: create_values(&prepared, actor, &id, now),
+            key: command,
+            now,
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
+}
+
+pub struct DecideProfile<'a> {
+    pub actor: &'a ProfileCommandActor,
+    pub facts: &'a ProfileCommandFacts,
+    pub command: &'a CommandKey,
+    pub profile_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a AccountingProfileDecisionInput,
+    pub now: i64,
 }
 
 /// Decide a prepared profile (`approve` / `reject`) on the caller's open
@@ -759,14 +755,11 @@ pub async fn prepare_accounting_profile(
 /// evidence insert, then the decide commit.
 pub async fn decide_accounting_profile(
     c: &mut PgConnection,
-    actor: &ProfileCommandActor,
-    facts: &ProfileCommandFacts,
-    command: &CommandKey,
-    profile_id: &str,
-    action: &str,
-    input: &AccountingProfileDecisionInput,
-    now: i64,
+    req: DecideProfile<'_>,
 ) -> Result<AccountingProfileCommandResult, Error> {
+    let DecideProfile {
+        actor, facts, command, profile_id, action, input, now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -826,15 +819,17 @@ pub async fn decide_accounting_profile(
     };
     commit(
         c,
-        actor,
-        DECIDE_KIND,
-        decide_values(status, actor, &decision.reason, now, profile_id),
-        command,
-        now,
-        operation,
-        profile_id,
-        &request_hash,
-        &result,
+        Commit {
+            actor,
+            kind: DECIDE_KIND,
+            values: decide_values(status, actor, &decision.reason, now, profile_id),
+            key: command,
+            now,
+            operation,
+            record_id: profile_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1092,6 +1087,7 @@ mod tests {
         let full = ProfileCommandFacts {
             has_write_permission: true,
             has_approve_permission: true,
+            purchased: true,
             ..Default::default()
         };
         assert!(authorize_decide(&full).is_ok());

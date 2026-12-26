@@ -18,7 +18,7 @@ use crate::adapters::attachment_features::{attachments_v2_read_only, attachments
 use crate::adapters::document_derivative_authority_sql::{
     ACTOR_SQL, APPROVERS_SQL, CLAIM_SQL, DRAFT_PAYMENT_SQL, EVIDENCE_V1_READ_SQL,
     EVIDENCE_V2_BOUND_READ_SQL, EVIDENCE_V2_DRAFT_READ_SQL, EXPENSE_AUTHORITY_SNAPSHOT_SQL,
-    PAYMENT_SQL,
+    PAYMENT_EXPENSE_ID_SQL, PAYMENT_SQL,
 };
 use crate::domain::document_derivative::{
     AiActorFacts, AiAllowedInputs, AiClaimFacts, DerivativeAuthority, EvidenceVariant,
@@ -37,7 +37,7 @@ use erpx_identity_access_server::public::permission_catalog::{
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
-use erpx_workflow_server::public::approval_planning::owner_approval_view;
+use erpx_workflow_server::public::approval_planning::{ViewOwnerApproval, owner_approval_view};
 use erpx_workflow_server::public::commands::{CommandActor, CommandField, CommandJson};
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -74,6 +74,21 @@ fn renumber(sql: &str) -> String {
         }
     }
     out
+}
+
+fn guard_condition(sql: &str) -> Option<&str> {
+    sql.strip_prefix(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (",
+    )?
+    .strip_suffix(") THEN 1 ELSE 0 END)")
+}
+
+fn inline_guard_sql(sql: &str, values: &[Value]) -> Option<String> {
+    let condition = guard_condition(sql)?;
+    if condition.matches('?').count() + 2 != values.len() {
+        return None;
+    }
+    Some(format!("SELECT ({})", renumber(condition)))
 }
 
 /// Retained `peoplePackageEnforcementMode` mirror (env switch, local-only
@@ -136,14 +151,9 @@ fn iam_strings(iam: Option<&CommandJson>, key: &str) -> Vec<String> {
 
 fn actor_facts(actor: &CommandActor) -> AiActorFacts {
     let iam = iam_object(actor);
-    let permissions = match iam
+    let permissions = iam
         .as_ref()
-        .and_then(|iam| iam.property("permissions").ok().flatten())
-    {
-        // Key present at all (even empty/non-array): no role fallback.
-        Some(_) => Some(iam_strings(iam.as_ref(), "permissions")),
-        None => None,
-    };
+        .and_then(|iam| iam.property("permissions").ok().flatten()).map(|_| iam_strings(iam.as_ref(), "permissions"));
     AiActorFacts {
         user_id: actor.user_id.as_str().to_owned(),
         company_id: actor.company_id.as_str().to_owned(),
@@ -165,14 +175,13 @@ fn may_pay(actor: &AiActorFacts) -> bool {
     if definition.availability != PermissionAvailability::Live {
         return false;
     }
-    if let Some(scopes) = &definition.permitted_scopes {
-        if !scopes
+    if let Some(scopes) = &definition.permitted_scopes
+        && !scopes
             .iter()
             .any(|scope| scope == &actor.assignment_scope_kind)
         {
             return false;
         }
-    }
     if definition.identity_based {
         return true;
     }
@@ -220,9 +229,6 @@ async fn purchased_history_require(
     Ok(())
 }
 
-/// Retained current-actor read: IAM mutation guards staged under a fresh key
-/// and cleared in the same unit (any fence failure reads as not current),
-/// then the `people_payroll_rd_expense_ai_actor` assignment probe.
 async fn current_actor(
     c: &mut PgConnection,
     actor: &CommandActor,
@@ -252,8 +258,11 @@ async fn current_actor(
     let statements =
         iam_mutation_guards(c, &guard_actor, &key).map_err(PgTransactionError::Business)?;
     for statement in &statements {
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(renumber(&statement.sql)));
-        for value in &statement.values {
+        let Some(sql) = inline_guard_sql(&statement.sql, &statement.values) else {
+            return Ok(false);
+        };
+        let mut query = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql));
+        for value in statement.values.iter().skip(2) {
             query = match value {
                 Value::String(text) => query.bind(text.clone()),
                 Value::Number(number) => query.bind(number.as_i64().unwrap_or(0)),
@@ -262,17 +271,9 @@ async fn current_actor(
                 _ => return Ok(false),
             };
         }
-        if query.execute(&mut *c).await.is_err() {
+        if !matches!(query.fetch_one(&mut *c).await, Ok(true)) {
             return Ok(false);
         }
-    }
-    // Retained `clearAssertions({commandId})` in the same batch.
-    let cleared = sqlx::query("DELETE FROM command_assertions WHERE command_id=$1")
-        .bind(&key)
-        .execute(&mut *c)
-        .await;
-    if cleared.is_err() {
-        return Ok(false);
     }
     let assignment_version = match &actor.authority {
         CommandField::Value(authority) => Some(authority.assignment_version),
@@ -366,6 +367,24 @@ async fn capture_authority_snapshot(
 pub struct PgExpenseDerivativeAuthority;
 
 impl ExpenseDerivativeAuthority for PgExpenseDerivativeAuthority {
+    fn payment_expense<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        company_id: &'a str,
+        payment_id: &'a str,
+    ) -> PgWorkFuture<'a, Option<String>, BusinessError> {
+        Box::pin(async move {
+            let row: Option<String> =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(renumber(PAYMENT_EXPENSE_ID_SQL)))
+                    .bind(payment_id)
+                    .bind(company_id)
+                    .fetch_optional(&mut *c)
+                    .await
+                    .map_err(|_| PgTransactionError::Business(unavailable()))?;
+            Ok(row)
+        })
+    }
+
     fn prepare<'a>(
         &'a self,
         c: &'a mut PgConnection,
@@ -502,18 +521,18 @@ impl ExpenseDerivativeAuthority for PgExpenseDerivativeAuthority {
                     {
                         let view = owner_approval_view(
                             c,
-                            company,
-                            facts.user_id.as_str(),
-                            actor.assignment_id.as_str(),
-                            facts.role.as_str(),
-                            claim.id.as_str(),
-                            now,
-                            "expense",
+                            ViewOwnerApproval {
+                                company_id: company,
+                                user_id: facts.user_id.as_str(),
+                                role: facts.role.as_str(),
+                                record_id: claim.id.as_str(),
+                                kind: "expense",
+                            },
                         )
                         .await?;
                         inputs.can_decide = view.can_decide;
-                    } else if claim.workflow_stage == "payment" {
-                        if let Some(payment_id) = payment_id {
+                    } else if claim.workflow_stage == "payment"
+                        && let Some(payment_id) = payment_id {
                             let draft: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(
                                 renumber(DRAFT_PAYMENT_SQL),
                             ))
@@ -535,7 +554,6 @@ impl ExpenseDerivativeAuthority for PgExpenseDerivativeAuthority {
                             inputs.treasury_users = treasury_users(c, &claim, now).await?;
                             inputs.may_pay = may_pay(&facts);
                         }
-                    }
                 }
                 expense_ai_allowed(&facts, &claim, payment_id, &inputs)
             };
@@ -570,6 +588,45 @@ mod tests {
         assert_eq!(EVIDENCE_V2_BOUND_READ_SQL.matches('?').count(), 3);
         assert_eq!(EVIDENCE_V2_DRAFT_READ_SQL.matches('?').count(), 3);
         assert_eq!(renumber("a=? b=?"), "a=$1 b=$2");
+        assert_eq!(PAYMENT_EXPENSE_ID_SQL.matches('?').count(), 2);
+        assert_eq!(
+            renumber(PAYMENT_EXPENSE_ID_SQL),
+            "SELECT expense_id FROM expense_payment_drafts WHERE id=$1 AND company_id=$2"
+        );
+    }
+
+    #[test]
+    fn inline_guard_sql_extracts_retained_condition() {
+        let sql = "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (a=? AND (b=?)) THEN 1 ELSE 0 END)";
+        let values = vec![
+            Value::String("k".into()),
+            Value::String("s".into()),
+            Value::String("x".into()),
+            Value::from(1),
+        ];
+        assert_eq!(
+            inline_guard_sql(sql, &values).as_deref(),
+            Some("SELECT (a=$1 AND (b=$2))")
+        );
+        assert!(inline_guard_sql(sql, &values[..3]).is_none());
+        assert!(inline_guard_sql("SELECT 1", &values).is_none());
+        assert!(
+            inline_guard_sql(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (a=?) THEN 0 END)",
+                &values,
+            )
+            .is_none()
+        );
+        let iam_sql = "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (\n NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=?::text)) THEN 1 ELSE 0 END)";
+        let iam_values = vec![
+            Value::String("k".into()),
+            Value::String("s".into()),
+            Value::String("session".into()),
+        ];
+        assert_eq!(
+            inline_guard_sql(iam_sql, &iam_values).as_deref(),
+            Some("SELECT (\n NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1::text))")
+        );
     }
 
     #[test]

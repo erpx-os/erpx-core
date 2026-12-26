@@ -125,6 +125,38 @@
     },
     {
       "method": "GET",
+      "path": "inventory/availability"
+    },
+    {
+      "method": "GET",
+      "path": "inventory/availability/{warehouse_id}/{product_id}"
+    },
+    {
+      "method": "GET",
+      "path": "inventory/movements"
+    },
+    {
+      "method": "GET",
+      "path": "inventory/movements/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "inventory/stock-register"
+    },
+    {
+      "method": "GET",
+      "path": "inventory/receipts/{order_id}"
+    },
+    {
+      "method": "POST",
+      "path": "inventory/native-transfer-list/read"
+    },
+    {
+      "method": "POST",
+      "path": "inventory/native-transfer-detail/read"
+    },
+    {
+      "method": "GET",
       "path": "customer-followups"
     },
     {
@@ -184,12 +216,40 @@
       "path": "projects"
     },
     {
+      "method": "POST",
+      "path": "projects"
+    },
+    {
       "method": "GET",
+      "path": "projects/{id}"
+    },
+    {
+      "method": "POST",
       "path": "projects/{id}"
     },
     {
       "method": "GET",
       "path": "projects/{id}/milestones"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/milestones"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/members"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/handoffs"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/cost-allocations"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/cost-sources"
     },
     {
       "method": "GET",
@@ -281,6 +341,30 @@
     },
     {
       "method": "GET",
+      "path": "talent/requisitions"
+    },
+    {
+      "method": "GET",
+      "path": "talent/requisitions/{id}"
+    },
+    {
+      "method": "POST",
+      "path": "talent/requisitions"
+    },
+    {
+      "method": "POST",
+      "path": "talent/requisitions/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "talent/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "talent/hire-handoffs"
+    },
+    {
+      "method": "GET",
       "path": "customers"
     },
     {
@@ -310,6 +394,66 @@
     {
       "method": "POST",
       "path": "crm"
+    },
+    {
+      "method": "GET",
+      "path": "crm/work"
+    },
+    {
+      "method": "GET",
+      "path": "crm/case-events"
+    },
+    {
+      "method": "GET",
+      "path": "crm/leads"
+    },
+    {
+      "method": "GET",
+      "path": "crm/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "crm/workspace/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "crm/identities"
+    },
+    {
+      "method": "GET",
+      "path": "crm/collaboration-lead"
+    },
+    {
+      "method": "GET",
+      "path": "crm/calendar-lead-facts"
+    },
+    {
+      "method": "GET",
+      "path": "crm/sales-projection/opportunity-counts"
+    },
+    {
+      "method": "GET",
+      "path": "crm/sales-projection/open-opportunities"
+    },
+    {
+      "method": "GET",
+      "path": "crm/attachment-policy/account"
+    },
+    {
+      "method": "GET",
+      "path": "crm/attachment-policy/opportunity"
+    },
+    {
+      "method": "POST",
+      "path": "crm/leads/{id}/changes"
+    },
+    {
+      "method": "POST",
+      "path": "crm/leads/{id}/opportunity/changes"
+    },
+    {
+      "method": "POST",
+      "path": "crm/activities/{id}/changes"
     },
     {
       "method": "GET",
@@ -417,6 +561,10 @@
     },
     {
       "method": "GET",
+      "path": "procurement/purchase-orders/{id}/supplier-promises"
+    },
+    {
+      "method": "GET",
       "path": "pms/stripe-payments"
     },
     {
@@ -426,6 +574,10 @@
     {
       "method": "GET",
       "path": "attachment-links/{linkId}/status"
+    },
+    {
+      "method": "POST",
+      "path": "attachment-links/{linkId}/withdraw"
     },
     {
       "method": "GET",
@@ -438,6 +590,10 @@
     {
       "method": "POST",
       "path": "posts/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "posts/{id}/comments"
     },
     {
       "method": "GET",
@@ -609,6 +765,10 @@
     },
     {
       "method": "GET",
+      "path": "pos/front-workspace"
+    },
+    {
+      "method": "GET",
       "path": "pos/catalogue-settings"
     },
     {
@@ -641,11 +801,23 @@
     },
     {
       "method": "GET",
+      "path": "workspace-preference"
+    },
+    {
+      "method": "POST",
+      "path": "workspace-preference"
+    },
+    {
+      "method": "GET",
       "path": "work/intake"
     },
     {
       "method": "GET",
       "path": "work/review"
+    },
+    {
+      "method": "GET",
+      "path": "page"
     },
     {
       "method": "GET",
@@ -857,6 +1029,10 @@
     },
     {
       "method": "GET",
+      "path": "people-payroll/people-list"
+    },
+    {
+      "method": "GET",
       "path": "people/payroll/summary"
     },
     {
@@ -976,6 +1152,26 @@
       "path": "iam/assignments"
     },
     {
+      "method": "GET",
+      "path": "iam/overview"
+    },
+    {
+      "method": "GET",
+      "path": "iam/my-access"
+    },
+    {
+      "method": "GET",
+      "path": "iam/audit"
+    },
+    {
+      "method": "GET",
+      "path": "iam/inspector"
+    },
+    {
+      "method": "GET",
+      "path": "iam/matrix/export"
+    },
+    {
       "method": "POST",
       "path": "iam/assignments/{id}/revoke"
     },
@@ -998,6 +1194,14 @@
     {
       "method": "GET",
       "path": "landed-costs/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "landed-costs/options/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "landed-costs/for-order/{id}"
     },
     {
       "method": "GET",
@@ -1142,6 +1346,22 @@
     {
       "method": "POST",
       "path": "commerce/sales-goods-posting-setup"
+    },
+    {
+      "method": "GET",
+      "path": "manufacturing/specifications"
+    },
+    {
+      "method": "GET",
+      "path": "production/orders"
+    },
+    {
+      "method": "GET",
+      "path": "production/orders/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "production/orders/{id}/events"
     },
     {
       "method": "GET",
@@ -1432,6 +1652,22 @@
       "path": "sales/pricing/{id}"
     },
     {
+      "method": "GET",
+      "path": "sales/documents"
+    },
+    {
+      "method": "GET",
+      "path": "sales/today"
+    },
+    {
+      "method": "GET",
+      "path": "sales/price-list-workspace"
+    },
+    {
+      "method": "POST",
+      "path": "sales/orders/{id}/cancel"
+    },
+    {
       "method": "POST",
       "path": "billing/plans/revise"
     },
@@ -1584,6 +1820,10 @@
       "path": "finance/journals/batch-post"
     },
     {
+      "method": "GET",
+      "path": "finance/invoices/{id}"
+    },
+    {
       "method": "POST",
       "path": "finance/invoices/{id}"
     },
@@ -1710,6 +1950,14 @@
     {
       "method": "GET",
       "path": "finance/supplier-batches/{id}/export"
+    },
+    {
+      "method": "GET",
+      "path": "finance/supplier-batches"
+    },
+    {
+      "method": "GET",
+      "path": "finance/supplier-batches/{id}"
     },
     {
       "method": "POST",
@@ -1896,6 +2144,34 @@
       "path": "planning/package-obligations"
     },
     {
+      "method": "GET",
+      "path": "planning/workspace"
+    },
+    {
+      "method": "POST",
+      "path": "planning/scenarios"
+    },
+    {
+      "method": "POST",
+      "path": "planning/scenarios/{scenario_id}"
+    },
+    {
+      "method": "POST",
+      "path": "planning/recommendations/{recommendation_id}"
+    },
+    {
+      "method": "POST",
+      "path": "planning/resources"
+    },
+    {
+      "method": "POST",
+      "path": "planning/resources/{resource_id}"
+    },
+    {
+      "method": "POST",
+      "path": "planning/resources/{resource_id}/calendar"
+    },
+    {
       "method": "POST",
       "path": "people/organization/spending-template"
     },
@@ -1966,6 +2242,10 @@
     {
       "method": "POST",
       "path": "learning/courses"
+    },
+    {
+      "method": "GET",
+      "path": "learning/courses/{course_id}"
     },
     {
       "method": "POST",
@@ -2078,6 +2358,14 @@
     {
       "method": "POST",
       "path": "iam/people-relationships/apply"
+    },
+    {
+      "method": "GET",
+      "path": "iam/directory-operations"
+    },
+    {
+      "method": "GET",
+      "path": "iam/people-access"
     },
     {
       "method": "POST",
@@ -2257,6 +2545,14 @@
     },
     {
       "method": "GET",
+      "path": "agent/supplementary-menus/published"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/{id}/published"
+    },
+    {
+      "method": "GET",
       "path": "calendar"
     },
     {
@@ -2282,6 +2578,10 @@
     {
       "method": "POST",
       "path": "support"
+    },
+    {
+      "method": "GET",
+      "path": "support/evidence"
     },
     {
       "method": "POST",
@@ -2310,6 +2610,22 @@
     {
       "method": "POST",
       "path": "support/sla"
+    },
+    {
+      "method": "GET",
+      "path": "support/sla/policies/work"
+    },
+    {
+      "method": "GET",
+      "path": "support/sla/policies/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "support/tickets/{id}/events"
+    },
+    {
+      "method": "GET",
+      "path": "support/incidents/{id}/events"
     },
     {
       "method": "GET",
@@ -2457,6 +2773,34 @@
     },
     {
       "method": "GET",
+      "path": "assets"
+    },
+    {
+      "method": "POST",
+      "path": "assets"
+    },
+    {
+      "method": "GET",
+      "path": "maintenance"
+    },
+    {
+      "method": "POST",
+      "path": "maintenance"
+    },
+    {
+      "method": "GET",
+      "path": "maintenance/downtime-evidence"
+    },
+    {
+      "method": "GET",
+      "path": "maintenance/plans"
+    },
+    {
+      "method": "POST",
+      "path": "maintenance/plans"
+    },
+    {
+      "method": "GET",
       "path": "assets/financial-assets"
     },
     {
@@ -2566,6 +2910,10 @@
     {
       "method": "GET",
       "path": "reports/crm-marketing"
+    },
+    {
+      "method": "GET",
+      "path": "reports/sales-crm"
     },
     {
       "method": "POST",
@@ -2690,6 +3038,14 @@
     {
       "method": "POST",
       "path": "approvals/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "workflow/approvals"
+    },
+    {
+      "method": "GET",
+      "path": "workflow/approvals/{kind}/{record_id}/evidence"
     },
     {
       "method": "GET",
@@ -4262,6 +4618,26 @@
       "host": "erpx-internal.jesadakorn.com",
       "method": "POST",
       "path": "/api/v1/onboarding"
+    },
+    {
+      "host": "acme.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
+    },
+    {
+      "host": "northstar.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
+    },
+    {
+      "host": "admin.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
+    },
+    {
+      "host": "ezze-dev.jesadakorn.com",
+      "method": "POST",
+      "path": "/api/auth/sign-out"
     },
     {
       "host": "admin.jesadakorn.com",

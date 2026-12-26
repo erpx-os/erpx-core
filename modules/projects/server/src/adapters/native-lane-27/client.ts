@@ -192,7 +192,7 @@ function configuration(raw: string | undefined): Config {
 function selectHolding(
   config: Config,
   actor: ProjectActualsActor,
-  incoming: Pick<Headers, "get">,
+  incoming: Pick<Headers, "get"> | null,
   bindMissingOrigin: boolean,
 ): Holding {
   const matches = config.holdings.filter(
@@ -202,6 +202,10 @@ function selectHolding(
   const holding = matches[0]!;
   if (holding.companyId !== undefined && holding.companyId !== actor.companyId)
     return unavailable("WORK_CONTEXT_CHANGED");
+  if (incoming === null) {
+    if (!bindMissingOrigin) return unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
+    return holding;
+  }
   const origin = incoming.get("origin");
   if (origin !== null) {
     let parsed: URL;
@@ -495,7 +499,7 @@ const rowsFrom = (value: unknown): unknown[] => {
 
 function readerFor(
   actor: ProjectActualsActor,
-  incoming: Pick<Headers, "get">,
+  incoming: Pick<Headers, "get"> | null,
   environment: Readonly<Record<string, string | undefined>>,
   transport: ActualsTransport,
   bindMissingOrigin: boolean,
@@ -540,7 +544,7 @@ function readerFor(
  */
 function createProjectSsrReader(
   actor: ProjectActualsActor,
-  incoming: Pick<Headers, "get">,
+  incoming: Pick<Headers, "get"> | null,
   environment: Readonly<Record<string, string | undefined>> = process.env,
   transport: ActualsTransport = requestTransport,
 ): ProjectActualsReader {
@@ -557,7 +561,7 @@ async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | 
 async function nativeProjectActualsReader(
   actor: ProjectActualsActor,
 ): Promise<ProjectActualsReader> {
-  return createProjectSsrReader(actor, (await incomingHeaders()) ?? new Headers());
+  return createProjectSsrReader(actor, await incomingHeaders());
 }
 
 async function readSelectedProjectRows(

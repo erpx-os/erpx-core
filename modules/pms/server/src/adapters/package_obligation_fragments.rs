@@ -197,8 +197,8 @@ mod tests {
             ),
             (
                 pms_addon_pos_postings(),
-                "b8dadaefff7e18d4e0bdc168489a51f329f10dae85a2c85ffdfbd873427ff8d6",
-                3780,
+                "1a01de1732b3d67c7ed553b268dbfc663db1cb990f8c9c254869990eb940a0a5",
+                3794,
                 19,
             ),
             (
@@ -215,9 +215,9 @@ mod tests {
             ),
             (
                 pms_addon_pos_stock_moves(),
-                "f59aa289ae401b69ce57ca32b152c8a9ee95e0897945fadda48371af5bab8675",
-                3657,
-                17,
+                "19524b96a741b553897d0792692f8c96069b33a5044afb8ed4992a2e20098f6f",
+                9007,
+                27,
             ),
             (
                 pms_addon_linen_accounts(),
@@ -227,8 +227,8 @@ mod tests {
             ),
             (
                 pms_addon_linen_postings(),
-                "3912b698c64bc16e75cc4c04b9fe4bdd041f7b82cbc9171d60922b02235cf36d",
-                3066,
+                "f8a7bb208c589c46313bf7abc4771736d14492b9e37576de3916ac3d11eeffec",
+                3080,
                 13,
             ),
             (
@@ -245,9 +245,9 @@ mod tests {
             ),
             (
                 pms_addon_linen_stock_moves(),
-                "29e99d3bafcd278457b361ff5366a0c69842b45e58206c7d3e77b0b78f9f53a2",
-                2943,
-                11,
+                "1497315f65f629065669291c65cc58e1cee80cb79861c0178d1ba47bfb56ea1e",
+                8293,
+                21,
             ),
         ] {
             assert_eq!(sha(sql), hash);

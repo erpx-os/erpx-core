@@ -133,7 +133,7 @@ async fn capture(
             .bind(base)
             .fetch_one(c)
             .await?;
-    if outstanding < 0 || revision.len() != 64 {
+    if outstanding < 0 || revision.chars().count() != 64 {
         return Err(changed());
     }
     Ok(ServiceFinanceSettlementObservation {

@@ -8,5 +8,7 @@ pub mod postgres;
 
 pub use application::{InitialStockDetailRead, envelope, read_detail, record};
 pub use domain::{DetailQuery, DetailRow, READ_PATH};
-pub use http::{DetailTarget, router, router_for_holdings};
+pub use http::{
+    DetailAuthorityFuture, DetailTarget, InitialStockDetailAuthority, router, router_for_holdings,
+};
 pub use postgres::PgInitialStockDetailRead;

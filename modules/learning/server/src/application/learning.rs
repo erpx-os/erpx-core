@@ -6,7 +6,7 @@
 //! into the root reads and the POST commands here: each use case probes the
 //! repository purchase port on the same unit and gates before replay, row
 //! work or commit, mirroring the retained TS preflight/bridge checks.
-use crate::domain::eligibility_facts::learning_benefit_continuation;
+use crate::domain::eligibility_facts::{BenefitContinuation, learning_benefit_continuation};
 use crate::domain::learning::{
     AssignmentChange, AssignmentChangePlan, AssignmentCreatePlan, AssignmentRequest, AssignmentRow,
     CertificateRevocation, CertificateRevokePlan, CertificateRow, CourseChange, CourseChangePlan,
@@ -51,7 +51,7 @@ pub trait LearningEvidencePort: Send {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn receipt_value(
@@ -235,12 +235,34 @@ struct WorkspaceRows {
     people: Vec<PersonRow>,
 }
 
+fn course_json(actor: &LearningActor, course: &CourseRow, assignments: &[AssignmentRow]) -> Value {
+    let learner = assignments
+        .iter()
+        .any(|row| row.learner_id == actor.user_id.as_str() && row.course_id == course.id);
+    let can_read = actor.can_read_documents()
+        || (learner && matches!(course.status.as_str(), "published" | "retired"));
+    let mut value = course.to_json();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("can_read_documents".to_owned(), Value::Bool(can_read));
+        object.insert(
+            "can_manage_documents".to_owned(),
+            Value::Bool(actor.can_manage_documents()),
+        );
+    }
+    value
+}
+
 fn workspace_json(actor: &LearningActor, rows: WorkspaceRows) -> Value {
     Value::Object(
         [
             (
                 "courses".to_owned(),
-                Value::Array(rows.courses.iter().map(CourseRow::to_json).collect()),
+                Value::Array(
+                    rows.courses
+                        .iter()
+                        .map(|course| course_json(actor, course, &rows.assignments))
+                        .collect(),
+                ),
             ),
             (
                 "assignments".to_owned(),
@@ -311,11 +333,11 @@ pub(crate) fn project_workspace(
         if !purchases.history("people.learner-reference") {
             object.insert("people".to_owned(), Value::Array(Vec::new()));
         }
-        if !purchases.history("learn.results") {
-            if let Some(Value::Array(rows)) = object.get_mut("assignments") {
-                for row in rows {
-                    redact_assignment(row);
-                }
+        if !purchases.history("learn.results")
+            && let Some(Value::Array(rows)) = object.get_mut("assignments")
+        {
+            for row in rows {
+                redact_assignment(row);
             }
         }
         object.insert("purchases".to_owned(), purchases.to_value());
@@ -448,6 +470,22 @@ pub trait LearningReadRepository {
         &'a mut self,
         actor: &'a LearningActor,
     ) -> LearningFuture<'a, Vec<CourseRow>, Self::Error>;
+    fn course<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        id: &'a str,
+    ) -> LearningFuture<'a, Option<CourseRow>, Self::Error>
+    where
+        Self: Send,
+    {
+        Box::pin(async move {
+            Ok(self
+                .courses(actor)
+                .await?
+                .into_iter()
+                .find(|row| row.id == id))
+        })
+    }
     fn assignments<'a>(
         &'a mut self,
         actor: &'a LearningActor,
@@ -826,6 +864,41 @@ pub async fn learning_workspace<R: LearningReadRepository>(
     Ok(project_workspace(value, purchases.as_ref()))
 }
 
+pub async fn learning_course<R: LearningReadRepository + Send>(
+    repository: &mut R,
+    actor: &LearningActor,
+    id: &str,
+    now: i64,
+) -> Result<Value, R::Error> {
+    actor.require_read(now)?;
+    let purchases = repository.purchases(actor, now).await?;
+    require_purchases(&purchases)?;
+    if purchases
+        .as_ref()
+        .is_some_and(|controls| !controls.history("learn.courses"))
+    {
+        return Err(course_not_found().into());
+    }
+    if RecordId::new(id.to_owned()).is_err() {
+        return Err(course_not_found().into());
+    }
+    let row = repository
+        .course(actor, id)
+        .await?
+        .filter(|row| row.id == id)
+        .ok_or_else(course_not_found)?;
+    row.validate_source()?;
+    if row.company_id != actor.company_id.as_str() {
+        return Err(course_not_found().into());
+    }
+    let assignments = validate_assignments(
+        actor,
+        repository.assignments(actor, true).await?,
+        true,
+    )?;
+    Ok(course_json(actor, &row, &assignments))
+}
+
 pub async fn learning_detail<R: LearningReadRepository>(
     repository: &mut R,
     actor: &LearningActor,
@@ -838,19 +911,39 @@ pub async fn learning_detail<R: LearningReadRepository>(
     if RecordId::new(id.to_owned()).is_err() {
         return Err(assignment_not_found().into());
     }
-    let rows = load_workspace(repository, actor, false, now).await?;
-    let assignment = rows
-        .assignments
-        .iter()
-        .find(|row| row.id == id)
-        .cloned()
+    let assignment = repository
+        .assignment(actor, id)
+        .await?
+        .filter(|row| row.id == id)
         .ok_or_else(assignment_not_found)?;
+    assignment.validate_source()?;
+    if !actor.in_scope(
+        &assignment.company_id,
+        Some(&assignment.branch_id),
+        assignment.department_id.as_deref(),
+    ) {
+        return Err(assignment_not_found().into());
+    }
+    let rows = load_workspace(repository, actor, false, now).await?;
     let events = validate_events(actor, &assignment, repository.events(id).await?)?;
     let handoff = repository.handoff(id).await?;
     let certificate = repository.certificate(id).await?;
     validate_certificate_read(&assignment, &handoff, &certificate)?;
     let workspace = workspace_json(actor, rows);
     let mut object = workspace.as_object().cloned().ok_or_else(source_invalid)?;
+    let self_record = assignment.learner_id == actor.user_id.as_str();
+    object.insert(
+        "canReadDocuments".to_owned(),
+        Value::Bool(actor.can_read_documents() || self_record),
+    );
+    object.insert(
+        "canManageDocuments".to_owned(),
+        Value::Bool(
+            actor.can_manage_documents()
+                || (self_record
+                    && matches!(assignment.status.as_str(), "in_progress" | "completed")),
+        ),
+    );
     object.insert("assignment".to_owned(), assignment.to_json());
     object.insert(
         "history".to_owned(),
@@ -868,16 +961,16 @@ pub async fn learning_detail<R: LearningReadRepository>(
     );
     object.insert(
         "benefitContinuation".to_owned(),
-        learning_benefit_continuation(
-            actor.user_id.as_str(),
-            actor.company_id.as_str(),
-            &actor.modules,
-            &actor.permissions,
-            None,
-            &assignment,
-            handoff.as_ref(),
-            certificate.as_ref(),
-        )
+        learning_benefit_continuation(&BenefitContinuation {
+            user_id: actor.user_id.as_str(),
+            company_id: actor.company_id.as_str(),
+            modules: &actor.modules,
+            permissions: &actor.permissions,
+            certificate_history: None,
+            assignment: &assignment,
+            handoff: handoff.as_ref(),
+            certificate: certificate.as_ref(),
+        })
         .unwrap_or(Value::Null),
     );
     Ok(project_detail(Value::Object(object), purchases.as_ref()))
@@ -1587,5 +1680,357 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "LEARNING_PURCHASE_REQUIRED");
         assert!(!stub.committed);
+    }
+
+    fn course_row() -> CourseRow {
+        CourseRow {
+            id: "course-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            title: "Safe equipment operation".to_owned(),
+            description: "Operate the equipment safely.".to_owned(),
+            provider: "Internal academy".to_owned(),
+            duration_minutes: 60,
+            required_for: None,
+            status: "draft".to_owned(),
+            created_by: "reviewer-1".to_owned(),
+            reviewed_by: None,
+            reviewed_at: None,
+            version: 1,
+            created_at: NOW - 100,
+            updated_at: NOW - 10,
+        }
+    }
+
+    struct ByIdRead {
+        course: Option<CourseRow>,
+        assignment: Option<AssignmentRow>,
+        assignments: Vec<AssignmentRow>,
+    }
+
+    impl LearningReadRepository for ByIdRead {
+        type Error = BusinessError;
+
+        fn courses<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<CourseRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn course<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CourseRow>, Self::Error> {
+            let course = self.course.clone();
+            Box::pin(async move { Ok(course) })
+        }
+
+        fn assignments<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _personal: bool,
+        ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
+            let assignments = self.assignments.clone();
+            Box::pin(async move { Ok(assignments) })
+        }
+
+        fn people<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<PersonRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn assignment<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<AssignmentRow>, Self::Error> {
+            let assignment = self.assignment.clone();
+            Box::pin(async move { Ok(assignment) })
+        }
+
+        fn events<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Vec<EventRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn handoff<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<HandoffRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn certificate<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn course_read_executes_by_id_not_workspace_list() {
+        let mut stub = ByIdRead {
+            course: Some(course_row()),
+            assignment: None,
+            assignments: Vec::new(),
+        };
+        let value = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .expect("by-id course read succeeds outside the workspace list");
+        assert_eq!(value["id"], json!("course-1"));
+        assert_eq!(value["title"], json!("Safe equipment operation"));
+        assert_eq!(value["status"], json!("draft"));
+        assert_eq!(value["version"], json!(1));
+
+        let absent = learning_course(&mut stub, &actor(), "course-9", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(absent.code, "LEARNING_COURSE_NOT_FOUND");
+        assert_eq!(absent.kind, FailureKind::NotFound);
+
+        let mut wrong_company = course_row();
+        wrong_company.company_id = "company-2".to_owned();
+        stub.course = Some(wrong_company);
+        let scoped = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(scoped.code, "LEARNING_COURSE_NOT_FOUND");
+
+        let invalid = learning_course(&mut stub, &actor(), "bad id", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code, "LEARNING_COURSE_NOT_FOUND");
+    }
+
+    struct WorkspaceCourseRead {
+        course: CourseRow,
+    }
+
+    impl LearningReadRepository for WorkspaceCourseRead {
+        type Error = BusinessError;
+
+        fn courses<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<CourseRow>, Self::Error> {
+            let course = self.course.clone();
+            Box::pin(async move { Ok(vec![course]) })
+        }
+
+        fn assignments<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _personal: bool,
+        ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn people<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<PersonRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn assignment<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<AssignmentRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn events<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Vec<EventRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn handoff<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<HandoffRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn certificate<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn course_read_resolves_workspace_emitted_erpx_v1_id() {
+        let mut row = course_row();
+        row.id = "learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5".to_owned();
+        let mut stub = WorkspaceCourseRead { course: row };
+        let workspace = learning_workspace(&mut stub, &actor(), false, NOW)
+            .await
+            .expect("workspace read succeeds");
+        let emitted = workspace["courses"][0]["id"]
+            .as_str()
+            .expect("workspace course id is a string")
+            .to_owned();
+        assert_eq!(
+            emitted,
+            "learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5"
+        );
+        let detail = learning_course(&mut stub, &actor(), &emitted, NOW)
+            .await
+            .expect("workspace-emitted course id resolves through the detail read");
+        assert_eq!(detail["id"], json!(emitted));
+        assert_eq!(detail["status"], json!("draft"));
+
+        let absent = learning_course(
+            &mut stub,
+            &actor(),
+            "learning-course-erpx-v1-0000000000000000000000000000000000000000000000000000000000000000",
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(absent.code, "LEARNING_COURSE_NOT_FOUND");
+        assert_eq!(absent.kind, FailureKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn detail_read_fetches_assignment_by_id() {
+        let mut stub = ByIdRead {
+            course: None,
+            assignment: Some(assignment_row("assigned", None)),
+            assignments: Vec::new(),
+        };
+        let mut scoped_actor = actor();
+        scoped_actor.branch_id = Some(
+            erpx_platform_shared_server::public::RecordId::new("branch-1").unwrap(),
+        );
+        scoped_actor.department_id = Some(
+            erpx_platform_shared_server::public::RecordId::new("department-1").unwrap(),
+        );
+        let value = learning_detail(&mut stub, &scoped_actor, "assignment-1", NOW)
+            .await
+            .expect("by-id assignment read succeeds outside the workspace list");
+        assert_eq!(value["assignment"]["id"], json!("assignment-1"));
+        assert!(value["benefitContinuation"].is_null());
+
+        stub.assignment = None;
+        let absent = learning_detail(&mut stub, &scoped_actor, "assignment-1", NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(absent.code, "LEARNING_ASSIGNMENT_NOT_FOUND");
+        assert_eq!(absent.kind, FailureKind::NotFound);
+    }
+
+    #[test]
+    fn workspace_course_document_flags_follow_permissions_and_learner_scope() {
+        let mut published = course_row();
+        published.status = "published".to_owned();
+        published.reviewed_by = Some("reviewer-1".to_owned());
+        published.reviewed_at = Some(NOW - 50);
+        let rows = || WorkspaceRows {
+            courses: vec![published.clone(), course_row()],
+            assignments: vec![assignment_row("assigned", None)],
+            people: Vec::new(),
+        };
+        let learner = workspace_json(&actor(), rows());
+        assert_eq!(learner["courses"][0]["can_read_documents"], json!(true));
+        assert_eq!(learner["courses"][0]["can_manage_documents"], json!(false));
+        assert_eq!(learner["courses"][1]["can_read_documents"], json!(false));
+        assert_eq!(learner["courses"][1]["can_manage_documents"], json!(false));
+
+        let mut manager = actor();
+        manager.permissions = vec![
+            "records.read".to_owned(),
+            "learning.documents.read".to_owned(),
+            "learning.documents.manage".to_owned(),
+        ];
+        let managed = workspace_json(&manager, rows());
+        assert_eq!(managed["courses"][0]["can_read_documents"], json!(true));
+        assert_eq!(managed["courses"][0]["can_manage_documents"], json!(true));
+        assert_eq!(managed["courses"][1]["can_read_documents"], json!(true));
+        assert_eq!(managed["courses"][1]["can_manage_documents"], json!(true));
+
+        let mut other = actor();
+        other.user_id = UserId::new("user-2").unwrap();
+        let foreign = workspace_json(&other, rows());
+        assert_eq!(foreign["courses"][0]["can_read_documents"], json!(false));
+        assert_eq!(foreign["courses"][0]["can_manage_documents"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn course_and_detail_document_flags_carry_both_cases() {
+        let mut stub = ByIdRead {
+            course: Some(course_row()),
+            assignment: Some(assignment_row("in_progress", None)),
+            assignments: Vec::new(),
+        };
+        let course = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .expect("course read succeeds");
+        assert_eq!(course["can_read_documents"], json!(false));
+        assert_eq!(course["can_manage_documents"], json!(false));
+
+        let detail = learning_detail(&mut stub, &actor(), "assignment-1", NOW)
+            .await
+            .expect("detail read succeeds");
+        assert_eq!(detail["canReadDocuments"], json!(true));
+        assert_eq!(detail["canManageDocuments"], json!(true));
+
+        let mut manager = actor();
+        manager.permissions = vec![
+            "records.read".to_owned(),
+            "learning.documents.read".to_owned(),
+            "learning.documents.manage".to_owned(),
+        ];
+        let course = learning_course(&mut stub, &manager, "course-1", NOW)
+            .await
+            .expect("manager course read succeeds");
+        assert_eq!(course["can_read_documents"], json!(true));
+        assert_eq!(course["can_manage_documents"], json!(true));
+
+        stub.assignment = Some(assignment_row("assigned", None));
+        let mut other = actor();
+        other.user_id = UserId::new("user-2").unwrap();
+        let detail = learning_detail(&mut stub, &other, "assignment-1", NOW)
+            .await
+            .expect("foreign detail read succeeds");
+        assert_eq!(detail["canReadDocuments"], json!(false));
+        assert_eq!(detail["canManageDocuments"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn course_read_grants_learner_documents_only_on_assigned_published_course() {
+        let mut published = course_row();
+        published.status = "published".to_owned();
+        published.reviewed_by = Some("reviewer-1".to_owned());
+        published.reviewed_at = Some(NOW - 50);
+        let mut stub = ByIdRead {
+            course: Some(published.clone()),
+            assignment: None,
+            assignments: vec![assignment_row("assigned", None)],
+        };
+        let assigned = learning_course(&mut stub, &actor(), "course-1", NOW)
+            .await
+            .expect("assigned course read succeeds");
+        assert_eq!(assigned["can_read_documents"], json!(true));
+        assert_eq!(assigned["can_manage_documents"], json!(false));
+
+        let mut other_course = published;
+        other_course.id = "course-2".to_owned();
+        stub.course = Some(other_course);
+        let unassigned = learning_course(&mut stub, &actor(), "course-2", NOW)
+            .await
+            .expect("unassigned course read succeeds");
+        assert_eq!(unassigned["can_read_documents"], json!(false));
+        assert_eq!(unassigned["can_manage_documents"], json!(false));
     }
 }

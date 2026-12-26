@@ -8,7 +8,7 @@ import type {LegalKind} from '@erpx/legal-server/domain/model';
 import {legalKindCapability} from '@erpx/legal-server/domain/purchases';
 import {legalItemPurchasePredicate,inLegalOwnerUnit,deferLegalOwnerCheck,legalSourceWitness} from '@erpx/legal-server/adapters/purchases';
 import {checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {legalPurchaseClockExistsSql} from './legal-read-tail-r29-sources';
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";

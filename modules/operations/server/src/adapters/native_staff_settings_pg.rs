@@ -213,14 +213,14 @@ impl StaffSettingsStore for PgStaffSettingsStore {
         let pool = self.pool.clone();
         let key = key.to_owned();
         Box::pin(async move {
-            let row: Option<(String, String, String)> = sqlx::query_as(
+            let row: Option<(String, String, Option<String>)> = sqlx::query_as(
                 "SELECT operation,record_id,result_json FROM command_receipts WHERE command_id=$1",
             )
             .bind(key.as_str())
             .fetch_optional(pool.raw())
             .await
             .map_err(error)?;
-            let Some((operation, record_id, result)) = row else {
+            let Some((operation, record_id, Some(result))) = row else {
                 return Ok(None);
             };
             let result: Value = serde_json::from_str(&result).map_err(|_| unavailable())?;

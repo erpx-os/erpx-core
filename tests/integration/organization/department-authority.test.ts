@@ -3,7 +3,8 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import { env,applyMigrations } from "../../support/runtime-env";
 import { expenseFixture,expenseDb as db,key } from "../../support/helpers/expense-fixture";
 import {appointmentOverview,departmentRoute,peopleRequestRoute} from '@erpx/organization-server/public/department-authority-reads';
-import {changeAppointment,departmentFlowInput,publishDepartmentFlow} from '@erpx/organization-server/public/department-authority';
+import {changeAppointment,publishDepartmentFlow} from '@erpx/organization-server/public/department-authority';
+import {departmentFlowInput} from '@erpx/organization-server/domain/department-authority';
 import {approvalView,openApproval} from '@erpx/workflow-server/public/approval-planning';
 import {getExpense} from '@erpx/people-payroll-server/public/expense-read';
 import { loadIamAuthority } from "@erpx/identity-access-server/public/iam-store";

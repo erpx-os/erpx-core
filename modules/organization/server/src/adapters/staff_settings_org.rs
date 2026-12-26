@@ -13,6 +13,16 @@ use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
 
 type Error = PgTransactionError<BusinessError>;
 
+type EngagementRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
+
 fn business(kind: FailureKind, code: &'static str, message: &'static str) -> Error {
     BusinessError::new(kind, code, message).into()
 }
@@ -174,7 +184,7 @@ pub async fn validate_staff_organization(
         return Err(transaction());
     }
     let today = utc_date(request.now);
-    let engagement: Option<(String, Option<String>, Option<String>, Option<String>, Option<String>, String, String)> =
+    let engagement: Option<EngagementRow> =
         sqlx::query_as(
             "SELECT person_id,branch_id,department_id,position_id,manager_person_id,status,start_date \
              FROM hr_engagements WHERE id=$1 AND company_id=$2",
@@ -202,13 +212,14 @@ pub async fn validate_staff_organization(
         .fetch_all(&mut *connection)
         .await?;
     let positions = position_rows.iter().map(position).collect::<Result<Vec<_>, _>>()?;
-    let level_number: Option<i64> = sqlx::query_scalar(
+    let level_number: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT level_number FROM staff_levels WHERE company_id=$1 AND id=$2 AND active=1",
     )
     .bind(request.company_id)
     .bind(request.level_id)
     .fetch_optional(&mut *connection)
-    .await?;
+    .await?
+    .flatten();
 
     let mut candidate = people
         .iter()
@@ -261,14 +272,14 @@ pub async fn validate_staff_organization(
         {
             continue;
         }
-        if let Some(level) = candidate.level_number {
-            if report.level_number.unwrap_or(0) <= level {
-                return Err(business(
-                    FailureKind::InvalidInput,
-                    "MANAGER_LEVEL_INVALID",
-                    "Reassign direct reports before changing their manager to an equal or less senior level.",
-                ));
-            }
+        if let Some(level) = candidate.level_number
+            && report.level_number.unwrap_or(0) <= level
+        {
+            return Err(business(
+                FailureKind::InvalidInput,
+                "MANAGER_LEVEL_INVALID",
+                "Reassign direct reports before changing their manager to an equal or less senior level.",
+            ));
         }
     }
     if request.require_active && !issues.is_empty() {
@@ -322,16 +333,15 @@ pub async fn validate_staff_organization(
                     "Choose one active manager in this company.",
                 ));
             }
-            if let Some(level) = candidate.level_number {
-                if let Some(manager_level) = managers[0].level_number {
-                    if manager_level >= level {
-                        return Err(business(
-                            FailureKind::InvalidInput,
-                            "MANAGER_LEVEL_INVALID",
-                            "The reporting manager must be more senior.",
-                        ));
-                    }
-                }
+            if let Some(level) = candidate.level_number
+                && let Some(manager_level) = managers[0].level_number
+                && manager_level >= level
+            {
+                return Err(business(
+                    FailureKind::InvalidInput,
+                    "MANAGER_LEVEL_INVALID",
+                    "The reporting manager must be more senior.",
+                ));
             }
         }
     }
@@ -395,14 +405,14 @@ pub async fn stage_leave_default(
     } else {
         today
     };
-    if let Some((_, from, _, _)) = &existing {
-        if from >= &effective {
-            return Err(business(
-                FailureKind::Conflict,
-                "LEAVE_ASSIGNMENT_OVERLAP",
-                "Review the current leave assignment before accepting this default.",
-            ));
-        }
+    if let Some((_, from, _, _)) = &existing
+        && from >= &effective
+    {
+        return Err(business(
+            FailureKind::Conflict,
+            "LEAVE_ASSIGNMENT_OVERLAP",
+            "Review the current leave assignment before accepting this default.",
+        ));
     }
     let end = if changed {
         format!("{year}-12-31")
@@ -445,7 +455,7 @@ pub async fn record_head_appointment(
     if !connection.is_in_transaction() {
         return Err(transaction());
     }
-    let position_id: Option<String> = sqlx::query_scalar(
+    let position_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT e.position_id FROM hr_engagements e JOIN hr_people p \
          ON p.id=e.person_id AND p.company_id=e.company_id \
          WHERE p.id=$1 AND p.company_id=$2 AND e.status='active' LIMIT 1",
@@ -453,7 +463,8 @@ pub async fn record_head_appointment(
     .bind(request.person_id)
     .bind(request.company_id)
     .fetch_optional(&mut *connection)
-    .await?;
+    .await?
+    .flatten();
     let inserted = sqlx::query(
         "WITH authority AS (SELECT EXISTS(SELECT 1 FROM assignments a \
          WHERE a.id=$2 AND a.user_id=$3 AND a.company_id=$1 AND a.role='holding_owner' \

@@ -13,8 +13,8 @@ impl std::fmt::Debug for StripeWebhookSecret {
 impl StripeWebhookSecret {
     pub fn new(value: String) -> Result<Self, BusinessError> {
         if !value.starts_with("whsec_")
-            || value.len() < 16
-            || value.len() > 512
+            || value.chars().count() < 16
+            || value.chars().count() > 512
             || !value
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -32,7 +32,7 @@ fn invalid() -> BusinessError {
     )
 }
 fn decode_signature(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
+    if value.chars().count() != 64 {
         return None;
     }
     let mut output = [0u8; 32];
@@ -42,7 +42,7 @@ fn decode_signature(value: &str) -> Option<[u8; 32]> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     };
-    for (i, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (i, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         output[i] = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     Some(output)
@@ -66,7 +66,7 @@ pub fn verify_stripe_webhook_with_limit(
     now: TimestampMillis,
     max_body: usize,
 ) -> Result<VerifiedStripeEvent, BusinessError> {
-    if body.is_empty() || body.len() > max_body || signature.len() > 2048 {
+    if body.is_empty() || body.len() > max_body || signature.chars().count() > 2048 {
         return Err(invalid());
     }
     let mut time = None;
@@ -115,7 +115,7 @@ pub fn verify_stripe_webhook_with_limit(
         event
             .get(key)
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.len() <= 200)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 200)
             .map(str::to_owned)
             .ok_or_else(invalid)
     };

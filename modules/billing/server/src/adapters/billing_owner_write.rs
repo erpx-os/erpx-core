@@ -39,6 +39,7 @@ fn invalid() -> BusinessError {
 const TARGET_SNAPSHOT_LOCK_SQL: &str = r####"SELECT snapshot_id FROM (SELECT "holding_id","month","snapshot_id","refreshed_at","source_count","ai_coverage","storage_coverage","unreconciled_originals","seat_coverage","seat_source_count","active_seat_count","active_seat_observed_at" FROM billing_usage_snapshots) billing_usage_snapshots WHERE holding_id=$1 AND month=$2 FOR UPDATE"####;
 const ADVISORY_XACT_LOCK_SQL: &str = r####"SELECT pg_advisory_xact_lock(hashtextextended($1,0))"####;
 const ADVISORY_UNLOCK_SQL: &str = r####"SELECT pg_advisory_unlock(hashtextextended($1,0))"####;
+const INCREMENT_ACCOUNT_VERSION_CAS_SQL: &str = r####"UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1 AND version=$2 RETURNING version"####;
 
 /// Return the authoritative SQL for an allow-listed owner write kind.
 fn sql(kind: &str) -> Option<&'static str> {
@@ -122,7 +123,7 @@ fn sql(kind: &str) -> Option<&'static str> {
         QUEUE_TARGET_ISSUE => r####"INSERT INTO billing_jobs(id,holding_id,invoice_id,kind,next_at,created_at) VALUES($1,$2,$3,'issue',$4,$4)"####,
         INCREMENT_ACCOUNT_VERSION => r####"UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1"####,
         RECORD_COMMAND_AUDIT => r####"INSERT INTO billing_audit VALUES($1,$2,$3,$4,$5,$6,$7)"####,
-        RECORD_COMMAND_RECEIPT => r####"INSERT INTO billing_receipts VALUES($1,$2,$3,$4)"####,
+        RECORD_COMMAND_RECEIPT => r####"INSERT INTO billing_receipts VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING"####,
         BILLING_RD_TARGET_SNAPSHOT_LOCK => TARGET_SNAPSHOT_LOCK_SQL,
         BILLING_RD_ADVISORY_XACT_LOCK => ADVISORY_XACT_LOCK_SQL,
         BILLING_RD_ADVISORY_UNLOCK => ADVISORY_UNLOCK_SQL,
@@ -262,6 +263,124 @@ fn placeholder_count(sql: &str) -> usize {
     if max > 0 { max } else { sql.matches('?').count() }
 }
 
+fn literal_free(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\'' {
+            out.push(character);
+            continue;
+        }
+        out.push('\'');
+        while let Some(next) = chars.next() {
+            if next != '\'' {
+                out.push(' ');
+                continue;
+            }
+            if chars.peek() == Some(&'\'') {
+                chars.next();
+                out.push_str("  ");
+                continue;
+            }
+            out.push('\'');
+            break;
+        }
+    }
+    out
+}
+
+fn placeholder_index(sql: &str, at: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    match bytes.get(at) {
+        Some(b'$') => {
+            let mut number = 0usize;
+            let mut cursor = at + 1;
+            while let Some(digit) = bytes.get(cursor).filter(|byte| byte.is_ascii_digit()) {
+                number = number * 10 + (*digit - b'0') as usize;
+                cursor += 1;
+            }
+            if cursor > at + 1 && number > 0 {
+                Some(number - 1)
+            } else {
+                None
+            }
+        }
+        Some(b'?') => Some(sql[..at].bytes().filter(|byte| *byte == b'?').count()),
+        _ => None,
+    }
+}
+
+fn holding_value_indexes(kind: &str, raw_sql: &str) -> Vec<usize> {
+    if matches!(kind, RECORD_COMMAND_AUDIT | RECORD_SCHEDULED_CHANGE) {
+        return vec![1];
+    }
+    let sql = literal_free(raw_sql);
+    let bytes = sql.as_bytes();
+    let mut indexes = Vec::new();
+    let mut search = 0usize;
+    while let Some(found) = sql[search..].find("holding_id") {
+        let after = search + found + "holding_id".len();
+        let mut cursor = after;
+        while bytes.get(cursor).is_some_and(|byte| byte.is_ascii_whitespace()) {
+            cursor += 1;
+        }
+        if bytes.get(cursor) == Some(&b'=') {
+            let mut at = cursor + 1;
+            while bytes.get(at).is_some_and(|byte| byte.is_ascii_whitespace()) {
+                at += 1;
+            }
+            if let Some(index) = placeholder_index(&sql, at) {
+                indexes.push(index);
+            }
+        }
+        search = after;
+    }
+    if let Some(insert_at) = sql.find("INSERT INTO") {
+        let tail = &sql[insert_at..];
+        if let (Some(open_rel), Some(values_rel)) = (tail.find('('), tail.find("VALUES"))
+            && values_rel > open_rel
+        {
+            let open = insert_at + open_rel;
+            if let Some(close_rel) = sql[open..].find(')') {
+                let close = open + close_rel;
+                let columns: Vec<&str> = sql[open + 1..close]
+                    .split(',')
+                    .map(|column| column.trim().trim_matches('"'))
+                    .collect();
+                let values_at = insert_at + values_rel + "VALUES".len();
+                if let Some(vopen_rel) = sql[values_at..].find('(') {
+                    let vopen = values_at + vopen_rel;
+                    if let Some(vclose_rel) = sql[vopen..].find(')') {
+                        let vclose = vopen + vclose_rel;
+                        let mut token_starts = Vec::new();
+                        let mut cursor = vopen + 1;
+                        for token in sql[vopen + 1..vclose].split(',') {
+                            let trimmed = token.trim();
+                            let start = sql[cursor..vclose]
+                                .find(trimmed)
+                                .map(|rel| cursor + rel)
+                                .unwrap_or(cursor);
+                            token_starts.push(start);
+                            cursor = start + trimmed.len();
+                        }
+                        for (position, column) in columns.iter().enumerate() {
+                            if (*column == "holding_id" || *column == "customer_holding_id")
+                                && let Some(start) = token_starts.get(position)
+                                && let Some(index) = placeholder_index(&sql, *start)
+                            {
+                                indexes.push(index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    indexes.sort_unstable();
+    indexes.dedup();
+    indexes
+}
+
 /// Build the owner statement. The kind is allow-listed in the domain, the SQL
 /// is selected here, and only positional argument values come from the
 /// transport - never statement text. The caller owns execution and effects.
@@ -276,12 +395,25 @@ pub fn billing_owner_statement(
     {
         return Err(invalid());
     }
-    let statement = sql(kind.as_str()).ok_or_else(invalid)?;
+    let legacy = sql(kind.as_str()).ok_or_else(invalid)?;
+    let statement = if kind.as_str() == INCREMENT_ACCOUNT_VERSION && input.values.len() == 2 {
+        match input.values[1].as_i64() {
+            Some(version) if version >= 0 => INCREMENT_ACCOUNT_VERSION_CAS_SQL,
+            _ => return Err(invalid()),
+        }
+    } else {
+        legacy
+    };
     let expected = placeholder_count(statement);
     if input.values.len() != expected
         || (expected == 0 && !FIXED_STATEMENT_KINDS.contains(&kind.as_str()))
     {
         return Err(invalid());
+    }
+    for index in holding_value_indexes(kind.as_str(), statement) {
+        if input.values[index].as_str() != Some(holding.as_str()) {
+            return Err(invalid());
+        }
     }
     Ok(BillingOwnerStatement {
         sql: statement.to_owned(),
@@ -517,14 +649,13 @@ mod tests {
     #[test]
     fn selected_target_price_reads_are_owner_authored_and_fully_bound() {
         let holding = HoldingId::new("h001").unwrap();
-        for (kind, sql, values, wrong) in [
-            (
+        {
+            let (kind, sql, values, wrong) = (
                 SELECTED_TARGET_PRICE,
                 "SELECT * FROM billing_target_prices WHERE id=$1 AND effective_month<=$2",
                 vec![serde_json::json!("price-1"), serde_json::json!("2027-02")],
                 vec![serde_json::json!("price-1")],
-            ),
-        ] {
+            );
             let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
                 kind: kind.into(),
                 values: values.clone(),
@@ -1009,5 +1140,147 @@ mod tests {
         assert!(ADVISORY_UNLOCK_SQL.contains("pg_advisory_unlock"));
         assert_ne!(BILLING_RD_ADVISORY_XACT_LOCK, BILLING_RD_ADVISORY_UNLOCK);
         assert_ne!(ADVISORY_XACT_LOCK_SQL, ADVISORY_UNLOCK_SQL);
+    }
+
+    #[test]
+    fn holding_bind_must_match_authorized_holding() {
+        let holding = HoldingId::new("h001").unwrap();
+        let build = |kind: &str, values: Vec<serde_json::Value>| {
+            billing_owner_statement(
+                &holding,
+                &BillingOwnerWriteInput {
+                    kind: kind.into(),
+                    values,
+                    now: 1,
+                },
+            )
+        };
+        assert!(build(
+            APPROVED_RATED_PERIOD,
+            vec![serde_json::json!("h002"), serde_json::json!("2027-02")],
+        )
+        .is_err());
+        assert!(build(
+            APPROVED_RATED_PERIOD,
+            vec![serde_json::json!("h001"), serde_json::json!("2027-02")],
+        )
+        .is_ok());
+        assert!(build(
+            BETA_RETAIN_CUSTOMER,
+            vec![
+                serde_json::json!("cus-1"),
+                serde_json::json!(1),
+                serde_json::json!("h002"),
+            ],
+        )
+        .is_err());
+        assert!(build(
+            APP_FINANCE_PROJECTION,
+            vec![serde_json::json!("inv-1"), serde_json::json!("h002")],
+        )
+        .is_err());
+        assert!(build(
+            BILLING_RD_PENDING_EVENTS,
+            vec![serde_json::json!(1), serde_json::json!("h002")],
+        )
+        .is_err());
+        assert!(build(
+            RECORD_COMMAND_AUDIT,
+            vec![
+                serde_json::json!("a1"),
+                serde_json::json!("h002"),
+                serde_json::json!("u1"),
+                serde_json::json!("act"),
+                serde_json::json!("reason"),
+                serde_json::json!("{}"),
+                serde_json::json!(1),
+            ],
+        )
+        .is_err());
+        let mut rated = vec![serde_json::json!("h002")];
+        rated.extend((0..12).map(|_| serde_json::json!(1)));
+        assert!(build(RETAIN_RATED_PERIOD, rated).is_err());
+        let mut rated_ok = vec![serde_json::json!("h001")];
+        rated_ok.extend((0..12).map(|_| serde_json::json!(1)));
+        assert!(build(RETAIN_RATED_PERIOD, rated_ok).is_ok());
+        assert!(build(
+            BILLING_RD_RECEIPT,
+            vec![serde_json::json!("receipt-1")],
+        )
+        .is_ok());
+    }
+    #[test]
+    fn increment_account_version_single_bind_keeps_legacy_sql() {
+        let holding = HoldingId::new("h001").unwrap();
+        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: INCREMENT_ACCOUNT_VERSION.into(),
+            values: vec![serde_json::json!("h001")],
+            now: 1,
+        })
+        .expect("single-bind increment keeps the existing caller contract");
+        assert_eq!(
+            statement.sql,
+            "UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1"
+        );
+        assert_eq!(statement.values, vec![serde_json::json!("h001")]);
+    }
+    #[test]
+    fn increment_account_version_two_binds_select_cas_sql() {
+        let holding = HoldingId::new("h001").unwrap();
+        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: INCREMENT_ACCOUNT_VERSION.into(),
+            values: vec![serde_json::json!("h001"), serde_json::json!(3)],
+            now: 1,
+        })
+        .expect("two-bind increment selects the CAS statement");
+        assert_eq!(
+            statement.sql,
+            "UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1 AND version=$2 RETURNING version"
+        );
+        assert_eq!(
+            statement.values,
+            vec![serde_json::json!("h001"), serde_json::json!(3)]
+        );
+        for values in [
+            vec![serde_json::json!("h002"), serde_json::json!(3)],
+            vec![serde_json::json!("h001"), serde_json::json!(-1)],
+            vec![serde_json::json!("h001"), serde_json::json!("3")],
+            vec![serde_json::json!("h001"), serde_json::json!(3), serde_json::json!("extra")],
+            vec![],
+        ] {
+            assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
+                kind: INCREMENT_ACCOUNT_VERSION.into(),
+                values,
+                now: 1,
+            })
+            .is_err());
+        }
+    }
+    #[test]
+    fn record_command_receipt_insert_is_idempotent() {
+        let holding = HoldingId::new("h001").unwrap();
+        let values = vec![
+            serde_json::json!("key-1"),
+            serde_json::json!("digest-1"),
+            serde_json::json!("{}"),
+            serde_json::json!(1),
+        ];
+        let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: RECORD_COMMAND_RECEIPT.into(),
+            values: values.clone(),
+            now: 1,
+        })
+        .expect("record_command_receipt is an allow-listed owner write kind");
+        assert_eq!(
+            statement.sql,
+            "INSERT INTO billing_receipts VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING"
+        );
+        assert_eq!(statement.values, values);
+        assert!(billing_owner_statement(&holding, &BillingOwnerWriteInput {
+            kind: RECORD_COMMAND_RECEIPT.into(),
+            values: vec![serde_json::json!("key-1")],
+            now: 1,
+        })
+        .is_err());
     }
 }

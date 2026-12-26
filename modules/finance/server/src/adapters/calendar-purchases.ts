@@ -4,7 +4,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 /** Calendar purchase probes, clock and scope segments are Finance-owned
  * zero-bind fragments (retire.finance.read-tail-fragments-sql), planned once
  * through the native Finance read registry; the cached promise evicts on

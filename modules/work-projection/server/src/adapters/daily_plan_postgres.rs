@@ -10,7 +10,7 @@
 //! with the mounted owner-write executor; composition may bind that
 //! executor behind the same trait instead of this direct store.
 
-use super::daily_plan::{DailyPlanActor, DailyPlanFuture, DailyPlanStore, PlanRow};
+use super::daily_plan::{DailyPlanActor, DailyPlanFuture, DailyPlanStore, DailyPlanWrite, PlanRow};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -99,23 +99,24 @@ impl DailyPlanStore for PgDailyPlanStore {
         })
     }
 
-    fn write<'a>(
-        &'a self,
-        actor: &'a DailyPlanActor,
-        date: &'a str,
-        items_json: &'a str,
-        version: i64,
-        key: &'a str,
-        now_ms: i64,
-        expected_version: i64,
-    ) -> DailyPlanFuture<'a, ()> {
+    fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()> {
+        let DailyPlanWrite {
+            actor,
+            date,
+            items_json,
+            version,
+            key,
+            now_ms,
+            expected_version,
+        } = write;
+        let (version, now_ms, expected_version) = (*version, *now_ms, *expected_version);
         let unit = PgUnitOfWork::new(self.pool.clone());
         let (company, user, date, items_json, key) = (
             actor.company_id.clone(),
             actor.user_id.clone(),
-            date.to_owned(),
-            items_json.to_owned(),
-            key.to_owned(),
+            (*date).to_owned(),
+            (*items_json).to_owned(),
+            (*key).to_owned(),
         );
         Box::pin(async move {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {

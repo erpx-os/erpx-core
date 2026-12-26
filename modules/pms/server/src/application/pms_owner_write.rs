@@ -5,7 +5,7 @@
 //! SQL by allow-listed kind; this layer owns idempotency, optimistic replay,
 //! the receipt/audit/outbox ledger and command ordering. No other owner's rows
 //! are written and no second transaction is opened.
-use crate::domain::pms_owner_write::{PmsOwnerStatement, invalid, statement};
+use crate::domain::pms_owner_write::{PmsOwnerStatement, invalid, planned_only, statement};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -135,6 +135,16 @@ pub async fn execute<R: PmsOwnerWriteRepository>(
     if CompanyId::new(&actor.company_id).is_err() || actor.user_id.is_empty() {
         return Err(invalid().into());
     }
+    if planned_only(kind) {
+        return Ok(json!({
+            "ok": true,
+            "kind": kind,
+            "now": now,
+            "key": key,
+            "row": null,
+            "statement": {"sql": command.sql, "values": command.values},
+        }));
+    }
     let record_id = command
         .values
         .first()
@@ -170,4 +180,102 @@ pub async fn execute<R: PmsOwnerWriteRepository>(
         })
         .await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct UnusedRepository;
+
+    impl PmsOwnerWriteRepository for UnusedRepository {
+        type Error = BusinessError;
+
+        fn connection(&mut self) -> Option<&mut PgConnection> {
+            None
+        }
+        fn lock_command<'a>(&'a mut self, _key: &'a str) -> PmsOwnerWriteFuture<'a, (), Self::Error> {
+            Box::pin(async { panic!("planned write must not lock the command") })
+        }
+        fn request_hash<'a>(
+            &'a mut self,
+            _identity: &'a str,
+        ) -> PmsOwnerWriteFuture<'a, String, Self::Error> {
+            Box::pin(async { panic!("planned write must not hash a receipt") })
+        }
+        fn receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> PmsOwnerWriteFuture<'a, Option<StoredOwnerReceipt>, Self::Error> {
+            Box::pin(async { panic!("planned write must not read a receipt") })
+        }
+        fn ledger<'a>(
+            &'a mut self,
+            _entry: &'a OwnerWriteLedgerEntry<'a>,
+        ) -> PmsOwnerWriteFuture<'a, (), Self::Error> {
+            Box::pin(async { panic!("planned write must not write a ledger") })
+        }
+        fn execute_statement<'a>(
+            &'a mut self,
+            _command: &'a PmsOwnerStatement,
+        ) -> PmsOwnerWriteFuture<'a, Option<Value>, Self::Error> {
+            Box::pin(async { panic!("planned write must not execute in the executor") })
+        }
+    }
+
+    #[tokio::test]
+    async fn planned_property_config_write_returns_statement_without_repository() {
+        let actor = PmsOwnerWriteActor {
+            user_id: "user-1".to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            authority_json: "{}".to_owned(),
+        };
+        let values = vec![
+            json!("Riverside Hotel"),
+            json!("2026-12-25"),
+            json!("setup"),
+            json!("{\"chartId\":\"chart-1\"}"),
+            json!(2),
+            json!(1000),
+            json!("property-1"),
+        ];
+        let result = execute(&actor, "pms_w090", values.clone(), 1000, "key-1", &mut UnusedRepository)
+            .await
+            .unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["kind"], "pms_w090");
+        assert_eq!(result["key"], "key-1");
+        assert_eq!(result["row"], Value::Null);
+        assert_eq!(
+            result["statement"]["sql"],
+            "UPDATE pms_properties SET name=?,business_date=?,state=?,config_json=?,version=?,updated_at=? WHERE id=?"
+        );
+        assert_eq!(result["statement"]["values"], serde_json::to_value(values).unwrap());
+    }
+
+    #[tokio::test]
+    async fn planned_record_batch_write_returns_statement_without_repository() {
+        let actor = PmsOwnerWriteActor {
+            user_id: "user-1".to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            authority_json: "{}".to_owned(),
+        };
+        let values = vec![json!(
+            "[{\"id\":\"record-1\",\"id2\":\"property-1\",\"kind\":\"room_type\",\"fact3\":\"{}\",\"version\":1,\"updatedAt\":1000}]"
+        )];
+        let result = execute(&actor, "pms_w097", values.clone(), 1000, "key-1", &mut UnusedRepository)
+            .await
+            .unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["kind"], "pms_w097");
+        assert_eq!(result["key"], "key-1");
+        assert_eq!(result["row"], Value::Null);
+        assert_eq!(
+            result["statement"]["sql"],
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at)\n          SELECT row->>'id',row->>'id2',row->>'kind',row->>'fact3',\n            (row->>'version')::bigint,(row->>'updatedAt')::bigint\n          FROM jsonb_array_elements(?::jsonb) WITH ORDINALITY AS input(row,ordinal)\n          ORDER BY ordinal\n          ON CONFLICT(id) DO UPDATE SET data_json=excluded.data_json,version=excluded.version,updated_at=excluded.updated_at"
+        );
+        assert_eq!(result["statement"]["values"], serde_json::to_value(values).unwrap());
+    }
 }

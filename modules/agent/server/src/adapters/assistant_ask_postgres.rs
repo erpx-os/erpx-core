@@ -4,8 +4,9 @@
 //! the owner-write ledger; source derivation and AI transport are injected
 //! by composition because they cross owner boundaries.
 use crate::adapters::guided_intake_ports::{
-    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AssistantInvocationOutcome,
-    AssistantInvocationTurn, GuidedIntakeActor, GuidedIntakeError, ai_usage_statement,
+    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatement,
+    AssistantInvocationOutcome, AssistantInvocationTurn, GuidedIntakeActor, GuidedIntakeError,
+    ai_usage_statement,
     assistant_governance_context, assistant_rate_allows, executive_generation_budget_available,
     lock_ai_request_budget, record_assistant_invocation, resolve_ai_provider,
     validate_assistant_governance,
@@ -421,14 +422,16 @@ impl AssistantAskPorts for PgAssistantAsk<'_> {
             };
             ai_usage_statement(
                 self.connection,
-                id,
-                &snapshot,
-                "workspace-assistant",
-                status,
-                input_tokens,
-                output_tokens,
-                self.context.branch_id.as_deref(),
-                self.now(),
+                AiUsageStatement {
+                    id,
+                    snapshot: &snapshot,
+                    feature: "workspace-assistant",
+                    status,
+                    input_tokens,
+                    output_tokens,
+                    branch_id: self.context.branch_id.as_deref(),
+                    now: self.now(),
+                },
             )
             .await
             .map_err(biz)?;

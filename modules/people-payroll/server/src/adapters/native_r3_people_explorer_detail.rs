@@ -15,8 +15,9 @@
 use crate::adapters::native_pay_group_options::{PayGroupOptionsRead, PgPayGroupOptionsRead};
 use crate::application::native_r3_people_explorer_detail::{
     AdministrationAccessPort, AppointmentOverviewPort, BrandProfilesPort, GpoRulesPort,
-    OrganizationOverviewPort, PeopleExplorerBindings, PeopleExplorerFacts, PeopleExplorerFuture,
-    PeopleExplorerPorts, PeopleExplorerSearch, StaffSettingsPort, WorkforcePurchaseControlsPort,
+    OrganizationOverviewPort, PeopleExplorerBindings, PeopleExplorerDetailRequest,
+    PeopleExplorerFacts, PeopleExplorerFuture, PeopleExplorerPorts, PeopleExplorerSearch,
+    StaffSettingsPort, WorkforcePurchaseControlsPort,
     people_explorer_detail,
 };
 use crate::domain::native_r3_people_explorer_detail::{
@@ -477,18 +478,15 @@ impl PeopleExplorerPorts for PgPeopleExplorerPorts {
                         } else {
                             (Vec::new(), Vec::new())
                         };
-                        if !private_access {
-                            if let Some(object) = person.as_object_mut() {
-                                object.insert("phone".to_owned(), Value::Null);
-                            }
+                        if !private_access && let Some(object) = person.as_object_mut() {
+                            object.insert("phone".to_owned(), Value::Null);
                         }
-                        if let Some(compensation) = &compensation {
-                            if let (Some(target), Some(source)) =
+                        if let Some(compensation) = &compensation
+                            && let (Some(target), Some(source)) =
                                 (person.as_object_mut(), compensation.as_object())
-                            {
-                                for (key, value) in source {
-                                    target.insert(key.clone(), value.clone());
-                                }
+                        {
+                            for (key, value) in source {
+                                target.insert(key.clone(), value.clone());
                             }
                         }
                         let revisions = if private_access {
@@ -577,12 +575,11 @@ impl PeopleExplorerPorts for PgPeopleExplorerPorts {
                 })
                 .await
                 .map_err(map_err)?;
-            if let Some(port) = workforce {
-                if let Some(controls) = port.workforce_purchase_controls(&workforce_actor).await? {
-                    if let Some(object) = out.as_object_mut() {
-                        object.insert("workforcePurchase".to_owned(), controls);
-                    }
-                }
+            if let Some(port) = workforce
+                && let Some(controls) = port.workforce_purchase_controls(&workforce_actor).await?
+                && let Some(object) = out.as_object_mut()
+            {
+                object.insert("workforcePurchase".to_owned(), controls);
             }
             Ok(out)
         })
@@ -670,7 +667,7 @@ impl PeopleExplorerPorts for PgPeopleExplorerPorts {
                     let (company, branch, department) =
                         (company.clone(), branch.clone(), department.clone());
                     Box::pin(async move {
-                        let mut all = |rows: Vec<sqlx::postgres::PgRow>| image_rows(&rows);
+                        let all = |rows: Vec<sqlx::postgres::PgRow>| image_rows(&rows);
                         let positions = sqlx::query(sqlx::AssertSqlSafe(wrap_json_row(
                             SQL_PEOPLE_EXPLORER_LIFECYCLE_POSITIONS,
                         )))
@@ -968,12 +965,12 @@ fn shape_lifecycle(
         .into_iter()
         .filter(|task| {
             if let Some(position_id) = text_of(task, "position_id") {
-                position_ids.iter().any(|id| *id == Some(position_id))
+                position_ids.contains(&Some(position_id))
             } else if text_of(task, "application_id").is_some() {
                 !scoped && can_iam_directory
             } else {
                 text_of(task, "case_id")
-                    .is_some_and(|case_id| case_ids.iter().any(|id| *id == Some(case_id)))
+                    .is_some_and(|case_id| case_ids.contains(&Some(case_id)))
             }
         })
         .collect();
@@ -1376,12 +1373,12 @@ fn actor(headers: &HeaderMap, binding_id: &str) -> Result<PeopleExplorerActor, B
     })
 }
 
+type Configured =
+    BTreeMap<(String, String), (PeopleExplorerTarget, Arc<dyn PeopleExplorerPorts>)>;
+
 fn configure(
     entries: impl IntoIterator<Item = (PeopleExplorerTarget, Arc<dyn PeopleExplorerPorts>)>,
-) -> Result<
-    BTreeMap<(String, String), (PeopleExplorerTarget, Arc<dyn PeopleExplorerPorts>)>,
-    BusinessError,
-> {
+) -> Result<Configured, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -1546,14 +1543,16 @@ async fn detail(
                 .collect();
         people_explorer_detail(
             ports.as_ref(),
-            &who,
-            &target.binding_id,
-            &slug,
-            kind,
-            id,
-            tab,
-            archived,
-            &changes,
+            PeopleExplorerDetailRequest {
+                actor: &who,
+                binding_id: &target.binding_id,
+                holding_slug: &slug,
+                kind,
+                id,
+                tab,
+                archived,
+                changes: &changes,
+            },
         )
         .await
     }

@@ -9,7 +9,7 @@ fn invalid() -> BusinessError {
 }
 fn slug(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 128
+        && s.chars().count() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }

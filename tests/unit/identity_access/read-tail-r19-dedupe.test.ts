@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { revokedSessionProbeSql } from '../../../modules/identity-access/server/src/adapters/iam-probe-sql';
-import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
+import { identitySourceSql, planIdentityControlRead, setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
@@ -20,20 +19,29 @@ describe('Identity access read-tail r19 revoked-session probe family', () => {
 
   test('renders byte-identical SQL to every pre-dedupe caller literal', async () => {
     const port = readAbsent('adapters/control_read_plan.rs');
-    const head = port.match(/pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"') ?? '';
-    setIdentityControlReadForTest(async () => ({ sql: head, values: [] }));
-    expect(await revokedSessionProbeSql('?', '?', '?')).toBe(qmarkProbe);
-    expect(`AND NOT EXISTS(${await revokedSessionProbeSql('?', '?', '?')})`).toBe(`AND NOT EXISTS(${qmarkProbe})`);
-    expect(await revokedSessionProbeSql('$1', '$2', '$3')).toBe(pgProbe);
+    const rustString = (name: string) => port.match(new RegExp(`pub const ${name}: &str =\\s*\\n\\s*"((?:[^"\\\\]|\\\\.)*)";`))?.[1]?.replace(/\\"/g, '"') ?? '';
+    const complete = rustString('SQL_GUARD_REVOKED_SESSION_PROBE');
+    const head = rustString('SQL_GUARD_REVOKED_SESSION_PROBE_HEAD');
+    const pg = rustString('SQL_REVOKED_SESSION_QUERY');
+    expect(complete).toBe(qmarkProbe);
+    expect(pg).toBe(pgProbe);
+    expect(head).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(port).toContain('1140c036e1318a239ebf7db703456eb28045256c4d640a6fb25dda931cbff1bc');
+    expect(port).toContain('28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914');
+    setIdentityControlReadForTest(async (kind, values) => ({ sql: kind === 'pc_revoked_session_query' ? pg : complete, values }));
+    expect(await identitySourceSql('pc_guard_revoked_session_probe')).toBe(qmarkProbe);
+    expect(`AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})`).toBe(`AND NOT EXISTS(${qmarkProbe})`);
+    expect((await planIdentityControlRead('pc_revoked_session_query', ['session-1', 'company-1', 'user-1'])).sql).toBe(pgProbe);
   });
 
-  test('is one live owner helper with one remaining qmark caller, no inline literal left behind', () => {
-    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
-    // The legal-actor caller moved to the native PC_LEGAL_AI_CONTEXT kind
-    // (wave14); record-source-authority is the remaining TS caller.
+  test('is retired: no helper file, Rust owns the probe, one native qmark caller, no inline literal left behind', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
     expect((legalSrc.match(/\brevokedSessionProbeSql\(/g) ?? []).length).toBe(0);
     expect(legalSrc).toContain('pc_legal_ai_context');
-    expect((recordSrc.match(/\brevokedSessionProbeSql\(/g) ?? []).length).toBe(1);
+    expect((recordSrc.match(/\brevokedSessionProbeSql\(/g) ?? []).length).toBe(0);
+    expect(recordSrc).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
     expect((txSrc.match(/\brevokedSessionProbeSql\(/g) ?? []).length).toBe(0);
     for (const inline of [qmarkProbe, pgProbe]) {
       expect(legalSrc).not.toContain(inline);
@@ -43,22 +51,20 @@ describe('Identity access read-tail r19 revoked-session probe family', () => {
   });
 
   test('introduces no write or lock and leaves locks and r13-r18 helpers untouched', () => {
-    const family = sqlSrc.slice(sqlSrc.indexOf('export const revokedSessionProbeSql'));
-    expect(family).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
-    // Lock and control-plane read statements stay inline; no lock changed.
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(sqlSrc).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
+    const port19 = readAbsent('adapters/control_read_plan.rs');
+    expect(port19).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe"');
+    expect(port19).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port19).toContain('pub const SQL_REVOKED_SESSION_QUERY: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3"');
+    expect(port19).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id="');
     expect(readAbsent('adapters/account_profile_http.rs')).toContain('FOR UPDATE');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/product-sso-store.ts')).not.toContain('FOR UPDATE');
     expect(readAbsent('adapters/account_sso_postgres.rs')).toContain('FOR UPDATE');
     expect(txSrc).toContain('pc_transaction_assignment_company');
     expect(existsSync(resolve(srcRoot, 'adapters/iam-migrations.ts'))).toBe(false);
-    // Earlier-round iam-probe helpers are retired in lane 142.
-    for (const h of [
-      'roleAllowsSql', 'samePersonSql', 'samePersonQuerySql', 'assignmentActiveQuerySql',
-      'memberForShareSql', 'protectedMigrationIdentitySql', 'activeRecipientsSql',
-      'idNameByUserIdsSql', 'verifiedUserEmailSql', 'idNameEmailByUserIdsSql', 'publishedRoleSql',
-      'grantProbeSql',
-    ]) expect((sqlSrc.match(new RegExp(`export const ${h} =`, 'g')) ?? []).length).toBe(0);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
     expect((readAbsent('adapters/identity-user-projection-family-r18.ts').match(/export const userAttributeByIdSql =/g) ?? []).length).toBe(0);
   });
 });

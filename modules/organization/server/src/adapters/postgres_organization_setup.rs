@@ -20,6 +20,16 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json FROM command_receipts \
+WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND request_hash=$4 \
+AND authority_json::jsonb->>'companyId'=$5 AND record_id=$6 FOR UPDATE";
+
+const SAVE_TEMPLATE_SQL: &str = "INSERT INTO organization_templates(id,company_id,name,positions_json,version,created_by,created_at,updated_at) \
+VALUES($1,$2,$3,$4,$5,$6,$7,$7) \
+ON CONFLICT(id) DO UPDATE SET name=excluded.name,positions_json=excluded.positions_json,\
+version=excluded.version,updated_at=excluded.updated_at \
+WHERE organization_templates.company_id=excluded.company_id";
+
 fn command_actor(actor: &OrganizationCommandActor) -> Result<CommandActor, BusinessError> {
     let command = &actor.command;
     Ok(CommandActor {
@@ -147,14 +157,40 @@ impl<'c> PgOrganizationSetup<'c> {
         Ok(())
     }
 
-    async fn receipt(&mut self, key: &str, hash: &str) -> Result<Option<Value>, Error> {
-        let row = sqlx::query(
-            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
-        )
-        .bind(key)
-        .fetch_optional(&mut *self.connection)
-        .await?;
-        let Some(row) = row else { return Ok(None) };
+    async fn receipt(
+        &mut self,
+        actor: &OrganizationCommandActor,
+        key: &str,
+        operation: &str,
+        record_id: &str,
+        hash: &str,
+    ) -> Result<Option<Value>, Error> {
+        let command = &actor.command;
+        let row = sqlx::query(RECEIPT_SQL)
+            .bind(key)
+            .bind(operation)
+            .bind(command.user_id.as_str())
+            .bind(hash)
+            .bind(command.company_id.as_str())
+            .bind(record_id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+        let Some(row) = row else {
+            let taken: bool = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_id=$1)",
+            )
+            .bind(key)
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if taken {
+                return Err(conflict_code(
+                    "IDEMPOTENCY_CONFLICT",
+                    "This command key belongs to a different request.",
+                )
+                .into());
+            }
+            return Ok(None);
+        };
         let saved: String = row.try_get("request_hash")?;
         if saved != hash {
             return Err(conflict_code(
@@ -287,7 +323,7 @@ impl OrganizationSetupRepository for PgOrganizationSetup<'_> {
         Box::pin(async move {
             self.transaction()?;
             let hash = fingerprint(actor, operation, record_id, input)?;
-            self.receipt(key, &hash).await
+            self.receipt(actor, key, operation, record_id, &hash).await
         })
     }
 
@@ -465,12 +501,7 @@ impl OrganizationSetupRepository for PgOrganizationSetup<'_> {
             }
             let positions_json =
                 serde_json::to_string(&command.input.positions).map_err(|_| unavailable())?;
-            sqlx::query(
-                "INSERT INTO organization_templates(id,company_id,name,positions_json,version,created_by,created_at,updated_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$7) \
-                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,positions_json=excluded.positions_json,\
-                 version=excluded.version,updated_at=excluded.updated_at",
-            )
+            let rows = sqlx::query(SAVE_TEMPLATE_SQL)
             .bind(&command.record_id)
             .bind(company)
             .bind(&command.input.name)
@@ -480,7 +511,11 @@ impl OrganizationSetupRepository for PgOrganizationSetup<'_> {
             .bind(now)
             .execute(&mut *self.connection)
             .await
-            .map_err(write_error)?;
+            .map_err(write_error)?
+            .rows_affected();
+            if rows != 1 {
+                return Err(conflict("This organization record already exists.").into());
+            }
             let result = json!({"id": command.record_id, "version": command.version});
             let receipt = serde_json::to_value(&command.input).map_err(|_| unavailable())?;
             let hash = fingerprint(
@@ -583,5 +618,90 @@ impl OrganizationSetupRepository for PgOrganizationSetup<'_> {
             .await?;
             Ok(result)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+
+    fn actor(user: &str, company: &str) -> OrganizationCommandActor {
+        OrganizationCommandActor {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            command: crate::application::organization_nodes::OrganizationCommand {
+                user_id: UserId::new(user).unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+                role: "holding_owner".into(),
+                company_id: CompanyId::new(company).unwrap(),
+                branch_id: None,
+                department_id: None,
+                authority: None,
+                iam_json: "{}".into(),
+                assignment_scope_kind: "holding".into(),
+                assignment_scope_node_id: None,
+            },
+            modules: Vec::new(),
+            permissions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn receipt_sql_binds_trusted_scope_before_decode() {
+        assert!(RECEIPT_SQL.contains("command_id=$1"));
+        assert!(RECEIPT_SQL.contains("operation=$2"));
+        assert!(RECEIPT_SQL.contains("actor_id=$3"));
+        assert!(RECEIPT_SQL.contains("request_hash=$4"));
+        assert!(RECEIPT_SQL.contains("authority_json::jsonb->>'companyId'=$5"));
+        assert!(RECEIPT_SQL.contains("record_id=$6"));
+    }
+
+    #[test]
+    fn template_upsert_requires_same_company() {
+        assert!(SAVE_TEMPLATE_SQL.contains("ON CONFLICT(id) DO UPDATE"));
+        assert!(
+            SAVE_TEMPLATE_SQL
+                .contains("WHERE organization_templates.company_id=excluded.company_id")
+        );
+    }
+
+    #[test]
+    fn receipt_fingerprint_binds_user_company_operation_record() {
+        let input = json!({"name": "Ops"});
+        let operation = "organization.template.save";
+        let record_id = "org-template-key-1";
+        let saved = fingerprint(&actor("user-1", "acme-co"), operation, record_id, &input).unwrap();
+        assert_eq!(
+            saved,
+            fingerprint(&actor("user-1", "acme-co"), operation, record_id, &input).unwrap()
+        );
+        assert_ne!(
+            saved,
+            fingerprint(&actor("user-2", "acme-co"), operation, record_id, &input).unwrap()
+        );
+        assert_ne!(
+            saved,
+            fingerprint(&actor("user-1", "beta-co"), operation, record_id, &input).unwrap()
+        );
+        assert_ne!(
+            saved,
+            fingerprint(
+                &actor("user-1", "acme-co"),
+                "organization.template.apply",
+                record_id,
+                &input
+            )
+            .unwrap()
+        );
+        assert_ne!(
+            saved,
+            fingerprint(
+                &actor("user-1", "acme-co"),
+                operation,
+                "org-template-key-2",
+                &input
+            )
+            .unwrap()
+        );
     }
 }

@@ -277,6 +277,8 @@ mod tests {
 
         // Rewritten presentation order rejects instead of sorting.
         assert!(validate_link_rows(&[row("l2", 2), row("l1", 1)], 10).is_err());
+        assert!(validate_link_rows(&[row("l1", 1), row("l2", 1)], 10).is_ok());
+        assert!(validate_link_rows(&[row("l2", 1), row("l1", 1)], 10).is_err());
         // Duplicate ids reject.
         assert!(validate_link_rows(&[row("l1", 1), row("l1", 2)], 10).is_err());
     }

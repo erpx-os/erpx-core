@@ -301,8 +301,8 @@ impl AccountCredentials {
             .await
     }
     pub async fn inspect_password_reset(&self, token: String) -> Result<(), BusinessError> {
-        if token.len() <= 512
-            && token.len() == 64
+        if token.chars().count() <= 512
+            && token.chars().count() == 64
             && token
                 .bytes()
                 .all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value))
@@ -321,7 +321,7 @@ impl AccountCredentials {
                 Err(_) => {}
             }
         }
-        if token.is_empty() || token.len() > 512 {
+        if token.is_empty() || token.chars().count() > 512 {
             return Err(invalid_proof());
         }
         self.repository

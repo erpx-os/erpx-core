@@ -16,6 +16,15 @@ fn changed() -> Error {
     )
     .into()
 }
+pub async fn lock_rfq_notification_source(c: &mut PgConnection) -> Result<(), Error> {
+    if !c.is_in_transaction() {
+        return Err(invalid());
+    }
+    sqlx::query("LOCK TABLE public.procurement_rfqs IN SHARE ROW EXCLUSIVE MODE")
+        .execute(c)
+        .await?;
+    Ok(())
+}
 async fn unit(c: &mut PgConnection) -> Result<Unit, Error> {
     if !c.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")

@@ -92,7 +92,7 @@ pub async fn create_cash_movement<R: CashMovementRepository>(
     let movement = command.validate()?;
     let identity = receipt_identity(actor, &movement);
     let request_hash = repository.digest(&identity).await?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(source_invalid().into());
     }
     if let Some(receipt) = repository.receipt(command.key().as_str()).await? {

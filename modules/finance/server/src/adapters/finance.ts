@@ -21,7 +21,7 @@ import {requireFinanceDocumentHistory,withFinanceDocumentPost} from "@erpx/finan
 
 import { withFinancePurchasedCommand, requireFinancePurchasedRead, withFinanceConfigurationCommand } from "@erpx/finance-server/adapters/purchase-boundary";
 import type {BankImportInput} from "@erpx/finance-server/application/bank";
-import { financePackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
+import { financePackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 import { financeTransaction } from "@erpx/finance-server/public/finance-transactions";
 import {ensureCustomerReceipt} from '@erpx/finance-server/public/customer-receipt-issue';
 import { financeOwnerDecisionEffects } from "@erpx/workflow-server/public/finance-owner-decision-effects";

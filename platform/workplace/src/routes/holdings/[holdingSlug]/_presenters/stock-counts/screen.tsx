@@ -16,8 +16,8 @@ import { minorToDecimal } from "@erpx/finance-ui/lib/finance-money";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { headers } from "next/headers";
-import { canPrepareCounts, countsPage, type CountRow } from "@erpx/inventory-server/public/inventory-counts";
-import { nativeCountList } from "@erpx/inventory-server/public/native-count-read";
+import { canPrepareCounts } from "@erpx/inventory-server/public/inventory-counts";
+import { nativeCountList, nativeCountPage } from "@erpx/inventory-server/public/native-count-read";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { FilterBar } from "@erpx/platform-ui/components/foundation";
@@ -33,10 +33,11 @@ export default async function Counts({
     actor = await requireWorkContext(holdingSlug),
     base = workspaceBase(publicScope(actor));
   const search = await searchParams;
+  const nativeRequest = new Request(`http://erp.invalid/api/v1/holdings/${encodeURIComponent(holdingSlug)}/stock-counts`, { headers: await headers() });
   const [page, options, purchase] = await Promise.all([
-    countsPage(actor, search).catch((error) => pageError(error, holdingSlug)),
+    nativeCountPage(nativeRequest, holdingSlug, { q: search.q, status: search.status, cursor: search.cursor }).catch((error: unknown) => pageError(error, holdingSlug)),
     search.new === "1" && canPrepareCounts(actor)
-      ? nativeCountList(new Request(`http://erp.invalid/api/v1/holdings/${encodeURIComponent(holdingSlug)}/stock-counts`, { headers: await headers() }), holdingSlug).then((r) => r.options as unknown as { warehouses: CountRow[]; products: CountRow[]; stock: CountRow[]; lots: CountRow[]; currency: string }).catch((error) => pageError(error, holdingSlug))
+      ? nativeCountList(nativeRequest, holdingSlug).then((r) => r.options).catch((error: unknown) => pageError(error, holdingSlug))
       : null,
     countPurchaseControls(actor),
   ]);

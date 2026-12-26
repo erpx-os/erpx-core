@@ -5,16 +5,19 @@ use crate::adapters::native_r3_followup_workspace::application::{
 use crate::adapters::native_r3_followup_workspace::domain::{
     items_sql, order_sql, recipients_sql, request_invalid,
 };
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row, types::Json};
 
-/// Kept for source compatibility; unbound pool reads must not become authority.
-pub struct PgFollowupWorkspaceStore;
+pub struct PgFollowupWorkspaceStore {
+    pool: DatabasePool,
+}
 impl PgFollowupWorkspaceStore {
-    pub fn new(_pool: DatabasePool) -> Self {
-        Self
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
     }
 }
 fn unavailable() -> BusinessError {
@@ -49,8 +52,51 @@ fn safe_row(value: Value) -> Result<Value, BusinessError> {
     Ok(value)
 }
 impl FollowupWorkspaceStore for PgFollowupWorkspaceStore {
-    fn read<'a>(&'a self, _input: WorkspaceInput<'a>) -> WorkspaceFuture<'a, WorkspaceRows> {
-        Box::pin(async { Err(unavailable()) })
+    fn read<'a>(&'a self, input: WorkspaceInput<'a>) -> WorkspaceFuture<'a, WorkspaceRows> {
+        if !input.can_read || input.company_id.is_empty() || input.user_id.is_empty() {
+            return Box::pin(async { Err(request_invalid()) });
+        }
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = input.company_id.to_owned();
+        let branch = input.branch_id.map(str::to_owned);
+        let department = input.department_id.map(str::to_owned);
+        let order = input.order_id.map(str::to_owned);
+        let user = input.user_id.to_owned();
+        let (can_sell, can_manage, quote_history, sales_history) = (
+            input.can_sell,
+            input.can_manage,
+            input.quote_history,
+            input.sales_history,
+        );
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                let branch = branch.clone();
+                let department = department.clone();
+                let order = order.clone();
+                let user = user.clone();
+                Box::pin(async move {
+                    let input = WorkspaceInput {
+                        company_id: &company,
+                        branch_id: branch.as_deref(),
+                        department_id: department.as_deref(),
+                        order_id: order.as_deref(),
+                        user_id: &user,
+                        can_read: true,
+                        can_sell,
+                        can_manage,
+                        quote_history,
+                        sales_history,
+                    };
+                    read_workspace_on_connection(connection, input).await
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
     }
 }
 
@@ -190,5 +236,70 @@ mod tests {
             "DATABASE_NUMBER_OUT_OF_RANGE"
         );
         assert!(safe_row(json!({"amount": 1.25, "text": "9007199254740992"})).is_ok());
+    }
+
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+    use std::time::Duration;
+
+    fn store() -> PgFollowupWorkspaceStore {
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        let pool = connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_secs(1),
+            },
+        )
+        .unwrap();
+        PgFollowupWorkspaceStore::new(pool)
+    }
+
+    fn input() -> WorkspaceInput<'static> {
+        WorkspaceInput {
+            company_id: "company",
+            branch_id: Some("branch"),
+            department_id: None,
+            order_id: Some("order-1"),
+            user_id: "owner",
+            can_read: true,
+            can_sell: true,
+            can_manage: true,
+            quote_history: true,
+            sales_history: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn store_rejects_denied_and_unscoped_input_without_a_database() {
+        let mut denied = input();
+        denied.can_read = false;
+        let error = store().read(denied).await.unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_FOLLOWUP_REQUEST_INVALID");
+        let mut unscoped = input();
+        unscoped.company_id = "";
+        let error = store().read(unscoped).await.unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_FOLLOWUP_REQUEST_INVALID");
+        let mut anonymous = input();
+        anonymous.user_id = "";
+        let error = store().read(anonymous).await.unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_FOLLOWUP_REQUEST_INVALID");
+    }
+
+    #[test]
+    fn statements_are_company_scoped_and_read_only() {
+        for sql in [items_sql(), order_sql(), recipients_sql()] {
+            let upper = sql.to_ascii_uppercase();
+            let words: Vec<&str> = upper
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .collect();
+            for word in ["INSERT", "UPDATE", "DELETE"] {
+                assert!(!words.contains(&word));
+            }
+        }
+        assert!(items_sql().contains("o.company_id=$1"));
+        assert!(order_sql().contains("o.company_id=$2"));
+        assert!(recipients_sql().contains("o.company_id=$1"));
     }
 }

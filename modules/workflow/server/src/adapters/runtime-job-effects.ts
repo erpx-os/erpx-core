@@ -3,8 +3,8 @@ import {nativeWorkflowWrite} from './native-workflow-write';
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 export type RuntimePendingEvent = { id: string; event_type: string; aggregate_id: string; aggregate_version: number; payload_json: string; attempts: number; lease_token: string };
 /** Finite job lease effects on the worker's supplied connection. */
-export function runtimeJobEffects(db: SqlDatabase, excludedSourceSql?: string, holdingId?: string) {
-  const scope = holdingId ? { holdingId } : undefined;
+export function runtimeJobEffects(db: SqlDatabase, excludedSourceSql?: string, holdingId?: string, actor?: { userId?: string; assignmentId?: string }) {
+  const scope = holdingId || actor ?.userId || actor ?.assignmentId ? { holdingId, userId: actor ?.userId, assignmentId: actor ?.assignmentId } : undefined;
   return {
     claim(token: string, until: number, readyAt: number, expiredAt: number) {
       // Bind order matches the owner CTE: eligibility window first, then the lease.

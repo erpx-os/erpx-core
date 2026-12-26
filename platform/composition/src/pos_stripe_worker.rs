@@ -17,7 +17,7 @@ use erpx_inventory_server::public::pos_consumption::{
 };
 use erpx_organization_server::public::pos_issuer::read_company_display_name;
 use erpx_platform_runtime_server::public::postgres::{
-    DatabaseConfig, DatabasePool, PoolLimits, connect_pool,
+    DatabaseConfig, DatabasePool, PgTransactionError, PoolLimits, connect_pool,
 };
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
@@ -38,6 +38,45 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const DRAIN_LOCK: i64 = 905_317_441;
 const MAX_CYCLE: usize = 8;
+const MAX_ATTEMPTS: i64 = 8;
+const RETRY_BASE_MS: i64 = 30_000;
+const MAX_JOB_AGE_MS: i64 = 23 * 60 * 60 * 1000;
+
+fn retry_at(attempts: i64, now_ms: i64) -> i64 {
+    now_ms.saturating_add(RETRY_BASE_MS.saturating_mul(1i64 << attempts.clamp(0, 6)))
+}
+
+fn retry_state(attempts: i64, code: &str, created_at: i64, now_ms: i64) -> &'static str {
+    let terminal = attempts >= MAX_ATTEMPTS
+        || matches!(
+            code,
+            "QUEUED_AUTHORITY_CHANGED"
+                | "PERMISSION_REQUIRED"
+                | "WORK_CONTEXT_CHANGED"
+                | "POS_PROVIDER_LOOKUP_REQUIRED"
+                | "POS_STRIPE_REQUEST_INVALID"
+                | "POS_STRIPE_EVIDENCE_MISMATCH"
+        )
+        || now_ms.saturating_sub(created_at) >= MAX_JOB_AGE_MS;
+    if terminal {
+        "exception"
+    } else {
+        "pending"
+    }
+}
+
+const SALE_UNPAID: &str = "POS_STRIPE_SALE_UNPAID";
+
+fn unpaid_retry_state(attempts: i64, created_at: i64, now_ms: i64) -> &'static str {
+    retry_state(attempts, SALE_UNPAID, created_at, now_ms)
+}
+
+fn command_code(error: PgTransactionError<BusinessError>) -> &'static str {
+    match error {
+        PgTransactionError::Business(error) => error.code,
+        PgTransactionError::Persistence(_) => "POS_STRIPE_COMMAND_FAILED",
+    }
+}
 
 #[derive(Deserialize)]
 struct DatabaseManifest {
@@ -387,7 +426,7 @@ async fn process_one(
         TimestampMillis::new(now_ms),
     )
     .await
-    .map_err(|_| "POS_STRIPE_COMMAND_FAILED")?;
+    .map_err(command_code)?;
     let sale_documents = repository.take_sale_documents();
     drop(repository);
     for (company, parts, date) in &inventory.dates {
@@ -476,6 +515,29 @@ pub(crate) async fn run_once_at(
     if !locked {
         return Ok(serde_json::json!({"holdings": [{"holdingId": holding, "applied": 0, "reason": "catalog-lock"}]}).to_string());
     }
+    let result = drain(&mut connection, holding, at).await;
+    let unlocked = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(DRAIN_LOCK)
+        .fetch_one(&mut *connection)
+        .await;
+    if !matches!(unlocked, Ok(true)) {
+        connection.close_on_drop();
+    }
+    let (applied, errors) = result?;
+    if !matches!(unlocked, Ok(true)) {
+        return Err("POS_STRIPE_UNLOCK_FAILED");
+    }
+    Ok(serde_json::json!({
+        "holdings": [{"holdingId": holding, "applied": applied, "errors": errors}]
+    })
+    .to_string())
+}
+
+async fn drain(
+    connection: &mut sqlx::PgConnection,
+    holding: &str,
+    at: TimestampMillis,
+) -> Result<(usize, Vec<String>), &'static str> {
     let mut applied = 0usize;
     let mut errors: Vec<String> = Vec::new();
     for _ in 0..MAX_CYCLE {
@@ -492,12 +554,12 @@ pub(crate) async fn run_once_at(
             .await
             .map_err(|_| "POS_STRIPE_JOB_CLAIM_FAILED")?;
         let now_ms = at.get();
-        let claimed: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        let claimed: Option<(String, String, String, Option<String>, i64, i64)> = sqlx::query_as(
             "UPDATE pos_jobs SET state='running',lease_token=$1,lease_until=$2,attempts=attempts+1 \
              WHERE id=(SELECT id FROM pos_jobs WHERE kind='complete_sale' \
              AND (state='pending' OR (state='running' AND lease_until<$3)) \
              AND next_attempt_at<=$4 ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) \
-             RETURNING id, company_id, record_id, payload_json::text AS payload",
+             RETURNING id, company_id, record_id, payload_json::text AS payload, attempts, created_at",
         )
         .bind(&token)
         .bind(now_ms + 120_000)
@@ -506,7 +568,7 @@ pub(crate) async fn run_once_at(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|_| "POS_STRIPE_JOB_CLAIM_FAILED")?;
-        let Some((id, company_id, record_id, payload)) = claimed else {
+        let Some((id, company_id, record_id, payload, attempts, created_at)) = claimed else {
             tx.commit()
                 .await
                 .map_err(|_| "POS_STRIPE_TRANSACTION_FAILED")?;
@@ -519,15 +581,30 @@ pub(crate) async fn run_once_at(
             payload,
         };
         let job_id = job.id.clone();
+        sqlx::query("SAVEPOINT pos_stripe_effects")
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| "POS_STRIPE_TRANSACTION_FAILED")?;
         match process_one(&mut tx, holding, job, &token, now_ms).await {
             Ok(retry) => {
-                let state = if retry { "pending" } else { "completed" };
+                let state = if retry {
+                    unpaid_retry_state(attempts, created_at, now_ms)
+                } else {
+                    "completed"
+                };
+                let (next_attempts, last_error) = if state == "exception" {
+                    (attempts, Some(SALE_UNPAID))
+                } else {
+                    (0, None)
+                };
                 sqlx::query(
-                    "UPDATE pos_jobs SET state=$1,next_attempt_at=$2,attempts=0,lease_until=NULL, \
-                     lease_token=NULL,last_error=NULL WHERE id=$3 AND lease_token=$4",
+                    "UPDATE pos_jobs SET state=$1,next_attempt_at=$2,attempts=$3,lease_until=NULL, \
+                     lease_token=NULL,last_error=$4 WHERE id=$5 AND lease_token=$6",
                 )
                 .bind(state)
                 .bind(now_ms + 15_000)
+                .bind(next_attempts)
+                .bind(last_error)
                 .bind(&job_id)
                 .bind(&token)
                 .execute(&mut *tx)
@@ -539,28 +616,23 @@ pub(crate) async fn run_once_at(
                 applied += 1;
             }
             Err(code) => {
-                // The unit failed. Roll it back so no partial owner effect is
-                // retained, then record the retryable job state on its own
-                // unit so the failure is visible and recoverable.
-                tx.rollback()
+                sqlx::query("ROLLBACK TO SAVEPOINT pos_stripe_effects")
+                    .execute(&mut *tx)
                     .await
                     .map_err(|_| "POS_STRIPE_TRANSACTION_FAILED")?;
-                let mut retry_tx = connection
-                    .begin()
-                    .await
-                    .map_err(|_| "POS_STRIPE_TRANSACTION_UNAVAILABLE")?;
                 sqlx::query(
-                    "UPDATE pos_jobs SET state='pending',next_attempt_at=$1,last_error=$2, \
-                     lease_until=NULL,lease_token=NULL WHERE id=$3",
+                    "UPDATE pos_jobs SET state=$1,next_attempt_at=$2,last_error=$3, \
+                     lease_until=NULL,lease_token=NULL WHERE id=$4 AND lease_token=$5",
                 )
-                .bind(now_ms + 60_000)
+                .bind(retry_state(attempts, code, created_at, now_ms))
+                .bind(retry_at(attempts, now_ms))
                 .bind(code)
                 .bind(&job_id)
-                .execute(&mut *retry_tx)
+                .bind(&token)
+                .execute(&mut *tx)
                 .await
                 .map_err(|_| "POS_STRIPE_JOB_RETRY_FAILED")?;
-                retry_tx
-                    .commit()
+                tx.commit()
                     .await
                     .map_err(|_| "POS_STRIPE_TRANSACTION_FAILED")?;
                 errors.push(format!("{job_id}:{code}"));
@@ -568,13 +640,73 @@ pub(crate) async fn run_once_at(
             }
         }
     }
-    let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-        .bind(DRAIN_LOCK)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(|_| "POS_STRIPE_UNLOCK_FAILED")?;
-    Ok(serde_json::json!({
-        "holdings": [{"holdingId": holding, "applied": applied, "errors": errors}]
-    })
-    .to_string())
+    Ok((applied, errors))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{command_code, retry_at, retry_state, unpaid_retry_state};
+    use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
+    use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+
+    #[test]
+    fn retry_stays_pending_below_attempt_limit() {
+        assert_eq!(
+            retry_state(7, "POS_STRIPE_SALE_MISSING", 1_000, 2_000),
+            "pending"
+        );
+        assert_eq!(retry_at(0, 2_000), 32_000);
+        assert_eq!(retry_at(1, 2_000), 62_000);
+        assert_eq!(retry_at(9, 2_000), 2_000 + 30_000 * 64);
+    }
+
+    #[test]
+    fn retry_goes_exception_at_attempt_limit() {
+        assert_eq!(
+            retry_state(8, "POS_STRIPE_SALE_MISSING", 1_000, 2_000),
+            "exception"
+        );
+    }
+
+    #[test]
+    fn retry_goes_exception_for_terminal_code_and_age() {
+        assert_eq!(
+            retry_state(1, "PERMISSION_REQUIRED", 1_000, 2_000),
+            "exception"
+        );
+        assert_eq!(
+            retry_state(1, "POS_STRIPE_SALE_MISSING", 0, 23 * 60 * 60 * 1000),
+            "exception"
+        );
+        assert_eq!(
+            retry_state(1, "POS_STRIPE_SALE_MISSING", 0, 23 * 60 * 60 * 1000 - 1),
+            "pending"
+        );
+    }
+
+    #[test]
+    fn command_code_keeps_business_code() {
+        assert_eq!(
+            command_code(PgTransactionError::Business(BusinessError::new(
+                FailureKind::Conflict,
+                "POS_PERIOD_CLOSED",
+                "Open the Finance period for this business date.",
+            ))),
+            "POS_PERIOD_CLOSED"
+        );
+        assert_eq!(
+            command_code(PgTransactionError::Persistence(PersistenceError::new(
+                "DATABASE_UNAVAILABLE"
+            ))),
+            "POS_STRIPE_COMMAND_FAILED"
+        );
+    }
+
+    #[test]
+    fn unpaid_poll_ages_into_exception() {
+        let max_age = 23 * 60 * 60 * 1000;
+        assert_eq!(unpaid_retry_state(1, 0, max_age - 1), "pending");
+        assert_eq!(unpaid_retry_state(1, 0, max_age), "exception");
+        assert_eq!(unpaid_retry_state(8, 0, 1_000), "exception");
+    }
 }

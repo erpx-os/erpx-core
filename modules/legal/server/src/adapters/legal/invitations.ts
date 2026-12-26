@@ -9,7 +9,7 @@ import {legalQueuedPurchasePredicate} from '@erpx/legal-server/adapters/queued-p
 import {legalRuntimePredicate} from "@erpx/legal-server/adapters/legal/runtime-gate";
 import {scheduledFeaturePredicate} from "@erpx/pms-server/public/feature-availability";
 import {nativeLegalReadFirst} from "../native-legal-read";
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {createLegalInvitationWorker,type LegalInvitationJob} from "@erpx/legal-server/application/invitations";
 import {legalWave3Statement} from "../native-legal-wave3";
 export function drainLegalInvitations(db:SqlDatabase,env:BetaEnvironment&{BETTER_AUTH_URL?:string;BETTER_AUTH_SECRET?:string},send=sendBetaEmail){const portalOrigin=publicSurfaceOrigin('legal-portal',undefined);return createLegalInvitationWorker({clock:{now:()=>Date.now()},identifiers:{next:()=>crypto.randomUUID()},publicOrigin:portalOrigin??env.BETTER_AUTH_URL,shareSpecificLink:!!portalOrigin||holdingRoutingEnabled(process.env),documentUrl:slug=>holdingRoutingEnabled(process.env)&&holdingOrigin(slug)?new URL('/legal-portal',holdingOrigin(slug)!).href:null,enrollmentOrigin:publicSurfaceOrigin('account',env.BETTER_AUTH_URL),enrollmentEnabled:Boolean(env.BETTER_AUTH_SECRET),enrollmentToken:(slug,shareId,expiresAt)=>enrollmentToken(env.BETTER_AUTH_SECRET!,slug,shareId,expiresAt),send:async(email,subject,body,key)=>{await send(env,email,subject,body,key,{sensitive:true});},repository:{

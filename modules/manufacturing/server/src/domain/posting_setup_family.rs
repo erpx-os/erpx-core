@@ -60,7 +60,7 @@ fn require_currency(value: &str) -> Result<String, BusinessError> {
 }
 
 fn valid_context_key(value: &str) -> bool {
-    value.len() == 64
+    char_len(value) == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -126,7 +126,6 @@ impl PostingKind {
             _ => "finance.write",
         }
     }
-
 }
 
 /// A validated prerequisite request handed to the writer port. `input` is
@@ -254,12 +253,12 @@ fn valid_rate_quote(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (value, None),
     };
-    (1..=20).contains(&whole.len())
+    (1..=20).contains(&char_len(whole))
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && match fraction {
             None => true,
             Some(fraction) => {
-                (1..=18).contains(&fraction.len())
+                (1..=18).contains(&char_len(fraction))
                     && fraction.bytes().all(|byte| byte.is_ascii_digit())
             }
         }
@@ -268,11 +267,8 @@ fn valid_rate_quote(value: &str) -> bool {
 fn normalize_rate(mut input: RateInput) -> Result<Value, BusinessError> {
     // `code` schema: /^[A-Z]{3}$/ plus a known ISO currency; the ISO-known
     // check belongs to the currency-rules owner port used at persistence.
-    if input.currency.len() != 3
-        || !input
-            .currency
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase())
+    if char_len(&input.currency) != 3
+        || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || input.currency == "USD"
     {
         return Err(invalid());
@@ -311,7 +307,10 @@ fn wrapper_context_key(object: &serde_json::Map<String, Value>) -> Result<String
 /// Validate a raw prerequisite body for `kind` and return the normalized
 /// request. The wrapper is strict: exactly `expectedVersion`, `contextKey`,
 /// `input`.
-pub fn validate_family_request(kind: PostingKind, raw: &Value) -> Result<FamilyRequest, BusinessError> {
+pub fn validate_family_request(
+    kind: PostingKind,
+    raw: &Value,
+) -> Result<FamilyRequest, BusinessError> {
     let object = strict_wrapper(raw, &["expectedVersion", "contextKey", "input"])?;
     let context_key = wrapper_context_key(object)?;
     let input_value = object.get("input").ok_or_else(invalid)?;
@@ -319,9 +318,9 @@ pub fn validate_family_request(kind: PostingKind, raw: &Value) -> Result<FamilyR
         PostingKind::Chart => {
             normalize_chart(serde_json::from_value(input_value.clone()).map_err(|_| invalid())?)
         }
-        PostingKind::Account => normalize_account(
-            serde_json::from_value(input_value.clone()).map_err(|_| invalid())?,
-        ),
+        PostingKind::Account => {
+            normalize_account(serde_json::from_value(input_value.clone()).map_err(|_| invalid())?)
+        }
         PostingKind::Period => {
             normalize_period(serde_json::from_value(input_value.clone()).map_err(|_| invalid())?)
         }
@@ -459,15 +458,23 @@ fn decimal_units(input: &str, scale: usize) -> Option<String> {
     {
         return None;
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if char_len(fraction) > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return None;
     }
     let mut padded = fraction.to_owned();
-    while padded.len() < scale {
+    while char_len(&padded) < scale {
         padded.push('0');
     }
-    let units = format!("{}{}", whole.trim_start_matches('0'), &padded[..scale.min(padded.len())]);
-    let units = if units.is_empty() { "0".to_owned() } else { units };
+    let units = format!(
+        "{}{}",
+        whole.trim_start_matches('0'),
+        &padded[..scale.min(padded.len())]
+    );
+    let units = if units.is_empty() {
+        "0".to_owned()
+    } else {
+        units
+    };
     if negative && units.bytes().any(|byte| byte != b'0') {
         Some(format!("-{units}"))
     } else {
@@ -537,7 +544,10 @@ pub fn created_reference_matches(
             };
             let expected_currency = input_text("currency")
                 .or_else(|| chart.get("base_currency").and_then(Value::as_str));
-            let is_control = input.get("isControl").and_then(Value::as_bool).unwrap_or(false);
+            let is_control = input
+                .get("isControl")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let control_kind = input_text("controlKind").unwrap_or("none");
             text_is(&source, "chart_id", Some(chart_id))
                 && text_is(&source, "code", input_text("code"))
@@ -589,20 +599,22 @@ pub fn unchanged_before_creation(
         serde_json::to_string(left).ok() == serde_json::to_string(right).ok()
             && serde_json::to_string(left).is_ok()
     };
-    [PostingKind::Chart, PostingKind::Account, PostingKind::Period, PostingKind::Rate]
-        .iter()
-        .all(|key| {
-            let kept: Vec<Value> = after
-                .rows(*key)
-                .iter()
-                .filter(|row| {
-                    *key != kind || row.get("id").and_then(Value::as_str) != Some(id)
-                })
-                .cloned()
-                .collect();
-            same(&kept, before.rows(*key))
-        })
-        && same(&after.money, &before.money)
+    [
+        PostingKind::Chart,
+        PostingKind::Account,
+        PostingKind::Period,
+        PostingKind::Rate,
+    ]
+    .iter()
+    .all(|key| {
+        let kept: Vec<Value> = after
+            .rows(*key)
+            .iter()
+            .filter(|row| *key != kind || row.get("id").and_then(Value::as_str) != Some(id))
+            .cloned()
+            .collect();
+        same(&kept, before.rows(*key))
+    }) && same(&after.money, &before.money)
 }
 
 /// One profiles-view computation, mirroring `posting-profiles.ts:32-36`.
@@ -699,19 +711,27 @@ pub fn build_profiles_view(facts: &ProfilesFacts, context_key: &str) -> Value {
     let chart_id = facts.chart_id.as_deref();
     let supported = facts.configured
         && !facts.unsupported_existing_mapping
-        && facts
-            .charts
-            .iter()
-            .any(|row| row_text(row, "id") == chart_id && row_text(row, "status") == Some("active"));
-    let profile_charts: BTreeSet<Option<String>> =
-        facts.profiles.iter().map(|row| row_text(row, "chart_id").map(str::to_owned)).collect();
+        && facts.charts.iter().any(|row| {
+            row_text(row, "id") == chart_id && row_text(row, "status") == Some("active")
+        });
+    let profile_charts: BTreeSet<Option<String>> = facts
+        .profiles
+        .iter()
+        .map(|row| row_text(row, "chart_id").map(str::to_owned))
+        .collect();
     let profile_accounts: BTreeSet<Option<String>> = facts
         .profiles
         .iter()
         .flat_map(|row| {
-            ["inventory_account_id", "wip_account_id", "labor_account_id", "overhead_account_id", "scrap_account_id"]
-                .into_iter()
-                .map(move |key| row_text(row, key).map(str::to_owned))
+            [
+                "inventory_account_id",
+                "wip_account_id",
+                "labor_account_id",
+                "overhead_account_id",
+                "scrap_account_id",
+            ]
+            .into_iter()
+            .map(move |key| row_text(row, key).map(str::to_owned))
         })
         .collect();
     let charts: Vec<Value> = facts
@@ -920,7 +940,9 @@ mod tests {
             json!({"name": "Main", "baseCurrency": "THB", "accountingBasis": "x".repeat(41)}),
         ] {
             assert_eq!(
-                validate_family_request(PostingKind::Chart, &wrap(bad)).unwrap_err().code,
+                validate_family_request(PostingKind::Chart, &wrap(bad))
+                    .unwrap_err()
+                    .code,
                 "VALIDATION_FAILED"
             );
         }
@@ -928,7 +950,8 @@ mod tests {
 
     #[test]
     fn wrapper_is_strict_and_version_zero() {
-        let good = wrap(json!({"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"}));
+        let good =
+            wrap(json!({"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"}));
         assert!(validate_family_request(PostingKind::Period, &good).is_ok());
         let mut versioned = good.clone();
         versioned["expectedVersion"] = json!(1);
@@ -962,22 +985,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(with_parent.input["parentId"], Value::Null);
-        assert!(validate_family_request(
-            PostingKind::Account,
-            &wrap(json!({"chartId": "c1", "code": "1001", "name": "Sub", "category": "weird"})),
-        )
-        .is_err());
+        assert!(
+            validate_family_request(
+                PostingKind::Account,
+                &wrap(json!({"chartId": "c1", "code": "1001", "name": "Sub", "category": "weird"})),
+            )
+            .is_err()
+        );
         let period = validate_family_request(
             PostingKind::Period,
             &wrap(json!({"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"})),
         )
         .unwrap();
         assert_eq!(period.input["name"], "2026");
-        assert!(validate_family_request(
-            PostingKind::Period,
-            &wrap(json!({"name": "2026", "startDate": "2026-02-30", "endDate": "2026-12-31"})),
-        )
-        .is_err());
+        assert!(
+            validate_family_request(
+                PostingKind::Period,
+                &wrap(json!({"name": "2026", "startDate": "2026-02-30", "endDate": "2026-12-31"})),
+            )
+            .is_err()
+        );
         let rate = validate_family_request(
             PostingKind::Rate,
             &wrap(json!({"currency": "EUR", "effectiveDate": "2026-01-02", "currencyPerUsd": "0.92", "note": " fix "})),
@@ -999,7 +1026,9 @@ mod tests {
 
     fn refs() -> FamilyReferences {
         FamilyReferences {
-            chart: vec![json!({"id": "c1", "name": "THB Chart", "base_currency": "THB", "status": "active"})],
+            chart: vec![
+                json!({"id": "c1", "name": "THB Chart", "base_currency": "THB", "status": "active"}),
+            ],
             account: vec![],
             period: vec![],
             rate: vec![],
@@ -1021,10 +1050,17 @@ mod tests {
         let input = json!({"name": "Main", "baseCurrency": "THB", "accountingBasis": "IFRS"});
         assert!(guard_before_create(PostingKind::Chart, &refs(), &state(), &input).is_ok());
         for changed in [
-            FamilyState { configured: true, ..state() },
-            FamilyState { history: true, ..state() },
+            FamilyState {
+                configured: true,
+                ..state()
+            },
+            FamilyState {
+                history: true,
+                ..state()
+            },
         ] {
-            let error = guard_before_create(PostingKind::Chart, &refs(), &changed, &input).unwrap_err();
+            let error =
+                guard_before_create(PostingKind::Chart, &refs(), &changed, &input).unwrap_err();
             assert_eq!(error.code, "MANUFACTURING_POSTING_HISTORY_REQUIRES_REVIEW");
             assert_eq!(error.kind, FailureKind::Conflict);
         }
@@ -1073,9 +1109,13 @@ mod tests {
         let mut s = state();
         s.configured = true;
         s.chart_id = Some("c1".into());
-        assert!(guard_before_create(PostingKind::Account, &two, &s, &json!({"chartId": "c1"})).is_ok());
+        assert!(
+            guard_before_create(PostingKind::Account, &two, &s, &json!({"chartId": "c1"})).is_ok()
+        );
         assert_eq!(
-            guard_before_create(PostingKind::Account, &two, &s, &json!({"chartId": "c2"})).unwrap_err().code,
+            guard_before_create(PostingKind::Account, &two, &s, &json!({"chartId": "c2"}))
+                .unwrap_err()
+                .code,
             "MANUFACTURING_CURRENCY_ADAPTER"
         );
     }
@@ -1093,10 +1133,38 @@ mod tests {
             json!({"id": "c9"}),
             json!({"company_id": "co1", "created_by": "u1", "name": "Main", "base_currency": "THB", "accounting_basis": "IFRS", "status": "active", "version": 1}),
         ));
-        assert!(created_reference_matches(PostingKind::Chart, &after, "c9", "co1", "u1", &chart_input));
-        assert!(!created_reference_matches(PostingKind::Chart, &after, "c9", "co2", "u1", &chart_input));
-        assert!(!created_reference_matches(PostingKind::Chart, &after, "c9", "co1", "u2", &chart_input));
-        assert!(!created_reference_matches(PostingKind::Chart, &after, "missing", "co1", "u1", &chart_input));
+        assert!(created_reference_matches(
+            PostingKind::Chart,
+            &after,
+            "c9",
+            "co1",
+            "u1",
+            &chart_input
+        ));
+        assert!(!created_reference_matches(
+            PostingKind::Chart,
+            &after,
+            "c9",
+            "co2",
+            "u1",
+            &chart_input
+        ));
+        assert!(!created_reference_matches(
+            PostingKind::Chart,
+            &after,
+            "c9",
+            "co1",
+            "u2",
+            &chart_input
+        ));
+        assert!(!created_reference_matches(
+            PostingKind::Chart,
+            &after,
+            "missing",
+            "co1",
+            "u1",
+            &chart_input
+        ));
 
         let account_input = json!({"chartId": "c1", "code": "1000", "name": "Cash", "category": "asset", "currency": "THB", "isControl": false, "controlKind": "none"});
         let mut with_account = refs();
@@ -1104,42 +1172,84 @@ mod tests {
             json!({"id": "a9"}),
             json!({"company_id": "co1", "chart_id": "c1", "code": "1000", "name": "Cash", "category": "asset", "parent_id": null, "currency": "THB", "control_kind": "none", "is_control": 0, "status": "active", "version": 1}),
         ));
-        assert!(created_reference_matches(PostingKind::Account, &with_account, "a9", "co1", "u1", &account_input));
+        assert!(created_reference_matches(
+            PostingKind::Account,
+            &with_account,
+            "a9",
+            "co1",
+            "u1",
+            &account_input
+        ));
         // Control-kind mismatch flips the expected is_control bit.
         let hashed_input = json!({"chartId": "c1", "code": "1000", "name": "Cash", "category": "asset", "parentId": "a0", "isControl": false, "controlKind": "bank"});
-        assert!(!created_reference_matches(PostingKind::Account, &with_account, "a9", "co1", "u1", &hashed_input));
+        assert!(!created_reference_matches(
+            PostingKind::Account,
+            &with_account,
+            "a9",
+            "co1",
+            "u1",
+            &hashed_input
+        ));
     }
 
     #[test]
     fn created_period_and_rate_match_source() {
-        let period_input = json!({"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"});
+        let period_input =
+            json!({"name": "2026", "startDate": "2026-01-01", "endDate": "2026-12-31"});
         let mut after = refs();
         after.period.push(with_source(
             json!({"id": "p9"}),
             json!({"company_id": "co1", "name": "2026", "start_date": "2026-01-01", "end_date": "2026-12-31", "state": "open", "close_version": 0}),
         ));
-        assert!(created_reference_matches(PostingKind::Period, &after, "p9", "co1", "u1", &period_input));
+        assert!(created_reference_matches(
+            PostingKind::Period,
+            &after,
+            "p9",
+            "co1",
+            "u1",
+            &period_input
+        ));
 
         let rate_input = json!({"currency": "EUR", "effectiveDate": "2026-01-02", "currencyPerUsd": "0.9200", "note": "fix"});
         after.rate.push(with_source(
             json!({"id": "r9", "currency_per_usd": "0.92"}),
             json!({"company_id": "co1", "confirmed_by": "u1", "currency": "EUR", "effective_date": "2026-01-02", "note": "fix"}),
         ));
-        assert!(created_reference_matches(PostingKind::Rate, &after, "r9", "co1", "u1", &rate_input));
+        assert!(created_reference_matches(
+            PostingKind::Rate,
+            &after,
+            "r9",
+            "co1",
+            "u1",
+            &rate_input
+        ));
         let drifted = json!({"currency": "EUR", "effectiveDate": "2026-01-02", "currencyPerUsd": "0.93", "note": "fix"});
-        assert!(!created_reference_matches(PostingKind::Rate, &after, "r9", "co1", "u1", &drifted));
+        assert!(!created_reference_matches(
+            PostingKind::Rate,
+            &after,
+            "r9",
+            "co1",
+            "u1",
+            &drifted
+        ));
     }
 
     #[test]
     fn decimal_units_match_ts_semantics() {
         assert_eq!(decimal_units("0.92", 18), decimal_units("0.9200", 18));
-        assert_eq!(decimal_units("32", 18), decimal_units("32.000000000000000000", 18));
+        assert_eq!(
+            decimal_units("32", 18),
+            decimal_units("32.000000000000000000", 18)
+        );
         assert_eq!(decimal_units("-1.5", 18), decimal_units("-1.500", 18));
         assert_ne!(decimal_units("-0", 18), None);
         assert_eq!(decimal_units("-0", 18), decimal_units("0", 18));
         let at_scale = format!("1.{}1", "0".repeat(17));
         let beyond_scale = format!("1.{}1", "0".repeat(18));
-        assert_eq!(decimal_units(&at_scale, 18), decimal_units(&format!("{at_scale}0"), 18));
+        assert_eq!(
+            decimal_units(&at_scale, 18),
+            decimal_units(&format!("{at_scale}0"), 18)
+        );
         assert_eq!(decimal_units(&beyond_scale, 18), None);
         assert_eq!(decimal_units("abc", 18), None);
         assert_eq!(decimal_units("1.", 18), None);
@@ -1150,14 +1260,34 @@ mod tests {
         let before = refs();
         let mut after = refs();
         after.chart.push(json!({"id": "c9"}));
-        assert!(unchanged_before_creation(&before, &after, PostingKind::Chart, "c9"));
-        assert!(!unchanged_before_creation(&before, &after, PostingKind::Chart, "other"));
+        assert!(unchanged_before_creation(
+            &before,
+            &after,
+            PostingKind::Chart,
+            "c9"
+        ));
+        assert!(!unchanged_before_creation(
+            &before,
+            &after,
+            PostingKind::Chart,
+            "other"
+        ));
         let mut drifted = after.clone();
         drifted.account.push(json!({"id": "a1"}));
-        assert!(!unchanged_before_creation(&before, &drifted, PostingKind::Chart, "c9"));
+        assert!(!unchanged_before_creation(
+            &before,
+            &drifted,
+            PostingKind::Chart,
+            "c9"
+        ));
         let mut money_drift = after.clone();
         money_drift.money.push(json!({"source": "x"}));
-        assert!(!unchanged_before_creation(&before, &money_drift, PostingKind::Chart, "c9"));
+        assert!(!unchanged_before_creation(
+            &before,
+            &money_drift,
+            PostingKind::Chart,
+            "c9"
+        ));
     }
 
     fn profiles_facts() -> ProfilesFacts {
@@ -1211,7 +1341,10 @@ mod tests {
         assert_eq!(view["unavailableReason"], "purchase-required");
         // Authority wins over purchase, in retained order.
         facts.authority_ok = false;
-        assert_eq!(build_profiles_view(&facts, &key)["unavailableReason"], "authority-required");
+        assert_eq!(
+            build_profiles_view(&facts, &key)["unavailableReason"],
+            "authority-required"
+        );
     }
 
     #[test]
@@ -1225,10 +1358,20 @@ mod tests {
         assert_eq!(view["currency"], "THB");
         assert_eq!(view["chartId"], "c1");
         assert_eq!(view["unavailableReason"], Value::Null);
-        let chart_ids: Vec<&str> = view["charts"].as_array().unwrap().iter().filter_map(|row| row["id"].as_str()).collect();
+        let chart_ids: Vec<&str> = view["charts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
         assert_eq!(chart_ids, ["c1", "c2"]);
         assert_eq!(view["charts"][0]["baseCurrency"], "THB");
-        let account_ids: Vec<&str> = view["accounts"].as_array().unwrap().iter().filter_map(|row| row["id"].as_str()).collect();
+        let account_ids: Vec<&str> = view["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
         assert_eq!(account_ids, ["inv1", "cash1"]);
         let p1 = &view["profiles"][0];
         assert_eq!(p1["canApprove"], true);
@@ -1244,7 +1387,10 @@ mod tests {
         let p3 = &view["profiles"][2];
         assert_eq!(p3["canApprove"], false);
         assert_eq!(p3["canRetire"], true);
-        assert_eq!(profiles_context_preimage(&facts), "[\"\\\"authority\\\"\",\"\\\"refs\\\"\",[\"src-1\",\"src-2\",\"src-3\"]]");
+        assert_eq!(
+            profiles_context_preimage(&facts),
+            "[\"\\\"authority\\\"\",\"\\\"refs\\\"\",[\"src-1\",\"src-2\",\"src-3\"]]"
+        );
     }
 
     #[test]
@@ -1286,7 +1432,10 @@ mod tests {
             json!({"expectedVersion": 0, "contextKey": "b".repeat(64), "reason": "Reviewed", "extra": 1}),
             json!({"expectedVersion": 0, "reason": "Reviewed mapping"}),
         ] {
-            assert_eq!(validate_existing_confirm(&bad).unwrap_err().code, "VALIDATION_FAILED");
+            assert_eq!(
+                validate_existing_confirm(&bad).unwrap_err().code,
+                "VALIDATION_FAILED"
+            );
         }
     }
 
@@ -1302,24 +1451,43 @@ mod tests {
             context_key: "b".repeat(64),
         };
         assert!(guard_existing_confirm(&base, &"b".repeat(64)).is_ok());
-        let confirmed = ExistingConfirmFacts { confirmation_present: true, ..base.clone() };
+        let confirmed = ExistingConfirmFacts {
+            confirmation_present: true,
+            ..base.clone()
+        };
         assert_eq!(
-            guard_existing_confirm(&confirmed, "wrong").unwrap_err().code,
+            guard_existing_confirm(&confirmed, "wrong")
+                .unwrap_err()
+                .code,
             "MANUFACTURING_EXISTING_POSTING_ALREADY_CONFIRMED"
         );
-        let unmapped = ExistingConfirmFacts { mapping_present: false, ..base.clone() };
+        let unmapped = ExistingConfirmFacts {
+            mapping_present: false,
+            ..base.clone()
+        };
         assert_eq!(
-            guard_existing_confirm(&unmapped, &"b".repeat(64)).unwrap_err().code,
+            guard_existing_confirm(&unmapped, &"b".repeat(64))
+                .unwrap_err()
+                .code,
             "MANUFACTURING_EXISTING_POSTING_MAPPING_REQUIRED"
         );
-        let initialized = ExistingConfirmFacts { initialized: true, ..base.clone() };
+        let initialized = ExistingConfirmFacts {
+            initialized: true,
+            ..base.clone()
+        };
         let error = guard_existing_confirm(&initialized, &"b".repeat(64)).unwrap_err();
-        assert_eq!(error.code, "MANUFACTURING_EXISTING_POSTING_ALREADY_CONFIRMED");
+        assert_eq!(
+            error.code,
+            "MANUFACTURING_EXISTING_POSTING_ALREADY_CONFIRMED"
+        );
         assert!(error.message.contains("initialization"));
         let drifted = guard_existing_confirm(&base, &"c".repeat(64)).unwrap_err();
         assert_eq!(drifted.code, "MANUFACTURING_POSTING_CONTEXT_CHANGED");
         assert_eq!(drifted.kind, FailureKind::Conflict);
-        assert_eq!(schema_required().code, "MANUFACTURING_EXISTING_POSTING_SCHEMA_REQUIRED");
+        assert_eq!(
+            schema_required().code,
+            "MANUFACTURING_EXISTING_POSTING_SCHEMA_REQUIRED"
+        );
         assert_eq!(schema_required().kind, FailureKind::Unavailable);
     }
 }

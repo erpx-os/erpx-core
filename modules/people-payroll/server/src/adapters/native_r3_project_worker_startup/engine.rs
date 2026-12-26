@@ -22,6 +22,13 @@ fn actor(actor: &WorkerStartupActor) -> LearningWorkerStartupActor {
         user_id: actor.user_id.clone(),
         assignment_id: actor.assignment_id.clone(),
         permissions: actor.permissions.clone(),
+        role: actor.role.clone(),
+        branch_id: actor.branch_id.clone(),
+        department_id: actor.department_id.clone(),
+        authority: actor.authority.clone(),
+        iam: actor.iam.clone(),
+        assignment_scope_kind: actor.assignment_scope_kind.clone(),
+        assignment_scope_node_id: actor.assignment_scope_node_id.clone(),
     }
 }
 
@@ -139,7 +146,7 @@ mod tests {
     use super::super::postgres::SQL_WORKER_STARTER_INSERT;
     use super::*;
     use crate::adapters::native_r3_learning_worker_startup::{
-        WsAccess, WsAccount, WsConsumer, WsPurpose, WsState,
+        WsAccess, WsAccount, WsConsumer, WsDirectoryRequest, WsPurpose, WsState,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -148,6 +155,8 @@ mod tests {
     struct Fake {
         states: Mutex<VecDeque<WsState>>,
         calls: Arc<Mutex<Vec<String>>>,
+        receipt: Option<Value>,
+        replay: Option<Value>,
     }
 
     fn blank_state() -> WsState {
@@ -248,18 +257,19 @@ mod tests {
             'a,
             Option<Value>,
         > {
-            Box::pin(async move { Ok(None) })
+            Box::pin(async move { Ok(self.receipt.clone()) })
         }
 
         fn source_witness<'a>(
             &'a self,
             _: &'a LearningWorkerStartupActor,
-            _: WsConsumer,
+            consumer: WsConsumer,
             _: &'a str,
             _: &'a str,
             _: &'a str,
         ) -> crate::adapters::native_r3_learning_worker_startup::LearningWorkerStartupFuture<'a, bool>
         {
+            assert_eq!(consumer, WsConsumer::Projects);
             Box::pin(async move { Ok(true) })
         }
 
@@ -285,18 +295,12 @@ mod tests {
             'a,
             Option<Value>,
         > {
-            Box::pin(async move { Ok(None) })
+            Box::pin(async move { Ok(self.replay.clone()) })
         }
 
         fn directory<'a>(
             &'a self,
-            _: &'a LearningWorkerStartupActor,
-            _: WsConsumer,
-            _: &'a str,
-            _: &'a str,
-            _: &'a Value,
-            _: &'a Value,
-            _: Option<&'a str>,
+            _: &'a WsDirectoryRequest<'a>,
         ) -> crate::adapters::native_r3_learning_worker_startup::LearningWorkerStartupFuture<
             'a,
             Value,
@@ -400,6 +404,17 @@ mod tests {
             user_id: "user-1".into(),
             assignment_id: "asg-1".into(),
             permissions: vec!["people.manage".into(), "organization.manage".into()],
+            role: "hr_admin".into(),
+            branch_id: None,
+            department_id: None,
+            authority: Some(crate::adapters::native_r3_learning_worker_startup::SealedWorkAuthority {
+                session_id: "session-1".into(),
+                revision: 1,
+                assignment_version: 1,
+            }),
+            iam: json!({"permissions": ["people.manage", "organization.manage"], "personId": null}),
+            assignment_scope_kind: "holding".into(),
+            assignment_scope_node_id: None,
         }
     }
 
@@ -408,6 +423,8 @@ mod tests {
         let backend = Arc::new(Fake {
             states: Mutex::new([blank_state()].into()),
             calls: Arc::new(Mutex::new(Vec::new())),
+            receipt: None,
+            replay: None,
         });
         let writes = Arc::new(Mutex::new(Vec::new()));
         let engine = ProjectWorkerStartupEngine::new(
@@ -430,6 +447,47 @@ mod tests {
         });
         let error = engine.prepare(&who(), &body, "key-1").await.unwrap_err();
         assert_eq!(error.code, "PROJECT_WORKER_CONTEXT_CHANGED");
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn project_twin_replay_after_restart_skips_writers() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let backend = Arc::new(Fake {
+            states: Mutex::new([blank_state(), blank_state()].into()),
+            calls: calls.clone(),
+            receipt: Some(json!({"recordId": "person-key-1"})),
+            replay: Some(json!({"id": "person-key-1", "version": 1})),
+        });
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let first = ProjectWorkerStartupEngine::new(
+            backend.clone(),
+            Arc::new(FakeWrites {
+                calls: writes.clone(),
+            }),
+        );
+        drop(first);
+        let engine = ProjectWorkerStartupEngine::new(
+            backend,
+            Arc::new(FakeWrites {
+                calls: writes.clone(),
+            }),
+        );
+        let body = json!({
+            "mode": "create", "accountId": "acct-1", "expectedVersion": 0,
+            "contextKey": "0".repeat(64),
+            "input": {
+                "legalName": "Ada Lovelace", "preferredName": "", "email": "ada@example.com",
+                "phone": "", "countryCode": "TH", "branchId": "br-1", "departmentId": null,
+                "jobTitle": "Engineer", "workerType": "employee", "employmentType": "salaried",
+                "startDate": "2026-01-05", "currency": "THB", "managerPersonId": null,
+                "levelId": null, "positionId": null, "acceptRecommendedPay": false,
+                "acceptRecommendedLeave": false
+            }
+        });
+        let result = engine.prepare(&who(), &body, "key-1").await.unwrap();
+        assert_eq!(result, json!({"id": "person-key-1", "version": 1}));
+        assert!(!calls.lock().unwrap().contains(&"directory".to_owned()));
         assert!(writes.lock().unwrap().is_empty());
     }
 

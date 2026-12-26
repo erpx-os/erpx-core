@@ -34,10 +34,7 @@ fn invalid_signature() -> BusinessError {
 }
 
 fn invalid_event() -> BusinessError {
-    BusinessError::invalid(
-        "INVALID_EVENT",
-        "Only Stripe test events are accepted.",
-    )
+    BusinessError::invalid("INVALID_EVENT", "Only Stripe test events are accepted.")
 }
 
 fn event_too_large() -> BusinessError {
@@ -98,7 +95,7 @@ pub fn verify_beta_stripe_signature(
 }
 
 fn decode_lowercase_hex(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
+    if value.chars().count() != 64 || !value.is_ascii() {
         return None;
     }
     let digit = |byte: u8| match byte {
@@ -107,7 +104,7 @@ fn decode_lowercase_hex(value: &str) -> Option<[u8; 32]> {
         _ => None,
     };
     let mut output = [0u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         output[index] = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     Some(output)
@@ -118,15 +115,13 @@ fn decode_lowercase_hex(value: &str) -> Option<[u8; 32]> {
 fn safe_integer(value: &Value) -> Option<i64> {
     let number = value.as_number()?;
     if let Some(integer) = number.as_i64() {
-        return (integer.abs() <= MAX_SAFE_INTEGER).then_some(integer);
+        return (integer >= -MAX_SAFE_INTEGER && integer <= MAX_SAFE_INTEGER).then_some(integer);
     }
     if let Some(integer) = number.as_u64() {
         return (integer <= MAX_SAFE_INTEGER as u64).then_some(integer as i64);
     }
     let float = number.as_f64()?;
-    (float.is_finite()
-        && float.fract() == 0.0
-        && float.abs() <= MAX_SAFE_INTEGER as f64)
+    (float.is_finite() && float.fract() == 0.0 && float.abs() <= MAX_SAFE_INTEGER as f64)
         .then_some(float as i64)
 }
 
@@ -236,31 +231,18 @@ pub trait BetaWebhookBackend: Send + Sync {
 /// `beta_inbox_state`, `beta_legacy_customer`, `beta_ignore_event` and
 /// `beta_apply_subscription`/`beta_apply_event` binds.
 pub trait BetaLegacyApplyBackend: Send + Sync {
-    fn inbox_state<'a>(&'a self, event_id: &'a str)
-        -> BetaWebhookFuture<'a, Option<String>>;
-    fn legacy_customer<'a>(
-        &'a self,
-        customer_id: &'a str,
-    ) -> BetaWebhookFuture<'a, Option<String>>;
-    fn ignore_event<'a>(
-        &'a self,
-        event_id: &'a str,
-        now_ms: i64,
-    ) -> BetaWebhookFuture<'a, ()>;
-    fn apply_event<'a>(
-        &'a self,
-        facts: &'a BetaApplyFacts,
-    ) -> BetaWebhookFuture<'a, ()>;
+    fn inbox_state<'a>(&'a self, event_id: &'a str) -> BetaWebhookFuture<'a, Option<String>>;
+    fn legacy_customer<'a>(&'a self, customer_id: &'a str)
+    -> BetaWebhookFuture<'a, Option<String>>;
+    fn ignore_event<'a>(&'a self, event_id: &'a str, now_ms: i64) -> BetaWebhookFuture<'a, ()>;
+    fn apply_event<'a>(&'a self, facts: &'a BetaApplyFacts) -> BetaWebhookFuture<'a, ()>;
 }
 
 /// TS `stripeRequest` retrieval port: composition owns the `sk_test_`
 /// check, the Stripe transport and the response schema, and returns the
 /// validated subscription list for one request path.
 pub trait BetaSubscriptionRetriever: Send + Sync {
-    fn retrieve<'a>(
-        &'a self,
-        path: &'a str,
-    ) -> BetaWebhookFuture<'a, Vec<BetaSubscription>>;
+    fn retrieve<'a>(&'a self, path: &'a str) -> BetaWebhookFuture<'a, Vec<BetaSubscription>>;
 }
 
 fn relevant_event_type(event_type: &str) -> bool {
@@ -304,7 +286,7 @@ pub async fn apply_legacy_stripe_event(
     event: &BetaStripeEvent,
     backend: &dyn BetaLegacyApplyBackend,
     retriever: &dyn BetaSubscriptionRetriever,
-    clock: &dyn Clock,
+    clock: &(dyn Clock + Sync),
 ) -> Result<(), BusinessError> {
     if backend.inbox_state(&event.id).await?.as_deref() != Some("pending") {
         return Ok(());
@@ -323,17 +305,23 @@ pub async fn apply_legacy_stripe_event(
         encode_uri_component(customer.unwrap_or_default())
     );
     let subscriptions = retriever.retrieve(&path).await?;
-    if subscriptions.iter().any(|subscription| subscription.livemode) {
+    if subscriptions
+        .iter()
+        .any(|subscription| subscription.livemode)
+    {
         return Err(live_subscription_rejected());
     }
-    let current = subscriptions.into_iter().fold(
-        None::<BetaSubscription>,
-        |current, subscription| match current {
-            None => Some(subscription),
-            Some(best) if subscription.created > best.created => Some(subscription),
-            Some(best) => Some(best),
-        },
-    );
+    let current =
+        subscriptions
+            .into_iter()
+            .fold(
+                None::<BetaSubscription>,
+                |current, subscription| match current {
+                    None => Some(subscription),
+                    Some(best) if subscription.created > best.created => Some(subscription),
+                    Some(best) => Some(best),
+                },
+            );
     let updated_at = clock.now().get();
     let applied_at = clock.now().get();
     backend
@@ -423,11 +411,7 @@ impl BetaWebhookHttpState {
         }
     }
 
-    async fn webhook_inner(
-        &self,
-        headers: &HeaderMap,
-        body: &[u8],
-    ) -> Result<(), BusinessError> {
+    async fn webhook_inner(&self, headers: &HeaderMap, body: &[u8]) -> Result<(), BusinessError> {
         if body.len() > BODY_LIMIT {
             return Err(event_too_large());
         }
@@ -443,12 +427,7 @@ impl BetaWebhookHttpState {
         let signature = headers
             .get("stripe-signature")
             .and_then(|value| value.to_str().ok());
-        if !verify_beta_stripe_signature(
-            &raw,
-            signature,
-            secret,
-            self.target.clock.now().get(),
-        ) {
+        if !verify_beta_stripe_signature(&raw, signature, secret, self.target.clock.now().get()) {
             return Err(invalid_signature());
         }
         let event = parse_beta_stripe_event(&raw, self.target.secret_key.as_deref())?;
@@ -614,7 +593,9 @@ mod tests {
         ));
         assert!(verify_beta_stripe_signature(
             "raw",
-            Some("t=123,v1=bad,v1=6896097df18bc1d03737a33841463772c31d7934b145370666c85ecb30fbeaa3"),
+            Some(
+                "t=123,v1=bad,v1=6896097df18bc1d03737a33841463772c31d7934b145370666c85ecb30fbeaa3"
+            ),
             "secret",
             123_000,
         ));
@@ -626,7 +607,14 @@ mod tests {
             123_000,
         ));
         // Missing/non-digit t, empty and absent headers reject.
-        for header in [None, Some(""), Some("v1=abc"), Some("t=,v1=abc"), Some("t=12a,v1=abc"), Some("t=-1,v1=abc")] {
+        for header in [
+            None,
+            Some(""),
+            Some("v1=abc"),
+            Some("t=,v1=abc"),
+            Some("t=12a,v1=abc"),
+            Some("t=-1,v1=abc"),
+        ] {
             assert!(
                 !verify_beta_stripe_signature("raw", header, "secret", 123_000),
                 "{header:?}"
@@ -686,8 +674,7 @@ mod tests {
     #[test]
     fn webhook_acknowledges_only_after_enqueue() {
         let (state, backend) = test_state(Some("secret"), Some("sk_test_fixture"), 123_000);
-        let signature =
-            "t=123,v1=4094665bfe88ad9b93f2834a1a8a28c0a44d22171d9d7f009ca78094cb4e39bd";
+        let signature = "t=123,v1=4094665bfe88ad9b93f2834a1a8a28c0a44d22171d9d7f009ca78094cb4e39bd";
         let (status, body) = body_of(block_on(
             state.webhook(&headers(Some(signature)), EVENT100.as_bytes()),
         ));
@@ -719,8 +706,7 @@ mod tests {
         // Missing or empty webhook secret: 400 INVALID_SIGNATURE (TS:74).
         for secret in [None, Some("")] {
             let (state, backend) = test_state(secret, Some("sk_test_fixture"), 123_000);
-            let (status, body) =
-                body_of(block_on(state.webhook(&headers(Some(&good)), raw)));
+            let (status, body) = body_of(block_on(state.webhook(&headers(Some(&good)), raw)));
             assert_eq!(
                 (status, body.as_str()),
                 (StatusCode::BAD_REQUEST, INVALID_SIGNATURE_BODY)
@@ -754,6 +740,8 @@ mod tests {
             r#"{"id":"evt_test","type":"invoice.paid","created":1.5,"livemode":false}"#,
             r#"{"id":"evt_test","type":"invoice.paid","created":"1","livemode":false}"#,
             r#"{"id":"evt_test","type":"invoice.paid","created":9007199254740992,"livemode":false}"#,
+            r#"{"id":"evt_test","type":"invoice.paid","created":-9007199254740992,"livemode":false}"#,
+            r#"{"id":"evt_test","type":"invoice.paid","created":-9223372036854775808,"livemode":false}"#,
             // Non-object payloads carry no livemode === false.
             r#"[1,2]"#,
             r#""event""#,
@@ -809,8 +797,9 @@ mod tests {
         // Malformed JSON after a valid signature: rejected, never enqueued.
         let (state, backend) = test_state(Some("secret"), None, 123_000);
         let signature = sign("secret", "123", "{nope");
-        let (status, body) =
-            body_of(block_on(state.webhook(&headers(Some(&signature)), b"{nope")));
+        let (status, body) = body_of(block_on(
+            state.webhook(&headers(Some(&signature)), b"{nope"),
+        ));
         assert_eq!(
             (status, body.as_str()),
             (StatusCode::BAD_REQUEST, INVALID_EVENT_BODY)
@@ -822,8 +811,7 @@ mod tests {
     fn webhook_body_limit_is_256000_before_signature() {
         let (state, backend) = test_state(Some("secret"), None, 123_000);
         let oversized = vec![b'x'; BODY_LIMIT + 1];
-        let (status, body) =
-            body_of(block_on(state.webhook(&headers(None), &oversized)));
+        let (status, body) = body_of(block_on(state.webhook(&headers(None), &oversized)));
         assert_eq!(
             (status, body.as_str()),
             (StatusCode::PAYLOAD_TOO_LARGE, EVENT_TOO_LARGE_BODY)
@@ -875,15 +863,9 @@ mod tests {
     }
 
     impl BetaLegacyApplyBackend for FakeApply {
-        fn inbox_state<'a>(
-            &'a self,
-            event_id: &'a str,
-        ) -> BetaWebhookFuture<'a, Option<String>> {
+        fn inbox_state<'a>(&'a self, event_id: &'a str) -> BetaWebhookFuture<'a, Option<String>> {
             Box::pin(async move {
-                self.calls
-                    .lock()
-                    .unwrap()
-                    .push(format!("inbox:{event_id}"));
+                self.calls.lock().unwrap().push(format!("inbox:{event_id}"));
                 Ok(self.inbox_state.clone())
             })
         }
@@ -901,11 +883,7 @@ mod tests {
             })
         }
 
-        fn ignore_event<'a>(
-            &'a self,
-            event_id: &'a str,
-            now_ms: i64,
-        ) -> BetaWebhookFuture<'a, ()> {
+        fn ignore_event<'a>(&'a self, event_id: &'a str, now_ms: i64) -> BetaWebhookFuture<'a, ()> {
             Box::pin(async move {
                 self.calls
                     .lock()
@@ -915,10 +893,7 @@ mod tests {
             })
         }
 
-        fn apply_event<'a>(
-            &'a self,
-            facts: &'a BetaApplyFacts,
-        ) -> BetaWebhookFuture<'a, ()> {
+        fn apply_event<'a>(&'a self, facts: &'a BetaApplyFacts) -> BetaWebhookFuture<'a, ()> {
             Box::pin(async move {
                 let current = facts
                     .current
@@ -944,10 +919,7 @@ mod tests {
     }
 
     impl BetaSubscriptionRetriever for FakeRetriever {
-        fn retrieve<'a>(
-            &'a self,
-            path: &'a str,
-        ) -> BetaWebhookFuture<'a, Vec<BetaSubscription>> {
+        fn retrieve<'a>(&'a self, path: &'a str) -> BetaWebhookFuture<'a, Vec<BetaSubscription>> {
             Box::pin(async move {
                 self.paths.lock().unwrap().push(path.to_owned());
                 Ok(self.subscriptions.clone())
@@ -1013,7 +985,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             backend.calls.lock().unwrap().as_slice(),
-            ["inbox:evt_irrelevant", "customer:cus_1", "ignore:evt_irrelevant:123000"]
+            [
+                "inbox:evt_irrelevant",
+                "customer:cus_1",
+                "ignore:evt_irrelevant:123000"
+            ]
         );
         assert!(retriever.paths.lock().unwrap().is_empty());
 
@@ -1122,9 +1098,23 @@ mod tests {
         );
     }
 
-    async fn serve_router(
-        backend: Arc<FakeBackend>,
-    ) -> std::net::SocketAddr {
+    #[test]
+    fn apply_future_is_send_for_spawned_jobs_cycle() {
+        fn assert_send<F: Future + Send>(_: &F) {}
+        let event = apply_event(
+            r#"{"id":"event","type":"customer.subscription.updated","created":100,"livemode":false,"data":{"object":{"customer":"customer"}}}"#,
+        );
+        let backend = FakeApply::new(Some("pending"), Some("holding"));
+        let retriever = FakeRetriever {
+            subscriptions: vec![],
+            paths: Mutex::new(Vec::new()),
+        };
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FixedClock(123_000));
+        let future = apply_legacy_stripe_event(&event, &backend, &retriever, clock.as_ref());
+        assert_send(&future);
+    }
+
+    async fn serve_router(backend: Arc<FakeBackend>) -> std::net::SocketAddr {
         let router = beta_webhook_router(BetaWebhookTarget {
             webhook_secret: Some("secret".into()),
             secret_key: Some("sk_test_fixture".into()),
@@ -1166,11 +1156,11 @@ mod tests {
     async fn router_serves_webhook_and_rejects_edges() {
         let backend = Arc::new(FakeBackend::new());
         let addr = serve_router(backend.clone()).await;
-        let signature =
-            "t=123,v1=4094665bfe88ad9b93f2834a1a8a28c0a44d22171d9d7f009ca78094cb4e39bd";
+        let signature = "t=123,v1=4094665bfe88ad9b93f2834a1a8a28c0a44d22171d9d7f009ca78094cb4e39bd";
         let post = |path: &str, signature: Option<&str>, body: &str| {
-            let signature = signature
-                .map_or_else(String::new, |value| format!("Stripe-Signature: {value}\r\n"));
+            let signature = signature.map_or_else(String::new, |value| {
+                format!("Stripe-Signature: {value}\r\n")
+            });
             format!(
                 "POST {path} HTTP/1.1\r\nHost: admin.example.test\r\n{signature}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -1185,18 +1175,13 @@ mod tests {
         assert_eq!((status, body.as_str()), (200, RECEIVED_BODY));
         assert_eq!(backend.enqueued.lock().unwrap().len(), 1);
 
-        let (status, body) =
-            http_raw(addr, post("/api/v1/stripe/webhook", None, EVENT100)).await;
-        assert_eq!(
-            (status, body.as_str()),
-            (400, INVALID_SIGNATURE_BODY)
-        );
+        let (status, body) = http_raw(addr, post("/api/v1/stripe/webhook", None, EVENT100)).await;
+        assert_eq!((status, body.as_str()), (400, INVALID_SIGNATURE_BODY));
 
         let (status, body) = http_raw(
             addr,
-            format!(
-                "GET /api/v1/stripe/webhook HTTP/1.1\r\nHost: admin.example.test\r\nConnection: close\r\n\r\n"
-            ),
+            "GET /api/v1/stripe/webhook HTTP/1.1\r\nHost: admin.example.test\r\nConnection: close\r\n\r\n"
+                .to_string(),
         )
         .await;
         assert_eq!((status, body.as_str()), (405, ""));
@@ -1214,10 +1199,31 @@ mod tests {
             post("/api/v1/stripe/webhook", Some(signature), &oversized),
         )
         .await;
-        assert_eq!(
-            (status, body.as_str()),
-            (413, EVENT_TOO_LARGE_BODY)
-        );
+        assert_eq!((status, body.as_str()), (413, EVENT_TOO_LARGE_BODY));
         assert_eq!(backend.enqueued.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn safe_integer_bounds_are_inclusive_and_overflow_free() {
+        let cases = [
+            ("-9223372036854775808", None),
+            ("-9007199254740992", None),
+            ("-9007199254740991", Some(-9_007_199_254_740_991)),
+            ("9007199254740991", Some(9_007_199_254_740_991)),
+            ("9007199254740992", None),
+        ];
+        for (raw, expected) in cases {
+            let value: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(safe_integer(&value), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn signature_hex_bound_counts_unicode_scalars() {
+        assert!(decode_lowercase_hex(&"a".repeat(64)).is_some());
+        assert!(decode_lowercase_hex(&"ก".repeat(64)).is_none());
+        assert!(decode_lowercase_hex(&"😀".repeat(64)).is_none());
+        assert!(decode_lowercase_hex(&"a".repeat(63)).is_none());
+        assert!(decode_lowercase_hex(&"ก".repeat(32)).is_none());
     }
 }

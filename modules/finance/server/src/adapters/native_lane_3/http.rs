@@ -4,6 +4,9 @@
 //! Holding/company isolation, validation and error mapping; it carries no SQL
 //! and accepts no caller-supplied predicate.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_company_header, resolve_actor,
+};
 use super::application::{InvoiceLineRead, current_invoice_lines};
 use super::domain::{
     InvoiceLineRequest, InvoiceLinesResponse, configuration_invalid, invalid, valid_id,
@@ -19,10 +22,6 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-/// Node's fetch overwrites `Host` with the loopback authority, so the private
-/// transport also carries the registered Holding host in a dedicated header.
-const NATIVE_HOST: HeaderName = HeaderName::from_static("x-erpx-native-host");
 const MAX_BODY: usize = 16 * 1024;
 
 /// Exact registered Holding targets. Both fields are required and distinct.
@@ -40,6 +39,7 @@ struct InvoiceLineBody {
 
 struct Lane3State {
     targets: BTreeMap<(String, String), Arc<dyn InvoiceLineRead>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 fn missing() -> BusinessError {
@@ -81,11 +81,13 @@ fn bounded(body: impl serde::Serialize) -> Response {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
+
+const NATIVE_HOST: HeaderName = HeaderName::from_static("x-erpx-native-host");
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
@@ -100,6 +102,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn build_state(
     targets: Vec<(LaneTarget, Arc<dyn InvoiceLineRead>)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Arc<Lane3State>, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
@@ -117,6 +120,7 @@ fn build_state(
     }
     Ok(Arc::new(Lane3State {
         targets: configured,
+        actor,
     }))
 }
 
@@ -132,12 +136,20 @@ fn into_router(state: Arc<Lane3State>) -> Router {
 /// Backward-compatible single-pool constructor: one reader shared by every
 /// registered target. Kept for the existing mounted-route shape and tests.
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
+    router_with_actor(pool, targets, deny_actor())
+}
+
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let reader: Arc<dyn InvoiceLineRead> = Arc::new(PgInvoiceLineRead::new(pool));
     let injected = targets
         .into_iter()
         .map(|target| (target, reader.clone()))
         .collect();
-    Ok(into_router(build_state(injected)?))
+    Ok(into_router(build_state(injected, actor)?))
 }
 
 /// Reader-injection constructor used by the owner's tests. Each target carries
@@ -145,7 +157,14 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_with_reader(
     targets: Vec<(LaneTarget, Arc<dyn InvoiceLineRead>)>,
 ) -> Result<Router, BusinessError> {
-    Ok(into_router(build_state(targets)?))
+    router_with_reader_and_actor(targets, deny_actor())
+}
+
+pub fn router_with_reader_and_actor(
+    targets: Vec<(LaneTarget, Arc<dyn InvoiceLineRead>)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    Ok(into_router(build_state(targets, actor)?))
 }
 
 /// Per-Holding constructor. Composition supplies one `(LaneTarget, DatabasePool)`
@@ -154,6 +173,13 @@ pub fn router_with_reader(
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let injected = targets
         .into_iter()
         .map(|(target, pool)| {
@@ -161,7 +187,7 @@ pub fn router_for_holdings(
             (target, reader)
         })
         .collect();
-    Ok(into_router(build_state(injected)?))
+    Ok(into_router(build_state(injected, actor)?))
 }
 
 async fn current(
@@ -177,13 +203,14 @@ async fn current(
             .to_owned();
         let reader = state
             .targets
-            .get(&(host, slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(missing)?
             .clone();
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?
-            .to_owned();
+        let headers = request.headers().clone();
+        let actor = resolve_actor(state.actor.as_ref(), &host, &slug, &headers, "finance.read")
+            .await?;
+        require_company_header(&actor, &headers)?;
+        let company = actor.company_id.clone();
         let bytes = body::to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid())?;
@@ -289,6 +316,12 @@ mod tests {
                     northstar.clone(),
                 ),
             ]),
+            actor: crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
+            ),
         });
         let body = serde_json::to_vec(&serde_json::json!({"invoiceId":"inv-1","revision":3}))
             .expect("body serializes");
@@ -329,6 +362,43 @@ mod tests {
             .expect("body");
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["data"]["lines"][0]["id"], "northstar-line");
+    }
+
+    #[tokio::test]
+    async fn native_host_header_takes_precedence_over_loopback_host() {
+        let state = Arc::new(Lane3State {
+            targets: BTreeMap::from([(
+                ("acme.example.com".into(), "acme".into()),
+                reader(),
+            )]),
+            actor: crate::adapters::finance_actor_context::static_actor(
+                "company-1",
+                None,
+                None,
+                &["finance.read"],
+            ),
+        });
+        let body = serde_json::to_vec(&serde_json::json!({"invoiceId":"inv-1","revision":3}))
+            .expect("body serializes");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/finance/lane3/invoice-lines")
+            .header("host", "127.0.0.1:3100")
+            .header("x-erpx-native-host", "acme.example.com")
+            .header("x-erpx-context-company", "company-1")
+            .body(body::Body::from(body.clone()))
+            .expect("request");
+        let response = current(State(state.clone()), Path("acme".into()), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/finance/lane3/invoice-lines")
+            .header("host", "acme.example.com")
+            .header("x-erpx-context-company", "company-1")
+            .body(body::Body::from(body))
+            .expect("request");
+        let response = current(State(state), Path("acme".into()), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

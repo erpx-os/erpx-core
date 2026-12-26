@@ -224,14 +224,14 @@ fn bounded_value(data: serde_json::Value, status: StatusCode) -> Response {
 }
 
 fn valid_context_key(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -269,7 +269,7 @@ fn parse_envelope(
         ExpenseSetupKind::Chart => {
             let parsed: CreateChartInput =
                 serde_json::from_value(inner).map_err(|_| invalid(message))?;
-            if parsed.name.trim().is_empty() || parsed.base_currency.trim().len() != 3 {
+            if parsed.name.trim().is_empty() || parsed.base_currency.trim().chars().count() != 3 {
                 return Err(invalid(message));
             }
             ExpenseSetupCreateInput::Chart(parsed)
@@ -323,7 +323,7 @@ impl FinanceExpenseSetupCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -717,7 +717,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert!(body.windows(13).any(|w| w == b"\"prerequisites\""));
+        assert!(body.windows(15).any(|w| w == b"\"prerequisites\""));
 
         let (status, body) = http_raw(
             addr,

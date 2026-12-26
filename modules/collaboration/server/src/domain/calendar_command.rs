@@ -252,6 +252,28 @@ pub struct ClearanceReference {
     pub id: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppointmentSaveInput {
+    pub id: Option<String>,
+    pub expected_version: Option<i64>,
+    pub organizer_person_id: Option<String>,
+    pub participant_ids: Vec<String>,
+    pub attendees: Option<Vec<AppointmentAttendeeInput>>,
+    pub title: String,
+    pub description: String,
+    pub start_local: Option<String>,
+    pub end_local: Option<String>,
+    pub all_day: bool,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub recurrence: Option<Option<AppointmentRecurrence>>,
+    pub timezone: String,
+    pub location: String,
+    pub meeting_url: String,
+    pub private: bool,
+    pub guests: Vec<AppointmentGuest>,
+}
+
 /// One validated calendar command (Slice 1 announcements, Slice 2
 /// invitation responses, Slice 3 appointment lifecycle, Slice 4
 /// preparation tasks and roster shifts). All twelve retained actions
@@ -293,28 +315,7 @@ pub enum CalendarCommandKind {
         expected_version: Option<i64>,
         minutes: Option<i64>,
     },
-    AppointmentSave {
-        id: Option<String>,
-        expected_version: Option<i64>,
-        organizer_person_id: Option<String>,
-        participant_ids: Vec<String>,
-        attendees: Option<Vec<AppointmentAttendeeInput>>,
-        title: String,
-        description: String,
-        start_local: Option<String>,
-        end_local: Option<String>,
-        all_day: bool,
-        start_date: Option<String>,
-        end_date: Option<String>,
-        /// Outer `None` is an absent member, inner `None` is the
-        /// retained JSON `null` (delete the series row).
-        recurrence: Option<Option<AppointmentRecurrence>>,
-        timezone: String,
-        location: String,
-        meeting_url: String,
-        private: bool,
-        guests: Vec<AppointmentGuest>,
-    },
+    AppointmentSave(Box<AppointmentSaveInput>),
     AppointmentReschedule {
         id: String,
         expected_version: i64,
@@ -376,7 +377,7 @@ impl CalendarCommandKind {
             CalendarCommandKind::AnnouncementStatus { .. } => "announcement.status",
             CalendarCommandKind::AppointmentRespond { .. } => "appointment.respond",
             CalendarCommandKind::AppointmentReminderSet { .. } => "appointment.reminder.set",
-            CalendarCommandKind::AppointmentSave { .. } => "appointment.save",
+            CalendarCommandKind::AppointmentSave(_) => "appointment.save",
             CalendarCommandKind::AppointmentReschedule { .. } => "appointment.reschedule",
             CalendarCommandKind::AppointmentStatusChange { .. } => "appointment.status",
             CalendarCommandKind::TaskPlan { .. } => "task.plan",
@@ -393,8 +394,8 @@ impl CalendarCommandKind {
 
     pub fn supplied_id(&self) -> Option<&str> {
         match self {
-            CalendarCommandKind::AnnouncementSave { id, .. }
-            | CalendarCommandKind::AppointmentSave { id, .. } => id.as_deref(),
+            CalendarCommandKind::AnnouncementSave { id, .. } => id.as_deref(),
+            CalendarCommandKind::AppointmentSave(input) => input.id.as_deref(),
             CalendarCommandKind::AnnouncementReschedule { id, .. }
             | CalendarCommandKind::AnnouncementStatus { id, .. }
             | CalendarCommandKind::AppointmentRespond { id, .. }
@@ -446,7 +447,7 @@ impl CalendarCommandKind {
     pub fn is_new_work(&self) -> bool {
         match self {
             CalendarCommandKind::AnnouncementSave { .. }
-            | CalendarCommandKind::AppointmentSave { .. } => true,
+            | CalendarCommandKind::AppointmentSave(_) => true,
             CalendarCommandKind::AnnouncementStatus { status, .. } => {
                 *status == AnnouncementStatus::Published
             }
@@ -544,26 +545,27 @@ impl CalendarCommandKind {
                     None => fields.push("\"minutes\":null".to_owned()),
                 }
             }
-            CalendarCommandKind::AppointmentSave {
-                id,
-                expected_version,
-                organizer_person_id,
-                participant_ids,
-                attendees,
-                title,
-                description,
-                start_local,
-                end_local,
-                all_day,
-                start_date,
-                end_date,
-                recurrence,
-                timezone,
-                location,
-                meeting_url,
-                private,
-                guests,
-            } => {
+            CalendarCommandKind::AppointmentSave(input) => {
+                let AppointmentSaveInput {
+                    id,
+                    expected_version,
+                    organizer_person_id,
+                    participant_ids,
+                    attendees,
+                    title,
+                    description,
+                    start_local,
+                    end_local,
+                    all_day,
+                    start_date,
+                    end_date,
+                    recurrence,
+                    timezone,
+                    location,
+                    meeting_url,
+                    private,
+                    guests,
+                } = &**input;
                 if let Some(id) = id {
                     fields.push(format!("\"id\":{}", text(id)));
                 }
@@ -1458,26 +1460,28 @@ pub fn parse_calendar_command(raw: &Value) -> Result<CalendarCommandKind, Busine
                 (Some(start), Some(end)) if end.as_str() > start.as_str()
             );
             if if all_day { all_day_valid } else { timed_valid } {
-                Ok(CalendarCommandKind::AppointmentSave {
-                    id,
-                    expected_version,
-                    organizer_person_id,
-                    participant_ids,
-                    attendees,
-                    title,
-                    description,
-                    start_local,
-                    end_local,
-                    all_day,
-                    start_date,
-                    end_date,
-                    recurrence,
-                    timezone,
-                    location,
-                    meeting_url,
-                    private,
-                    guests,
-                })
+                Ok(CalendarCommandKind::AppointmentSave(Box::new(
+                    AppointmentSaveInput {
+                        id,
+                        expected_version,
+                        organizer_person_id,
+                        participant_ids,
+                        attendees,
+                        title,
+                        description,
+                        start_local,
+                        end_local,
+                        all_day,
+                        start_date,
+                        end_date,
+                        recurrence,
+                        timezone,
+                        location,
+                        meeting_url,
+                        private,
+                        guests,
+                    },
+                )))
             } else {
                 Err(validation("Choose a valid start and end."))
             }

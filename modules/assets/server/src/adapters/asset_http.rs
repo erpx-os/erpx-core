@@ -4,7 +4,7 @@
 //! bounded JSON and error mapping. Normal Account session resolution, current
 //! Company/branch/department scope and the serializable owner unit are supplied
 //! by the composition backend, which must implement `AssetHttpBackend`.
-use crate::application::asset::{AssetDetail, AssetWorkspace};
+use crate::application::asset::{AssetDetail, AssetRegisterFilter, AssetWorkspace};
 use axum::{
     Json, Router,
     body::to_bytes,
@@ -71,6 +71,7 @@ pub struct AssetHttpReadRequest<'a> {
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
     pub id: Option<&'a str>,
+    pub filter: AssetRegisterFilter,
 }
 
 pub struct AssetHttpCommandRequest<'a> {
@@ -112,6 +113,19 @@ struct AssetHttpState {
 #[derive(Deserialize)]
 struct AssetReadQuery {
     id: Option<String>,
+    search: Option<String>,
+    category: Option<String>,
+    status: Option<String>,
+    unit: Option<String>,
+}
+
+fn read_filter(query: &AssetReadQuery) -> Result<AssetRegisterFilter, BusinessError> {
+    AssetRegisterFilter::new(
+        query.search.as_deref().unwrap_or(""),
+        query.category.as_deref().unwrap_or(""),
+        query.status.as_deref().unwrap_or(""),
+        query.unit.as_deref().unwrap_or(""),
+    )
 }
 
 fn missing() -> BusinessError {
@@ -248,9 +262,14 @@ async fn read(
     Query(query): Query<AssetReadQuery>,
     request: Request,
 ) -> Response {
+    let public = match unique_header(request.headers(), header::HeaderName::from_static("x-erpx-api-transport")) {
+        Ok(value) => value == Some("public"),
+        Err(error) => return error_response(error),
+    };
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let id = query.id.map(RecordId::new).transpose()?;
+        let id = query.id.as_deref().map(RecordId::new).transpose()?;
+        let filter = read_filter(&query)?;
         target
             .backend
             .read(AssetHttpReadRequest {
@@ -258,6 +277,7 @@ async fn read(
                 holding_slug: &target.holding_slug,
                 headers: request.headers(),
                 id: id.as_ref().map(RecordId::as_str),
+                filter,
             })
             .await
     }
@@ -265,6 +285,7 @@ async fn read(
     match result {
         Ok(AssetHttpReadReply::Workspace(reply)) => bounded(&reply),
         Ok(AssetHttpReadReply::Detail(reply)) => bounded(&reply),
+        Err(error) if public => error_response(public_error(error)),
         Err(error) => error_response(error),
     }
 }
@@ -327,15 +348,18 @@ async fn command(
     match result {
         Ok(reply) if public => bounded(&serde_json::json!({"data": reply.data})),
         Ok(reply) => bounded(&reply),
-        Err(error) if public => error_response(public_command_error(error)),
+        Err(error) if public => error_response(public_error(error)),
         Err(error) => error_response(error),
     }
 }
 
-fn public_command_error(error: BusinessError) -> BusinessError {
+fn public_error(error: BusinessError) -> BusinessError {
     match error.kind {
         FailureKind::Unauthenticated => BusinessError::new(
             error.kind, "UNAUTHENTICATED", "Sign in to continue.",
+        ),
+        FailureKind::NotFound if error.code == "ASSET_NOT_FOUND" => BusinessError::new(
+            error.kind, "ASSET_NOT_FOUND", "Asset not found in this scope.",
         ),
         FailureKind::NotFound if error.code != "ASSETS_SOURCE_NOT_FOUND" => BusinessError::new(
             error.kind, "NOT_FOUND", "Asset not found in this scope.",
@@ -348,6 +372,261 @@ fn public_command_error(error: BusinessError) -> BusinessError {
                 error.kind, "NATIVE_ASSETS_UNAVAILABLE", "The native Assets service is unavailable.",
             )
         }
+        _ if error.code == "ASSET_NOT_FOUND" => BusinessError::new(
+            error.kind, "ASSET_NOT_FOUND", "Asset not found in this scope.",
+        ),
         _ => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query(
+        search: Option<&str>,
+        category: Option<&str>,
+        status: Option<&str>,
+        unit: Option<&str>,
+    ) -> AssetReadQuery {
+        AssetReadQuery {
+            id: None,
+            search: search.map(str::to_owned),
+            category: category.map(str::to_owned),
+            status: status.map(str::to_owned),
+            unit: unit.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn read_filter_builds_packaged_params_and_defaults_empty() {
+        let filter = read_filter(&query(
+            Some(" pump "),
+            Some("motor"),
+            Some("in_service"),
+            Some("branch-1"),
+        ))
+        .unwrap();
+        assert_eq!(filter.search, "pump");
+        assert_eq!(filter.category, "motor");
+        assert_eq!(filter.status, "in_service");
+        assert_eq!(filter.unit, "branch-1");
+        assert_eq!(
+            read_filter(&query(None, None, None, None)).unwrap(),
+            AssetRegisterFilter::default()
+        );
+    }
+
+    #[test]
+    fn read_filter_rejects_overlong_parts() {
+        let long = "a".repeat(201);
+        for query in [
+            query(Some(&long), None, None, None),
+            query(None, Some(&long), None, None),
+            query(None, None, Some(&long), None),
+            query(None, None, None, Some(&long)),
+        ] {
+            assert_eq!(
+                read_filter(&query).unwrap_err().code,
+                "ASSET_REGISTER_FILTER_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn public_error_preserves_asset_not_found_with_generic_message() {
+        let kept = public_error(BusinessError::new(
+            FailureKind::NotFound,
+            "ASSET_NOT_FOUND",
+            "Synthetic detail.",
+        ));
+        assert_eq!(kept.kind, FailureKind::NotFound);
+        assert_eq!(kept.code, "ASSET_NOT_FOUND");
+        assert_eq!(kept.message, "Asset not found in this scope.");
+        let generic = public_error(BusinessError::new(
+            FailureKind::NotFound,
+            "SYNTHETIC_NOT_FOUND",
+            "Synthetic detail.",
+        ));
+        assert_eq!(generic.code, "NOT_FOUND");
+        assert_eq!(generic.message, "Asset not found in this scope.");
+        let source = public_error(BusinessError::new(
+            FailureKind::NotFound,
+            "ASSETS_SOURCE_NOT_FOUND",
+            "Synthetic source.",
+        ));
+        assert_eq!(source.code, "ASSETS_SOURCE_NOT_FOUND");
+        assert_eq!(source.message, "Synthetic source.");
+        let wrong_kind = public_error(BusinessError::new(
+            FailureKind::Conflict,
+            "ASSET_NOT_FOUND",
+            "Synthetic detail leak.",
+        ));
+        assert_eq!(wrong_kind.kind, FailureKind::Conflict);
+        assert_eq!(wrong_kind.code, "ASSET_NOT_FOUND");
+        assert_eq!(wrong_kind.message, "Asset not found in this scope.");
+    }
+
+    struct Missing(BusinessError);
+
+    impl AssetHttpBackend for Missing {
+        fn read<'a>(
+            &'a self,
+            _: AssetHttpReadRequest<'a>,
+        ) -> AssetHttpFuture<'a, AssetHttpReadReply> {
+            let error = self.0.clone();
+            Box::pin(async move { Err(error) })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _: AssetHttpCommandRequest<'a>,
+        ) -> AssetHttpFuture<'a, AssetCommandResponse> {
+            let error = self.0.clone();
+            Box::pin(async move { Err(error) })
+        }
+    }
+
+    fn missing_target(host: &str, slug: &str, error: BusinessError) -> AssetHttpTarget {
+        AssetHttpTarget {
+            host: host.into(),
+            holding_slug: slug.into(),
+            origin: format!("https://{host}"),
+            backend: Arc::new(Missing(error)),
+        }
+    }
+
+    async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn public_missing_asset_reads_and_commands_are_sanitized_private_passthrough() {
+        let router = asset_router(vec![
+            missing_target(
+                "acme.example.test",
+                "acme",
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "ASSET_NOT_FOUND",
+                    "Synthetic detail leak.",
+                ),
+            ),
+            missing_target(
+                "generic.example.test",
+                "generic",
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "SYNTHETIC_NOT_FOUND",
+                    "Synthetic detail leak.",
+                ),
+            ),
+            missing_target(
+                "source.example.test",
+                "source",
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "ASSETS_SOURCE_NOT_FOUND",
+                    "Synthetic source.",
+                ),
+            ),
+            missing_target(
+                "wrong.example.test",
+                "wrong",
+                BusinessError::new(
+                    FailureKind::Conflict,
+                    "ASSET_NOT_FOUND",
+                    "Synthetic detail leak.",
+                ),
+            ),
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let transport = |public: bool| {
+            if public {
+                "x-erpx-api-transport: public\r\n"
+            } else {
+                ""
+            }
+        };
+        let get = |host: &str, slug: &str, public: bool| {
+            format!(
+                "GET /api/v1/holdings/{slug}/assets?id=missing-asset HTTP/1.1\r\nHost: {host}\r\n{}Connection: close\r\n\r\n",
+                transport(public)
+            )
+        };
+        let post = |host: &str, slug: &str, public: bool| {
+            format!(
+                "POST /api/v1/holdings/{slug}/assets HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nIdempotency-Key: asset-missing-key\r\nContent-Type: application/json\r\n{}Connection: close\r\nContent-Length: 2\r\n\r\n{{}}",
+                transport(public)
+            )
+        };
+        let sanitized = serde_json::json!({
+            "error": {"code": "ASSET_NOT_FOUND", "message": "Asset not found in this scope."}
+        });
+        for raw in [
+            get("acme.example.test", "acme", true),
+            post("acme.example.test", "acme", true),
+        ] {
+            let (status, body) = http(addr, raw).await;
+            assert_eq!(status, 404);
+            assert_eq!(body, sanitized);
+            assert!(!body.to_string().contains("Synthetic"), "{body}");
+        }
+        for raw in [
+            get("acme.example.test", "acme", false),
+            post("acme.example.test", "acme", false),
+        ] {
+            let (status, body) = http(addr, raw).await;
+            assert_eq!(status, 404);
+            assert_eq!(body["error"]["code"], "ASSET_NOT_FOUND");
+            assert_eq!(body["error"]["message"], "Synthetic detail leak.");
+        }
+        let (status, body) = http(addr, get("generic.example.test", "generic", true)).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": {"code": "NOT_FOUND", "message": "Asset not found in this scope."}
+            })
+        );
+        let (status, body) = http(addr, get("source.example.test", "source", true)).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "ASSETS_SOURCE_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic source.");
+        for raw in [
+            get("wrong.example.test", "wrong", true),
+            post("wrong.example.test", "wrong", true),
+        ] {
+            let (status, body) = http(addr, raw).await;
+            assert_eq!(status, 409);
+            assert_eq!(body, sanitized);
+            assert!(!body.to_string().contains("Synthetic"), "{body}");
+        }
+        let (status, body) = http(addr, get("wrong.example.test", "wrong", false)).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], "ASSET_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic detail leak.");
+        server.abort();
     }
 }

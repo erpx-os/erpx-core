@@ -5,7 +5,7 @@ import {identitySourceSql} from './native-control-read-plan';
  * a closed-union keyword and a fixed owner alias, so every rendered fragment
  * stays byte-identical to its pre-dedupe literal. No lock, write or caller SQL
  * changes. */
-export const peopleDirectoryOperationsProjectionSql = () => identitySourceSql('pc_src_pd_operations');
+const peopleDirectoryOperationsProjectionSql = () => identitySourceSql('pc_src_pd_operations');
 
 /** Render one owner subquery fragment byte-identically to its pre-dedupe
  * literal. `keyword` and `alias` are fixed owner expressions authored by the
@@ -13,7 +13,7 @@ export const peopleDirectoryOperationsProjectionSql = () => identitySourceSql('p
 export const peopleDirectoryOperationsProjectionSourceSql = async (keyword: 'FROM' | 'JOIN', alias: string): Promise<string> =>
   `${keyword} (${await peopleDirectoryOperationsProjectionSql()}) ${alias}`;
 
-export const iamIdentitiesProjectionSql = () => identitySourceSql('pc_src_iam_identities');
+const iamIdentitiesProjectionSql = () => identitySourceSql('pc_src_iam_identities');
 
 /** Render one owner subquery fragment byte-identically to its pre-dedupe
  * literal. `keyword` and `alias` are fixed owner expressions authored by the

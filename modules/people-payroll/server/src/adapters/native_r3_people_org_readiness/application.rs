@@ -9,7 +9,7 @@
 use super::domain::unavailable;
 use crate::adapters::expense_route::{
     DepartmentRouteInput, ExpenseDepartmentPort, ExpensePortFuture, ExpenseRouteFact,
-    RouteStepFact, SpendingKind, expense_route,
+    ExpenseRouteRequest, RouteStepFact, SpendingKind, expense_route,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
@@ -145,12 +145,14 @@ pub async fn readiness(
     let fact = expense_route(
         connection,
         &mut adapter,
-        company_id,
-        user_id,
-        &[],
-        false,
-        kind,
-        TimestampMillis::new(now_ms),
+        ExpenseRouteRequest {
+            company_id,
+            user_id,
+            excluded: &[],
+            department_only: false,
+            kind,
+            now: TimestampMillis::new(now_ms),
+        },
     )
     .await
     .map_err(|error| match error {

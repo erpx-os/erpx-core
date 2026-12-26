@@ -9,10 +9,10 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { nativeRefundFinanceCommand, nativeRefundSettleCommand } from "@erpx/pms-server/adapters/native-refund-command";
 import { createPmsBookingRefund, type PmsBookingRefundUnit, type Request } from "@erpx/pms-server/application/pms-booking-refunds";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
+import { ownerWrite } from "./pms-owner-write-rows";
 function unit(db: SqlDatabase, _whole?: TransactionalSqlDatabase, companyId = ''): PmsBookingRefundUnit {
-        const write = (kind: string, values: unknown[]): any => nativePmsOwnerWrite(companyId, kind, values);
+        const write = ownerWrite(companyId);
     void _whole;
     return {
         readPmsBookingPayments: (facts: {

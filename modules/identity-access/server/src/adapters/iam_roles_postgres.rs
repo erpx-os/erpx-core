@@ -32,11 +32,57 @@ fn parse_strings(value: String) -> Result<Vec<String>, sqlx::Error> {
     serde_json::from_str(&value).map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
 
+fn role_sql(lock: bool) -> String {
+    format!(
+        "SELECT company_id,id,name,built_in,published_revision::bigint published_revision,status \
+         FROM iam_roles WHERE id=$1 AND company_id IN ($2,'*') \
+         ORDER BY (company_id=$2) DESC LIMIT 1{}",
+        if lock { " FOR UPDATE" } else { "" }
+    )
+}
+
+const PROPOSER_PLATFORM_SQL: &str = "SELECT a.role,v.grantable_json::text grantable_json FROM platform_assignments a \
+ JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
+ JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+  AND v.revision=r.published_revision \
+ WHERE a.id=$1 AND a.user_id=$3 AND a.revoked_at IS NULL \
+  AND iam_assignment_active(a.id,$4) ORDER BY (r.company_id=$2) DESC LIMIT 1";
+
+const PROPOSER_HOLDING_SQL: &str = "SELECT a.role,v.grantable_json::text grantable_json FROM assignments a \
+ JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
+ JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
+  AND v.revision=r.published_revision \
+ WHERE a.id=$1 AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL \
+  AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,$2,$4) \
+  ORDER BY (r.company_id=$2) DESC LIMIT 1";
+
 pub struct PgIamRolesReviews<'c> {
     connection: &'c mut PgConnection,
     /// Platform commands keep their roles/reviews in the Control database and
     /// therefore write Control receipts/audit without a Holding outbox.
     platform: bool,
+}
+
+struct RoleAudit<'a> {
+    actor: &'a IamRoleActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    evidence: &'a Value,
+    now: i64,
+}
+
+struct RoleOutbox<'a> {
+    actor: &'a IamRoleActor,
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    payload: &'a Value,
+    now: i64,
 }
 
 impl<'c> PgIamRolesReviews<'c> {
@@ -86,7 +132,7 @@ impl<'c> PgIamRolesReviews<'c> {
     ) -> Result<bool, Error> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM assignments a \
-             JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
              LEFT JOIN iam_identities i ON i.id=m.identity_id AND i.company_id=m.company_id \
              LEFT JOIN iam_connections c ON c.id=m.connection_id AND c.company_id=m.company_id \
              JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) AND r.status='active' \
@@ -97,8 +143,8 @@ impl<'c> PgIamRolesReviews<'c> {
              AND ($5::text IS NULL OR a.role=$5::text) \
              AND ($6::bigint IS NULL OR a.version=$6::bigint) \
              AND ($7::integer IS NULL OR v.revision=$7::integer) \
-             AND iam_role_allows(a.role,a.company_id,$8) AND m.status='active' \
-             AND ($9::integer IS NULL OR m.version=$9::integer) \
+             AND iam_role_allows(a.role,a.company_id,$8) AND COALESCE(m.status,'active')='active' \
+             AND ($9::integer IS NULL OR m.version IS NULL OR m.version=$9::integer) \
              AND (m.login_policy IS DISTINCT FROM 'directory' OR (i.enabled=true \
               AND c.status='active' AND COALESCE(i.observed_at,0)>$4-300000)) \
              AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions x WHERE x.session_id=$10 \
@@ -194,7 +240,7 @@ impl<'c> PgIamRolesReviews<'c> {
                 return Err(idempotency_conflict().into());
             }
             return self
-                .audit(
+                .audit(RoleAudit {
                     actor,
                     key,
                     operation,
@@ -203,7 +249,7 @@ impl<'c> PgIamRolesReviews<'c> {
                     record_version,
                     evidence,
                     now,
-                )
+                })
                 .await;
         }
         let receipt = sqlx::query(
@@ -225,7 +271,7 @@ impl<'c> PgIamRolesReviews<'c> {
         if receipt != 1 {
             return Err(idempotency_conflict().into());
         }
-        self.audit(
+        self.audit(RoleAudit {
             actor,
             key,
             operation,
@@ -234,32 +280,35 @@ impl<'c> PgIamRolesReviews<'c> {
             record_version,
             evidence,
             now,
-        )
+        })
         .await?;
-        self.outbox(
+        self.outbox(RoleOutbox {
             actor,
             key,
             operation,
             record_type,
             record_id,
             record_version,
-            outbox,
+            payload: outbox,
             now,
-        )
+        })
         .await
     }
 
     async fn audit(
         &mut self,
-        actor: &IamRoleActor,
-        key: &str,
-        operation: &str,
-        record_type: &str,
-        record_id: &str,
-        record_version: i64,
-        evidence: &Value,
-        now: i64,
+        request: RoleAudit<'_>,
     ) -> Result<(), Error> {
+        let RoleAudit {
+            actor,
+            key,
+            operation,
+            record_type,
+            record_id,
+            record_version,
+            evidence,
+            now,
+        } = request;
         let mut full = evidence.clone();
         if let Some(object) = full.as_object_mut() {
             object.insert(
@@ -307,15 +356,18 @@ impl<'c> PgIamRolesReviews<'c> {
 
     async fn outbox(
         &mut self,
-        actor: &IamRoleActor,
-        key: &str,
-        operation: &str,
-        record_type: &str,
-        record_id: &str,
-        record_version: i64,
-        payload: &Value,
-        now: i64,
+        request: RoleOutbox<'_>,
     ) -> Result<(), Error> {
+        let RoleOutbox {
+            actor,
+            key,
+            operation,
+            record_type,
+            record_id,
+            record_version,
+            payload,
+            now,
+        } = request;
         let mut payload = payload.clone();
         if let Some(object) = payload.as_object_mut() {
             object.insert(
@@ -349,12 +401,7 @@ impl<'c> PgIamRolesReviews<'c> {
         lock: bool,
     ) -> Result<Option<RoleRow>, Error> {
         self.ready().await?;
-        let sql = format!(
-            "SELECT company_id,id,name,built_in,published_revision::bigint published_revision,status \
-             FROM iam_roles WHERE id=$1 AND company_id IN ($2,'*'){}",
-            if lock { " FOR UPDATE" } else { "" }
-        );
-        let row = sqlx::query(AssertSqlSafe(sql))
+        let row = sqlx::query(AssertSqlSafe(role_sql(lock)))
             .bind(id)
             .bind(actor.company_id.as_str())
             .fetch_optional(&mut *self.connection)
@@ -722,7 +769,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
                         };
                         Ok(Some(IamReceiptSnapshot {
                             request_hash: row.try_get("request_hash")?,
-                            result_json: result.to_string(),
+                            result_json: Some(result.to_string()),
                             operation: operation.to_owned(),
                             actor_id: row.try_get("actor_id")?,
                             record_id: record_id.to_owned(),
@@ -742,7 +789,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
             row.map(|row| {
                 Ok::<_, Error>(IamReceiptSnapshot {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: row.try_get::<Option<String>, _>("result_json")?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,
@@ -953,14 +1000,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = if actor.platform {
-                sqlx::query(
-                    "SELECT a.role,v.grantable_json::text grantable_json FROM platform_assignments a \
-                     JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
-                     JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
-                      AND v.revision=r.published_revision \
-                     WHERE a.id=$1 AND a.user_id=$3 AND a.revoked_at IS NULL \
-                      AND iam_assignment_active(a.id,$4)",
-                )
+                sqlx::query(PROPOSER_PLATFORM_SQL)
                 .bind(assignment_id)
                 .bind(actor.company_id.as_str())
                 .bind(proposer_user_id)
@@ -968,14 +1008,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
                 .fetch_optional(&mut *self.connection)
                 .await?
             } else {
-                sqlx::query(
-                    "SELECT a.role,v.grantable_json::text grantable_json FROM assignments a \
-                     JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',$2) AND r.status='active' \
-                     JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
-                      AND v.revision=r.published_revision \
-                     WHERE a.id=$1 AND a.user_id=$3 AND a.company_id=$2 AND a.revoked_at IS NULL \
-                      AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,$2,$4)",
-                )
+                sqlx::query(PROPOSER_HOLDING_SQL)
                 .bind(assignment_id)
                 .bind(actor.company_id.as_str())
                 .bind(proposer_user_id)
@@ -1508,8 +1541,8 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
             if changed != 1 {
                 return Err(access_review_campaign_changed().into());
             }
-            if remaining == 0 {
-                if let Some(event_id) = &plan.completed_event_id {
+            if remaining == 0
+                && let Some(event_id) = &plan.completed_event_id {
                     sqlx::query(
                         "INSERT INTO iam_access_review_events\
                          (id,campaign_id,company_id,action,actor_id,snapshot_json,created_at) \
@@ -1524,7 +1557,6 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
                     .execute(&mut *self.connection)
                     .await?;
                 }
-            }
             let result = plan.receipt_json(status);
             self.effects_with_hash(
                 actor,
@@ -1634,5 +1666,22 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
             self.readback_campaign_cancel(actor, plan).await?;
             Ok(serde_json::from_str(&result).map_err(|_| readback_invalid())?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_sql_prefers_company_row_and_locks_one_row() {
+        assert!(role_sql(true).contains("ORDER BY (company_id=$2) DESC LIMIT 1 FOR UPDATE"));
+        assert!(role_sql(false).ends_with("LIMIT 1"));
+    }
+
+    #[test]
+    fn proposer_sql_prefers_company_row() {
+        assert!(PROPOSER_PLATFORM_SQL.contains("ORDER BY (r.company_id=$2) DESC LIMIT 1"));
+        assert!(PROPOSER_HOLDING_SQL.contains("ORDER BY (r.company_id=$2) DESC LIMIT 1"));
     }
 }

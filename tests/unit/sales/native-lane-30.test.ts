@@ -16,19 +16,25 @@ const CONFIG_ENV = 'ERPX_NATIVE_SALES_NOTES_CONFIG';
 type NativeNoteActor = Parameters<typeof readCustomerNotes>[0];
 type NoteSource = Parameters<typeof readCustomerNotes>[1];
 type NoteTransport = (url: URL, headers: Headers, signal: AbortSignal) => Promise<Response>;
-const originalFetch = globalThis.fetch;
 const createCustomerNotesClient = (rawConfig: string, transport?: NoteTransport) => ({
   read: async (a: NativeNoteActor, source: NoteSource, id: string) => {
-    process.env[CONFIG_ENV] = rawConfig;
+    vi.stubEnv(CONFIG_ENV, rawConfig);
     if (transport) {
-      globalThis.fetch = (async (url: unknown, init?: { headers?: Headers; signal?: AbortSignal }) =>
-        transport(new URL(String(url)), init?.headers as Headers, init?.signal as AbortSignal)) as typeof fetch;
+      vi.stubGlobal(
+        'fetch',
+        async (url: unknown, init?: { headers?: HeadersInit; signal?: AbortSignal }) =>
+          transport(
+            new URL(String(url)),
+            init?.headers instanceof Headers ? init.headers : new Headers(init?.headers),
+            init?.signal ?? new AbortController().signal,
+          ),
+      );
     }
     try {
       return await readCustomerNotes(a, source, id);
     } finally {
-      globalThis.fetch = originalFetch;
-      delete process.env[CONFIG_ENV];
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
     }
   },
 });
@@ -292,13 +298,13 @@ describe('native lane 30 customer-note client', () => {
       () => readCustomerNotes(actor, 'order', 'order-1'),
       'SALES_NATIVE_CUSTOMER_NOTES_CONFIG_REQUIRED',
     );
-    process.env[CONFIG_ENV] = config;
-    globalThis.fetch = (async () => json(payload)) as typeof fetch;
+    vi.stubEnv(CONFIG_ENV, config);
+    vi.stubGlobal('fetch', async () => json(payload));
     try {
       await expect(readCustomerNotes(actor, 'order', 'order-1')).resolves.toEqual(payload);
     } finally {
-      globalThis.fetch = originalFetch;
-      delete process.env[CONFIG_ENV];
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
     }
   });
 

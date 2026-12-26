@@ -73,10 +73,10 @@ impl ProcessingStatusSource for PgProcessingStatusSource {
                     .map_err(|_| corrupt())?;
                 if raw
                     .as_ref()
-                    .is_some_and(|v| v.len() > RESULT_LIMIT as usize)
+                    .is_some_and(|v| v.chars().count() > RESULT_LIMIT as usize)
                     || error
                         .as_ref()
-                        .is_some_and(|v| v.len() > RESULT_LIMIT as usize)
+                        .is_some_and(|v| v.chars().count() > RESULT_LIMIT as usize)
                 {
                     return Err(corrupt());
                 }

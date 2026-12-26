@@ -690,13 +690,13 @@ pub fn source_ordered_fingerprint_metadata(
     out.write_str(",\"assignment\":").unwrap();
     text(&mut out, actor.assignment_id);
     out.write_str(",\"role\":").unwrap();
-    text(&mut out, &actor.role);
+    text(&mut out, actor.role);
     match &actor.authority {
         CommandField::Omitted => {}
         CommandField::Null => out.write_str(",\"authority\":null").unwrap(),
         CommandField::Value(a) => {
             out.write_str(",\"authority\":{\"sessionId\":").unwrap();
-            text(&mut out, &a.session_id);
+            text(&mut out, a.session_id);
             write!(
                 out,
                 ",\"revision\":{},\"assignmentVersion\":{}}}",

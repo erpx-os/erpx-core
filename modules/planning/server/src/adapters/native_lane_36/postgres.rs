@@ -5,7 +5,7 @@
 //! Company predicate is mandatory, so a caller can never widen scope or inject
 //! SQL. The TypeScript tails these statements replace are deleted.
 
-use super::application::{LaneRead, LaneReadFuture};
+use super::application::{LanePlanRequest, LaneRead, LaneReadFuture, MAX_PLAN_ROWS};
 use super::domain::{
     CalendarListItem, ComparisonRow, ExecutiveMetricRow, ExecutiveRow, LaneData, LaneScope,
     RecommendationListItem, ResourceListItem, ScenarioListItem, ScenarioRow,
@@ -18,7 +18,8 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, to_value};
-use sqlx::Row;
+use sqlx::postgres::{PgArguments, PgRow};
+use sqlx::{Arguments, Column, Row, TypeInfo, ValueRef};
 use std::sync::LazyLock;
 
 /// Scoped recommendations: parent scenario owns the Company/branch identity.
@@ -52,21 +53,21 @@ pub const COMPARISON_SQL: &str = "SELECT s.id,s.version,s.shortages_json,r.requi
 /// The `?` inside the retained jsonpath literal is quoted and must stay intact.
 fn positional(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
-    let mut quoted = false;
+    let mut quote: Option<char> = None;
     let mut index = 0usize;
     let mut chars = sql.chars().peekable();
     while let Some(ch) = chars.next() {
-        if quoted {
+        if let Some(open) = quote {
             out.push(ch);
-            if ch == '\'' {
-                if chars.peek() == Some(&'\'') {
+            if ch == open {
+                if chars.peek() == Some(&open) {
                     out.push(chars.next().unwrap());
                 } else {
-                    quoted = false;
+                    quote = None;
                 }
             }
-        } else if ch == '\'' {
-            quoted = true;
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
             out.push(ch);
         } else if ch == '?' {
             index += 1;
@@ -77,6 +78,247 @@ fn positional(sql: &str) -> String {
         }
     }
     out
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlanEffect {
+    Rows,
+    Guard,
+    Affected,
+}
+
+fn plan_effect(sql: &str) -> PlanEffect {
+    let head = sql.trim_start().to_ascii_uppercase();
+    if head.starts_with("SELECT") || head.starts_with("WITH") {
+        PlanEffect::Rows
+    } else if head.starts_with("UPDATE") || head.starts_with("INSERT") || head.starts_with("DELETE")
+    {
+        PlanEffect::Affected
+    } else {
+        PlanEffect::Guard
+    }
+}
+
+fn plan_executable_sql(sql: &str) -> String {
+    let converted = positional(sql);
+    match plan_effect(sql) {
+        PlanEffect::Guard => format!("SELECT {converted} AS value"),
+        PlanEffect::Rows | PlanEffect::Affected => converted,
+    }
+}
+
+fn plan_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "PLANNING_LANE36_PLAN_INVALID",
+        "Use one registered Planning owner read plan with scalar values.",
+    )
+}
+
+fn bind_plan_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
+    let mut arguments = PgArguments::default();
+    for value in values {
+        match value {
+            Value::Null => arguments
+                .add(Option::<String>::None)
+                .map_err(|_| plan_invalid())?,
+            Value::Bool(flag) => arguments.add(*flag).map_err(|_| plan_invalid())?,
+            Value::Number(number) => {
+                if let Some(int) = number.as_i64() {
+                    arguments.add(int).map_err(|_| plan_invalid())?;
+                } else if let Some(int) =
+                    number.as_u64().and_then(|value| i64::try_from(value).ok())
+                {
+                    arguments.add(int).map_err(|_| plan_invalid())?;
+                } else {
+                    return Err(plan_invalid());
+                }
+            }
+            Value::String(text) => arguments.add(text.clone()).map_err(|_| plan_invalid())?,
+            Value::Array(_) | Value::Object(_) => return Err(plan_invalid()),
+        }
+    }
+    Ok(arguments)
+}
+
+fn plan_row_to_json(row: &PgRow) -> Result<Value, BusinessError> {
+    let mut object = serde_json::Map::new();
+    for (index, column) in row.columns().iter().enumerate() {
+        let name = column.name();
+        let value = plan_cell(row, index, column)?;
+        object.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(object))
+}
+
+fn plan_numeric_cell(row: &PgRow, index: usize) -> Result<Value, BusinessError> {
+    let raw = row.try_get_raw(index).map_err(|_| unavailable())?;
+    if raw.is_null() {
+        return Ok(Value::Null);
+    }
+    let bytes = raw.as_bytes().map_err(|_| unavailable())?;
+    let text = numeric_text(bytes).ok_or_else(unavailable)?;
+    if let Ok(int) = text.parse::<i64>() {
+        return Ok(Value::from(int));
+    }
+    match text.parse::<f64>() {
+        Ok(number) => serde_json::Number::from_f64(number)
+            .map(Value::Number)
+            .ok_or_else(unavailable),
+        Err(_) => Ok(Value::String(text)),
+    }
+}
+
+fn numeric_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let ndigits_raw = i16::from_be_bytes([bytes[0], bytes[1]]);
+    if ndigits_raw < 0 {
+        return None;
+    }
+    let ndigits = ndigits_raw as usize;
+    if bytes.len() < 8usize.checked_add(ndigits.checked_mul(2)?)? {
+        return None;
+    }
+    let weight = i16::from_be_bytes([bytes[2], bytes[3]]);
+    let sign = u16::from_be_bytes([bytes[4], bytes[5]]);
+    let scale = i16::from_be_bytes([bytes[6], bytes[7]]) as i32;
+    if sign == 0xC000 {
+        return Some("NaN".to_owned());
+    }
+    if sign == 0xD000 {
+        return Some("Infinity".to_owned());
+    }
+    if sign == 0xF000 {
+        return Some("-Infinity".to_owned());
+    }
+    if sign != 0 && sign != 0x4000 {
+        return None;
+    }
+    let mut digits = Vec::with_capacity(ndigits);
+    for i in 0..ndigits {
+        let off = 8 + i * 2;
+        let digit = i16::from_be_bytes([bytes[off], bytes[off + 1]]) as i32;
+        if !(0..=9999).contains(&digit) {
+            return None;
+        }
+        digits.push(digit);
+    }
+    let int_groups = (weight as i32 + 1).max(0) as usize;
+    let mut out = String::new();
+    if int_groups == 0 {
+        out.push('0');
+    } else {
+        for (i, digit) in digits.iter().take(int_groups).enumerate() {
+            out.push_str(&if i == 0 {
+                digit.to_string()
+            } else {
+                format!("{digit:04}")
+            });
+        }
+        for _ in digits.len()..int_groups {
+            out.push_str("0000");
+        }
+        let trimmed = out.trim_start_matches('0');
+        out = if trimmed.is_empty() {
+            "0".to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+    }
+    if scale > 0 {
+        let scale = scale as usize;
+        let mut frac = String::new();
+        if weight < -1 {
+            let lead = ((-1 - weight as i32) as usize)
+                .saturating_mul(4)
+                .min(scale);
+            frac.push_str(&"0".repeat(lead));
+        }
+        for digit in digits.iter().skip(int_groups) {
+            frac.push_str(&format!("{digit:04}"));
+        }
+        frac.truncate(scale);
+        while frac.len() < scale {
+            frac.push('0');
+        }
+        out.push('.');
+        out.push_str(&frac);
+    }
+    if sign == 0x4000 && !digits.iter().all(|digit| *digit == 0) {
+        out.insert(0, '-');
+    }
+    Some(out)
+}
+
+fn plan_cell(
+    row: &PgRow,
+    index: usize,
+    column: &sqlx::postgres::PgColumn,
+) -> Result<Value, BusinessError> {
+    let name = column.name();
+    match column.type_info().name() {
+        "BOOL" => Ok(row
+            .try_get::<Option<bool>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "INT2" => Ok(row
+            .try_get::<Option<i16>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|value| Value::from(i64::from(value)))
+            .unwrap_or(Value::Null)),
+        "INT4" => Ok(row
+            .try_get::<Option<i32>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(|value| Value::from(i64::from(value)))
+            .unwrap_or(Value::Null)),
+        "INT8" => Ok(row
+            .try_get::<Option<i64>, _>(name)
+            .map_err(|_| unavailable())?
+            .map(Value::from)
+            .unwrap_or(Value::Null)),
+        "FLOAT4" | "FLOAT8" => {
+            let raw = row
+                .try_get::<Option<f64>, _>(name)
+                .map_err(|_| unavailable())?;
+            match raw {
+                None => Ok(Value::Null),
+                Some(value) => serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .ok_or_else(unavailable),
+            }
+        }
+        "JSON" | "JSONB" => Ok(row
+            .try_get::<Option<Value>, _>(name)
+            .map_err(|_| unavailable())?
+            .unwrap_or(Value::Null)),
+        "NUMERIC" => plan_numeric_cell(row, index),
+        _ => {
+            if let Ok(Some(text)) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::String(text));
+            }
+            if let Ok(None::<String>) = row.try_get::<Option<String>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(int)) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::from(int));
+            }
+            if let Ok(None::<i64>) = row.try_get::<Option<i64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(Some(float)) = row.try_get::<Option<f64>, _>(name) {
+                return Ok(Value::from(float));
+            }
+            if let Ok(None::<f64>) = row.try_get::<Option<f64>, _>(name) {
+                return Ok(Value::Null);
+            }
+            if let Ok(value) = row.try_get::<Option<Value>, _>(name) {
+                return Ok(value.unwrap_or(Value::Null));
+            }
+            Err(unavailable())
+        }
+    }
 }
 
 /// The three retained executive statements are owned by the read-source
@@ -533,6 +775,66 @@ impl LaneRead for PgLaneRead {
             })
         })
     }
+
+    fn execute_plan<'a>(
+        &'a self,
+        request: LanePlanRequest<'a>,
+    ) -> LaneReadFuture<'a, Value> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let sql = request.sql.to_owned();
+        let values = request.values.to_vec();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let sql = sql.clone();
+                let values = values.clone();
+                Box::pin(async move {
+                    let effect = plan_effect(&sql);
+                    let executable = plan_executable_sql(&sql);
+                    let arguments = bind_plan_values(&values).map_err(PgTransactionError::Business)?;
+                    let result = match effect {
+                        PlanEffect::Rows => {
+                            let rows = sqlx::query_with(sqlx::AssertSqlSafe(executable), arguments)
+                                .fetch_all(&mut *connection)
+                                .await
+                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            if rows.len() > MAX_PLAN_ROWS {
+                                return Err(PgTransactionError::Business(unavailable()));
+                            }
+                            let rows = rows
+                                .iter()
+                                .map(plan_row_to_json)
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(PgTransactionError::Business)?;
+                            serde_json::json!({"rows": rows})
+                        }
+                        PlanEffect::Guard => {
+                            let row = sqlx::query_with(sqlx::AssertSqlSafe(executable), arguments)
+                                .fetch_one(&mut *connection)
+                                .await
+                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            let value = row
+                                .try_get::<Option<bool>, _>("value")
+                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            serde_json::json!({"value": value})
+                        }
+                        PlanEffect::Affected => {
+                            let executed = sqlx::query_with(sqlx::AssertSqlSafe(executable), arguments)
+                                .execute(&mut *connection)
+                                .await
+                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            serde_json::json!({"affected": executed.rows_affected()})
+                        }
+                    };
+                    Ok(result)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -741,5 +1043,129 @@ mod tests {
                 consumed = tail;
             }
         }
+    }
+
+    #[test]
+    fn every_registered_plan_converts_with_exact_arity_and_no_unquoted_placeholder() {
+        use crate::public::read_source::{PLANS, TAIL_PLANS, WRITE_PLANS};
+        let mut rows = 0usize;
+        let mut guards = 0usize;
+        let mut affected = 0usize;
+        for plan in PLANS.iter().chain(TAIL_PLANS.iter()).chain(WRITE_PLANS.iter()) {
+            let effect = plan_effect(plan.sql);
+            match effect {
+                PlanEffect::Rows => rows += 1,
+                PlanEffect::Guard => guards += 1,
+                PlanEffect::Affected => affected += 1,
+            }
+            let executable = plan_executable_sql(plan.sql);
+            let arity = crate::public::read_source::placeholder_count(plan.sql);
+            assert_eq!(arity, plan.binds.len(), "{}", plan.kind);
+            let mut quote: Option<char> = None;
+            let mut binds = 0usize;
+            let mut chars = executable.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if let Some(open) = quote {
+                    if ch == open {
+                        if chars.peek() == Some(&open) {
+                            chars.next();
+                        } else {
+                            quote = None;
+                        }
+                    }
+                } else if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                } else if ch == '?' {
+                    panic!("unconverted placeholder in {}", plan.kind);
+                } else if ch == '$' {
+                    binds += 1;
+                }
+            }
+            assert_eq!(binds, arity, "{}", plan.kind);
+            if effect == PlanEffect::Guard {
+                assert!(executable.starts_with("SELECT "), "{}", plan.kind);
+                assert!(executable.ends_with(" AS value"), "{}", plan.kind);
+            }
+        }
+        assert_eq!((rows, guards, affected), (33, 13, 1));
+    }
+
+    #[test]
+    fn plan_binds_accept_scalars_and_reject_composite_values() {
+        use serde_json::json;
+        assert!(bind_plan_values(&[
+            Value::Null,
+            Value::Bool(true),
+            json!(42),
+            json!(-7),
+            json!("h001"),
+        ])
+        .is_ok());
+        assert!(bind_plan_values(&[json!([1, 2])]).is_err());
+        assert!(bind_plan_values(&[json!({"a": 1})]).is_err());
+        assert!(bind_plan_values(&[json!(1.5)]).is_err());
+    }
+
+    #[test]
+    fn guard_wrapping_keeps_scalar_predicates_selectable() {
+        assert_eq!(
+            plan_executable_sql("EXISTS(SELECT 1 FROM t WHERE id=?)"),
+            "SELECT EXISTS(SELECT 1 FROM t WHERE id=$1) AS value"
+        );
+        assert_eq!(
+            plan_executable_sql("COALESCE((SELECT sum(x) FROM t),0)+?<=?"),
+            "SELECT COALESCE((SELECT sum(x) FROM t),0)+$1<=$2 AS value"
+        );
+        assert_eq!(
+            plan_executable_sql("UPDATE t SET version=version+1 WHERE id=?"),
+            "UPDATE t SET version=version+1 WHERE id=$1"
+        );
+        assert_eq!(
+            positional("SELECT '?' , ?::text, \"a?b\", (?,?)"),
+            "SELECT '?' , $1::text, \"a?b\", ($2,$3)"
+        );
+    }
+
+    #[test]
+    fn numeric_wire_decode_matches_postgres_text() {
+        let wire = |ndigits: i16, weight: i16, sign: u16, scale: i16, digits: &[i16]| {
+            let mut bytes = Vec::new();
+            for part in [ndigits, weight] {
+                bytes.extend_from_slice(&part.to_be_bytes());
+            }
+            bytes.extend_from_slice(&sign.to_be_bytes());
+            bytes.extend_from_slice(&scale.to_be_bytes());
+            for digit in digits {
+                bytes.extend_from_slice(&digit.to_be_bytes());
+            }
+            bytes
+        };
+        assert_eq!(numeric_text(&wire(1, 0, 0, 0, &[45])).as_deref(), Some("45"));
+        assert_eq!(
+            numeric_text(&wire(2, 1, 0, 0, &[1, 0])).as_deref(),
+            Some("10000")
+        );
+        assert_eq!(
+            numeric_text(&wire(3, 1, 0, 1, &[1, 2345, 6000])).as_deref(),
+            Some("12345.6")
+        );
+        assert_eq!(numeric_text(&wire(1, 0, 0x4000, 0, &[7])).as_deref(), Some("-7"));
+        assert_eq!(numeric_text(&wire(0, 0, 0, 0, &[])).as_deref(), Some("0"));
+        assert_eq!(
+            numeric_text(&wire(1, -1, 0, 2, &[4500])).as_deref(),
+            Some("0.45")
+        );
+        assert_eq!(
+            numeric_text(&wire(1, -2, 0, 5, &[1000])).as_deref(),
+            Some("0.00001")
+        );
+        assert_eq!(
+            numeric_text(&wire(0, 0, 0xD000, 0, &[])).as_deref(),
+            Some("Infinity")
+        );
+        assert_eq!(numeric_text(&wire(-1, 0, 0, 0, &[])), None);
+        assert_eq!(numeric_text(&wire(2, 0, 0, 0, &[5])), None);
+        assert_eq!(numeric_text(&wire(1, 0, 0, 0, &[10000])), None);
+        assert_eq!(numeric_text(&[0, 0, 0]), None);
     }
 }

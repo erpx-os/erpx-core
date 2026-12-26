@@ -9,8 +9,8 @@ use crate::adapters::native_read_sql::{
 use erpx_platform_shared_server::public::BusinessError;
 
 pub const MAX_ID_LEN: usize = 200;
-pub const MAX_LABEL_BYTES: usize = 512;
-pub const MAX_VALUE_BYTES: usize = 20;
+pub const MAX_LABEL_LEN: usize = 512;
+pub const MAX_VALUE_LEN: usize = 20;
 /// One aggregate row per Branch (or one row for the configured-profiles
 /// total); the month breakdown is bounded by the requested range. This cap
 /// only refuses drifted responses far beyond either shape.
@@ -82,7 +82,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -119,9 +119,9 @@ pub fn project(rows: Vec<MetricRow>) -> Result<Vec<MetricRow>, BusinessError> {
     }
     for row in &rows {
         if row.label.is_empty()
-            || row.label.len() > MAX_LABEL_BYTES
+            || row.label.chars().count() > MAX_LABEL_LEN
             || row.value.is_empty()
-            || row.value.len() > MAX_VALUE_BYTES
+            || row.value.chars().count() > MAX_VALUE_LEN
             || !row.value.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(invalid(
@@ -196,5 +196,15 @@ mod tests {
         ] {
             assert_eq!(project(vec![bad]).unwrap_err().code, "BRAND_METRIC_RESPONSE_INVALID");
         }
+    }
+
+    #[test]
+    fn label_bound_counts_unicode_scalars() {
+        let at_limit = MetricRow { label: "ก".repeat(MAX_LABEL_LEN), value: "3".into() };
+        assert_eq!(project(vec![at_limit]).unwrap().len(), 1);
+        let emoji = MetricRow { label: "😀".repeat(MAX_LABEL_LEN), value: "3".into() };
+        assert_eq!(project(vec![emoji]).unwrap().len(), 1);
+        let over = MetricRow { label: "ก".repeat(MAX_LABEL_LEN + 1), value: "3".into() };
+        assert_eq!(project(vec![over]).unwrap_err().code, "BRAND_METRIC_RESPONSE_INVALID");
     }
 }

@@ -62,6 +62,7 @@ const TOOL: &str = "collections";
 /// the calendar date.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct CollectionCaseInput {
     pub invoice_id: String,
     pub expected_version: i64,
@@ -69,20 +70,11 @@ pub struct CollectionCaseInput {
     pub message: Option<String>,
 }
 
-impl Default for CollectionCaseInput {
-    fn default() -> Self {
-        Self {
-            invoice_id: String::new(),
-            expected_version: 0,
-            as_of: String::new(),
-            message: None,
-        }
-    }
-}
 
 /// Exact browser request shape of `reviseCollectionCaseSchema`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct CollectionRevisionInput {
     pub expected_version: i64,
     pub as_of: String,
@@ -91,17 +83,6 @@ pub struct CollectionRevisionInput {
     pub reason: String,
 }
 
-impl Default for CollectionRevisionInput {
-    fn default() -> Self {
-        Self {
-            expected_version: 0,
-            as_of: String::new(),
-            message: None,
-            expected_invoice_version: 0,
-            reason: String::new(),
-        }
-    }
-}
 
 /// Exact browser request shape of `financeReviewSchema`.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -341,7 +322,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && time::Date::parse(
             value,
             &time::macros::format_description!("[year]-[month]-[day]"),
@@ -365,7 +346,7 @@ fn parse_date(value: &str) -> Option<time::Date> {
 /// over two midnight-UTC calendar dates).
 fn overdue_days(as_of: &str, due: &str) -> Option<i64> {
     let days = parse_date(as_of)? - parse_date(due)?;
-    i64::try_from(days.whole_days()).ok()
+    Some(days.whole_days())
 }
 
 /// Aging stage of an overdue invoice (`stage` in the TS domain).
@@ -872,25 +853,32 @@ async fn fresh_id(c: &mut PgConnection) -> Result<String, Error> {
     Ok(id)
 }
 
+struct Commit<'a, T> {
+    actor: &'a FinanceCollectionCommandActor,
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    expected_rows: u64,
+    result: &'a T,
+}
+
 /// Commit one admitted owner write with its workflow receipt
 /// envelope on the caller's unit. `expected_rows` is the retained
 /// statement count of the kind (revise and deliver write two rows).
 async fn commit<T>(
     c: &mut PgConnection,
-    actor: &FinanceCollectionCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    expected_rows: u64,
-    result: &T,
+    req: Commit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Commit {
+        actor, kind, values, key, now, operation, record_id, request_hash, expected_rows, result,
+    } = req;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -911,18 +899,23 @@ where
     Ok(result.clone())
 }
 
+struct PrepareValues<'a> {
+    prepared: &'a PreparedCollectionCase,
+    invoice: &'a InvoiceRow,
+    age_stage: &'a str,
+    message: &'a str,
+    hash: &'a str,
+    actor: &'a FinanceCollectionCommandActor,
+    id: &'a str,
+    now: i64,
+}
+
 /// Positional binds of `collab_finance_collection_prepare`, in the
 /// retained TS order.
-fn prepare_values(
-    prepared: &PreparedCollectionCase,
-    invoice: &InvoiceRow,
-    age_stage: &str,
-    message: &str,
-    hash: &str,
-    actor: &FinanceCollectionCommandActor,
-    id: &str,
-    now: i64,
-) -> Vec<Value> {
+fn prepare_values(req: PrepareValues<'_>) -> Vec<Value> {
+    let PrepareValues {
+        prepared, invoice, age_stage, message, hash, actor, id, now,
+    } = req;
     vec![
         json!(id),
         json!(actor.company_id),
@@ -940,19 +933,24 @@ fn prepare_values(
     ]
 }
 
+struct ReviseValues<'a> {
+    prepared: &'a PreparedCollectionRevision,
+    parent: &'a CaseRow,
+    parent_id: &'a str,
+    invoice: &'a InvoiceRow,
+    message: &'a str,
+    hash: &'a str,
+    actor: &'a FinanceCollectionCommandActor,
+    id: &'a str,
+    now: i64,
+}
+
 /// Positional binds of `collab_finance_collection_revise`, in the
 /// retained TS order (supersede parent, then insert the revision).
-fn revise_values(
-    prepared: &PreparedCollectionRevision,
-    parent: &CaseRow,
-    parent_id: &str,
-    invoice: &InvoiceRow,
-    message: &str,
-    hash: &str,
-    actor: &FinanceCollectionCommandActor,
-    id: &str,
-    now: i64,
-) -> Vec<Value> {
+fn revise_values(req: ReviseValues<'_>) -> Vec<Value> {
+    let ReviseValues {
+        prepared, parent, parent_id, invoice, message, hash, actor, id, now,
+    } = req;
     vec![
         json!(parent_id),
         json!(id),
@@ -1088,18 +1086,27 @@ pub async fn prepare_collection_case(
     };
     commit(
         c,
-        actor,
-        PREPARE_KIND,
-        prepare_values(
-            &prepared, &invoice, age_stage, &message, &hash, actor, &id, now,
-        ),
-        command,
-        now,
-        PREPARE_OPERATION,
-        &id,
-        &request_hash,
-        1,
-        &result,
+        Commit {
+            actor,
+            kind: PREPARE_KIND,
+            values: prepare_values(PrepareValues {
+                prepared: &prepared,
+                invoice: &invoice,
+                age_stage,
+                message: &message,
+                hash: &hash,
+                actor,
+                id: &id,
+                now,
+            }),
+            key: command,
+            now,
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            request_hash: &request_hash,
+            expected_rows: 1,
+            result: &result,
+        },
     )
     .await
 }
@@ -1185,20 +1192,40 @@ pub async fn revise_collection_case(
     };
     commit(
         c,
-        actor,
-        REVISE_KIND,
-        revise_values(
-            &prepared, &parent, parent_id, &invoice, &message, &hash, actor, &id, now,
-        ),
-        command,
-        now,
-        REVISE_OPERATION,
-        &id,
-        &request_hash,
-        2,
-        &result,
+        Commit {
+            actor,
+            kind: REVISE_KIND,
+            values: revise_values(ReviseValues {
+                prepared: &prepared,
+                parent: &parent,
+                parent_id,
+                invoice: &invoice,
+                message: &message,
+                hash: &hash,
+                actor,
+                id: &id,
+                now,
+            }),
+            key: command,
+            now,
+            operation: REVISE_OPERATION,
+            record_id: &id,
+            request_hash: &request_hash,
+            expected_rows: 2,
+            result: &result,
+        },
     )
     .await
+}
+
+pub struct DecideCollection<'a> {
+    pub actor: &'a FinanceCollectionCommandActor,
+    pub facts: &'a FinanceCollectionCommandFacts,
+    pub command: &'a CommandKey,
+    pub case_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a CollectionDecisionInput,
+    pub now: i64,
 }
 
 /// Decide a collection case (`approve` / `cancel` / `test-deliver`)
@@ -1210,14 +1237,11 @@ pub async fn revise_collection_case(
 /// commit.
 pub async fn decide_collection_case(
     c: &mut PgConnection,
-    actor: &FinanceCollectionCommandActor,
-    facts: &FinanceCollectionCommandFacts,
-    command: &CommandKey,
-    case_id: &str,
-    action: &str,
-    input: &CollectionDecisionInput,
-    now: i64,
+    req: DecideCollection<'_>,
 ) -> Result<DecidedCollectionResult, Error> {
+    let DecideCollection {
+        actor, facts, command, case_id, action, input, now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1280,31 +1304,35 @@ pub async fn decide_collection_case(
         let payload_hash = sha256_hex(&row.message);
         commit(
             c,
-            actor,
-            DELIVER_KIND,
-            deliver_values(status, &decision, &payload_hash, actor, case_id, now),
-            command,
-            now,
-            operation,
-            case_id,
-            &request_hash,
-            2,
-            &result,
+            Commit {
+                actor,
+                kind: DELIVER_KIND,
+                values: deliver_values(status, &decision, &payload_hash, actor, case_id, now),
+                key: command,
+                now,
+                operation,
+                record_id: case_id,
+                request_hash: &request_hash,
+                expected_rows: 2,
+                result: &result,
+            },
         )
         .await
     } else {
         commit(
             c,
-            actor,
-            DECIDE_KIND,
-            decide_values(status, &decision, actor, case_id, now),
-            command,
-            now,
-            operation,
-            case_id,
-            &request_hash,
-            1,
-            &result,
+            Commit {
+                actor,
+                kind: DECIDE_KIND,
+                values: decide_values(status, &decision, actor, case_id, now),
+                key: command,
+                now,
+                operation,
+                record_id: case_id,
+                request_hash: &request_hash,
+                expected_rows: 1,
+                result: &result,
+            },
         )
         .await
     }
@@ -1433,7 +1461,7 @@ mod tests {
             },
             CollectionDecisionInput {
                 expected_version: 1,
-                reason: "short".to_owned(),
+                reason: "ab".to_owned(),
             },
         ] {
             assert_eq!(
@@ -1640,16 +1668,16 @@ mod tests {
     #[test]
     fn commit_values_match_the_collab_binds() {
         let prepared = validate_prepare_input(&valid_prepare()).unwrap();
-        let created = prepare_values(
-            &prepared,
-            &invoice(),
-            "31_60",
-            "Please settle invoice INV-1 soon.",
-            "hash-1",
-            &actor(),
-            "case-9",
-            42,
-        );
+        let created = prepare_values(PrepareValues {
+            prepared: &prepared,
+            invoice: &invoice(),
+            age_stage: "31_60",
+            message: "Please settle invoice INV-1 soon.",
+            hash: "hash-1",
+            actor: &actor(),
+            id: "case-9",
+            now: 42,
+        });
         assert_eq!(created.len(), 13);
         assert_eq!(created[0], json!("case-9"));
         assert_eq!(created[3], json!(3));
@@ -1669,17 +1697,17 @@ mod tests {
             prepared_by: "user-1".to_owned(),
         };
         let revision = validate_revise_input(&valid_revise()).unwrap();
-        let revised = revise_values(
-            &revision,
-            &parent,
-            "case-1",
-            &invoice(),
-            "new message",
-            "hash-2",
-            &actor(),
-            "case-2",
-            43,
-        );
+        let revised = revise_values(ReviseValues {
+            prepared: &revision,
+            parent: &parent,
+            parent_id: "case-1",
+            invoice: &invoice(),
+            message: "new message",
+            hash: "hash-2",
+            actor: &actor(),
+            id: "case-2",
+            now: 43,
+        });
         assert_eq!(revised.len(), 18);
         assert_eq!(revised[0], json!("case-1"));
         assert_eq!(revised[13], json!("root-1"));

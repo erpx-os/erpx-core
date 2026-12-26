@@ -28,6 +28,7 @@ fn grant(state: &str, version: i64, starts_at: i64, ends_at: Option<i64>) -> Com
 
 fn transition(state: &str, version: i64, recorded_at: i64) -> SubscriptionTransition {
     SubscriptionTransition {
+        company_id: "company".into(),
         package_id: "legal".into(),
         package_version: 1,
         state: state.into(),

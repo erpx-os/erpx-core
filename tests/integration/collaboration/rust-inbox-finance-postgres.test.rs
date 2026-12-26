@@ -135,6 +135,33 @@ async fn composed_target(
     .await
 }
 
+async fn pinned_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let delegate = FinanceInboxTargets::new(Some("br"), None)
+                .assignment(assignment_id.as_deref());
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
 fn visible(
     pool: DatabasePool,
     source_type: &str,
@@ -199,16 +226,21 @@ async fn journal_visible_with_exact_href_source_and_numeric_version() {
 }
 
 #[tokio::test]
-async fn refund_visible_without_a_source_override() {
+async fn refund_visible_with_exact_href_source_without_version() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
         let target = visible(pool.clone(), "refund", "ref-1")
             .await
             .expect("scoped obligation must resolve");
         assert_eq!(target.href.as_deref(), Some("/finance/refunds/ref-1"));
-        // No source override: the composition final map applies the retained
-        // refund default ({kind:"refund", id, href, label:"Refund"}).
-        assert_eq!(target.source, None);
+        let source = target.source.expect("refund must carry a source");
+        assert_eq!(source, json!({
+            "kind": "refund",
+            "id": "ref-1",
+            "href": "/finance/refunds/ref-1",
+            "label": "Refund",
+        }));
+        assert!(source.get("version").is_none());
     })
     .await;
 }
@@ -269,16 +301,31 @@ async fn reader_without_current_authority_is_denied() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
         // No finance.read assignment: the oracle's 403 surfaces exactly.
-        assert_eq!(
-            denied(
-                &composed_target(pool.clone(), "co", "user-2", "invoice", "inv-1", Some("br"), None)
+        for (source_type, source_id) in [
+            ("invoice", "inv-1"),
+            ("journal", "jou-1"),
+            ("refund", "ref-1"),
+        ] {
+            assert_eq!(
+                denied(
+                    &composed_target(
+                        pool.clone(),
+                        "co",
+                        "user-2",
+                        source_type,
+                        source_id,
+                        Some("br"),
+                        None,
+                    )
                     .await
-            ),
-            (
-                "FINANCE_ACCESS_CHANGED",
-                "Choose a current Finance assignment."
-            )
-        );
+                ),
+                (
+                    "FINANCE_ACCESS_CHANGED",
+                    "Choose a current Finance assignment."
+                ),
+                "{source_type}"
+            );
+        }
     })
     .await;
 }
@@ -410,6 +457,114 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version_and_revocation_settles() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','finance_none','No finance',false,1,'active'); \
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','finance_none',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0); \
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','finance_reader','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id, href) in [
+            ("invoice", "inv-1", "/finance/invoices/inv-1"),
+            ("journal", "jou-1", "/finance/journals/jou-1"),
+            ("refund", "ref-1", "/finance/refunds/ref-1"),
+        ] {
+            let target = pinned_target(
+                pool.clone(),
+                "user-1",
+                source_type,
+                source_id,
+                Some("grant-1"),
+            )
+            .await
+            .unwrap()
+            .expect("pinned grant-1 must resolve before revocation");
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        let target =
+            composed_target(pool.clone(), "co", "user-1", "invoice", "inv-1", Some("br"), None)
+                .await
+                .unwrap()
+                .expect("unpinned resolution must fall back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/finance/invoices/inv-1"));
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1x','user-1','finance_none','[]','co',0,9007199254740991,3,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let target =
+            pinned_target(pool.clone(), "user-1", "invoice", "inv-1", Some("grant-1"))
+                .await
+                .unwrap()
+                .expect("pinned grant-1 must override the higher-version assignment");
+        assert_eq!(target.href.as_deref(), Some("/finance/invoices/inv-1"));
+        assert_eq!(
+            denied(
+                &composed_target(pool.clone(), "co", "user-1", "invoice", "inv-1", Some("br"), None)
+                    .await
+            ),
+            (
+                "FINANCE_ACCESS_CHANGED",
+                "Choose a current Finance assignment."
+            )
+        );
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id) in [
+            ("invoice", "inv-1"),
+            ("journal", "jou-1"),
+            ("refund", "ref-1"),
+        ] {
+            let settled =
+                pinned_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                    .await
+                    .unwrap();
+            assert!(settled.is_none(), "{source_type}");
+        }
+        let code = run(pool.clone(), |connection| {
+            Box::pin(async move {
+                let mut delegate =
+                    FinanceInboxTargets::new(Some("br"), None).assignment(Some("grant-1"));
+                let error = delegate
+                    .target(connection, "co", "user-1", "invoice", "inv-1", 0)
+                    .await
+                    .expect_err("revoked pinned assignment must be denied by the adapter");
+                Ok(error.code)
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(code, "FINANCE_ACCESS_CHANGED");
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1x'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let target =
+            composed_target(pool.clone(), "co", "user-1", "invoice", "inv-1", Some("br"), None)
+                .await
+                .unwrap()
+                .expect("unpinned resolution must fall back to grant-1b after revocations");
+        assert_eq!(target.href.as_deref(), Some("/finance/invoices/inv-1"));
     })
     .await;
 }

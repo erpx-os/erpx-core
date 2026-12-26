@@ -41,7 +41,7 @@ fn owned_maker(
     move || Ok(request)
 }
 
-async fn seed(pool: &DatabasePool) {
+async fn seed_draft(pool: &DatabasePool) {
     sqlx::raw_sql(
         "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,is_control,control_kind,status,version,created_at,updated_at)VALUES\
          ('equity','company','chart','3000','Opening equity','equity','THB',0,'none','active',1,0,0),\
@@ -143,12 +143,20 @@ async fn seed(pool: &DatabasePool) {
         .await
         .unwrap();
     }
+}
+
+async fn post_seed(pool: &DatabasePool) {
     sqlx::query(
         "UPDATE finance_journals SET status='posted' WHERE id IN ('report-jan','report-feb','report-opening','report-close')",
     )
     .execute(pool.raw())
     .await
     .unwrap();
+}
+
+async fn seed(pool: &DatabasePool) {
+    seed_draft(pool).await;
+    post_seed(pool).await;
 }
 
 #[tokio::test]
@@ -227,7 +235,7 @@ async fn report_reads_trial_balance_and_statements() {
         assert_eq!(march.data.balance_sheet.unclosed_profit, "-200.00");
 
         // Chart and Company isolation.
-        match service(&p)
+        let other_chart = service(&p)
             .finance_report(
                 "acme.example.test",
                 p.maker.clone(),
@@ -238,18 +246,10 @@ async fn report_reads_trial_balance_and_statements() {
                 Some("2026-02-28".into()),
             )
             .await
-        {
-            Ok(empty) => assert!(empty.data.trial_balance.is_empty()),
-            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
-                error,
-            )) => {
-                assert!(matches!(
-                    error.kind,
-                    erpx_platform_shared_server::public::FailureKind::NotFound
-                ));
-            }
-            other => panic!("foreign chart must be isolated: {other:?}"),
-        }
+            .unwrap();
+        assert!(other_chart.data.trial_balance.is_empty());
+        assert_eq!(other_chart.data.balance_sheet.assets, "0.00");
+        assert_eq!(other_chart.data.profit_and_loss.revenue, "0.00");
         match service(&p)
             .finance_report(
                 "acme.example.test",
@@ -269,6 +269,96 @@ async fn report_reads_trial_balance_and_statements() {
             }
             other => panic!("inverted range must fail: {other:?}"),
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn report_excludes_foreign_company_rows_on_matching_dates() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed_draft(pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at)VALUES('foreign-period','foreign-company','Foreign January','2026-01-01','2026-01-31',0);INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,is_control,control_kind,status,version,created_at,updated_at)VALUES('foreign-cash','foreign-company','chart','999','Foreign cash','asset','THB',0,'none','active',1,0,0);INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,source_type,memo,status,version,created_by,posted_by,posted_at,created_at,updated_at)VALUES('report-foreign','foreign-company','chart','foreign-period','J-REPORT-FOREIGN','2026-01-15','THB','manual','Foreign','posted',1,'fixture-a','fixture-b',0,0,0);INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal)VALUES('report-foreign-cash','report-foreign','cash','Foreign',700000,0,700000,0,'{}',0),('report-foreign-sales','report-foreign','sales','Foreign',0,700000,0,700000,'{}',1),('report-jan-foreign','report-jan','foreign-cash','Foreign',500000,0,500000,0,'{}',8);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        post_seed(pool).await;
+        let report = service(&p)
+            .finance_report(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                Some("chart".into()),
+                None,
+                Some("2026-01-01".into()),
+                Some("2026-01-31".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.data.trial_balance.len(), 2);
+        assert!(report
+            .data
+            .trial_balance
+            .iter()
+            .all(|row| row["id"] != "foreign-cash"));
+        let cash = report
+            .data
+            .trial_balance
+            .iter()
+            .find(|row| row["id"] == "cash")
+            .unwrap();
+        assert_eq!(cash["debit"], "100000");
+        assert_eq!(report.data.balance_sheet.assets, "1500.00");
+        assert_eq!(report.data.profit_and_loss.revenue, "1000.00");
+        assert_eq!(report.data.profit_and_loss.net_profit, "1000.00");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn report_excludes_cross_chart_account_on_chart_journal() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed_draft(pool).await;
+        sqlx::query(
+            "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal)VALUES('report-jan-cross-chart','report-jan','book-cash','Cross-chart',500000,0,500000,0,'{}',8)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        post_seed(pool).await;
+        let report = service(&p)
+            .finance_report(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                Some("chart".into()),
+                None,
+                Some("2026-01-01".into()),
+                Some("2026-01-31".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.data.trial_balance.len(), 2);
+        assert!(report
+            .data
+            .trial_balance
+            .iter()
+            .all(|row| row["id"] != "book-cash"));
+        let cash = report
+            .data
+            .trial_balance
+            .iter()
+            .find(|row| row["id"] == "cash")
+            .unwrap();
+        assert_eq!(cash["debit"], "100000");
+        assert_eq!(report.data.balance_sheet.assets, "1500.00");
+        assert_eq!(report.data.profit_and_loss.revenue, "1000.00");
+        assert_eq!(report.data.profit_and_loss.net_profit, "1000.00");
     })
     .await;
 }

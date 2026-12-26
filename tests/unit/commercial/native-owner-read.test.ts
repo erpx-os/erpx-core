@@ -42,7 +42,7 @@ describe('native Commercial owner-read client', () => {
         headers: { 'content-type': 'application/json' },
       });
     }));
-    for (const kind of ['usage.snapshot', 'usage.meter', 'usage.seat', 'principal.events']) {
+    for (const kind of ['usage.snapshot', 'usage.meter', 'usage.seat', 'principal.events'] as const) {
       expect(await nativeCommercialOwnerRead(kind)).toBe(snapshotSql);
     }
     expect(kinds).toEqual(['usage.snapshot', 'usage.meter', 'usage.seat', 'principal.events']);
@@ -61,7 +61,7 @@ describe('native Commercial owner-read client', () => {
         headers: { 'content-type': 'application/json' },
       });
     }));
-    for (const kind of ['package-grants.package-key', 'package-grants.revision-anchor'])
+    for (const kind of ['package-grants.package-key', 'package-grants.revision-anchor'] as const)
       expect(await nativeCommercialOwnerRead(kind)).toBe(lockSql);
     expect(kinds).toEqual(['package-grants.package-key', 'package-grants.revision-anchor']);
     expect(paths.every((path) => path.includes('/commercial/owner-read'))).toBe(true);
@@ -113,7 +113,7 @@ describe('native Commercial owner-read client', () => {
       'projection.principal-coverage',
       'projection.snapshot-header-lock',
       'projection.history-months',
-    ]) expect(await nativeCommercialOwnerRead(kind)).toBe(snapshotSql);
+    ] as const) expect(await nativeCommercialOwnerRead(kind)).toBe(snapshotSql);
     expect(kinds).toEqual([
       'package-grants.current-grant',
       'package-grants.grant-receipt',

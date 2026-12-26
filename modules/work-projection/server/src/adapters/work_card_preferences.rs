@@ -31,7 +31,7 @@ fn unavailable() -> BusinessError {
     )
 }
 
-fn optional<'a>(field: &'a CommandField<String>) -> Option<&'a str> {
+fn optional(field: &CommandField<String>) -> Option<&str> {
     match field {
         CommandField::Value(value) => Some(value.as_str()),
         CommandField::Null | CommandField::Omitted => None,

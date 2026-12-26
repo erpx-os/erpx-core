@@ -1423,15 +1423,6 @@ pub fn request_json(request: &PostingRequest) -> String {
     }
 }
 
-/// Parsed confirmation as retained JSON (fingerprint input).
-pub fn confirmation_json(input: &ConfirmationInput) -> String {
-    format!(
-        "{{\"kind\":{},\"request\":{}}}",
-        json_str(&input.kind),
-        request_json(&input.request),
-    )
-}
-
 /// Parsed final-pay cancel input as retained JSON (fingerprint input).
 pub fn final_pay_json(input: &FinalPayInput) -> String {
     format!(

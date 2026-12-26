@@ -41,5 +41,9 @@ path = "../../../tests/integration/learning/rust-learning-postgres.test.rs"
 name = "learning_route_compat"
 path = "tests/learning-route-compat.test.rs"
 
+[[test]]
+name = "learning_plan_postgres"
+path = "tests/learning-plan-postgres.test.rs"
+
 [lints]
 workspace = true

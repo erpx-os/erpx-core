@@ -38,15 +38,19 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
-    let authority: Value =
-        serde_json::from_str(&receipt.authority_json).map_err(|_| readback_invalid())?;
+    let Some(authority_json) = receipt.authority_json.as_deref() else {
+        return Ok(None);
+    };
+    let authority: Value = serde_json::from_str(authority_json).map_err(|_| readback_invalid())?;
     if authority["companyId"].as_str() != Some(actor.company_id.as_str())
         || authority["assignmentId"].as_str() != Some(actor.assignment_id.as_str())
     {
         return Err(idempotency_conflict());
     }
-    let parsed: OfferReceipt =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+    let Some(result_json) = receipt.result_json.as_deref() else {
+        return Ok(None);
+    };
+    let parsed: OfferReceipt = serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     if parsed.id != id
         || parsed.version < 1
         || !matches!(
@@ -143,7 +147,7 @@ async fn require_current<R: TalentOfferCommandRepository>(
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -257,7 +261,7 @@ pub async fn hire_handoff_source<R: TalentHireHandoffReadRepository>(
         .handoff(actor, id)
         .await?
         .ok_or_else(handoff_not_found)?;
-    source.validate()?;
+    source.validate_read()?;
     Ok(serde_json::json!({"handoff": source.to_json()}))
 }
 
@@ -276,7 +280,7 @@ pub async fn hire_handoff_queue<R: TalentHireHandoffReadRepository>(
     }
     let mut out = Vec::with_capacity(rows.len());
     for (row, consumed) in rows {
-        row.validate()?;
+        row.validate_read()?;
         out.push(handoff_queue_row(&row, consumed));
     }
     Ok(serde_json::json!({"handoffs": out}))

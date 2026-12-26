@@ -175,6 +175,10 @@ impl FrontMoneyStore for PgFrontMoneyStore<'_> {
             ];
             let mut repository =
                 PgFinanceOwnerWriteRepository::new(c, command_actor.company_id.clone());
+            repository.set_actor(
+                command_actor.user_id.as_str(),
+                command_actor.assignment_id.as_str(),
+            )?;
             {
                 let envelope = repository.envelope_mut();
                 envelope.operation = Some(MONEY_PREFERENCE_OPERATION.to_owned());

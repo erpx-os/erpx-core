@@ -1145,6 +1145,8 @@ async fn recorded_count(
             erpx_commercial_server::public::purchases::current_package_catalogue()?,
         ),
         clock: session.clock.clone(),
+        environment: None,
+        files_features: None,
     };
     let selection = session.selection.clone();
     let wire = CommandJson::from_serializable(&command.input)?;

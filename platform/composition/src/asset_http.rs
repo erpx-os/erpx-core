@@ -10,9 +10,10 @@ use erpx_assets_server::public::asset_http::{
 };
 use erpx_assets_server::public::asset_http::{AssetHttpCommand, decode_asset_command};
 use erpx_assets_server::public::asset_register::{
-    AcquisitionCostProvider, AssetActor, AssetChangeResult, AssetCurrencyCatalogue, AssetRepository,
-    NoCommandLedger, PgAssetRegister, asset_detail, asset_workspace, change_asset,
-    create_asset_in_unit, validate_registration_currency,
+    AcquisitionCostProvider, AssetActor, AssetChangeResult, AssetCurrencyCatalogue,
+    AssetRegisterFilter, AssetRepository, NoCommandLedger, PgAssetRegister, asset_detail,
+    asset_workspace_filtered, change_asset, create_asset_in_unit,
+    validate_registration_currency,
 };
 use erpx_assets_server::public::asset_register::{AssetFuture, NewAsset};
 use erpx_assets_server::public::native_asset_read::{
@@ -25,8 +26,8 @@ use erpx_assets_server::public::retirement_work::{
 use erpx_commercial_server::public::{
     asset_package_mode::{ResolvedPackageEnvironment, resolve_assets_package_mode},
     purchases::{
-        CapabilityPurpose, PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseRequest,
-        current_package_catalogue, lock_purchase_read_sources,
+        CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
+        PurchaseRequest, current_package_catalogue, lock_purchase_read_sources,
     },
 };
 use erpx_identity_access_server::public::{
@@ -48,7 +49,7 @@ use erpx_maintenance_server::public::asset_purchase_locks::{
 use erpx_maintenance_server::public::asset_purchase_record::observe_asset_retirement_work;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandEventScope, CommandField, CommandJson, WorkAuthority, command_fingerprint,
@@ -129,11 +130,29 @@ impl AssetHttpConfiguration {
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 struct AssetSources;
 
 impl HoldingWorkSourcePreparation for AssetSources {
     fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async { Ok(()) })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AssetReadSources(pub(crate) bool);
+
+impl HoldingWorkSourcePreparation for AssetReadSources {
+    fn prepare<'c>(
+        &'c self,
+        connection: &'c mut PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            if self.0 {
+                lock_purchase_read_sources(connection).await?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -375,6 +394,63 @@ fn unavailable() -> BusinessError {
     )
 }
 
+fn read_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ASSETS_READ_UNAVAILABLE",
+        "The Asset register read is unavailable.",
+    )
+}
+
+fn asset_purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = std::env::var_os("ERPX_ASSETS_PACKAGE_ENFORCEMENT");
+    resolve_assets_package_mode(
+        mode.as_deref().map(|value| value.to_str().unwrap_or("")),
+        || {
+            Ok(ResolvedPackageEnvironment::from_trusted_runtime(
+                std::env::var("ERPX_ENVIRONMENT").unwrap_or_default(),
+            ))
+        },
+    )
+}
+
+pub(crate) fn asset_purchase(
+    read: bool,
+) -> Result<(PackageEnforcementMode, Option<Arc<CommercialCatalogue>>), BusinessError> {
+    let mode = asset_purchase_mode()?;
+    let catalogue = (mode != PackageEnforcementMode::Disabled)
+        .then(|| current_package_catalogue().map(Arc::new))
+        .transpose()
+        .map_err(|_| if read { read_unavailable() } else { unavailable() })?;
+    Ok((mode, catalogue))
+}
+
+pub(crate) async fn require_register_history(
+    connection: &mut PgConnection,
+    holding: &HoldingId,
+    company: &CompanyId,
+    catalogue: Option<&CommercialCatalogue>,
+    mode: PackageEnforcementMode,
+    now: TimestampMillis,
+) -> Result<(), AssetError> {
+    if let Some(catalogue) = catalogue {
+        let mut reader =
+            PgCompanyPurchaseReader::new(holding.clone(), company.clone(), connection, catalogue);
+        let inspection = reader
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec!["assets.register".to_owned()],
+                    purpose: CapabilityPurpose::History,
+                    mode,
+                },
+                now,
+            )
+            .await?;
+        inspection.require_allowed()?;
+    }
+    Ok(())
+}
+
 fn digest(
     actor: &CommandActor,
     operation: &str,
@@ -415,7 +491,10 @@ async fn replay_asset_receipt(
         )
         .into());
     }
-    let result: String = row.try_get("result_json")?;
+    let result: Option<String> = row.try_get("result_json")?;
+    let Some(result) = result else {
+        return Err(unavailable().into());
+    };
     Ok(Some(
         serde_json::from_str::<Value>(&result).map_err(|_| unavailable())?,
     ))
@@ -591,19 +670,26 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
         host: &str,
         proof: erpx_identity_access_server::public::DeviceProof,
         input: impl FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+        filter: AssetRegisterFilter,
     ) -> Result<AssetWorkspaceResponse, AssetError> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company_id().clone();
+        let clock = self.clock.clone();
+        let (mode, catalogue) = asset_purchase(true)?;
+        let enforce_purchase = catalogue.is_some();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
                 proof,
                 self.scoped_input(input, false),
                 Self::access(false),
-                AssetSources,
+                AssetReadSources(enforce_purchase),
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let clock = clock.clone();
+                    let catalogue = catalogue.clone();
+                    let filter = filter.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -611,11 +697,19 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                             return Err(scope_required().into());
                         }
                         let actor = asset_actor(current)?;
-                        let data = asset_workspace(
-                            &actor,
-                            &mut PgAssetRegister::new(connection, actor.clone()),
+                        require_register_history(
+                            connection,
+                            &holding,
+                            &company,
+                            catalogue.as_deref(),
+                            mode,
+                            clock.now(),
                         )
                         .await?;
+                        let mut repository = PgAssetRegister::new(connection, actor.clone())
+                            .with_filter(filter.clone());
+                        let data =
+                            asset_workspace_filtered(&actor, &mut repository, &filter).await?;
                         Ok(AssetWorkspaceResponse {
                             data,
                             context: rendered(current)?,
@@ -635,6 +729,9 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
     ) -> Result<AssetDetailResponse, AssetError> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company_id().clone();
+        let clock = self.clock.clone();
+        let (mode, catalogue) = asset_purchase(true)?;
+        let enforce_purchase = catalogue.is_some();
         let id = id.to_owned();
         self.authorizer
             .execute_with_sources_deferred(
@@ -642,10 +739,12 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                 proof,
                 self.scoped_input(input, false),
                 Self::access(false),
-                AssetSources,
+                AssetReadSources(enforce_purchase),
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let clock = clock.clone();
+                    let catalogue = catalogue.clone();
                     let id = id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -654,6 +753,15 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                             return Err(scope_required().into());
                         }
                         let actor = asset_actor(current)?;
+                        require_register_history(
+                            connection,
+                            &holding,
+                            &company,
+                            catalogue.as_deref(),
+                            mode,
+                            clock.now(),
+                        )
+                        .await?;
                         let data = asset_detail(
                             &actor,
                             &mut PgAssetRegister::new(connection, actor.clone()),
@@ -683,17 +791,7 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
         let clock = self.clock.clone();
         let cost = self.cost.clone();
         let parsed = decode_asset_command(&raw)?;
-        let mode = std::env::var_os("ERPX_ASSETS_PACKAGE_ENFORCEMENT");
-        let mode = resolve_assets_package_mode(
-            mode.as_deref().map(|value| value.to_str().unwrap_or("")),
-            || Ok(ResolvedPackageEnvironment::from_trusted_runtime(
-                std::env::var("ERPX_ENVIRONMENT").unwrap_or_default(),
-            )),
-        )?;
-        let catalogue = (mode != PackageEnforcementMode::Disabled)
-            .then(|| current_package_catalogue().map(Arc::new))
-            .transpose()
-            .map_err(|_| unavailable())?;
+        let (mode, catalogue) = asset_purchase(false)?;
         #[cfg(feature = "existing-business")]
         let sources = AssetCommandSources {
             purchase: catalogue.is_some(),
@@ -821,7 +919,7 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                             None
                         };
                         #[cfg(feature = "existing-business")]
-                        let mut retirement_effect = None;
+                        let retirement_effect;
                         let mut ledger = NoCommandLedger::<AssetError>::default();
                         let outcome = {
                             let mut register = PgAssetRegister::new(connection, actor.clone())
@@ -978,7 +1076,12 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpBackend for AssetHttpService<C> 
                     .map(|reply| AssetHttpReadReply::Detail(Box::new(reply)))
                     .map_err(unit_error),
                 None => self
-                    .workspace(request.host, proof, move || captured.resolve_read(company))
+                    .workspace(
+                        request.host,
+                        proof,
+                        move || captured.resolve_read(company),
+                        request.filter,
+                    )
                     .await
                     .map(|reply| AssetHttpReadReply::Workspace(Box::new(reply)))
                     .map_err(unit_error),
@@ -1021,6 +1124,22 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpBackend for AssetHttpService<C> 
 
 /// The composition backend can pass through the owner's typed business failure;
 /// persistence failures become one bounded unavailable outcome.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AssetReadClock;
+
+impl Clock for AssetReadClock {
+    fn now(&self) -> TimestampMillis {
+        TimestampMillis::new(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .try_into()
+                .unwrap_or(i64::MAX),
+        )
+    }
+}
+
 /// Composition-owned actor authority for the native Asset register read. It
 /// re-resolves the exact Account/Holding session and current IAM authority; the
 /// owner router never accepts an actor from the wire.
@@ -1029,6 +1148,7 @@ pub struct NativeAssetReadActorSource {
     authorizer: Arc<HoldingWorkAuthorizer>,
     holding: erpx_platform_shared_server::public::HoldingId,
     company: erpx_platform_shared_server::public::CompanyId,
+    clock: Arc<dyn Clock + Send + Sync>,
 }
 
 impl NativeAssetReadActorSource {
@@ -1043,7 +1163,13 @@ impl NativeAssetReadActorSource {
             authorizer,
             holding,
             company,
+            clock: Arc::new(AssetReadClock),
         }
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        self.clock = clock;
+        self
     }
 
     fn access() -> WorkAuthorizationRequest {
@@ -1072,22 +1198,36 @@ impl AssetReadActorSource for NativeAssetReadActorSource {
             let holding = self.holding.clone();
             let company = self.company.clone();
             let scope_company = company.clone();
+            let clock = self.clock.clone();
+            let (mode, catalogue) = asset_purchase(true)?;
             self.authorizer
                 .execute_with_sources_deferred(
                     request.host,
                     inbound.into_proof(),
                     move || captured.resolve_read(scope_company),
                     Self::access(),
-                    AssetSources,
-                    move |_connection, current| {
+                    AssetReadSources(catalogue.is_some()),
+                    move |connection, current| {
                         let holding = holding.clone();
                         let company = company.clone();
+                        let clock = clock.clone();
+                        let catalogue = catalogue.clone();
                         Box::pin(async move {
                             if current.holding_id() != &holding
                                 || current.selection().workspace().company_id != company
                             {
                                 return Err(scope_required().into());
                             }
+                            require_register_history(
+                                connection,
+                                &holding,
+                                &company,
+                                catalogue.as_deref(),
+                                mode,
+                                clock.now(),
+                            )
+                            .await
+                            .map_err(unit_error)?;
                             Ok(asset_actor(current)?)
                         })
                     },

@@ -8,10 +8,10 @@
 //! `LeaveRequestsBackend`. No TypeScript SQL or business fallback remains in
 //! this slice.
 
-use super::application::{LeaveActor, LeaveFuture, LeaveRequestsBackend, LeaveRequestsRead};
+use super::application::{LeaveCommand, LeaveRequestsBackend, LeaveRequestsRead};
 use super::domain::{
-    LeaveCommandKind, LeaveCursor, LeaveListEnvelope, LeaveListFilter, LeaveListRow, MAX_BODY,
-    MAX_KEY, configuration_invalid, invalid, not_found, origin_forbidden, page_query, valid_id,
+    LeaveCommandKind, LeaveCursor, LeaveListEnvelope, LeaveListRow, MAX_BODY, MAX_KEY,
+    configuration_invalid, invalid, not_found, origin_forbidden, page_query, valid_id,
 };
 use super::postgres::PgLeaveRequestsRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -106,9 +106,11 @@ fn cached(mut response: Response) -> Response {
     response
 }
 
+type Configured = BTreeMap<(String, String), (String, Arc<dyn LeaveRequestsRead>)>;
+
 fn configure(
     targets: Vec<(LeaveRequestsTarget, Arc<dyn LeaveRequestsRead>)>,
-) -> Result<BTreeMap<(String, String), (String, Arc<dyn LeaveRequestsRead>)>, BusinessError> {
+) -> Result<Configured, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()
@@ -311,23 +313,28 @@ async fn detail(
     }
 }
 
+struct RunCommand<'a> {
+    kind: LeaveCommandKind,
+    id: Option<&'a str>,
+    code: StatusCode,
+}
+
 async fn run_command(
     state: &Arc<AppState>,
     slug: &str,
     headers: &HeaderMap,
-    kind: LeaveCommandKind,
-    id: Option<&str>,
     request: Request,
-    code: StatusCode,
+    cmd: RunCommand<'_>,
 ) -> Response {
+    let RunCommand { kind, id, code } = cmd;
     let result = async {
         let (host, origin, _) = target_for(state, headers, slug)?;
         check_origin(headers, &origin)?;
         let key = command_key(headers, kind)?;
-        if let Some(id) = id {
-            if !valid_id(id) {
-                return Err(invalid("VALIDATION_FAILED", "Invalid leave id."));
-            }
+        if let Some(id) = id
+            && !valid_id(id)
+        {
+            return Err(invalid("VALIDATION_FAILED", "Invalid leave id."));
         }
         let body = body_value(request).await?;
         if kind == LeaveCommandKind::CancellationReview
@@ -344,7 +351,17 @@ async fn run_command(
         let actor = state.backend.actor(&host, slug, headers).await?;
         state
             .backend
-            .command(&host, headers, &actor, kind, id, &body, key.as_deref())
+            .command(
+                &host,
+                headers,
+                &actor,
+                LeaveCommand {
+                    kind,
+                    id,
+                    body: &body,
+                    key: key.as_deref(),
+                },
+            )
             .await
     }
     .await;
@@ -364,10 +381,12 @@ async fn create(
         &state,
         &slug,
         &headers,
-        LeaveCommandKind::Create,
-        None,
         request,
-        StatusCode::CREATED,
+        RunCommand {
+            kind: LeaveCommandKind::Create,
+            id: None,
+            code: StatusCode::CREATED,
+        },
     )
     .await
 }
@@ -382,10 +401,12 @@ async fn preview(
         &state,
         &slug,
         &headers,
-        LeaveCommandKind::Preview,
-        None,
         request,
-        StatusCode::OK,
+        RunCommand {
+            kind: LeaveCommandKind::Preview,
+            id: None,
+            code: StatusCode::OK,
+        },
     )
     .await
 }
@@ -400,10 +421,12 @@ async fn edit(
         &state,
         &slug,
         &headers,
-        LeaveCommandKind::Edit,
-        Some(&id),
         request,
-        StatusCode::OK,
+        RunCommand {
+            kind: LeaveCommandKind::Edit,
+            id: Some(&id),
+            code: StatusCode::OK,
+        },
     )
     .await
 }
@@ -418,10 +441,12 @@ async fn transition(
         &state,
         &slug,
         &headers,
-        LeaveCommandKind::Transition,
-        Some(&id),
         request,
-        StatusCode::OK,
+        RunCommand {
+            kind: LeaveCommandKind::Transition,
+            id: Some(&id),
+            code: StatusCode::OK,
+        },
     )
     .await
 }
@@ -436,10 +461,12 @@ async fn cancellation_review(
         &state,
         &slug,
         &headers,
-        LeaveCommandKind::CancellationReview,
-        Some(&id),
         request,
-        StatusCode::OK,
+        RunCommand {
+            kind: LeaveCommandKind::CancellationReview,
+            id: Some(&id),
+            code: StatusCode::OK,
+        },
     )
     .await
 }
@@ -454,16 +481,19 @@ async fn approve(
         &state,
         &slug,
         &headers,
-        LeaveCommandKind::Approve,
-        Some(&id),
         request,
-        StatusCode::OK,
+        RunCommand {
+            kind: LeaveCommandKind::Approve,
+            id: Some(&id),
+            code: StatusCode::OK,
+        },
     )
     .await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::application::{LeaveActor, LeaveFuture};
     use super::super::domain::{LeaveListFilter, LeaveListRow};
     use super::*;
 
@@ -525,12 +555,9 @@ mod tests {
             _host: &'a str,
             _headers: &'a HeaderMap,
             _actor: &'a LeaveActor,
-            _kind: LeaveCommandKind,
-            _id: Option<&'a str>,
-            body: &'a Value,
-            _key: Option<&'a str>,
+            command: LeaveCommand<'a>,
         ) -> LeaveFuture<'a, Value> {
-            let body = body.clone();
+            let body = command.body.clone();
             Box::pin(async move { Ok(body) })
         }
     }

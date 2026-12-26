@@ -234,7 +234,7 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 
 fn text(value: &str, field: &'static str, min: usize, max: usize) -> Result<String, BusinessError> {
     let trimmed = value.trim();
-    if trimmed.len() < min || trimmed.len() > max {
+    if trimmed.chars().count() < min || trimmed.chars().count() > max {
         return Err(invalid(field, "Provide a bounded text value."));
     }
     Ok(trimmed.to_owned())
@@ -758,5 +758,13 @@ mod tests {
         let items = work_items(&manager, &expired);
         assert_eq!(items[0].queue, "waiting");
         assert!(!items[0].can_act);
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(text(&"ก".repeat(3), "TEST", 3, 3).is_ok());
+        assert!(text(&"😀".repeat(3), "TEST", 3, 3).is_ok());
+        assert!(text(&"😀".repeat(4), "TEST", 3, 3).is_err());
+        assert!(text(&"😀".repeat(2), "TEST", 3, 3).is_err());
     }
 }

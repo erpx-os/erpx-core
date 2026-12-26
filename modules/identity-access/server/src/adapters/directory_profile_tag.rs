@@ -15,7 +15,7 @@ impl ProvenanceKeyRing {
         entries: Vec<(String, [u8; 32])>,
     ) -> Result<Self, Denial> {
         if environment.is_empty()
-            || environment.len() > 40
+            || environment.chars().count() > 40
             || !environment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -181,7 +181,7 @@ impl ProvenanceKeyRing {
         }
         let mut entries = Vec::with_capacity(file.keys.len());
         for entry in file.keys {
-            if entry.secret_hex.len() != 64 {
+            if entry.secret_hex.chars().count() != 64 {
                 return Err(Denial::InvalidKeyRing.business());
             }
             let mut secret = [0; 32];

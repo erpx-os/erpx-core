@@ -88,19 +88,32 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     }
 }
 
+struct Ledger<'a> {
+    key: &'a str,
+    actor: &'a str,
+    assignment: &'a str,
+    company: &'a str,
+    now: i64,
+    command: &'a ReleaseCommand,
+    rows: u64,
+}
+
 /// Write the workflow-compatible receipt, audit and outbox rows on the same
 /// serializable unit as the owner statements. The stored fingerprint is
 /// compared so a key can never be replayed for a different request.
-pub(crate) async fn write_ledger(
+async fn write_ledger(
     connection: &mut PgConnection,
-    key: &str,
-    actor: &str,
-    assignment: &str,
-    company: &str,
-    now: i64,
-    command: &ReleaseCommand,
-    rows: u64,
+    ledger: Ledger<'_>,
 ) -> Result<Value, Error> {
+    let Ledger {
+        key,
+        actor,
+        assignment,
+        company,
+        now,
+        command,
+        rows,
+    } = ledger;
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
             .fetch_one(&mut *connection)
@@ -249,7 +262,7 @@ impl<C: Clock + Send + Sync + 'static> ReleaseCommandHttpBackend for PgReleaseCo
                 })
                 .ok_or_else(release_command::context_invalid)?
                 .to_owned();
-            if company.is_empty() || company.len() > 200 {
+            if company.is_empty() || company.chars().count() > 200 {
                 return Err(release_command::context_invalid());
             }
             let actor = header(request.headers, "x-erpx-context-user")
@@ -283,7 +296,16 @@ impl<C: Clock + Send + Sync + 'static> ReleaseCommandHttpBackend for PgReleaseCo
                                 .rows
                         };
                         write_ledger(
-                            connection, &key, &actor, &assignment, &company, now, &command, rows,
+                            connection,
+                            Ledger {
+                                key: &key,
+                                actor: &actor,
+                                assignment: &assignment,
+                                company: &company,
+                                now,
+                                command: &command,
+                                rows,
+                            },
                         )
                         .await
                     })

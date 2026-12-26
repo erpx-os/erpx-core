@@ -19,8 +19,6 @@
 //! (`prepare_policy_disposal`) and the Workflow reviewed-decision effect
 //! (`commit_activate`/`commit_disposal`). The session authority and the
 //! posting-setup (configuration) prerequisite are likewise traits with
-//! fail-closed defaults: [`FailClosedAssetSessionAuthority`] and
-//! [`FailClosedAssetConfigurationPrerequisite`].
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,23 +26,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, PgConnection, PgPool, Row, pool::PoolConnection};
+use sqlx::{Connection, PgConnection, PgPool, Row, Transaction};
 
 use super::asset_accounting_backend::unavailable;
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
 use crate::application::assets_accounting::{
-    AssetAccountIds, AssetAccountingActor, AssetAccountingAuthorityPort, AssetAccountingPorts,
-    AssetPermission, AssetPortFuture, AssetPostingPrerequisitePort, AssetWork, CommitActivate,
-    CommitCancel, CommitCreate, CommitDepreciation, CommitDisposal, CommitEdit,
-    CommitPrepareDisposal, DepreciationHistoryRow, DisposalAction, JournalPreparationInput,
-    MoneySnapshotInput, PolicyDisposalStatus, PreparedJournal,
+    AssetAccountIds, AssetAccountingActor, AssetAccountingPorts, AssetPermission, AssetPortFuture,
+    AssetWork, CommitActivate, CommitCancel, CommitCreate, CommitDepreciation, CommitDisposal,
+    CommitEdit, CommitPrepareDisposal, DepreciationHistoryRow, DisposalAction,
+    JournalPreparationInput, MoneySnapshotInput, PolicyDisposalStatus, PreparedJournal,
 };
 use crate::application::finance_owner_write::{OwnerWriteRepository, execute_command};
 use crate::domain::assets_accounting::{
     Asset, AssetAccount, AssetDisposalInput, AssetPolicyDisposal, AssetPolicyDisposalInput,
     Disposal, DisposalAccount, changed,
 };
-use crate::domain::assets_posting_setup::AssetPostingSetupRequest;
 
 tokio::task_local! {
     static INSIDE_ASSET_UNIT: ();
@@ -127,16 +123,28 @@ pub(crate) fn replay_decision(
     }
 }
 
-fn event_values(
-    key: &str,
-    asset_id: &str,
-    company_id: &str,
-    event_type: &str,
+struct EventValues<'a> {
+    key: &'a str,
+    asset_id: &'a str,
+    company_id: &'a str,
+    event_type: &'a str,
     asset_version: i64,
     payload: Value,
-    user_id: &str,
+    user_id: &'a str,
     now: i64,
-) -> Vec<Value> {
+}
+
+fn event_values(values: EventValues) -> Vec<Value> {
+    let EventValues {
+        key,
+        asset_id,
+        company_id,
+        event_type,
+        asset_version,
+        payload,
+        user_id,
+        now,
+    } = values;
     vec![
         json!(format!("asset-event-{key}")),
         json!(asset_id),
@@ -173,16 +181,16 @@ pub(crate) fn create_plan(facts: &CommitCreate) -> Vec<Value> {
         json!(facts.now),
         json!(facts.now),
     ];
-    values.extend(event_values(
-        &facts.key,
-        &facts.id,
-        &facts.actor.company_id,
-        "created",
-        1,
-        input_json(&facts.input),
-        &facts.actor.user_id,
-        facts.now,
-    ));
+    values.extend(event_values(EventValues {
+        key: &facts.key,
+        asset_id: &facts.id,
+        company_id: &facts.actor.company_id,
+        event_type: "created",
+        asset_version: 1,
+        payload: input_json(&facts.input),
+        user_id: &facts.actor.user_id,
+        now: facts.now,
+    }));
     values
 }
 
@@ -204,16 +212,16 @@ pub(crate) fn edit_plan(facts: &CommitEdit) -> Vec<Value> {
         json!(facts.now),
         json!(facts.id),
     ];
-    values.extend(event_values(
-        &facts.key,
-        &facts.id,
-        &facts.actor.company_id,
-        "edited",
-        facts.next,
-        input_json(&facts.input),
-        &facts.actor.user_id,
-        facts.now,
-    ));
+    values.extend(event_values(EventValues {
+        key: &facts.key,
+        asset_id: &facts.id,
+        company_id: &facts.actor.company_id,
+        event_type: "edited",
+        asset_version: facts.next,
+        payload: input_json(&facts.input),
+        user_id: &facts.actor.user_id,
+        now: facts.now,
+    }));
     values
 }
 
@@ -225,16 +233,16 @@ pub(crate) fn cancel_plan(facts: &CommitCancel) -> Vec<Value> {
         .and_then(Value::as_i64)
         .unwrap_or(facts.asset.version + 1);
     let mut values = vec![json!(version), json!(facts.now), json!(facts.id)];
-    values.extend(event_values(
-        &facts.key,
-        &facts.id,
-        &facts.actor.company_id,
-        "cancelled",
-        version,
-        input_json(&facts.input),
-        &facts.actor.user_id,
-        facts.now,
-    ));
+    values.extend(event_values(EventValues {
+        key: &facts.key,
+        asset_id: &facts.id,
+        company_id: &facts.actor.company_id,
+        event_type: "cancelled",
+        asset_version: version,
+        payload: input_json(&facts.input),
+        user_id: &facts.actor.user_id,
+        now: facts.now,
+    }));
     values
 }
 
@@ -251,16 +259,16 @@ pub(crate) fn activate_plan(facts: &CommitActivate) -> Vec<Value> {
         json!(facts.now),
         json!(facts.id),
     ];
-    values.extend(event_values(
-        &facts.key,
-        &facts.id,
-        &facts.actor.company_id,
-        "activated",
-        facts.next,
+    values.extend(event_values(EventValues {
+        key: &facts.key,
+        asset_id: &facts.id,
+        company_id: &facts.actor.company_id,
+        event_type: "activated",
+        asset_version: facts.next,
         payload,
-        &facts.actor.user_id,
-        facts.now,
-    ));
+        user_id: &facts.actor.user_id,
+        now: facts.now,
+    }));
     values
 }
 
@@ -290,16 +298,16 @@ pub(crate) fn depreciation_plan(facts: &CommitDepreciation) -> Vec<Value> {
         json!(facts.now),
         json!(facts.id),
     ];
-    values.extend(event_values(
-        &facts.key,
-        &facts.id,
-        &facts.actor.company_id,
-        "depreciated",
-        facts.next,
+    values.extend(event_values(EventValues {
+        key: &facts.key,
+        asset_id: &facts.id,
+        company_id: &facts.actor.company_id,
+        event_type: "depreciated",
+        asset_version: facts.next,
         payload,
-        &facts.actor.user_id,
-        facts.now,
-    ));
+        user_id: &facts.actor.user_id,
+        now: facts.now,
+    }));
     values
 }
 
@@ -326,16 +334,16 @@ pub(crate) fn disposal_prepare_plan(facts: &CommitPrepareDisposal) -> Vec<Value>
         json!(facts.now),
         json!(facts.policy.hash),
     ];
-    values.extend(event_values(
-        &facts.key,
-        &facts.id,
-        &facts.actor.company_id,
-        "disposal_prepared",
-        facts.asset.version,
+    values.extend(event_values(EventValues {
+        key: &facts.key,
+        asset_id: &facts.id,
+        company_id: &facts.actor.company_id,
+        event_type: "disposal_prepared",
+        asset_version: facts.asset.version,
         payload,
-        &facts.actor.user_id,
-        facts.now,
-    ));
+        user_id: &facts.actor.user_id,
+        now: facts.now,
+    }));
     values
 }
 
@@ -377,20 +385,20 @@ pub(crate) fn disposal_decide_plan(facts: &CommitDisposal) -> Vec<Value> {
         json!(facts.now),
         json!(facts.id),
     ];
-    values.extend(event_values(
-        &facts.key,
-        &facts.asset.id,
-        &facts.actor.company_id,
-        if facts.action == DisposalAction::Post {
+    values.extend(event_values(EventValues {
+        key: &facts.key,
+        asset_id: &facts.asset.id,
+        company_id: &facts.actor.company_id,
+        event_type: if facts.action == DisposalAction::Post {
             "disposed"
         } else {
             "disposal_cancelled"
         },
         asset_version,
         payload,
-        &facts.actor.user_id,
-        facts.now,
-    ));
+        user_id: &facts.actor.user_id,
+        now: facts.now,
+    }));
     values
 }
 
@@ -439,49 +447,24 @@ pub trait AssetPolicyDisposalPort: Send + Sync {
     ) -> AssetPortFuture<'a, AssetPolicyDisposal>;
 }
 
+pub struct AssetDecisionRecord<'a> {
+    pub decision_id: &'a str,
+    pub key: &'a str,
+    pub record_id: &'a str,
+    pub action: &'a str,
+    pub reviewed_version: i64,
+    pub decision_hash: &'a str,
+    pub now: i64,
+}
+
 /// Workflow reviewed-decision effect (`appendReviewedDecision` in TS).
 pub trait AssetDecisionPort: Send + Sync {
     fn record<'a>(
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a AssetAccountingActor,
-        decision_id: &'a str,
-        key: &'a str,
-        record_id: &'a str,
-        action: &'a str,
-        reviewed_version: i64,
-        decision_hash: &'a str,
-        now: i64,
+        record: AssetDecisionRecord<'a>,
     ) -> AssetPortFuture<'a, ()>;
-}
-
-/// Fail-closed session authority: no verified Identity session port is
-/// wired, so no actor is ever minted.
-pub struct FailClosedAssetSessionAuthority;
-
-impl AssetAccountingAuthorityPort for FailClosedAssetSessionAuthority {
-    fn actor<'a>(
-        &'a self,
-        _company: &'a str,
-        _headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
-    ) -> AssetPortFuture<'a, AssetAccountingActor> {
-        Box::pin(async move { Err(unavailable()) })
-    }
-}
-
-/// Fail-closed configuration prerequisites: chart/account/period/rate
-/// setup persistence belongs to the configuration owner unit.
-pub struct FailClosedAssetConfigurationPrerequisite;
-
-impl AssetPostingPrerequisitePort for FailClosedAssetConfigurationPrerequisite {
-    fn confirm<'a>(
-        &'a self,
-        _actor: &'a AssetAccountingActor,
-        _request: &'a AssetPostingSetupRequest,
-        _key: &'a str,
-    ) -> AssetPortFuture<'a, Value> {
-        Box::pin(async move { Err(unavailable()) })
-    }
 }
 
 /// Optional cross-owner ports. Every `None` fails its operation closed.
@@ -502,7 +485,7 @@ pub struct PgAssetAccountingPortsOptions {
 pub struct PgAssetAccountingPorts {
     pool: Option<PgPool>,
     options: PgAssetAccountingPortsOptions,
-    slot: Arc<tokio::sync::Mutex<Option<PoolConnection<sqlx::Postgres>>>>,
+    slot: Arc<tokio::sync::Mutex<Option<Transaction<'static, sqlx::Postgres>>>>,
     gate: Arc<tokio::sync::Mutex<()>>,
     id_counter: AtomicI64,
 }
@@ -612,7 +595,7 @@ impl PgAssetAccountingPorts {
         let Some(connection) = slot.as_mut() else {
             return Err(unavailable());
         };
-        let mut repository = PgFinanceOwnerWriteRepository::new(&mut **connection, company);
+        let mut repository = PgFinanceOwnerWriteRepository::new(connection, company);
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
         envelope.record_id = Some(record_id.to_owned());
@@ -629,13 +612,7 @@ impl PgAssetAccountingPorts {
     async fn record_decision(
         &self,
         actor: &AssetAccountingActor,
-        decision_id: &str,
-        key: &str,
-        record_id: &str,
-        action: &str,
-        reviewed_version: i64,
-        decision_hash: &str,
-        now: i64,
+        record: AssetDecisionRecord<'_>,
     ) -> Result<(), BusinessError> {
         let Some(port) = &self.options.decision else {
             return Err(unavailable());
@@ -644,18 +621,7 @@ impl PgAssetAccountingPorts {
         let Some(connection) = slot.as_mut() else {
             return Err(unavailable());
         };
-        port.record(
-            &mut **connection,
-            actor,
-            decision_id,
-            key,
-            record_id,
-            action,
-            reviewed_version,
-            decision_hash,
-            now,
-        )
-        .await
+        port.record(connection, actor, record).await
     }
 }
 
@@ -688,29 +654,25 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 return Err(unavailable());
             };
             let _gate = self.gate.lock().await;
-            let mut connection = pool.acquire().await.map_err(|_| unavailable())?;
-            sqlx::query("BEGIN ISOLATION LEVEL SERIALIZABLE")
-                .execute(&mut *connection)
+            let transaction = pool
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
                 .await
                 .map_err(|_| unavailable())?;
             {
                 let mut slot = self.slot.lock().await;
-                *slot = Some(connection);
+                *slot = Some(transaction);
             }
             let outcome = INSIDE_ASSET_UNIT.scope((), work()).await;
             let mut slot = self.slot.lock().await;
-            if let Some(mut connection) = slot.take() {
+            if let Some(transaction) = slot.take() {
                 match &outcome {
                     Ok(_) => {
                         // A failed COMMIT (e.g. a serializable abort) must
                         // not report success for work that did not persist.
-                        sqlx::query("COMMIT")
-                            .execute(&mut *connection)
-                            .await
-                            .map_err(|_| unavailable())?;
+                        transaction.commit().await.map_err(|_| unavailable())?;
                     }
                     Err(_) => {
-                        let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                        let _ = transaction.rollback().await;
                     }
                 }
             }
@@ -747,7 +709,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let row: Option<(String, Value)> = sqlx::query_as(
+            let row: Option<(String, Option<Value>)> = sqlx::query_as(
                 "SELECT request_hash, result_json FROM command_receipts \
                  WHERE command_id=$1 AND operation=$2 AND record_id=$3",
             )
@@ -760,7 +722,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let _ = actor;
             match row {
                 None => Ok(None),
-                Some((hash, result)) => replay_decision(Some(hash), Some(result), &expected),
+                Some((hash, result)) => replay_decision(Some(hash), result, &expected),
             }
         })
     }
@@ -1030,7 +992,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            port.prepare(&mut **connection, actor, asset_id, input, key, status)
+            port.prepare(connection, actor, asset_id, input, key, status)
                 .await
         })
     }
@@ -1049,7 +1011,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            port.prepare(&mut **connection, actor, input, key).await
+            port.prepare(connection, actor, input, key).await
         })
     }
 
@@ -1066,7 +1028,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            port.prepare(&mut **connection, actor, input).await
+            port.prepare(connection, actor, input).await
         })
     }
 
@@ -1083,8 +1045,8 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            Self::guard_asset(&mut **connection, actor, asset).await?;
-            Self::guard_disposal(&mut **connection, actor, disposal).await?;
+            Self::guard_asset(connection, actor, asset).await?;
+            Self::guard_disposal(connection, actor, disposal).await?;
             if disposal.id != disposal_id {
                 return Err(changed());
             }
@@ -1132,7 +1094,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 let Some(connection) = slot.as_mut() else {
                     return Err(unavailable());
                 };
-                Self::guard_asset(&mut **connection, &facts.actor, &facts.asset).await?;
+                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
             }
             let input = input_json(&facts.input);
             self.execute_plan(
@@ -1157,7 +1119,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 let Some(connection) = slot.as_mut() else {
                     return Err(unavailable());
                 };
-                Self::guard_asset(&mut **connection, &facts.actor, &facts.asset).await?;
+                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
             }
             let input = input_json(&facts.input);
             self.execute_plan(
@@ -1185,17 +1147,19 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 let Some(connection) = slot.as_mut() else {
                     return Err(unavailable());
                 };
-                Self::guard_asset(&mut **connection, &facts.actor, &facts.asset).await?;
+                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
             }
             self.record_decision(
                 &facts.actor,
-                &facts.decision_id,
-                &facts.key,
-                &facts.id,
-                "activate",
-                facts.asset.version,
-                &facts.decision_hash,
-                facts.now,
+                AssetDecisionRecord {
+                    decision_id: &facts.decision_id,
+                    key: &facts.key,
+                    record_id: &facts.id,
+                    action: "activate",
+                    reviewed_version: facts.asset.version,
+                    decision_hash: &facts.decision_hash,
+                    now: facts.now,
+                },
             )
             .await?;
             let input = input_json(&facts.input);
@@ -1221,7 +1185,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 let Some(connection) = slot.as_mut() else {
                     return Err(unavailable());
                 };
-                Self::guard_asset(&mut **connection, &facts.actor, &facts.asset).await?;
+                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
                 // TS commit batch re-asserts the policy-absent and
                 // draft-disposal-absent guards after the asset guard, so a
                 // policy edition or draft disposal landing after the
@@ -1273,7 +1237,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 let Some(connection) = slot.as_mut() else {
                     return Err(unavailable());
                 };
-                Self::guard_asset(&mut **connection, &facts.actor, &facts.asset).await?;
+                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
                 let exists: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM finance_asset_disposals WHERE id=$1)",
                 )
@@ -1311,18 +1275,20 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 let Some(connection) = slot.as_mut() else {
                     return Err(unavailable());
                 };
-                Self::guard_asset(&mut **connection, &facts.actor, &facts.asset).await?;
-                Self::guard_disposal(&mut **connection, &facts.actor, &facts.disposal).await?;
+                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
+                Self::guard_disposal(connection, &facts.actor, &facts.disposal).await?;
             }
             self.record_decision(
                 &facts.actor,
-                &facts.decision_id,
-                &facts.key,
-                &facts.id,
-                facts.action.as_str(),
-                facts.disposal.version,
-                &facts.decision_hash,
-                facts.now,
+                AssetDecisionRecord {
+                    decision_id: &facts.decision_id,
+                    key: &facts.key,
+                    record_id: &facts.id,
+                    action: facts.action.as_str(),
+                    reviewed_version: facts.disposal.version,
+                    decision_hash: &facts.decision_hash,
+                    now: facts.now,
+                },
             )
             .await?;
             let input = input_json(&facts.input);
@@ -1344,11 +1310,18 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
 
 #[cfg(test)]
 mod tests {
+    use super::super::asset_accounting_backend::{
+        UnavailableAssetAccountingAuthority, UnavailableAssetPostingPrerequisites,
+    };
     use super::*;
+    use crate::application::assets_accounting::{
+        AssetAccountingAuthorityPort, AssetPostingPrerequisitePort,
+    };
     use crate::domain::assets_accounting::{
         AssetActivationInput, AssetDecisionInput, AssetDepreciationInput, AssetDisposalInput,
         AssetEditInput, AssetInput,
     };
+    use crate::domain::assets_posting_setup::AssetPostingSetupRequest;
     use erpx_platform_runtime_server::public::http_support::HeaderMap;
     use std::collections::BTreeMap;
 
@@ -1698,13 +1671,13 @@ mod tests {
         // Session authority + configuration prerequisite defaults.
         let headers = HeaderMap::new();
         assert!(
-            FailClosedAssetSessionAuthority
+            UnavailableAssetAccountingAuthority
                 .actor("company-1", &headers)
                 .await
                 .is_err()
         );
         assert!(
-            FailClosedAssetConfigurationPrerequisite
+            UnavailableAssetPostingPrerequisites
                 .confirm(
                     &actor,
                     &AssetPostingSetupRequest {

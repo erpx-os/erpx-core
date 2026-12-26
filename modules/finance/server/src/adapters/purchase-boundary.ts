@@ -11,7 +11,7 @@ import { isTransactionalSqlDatabase } from "@erpx/platform-runtime-server/public
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure, readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { commercialPackages } from "@erpx/commercial-server/public/packages";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import type { FinancePurchaseControls } from "@erpx/finance-server/domain/purchase-controls";

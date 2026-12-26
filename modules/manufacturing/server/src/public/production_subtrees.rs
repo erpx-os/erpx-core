@@ -12,6 +12,9 @@ pub use crate::adapters::production_subtrees_http::{
     PostingSubtreeHttpResponse, PostingSubtreeTarget, initial_stock_router,
     posting_setup_subtree_router,
 };
+pub use crate::adapters::production_subtrees_postgres::{
+    PgPostingSubtreeBackend, PurchaseFlags, SubtreeActor, SubtreePurchasePort, SubtreeSessionPort,
+};
 pub use crate::domain::production_subtrees::{
     CountAction, MasterKind, Selection, flow_query_invalid, initial_missing, parse_selection,
     posting_missing, profile_input, profile_invalid, selection_invalid,

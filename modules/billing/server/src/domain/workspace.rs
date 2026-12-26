@@ -177,24 +177,24 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 fn valid_month(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 7
-        && bytes[4] == b'-'
-        && bytes[..4].iter().all(u8::is_ascii_digit)
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 7
+        && chars[4] == '-'
+        && chars[..4].iter().all(|character| character.is_ascii_digit())
         && matches!(
-            &bytes[5..],
-            b"01"
-                | b"02"
-                | b"03"
-                | b"04"
-                | b"05"
-                | b"06"
-                | b"07"
-                | b"08"
-                | b"09"
-                | b"10"
-                | b"11"
-                | b"12"
+            &chars[5..],
+            ['0', '1']
+                | ['0', '2']
+                | ['0', '3']
+                | ['0', '4']
+                | ['0', '5']
+                | ['0', '6']
+                | ['0', '7']
+                | ['0', '8']
+                | ['0', '9']
+                | ['1', '0']
+                | ['1', '1']
+                | ['1', '2']
         )
 }
 
@@ -218,7 +218,7 @@ fn valid_invoice_kind(value: &str) -> bool {
 }
 
 fn valid_invoice_lines(value: &str) -> bool {
-    if value.len() > LINE_LIMIT * 1024 {
+    if value.chars().count() > LINE_LIMIT * 1024 {
         return false;
     }
     serde_json::from_str::<Value>(value).is_ok_and(|parsed| {
@@ -252,7 +252,7 @@ fn validate_account(
         || account
             .card_json
             .as_ref()
-            .is_some_and(|value| value.len() > CARD_LIMIT)
+            .is_some_and(|value| value.chars().count() > CARD_LIMIT)
     {
         return Err(source_invalid());
     }
@@ -398,11 +398,11 @@ fn validate_invoices(
                 || invoice
                     .hosted_url
                     .as_ref()
-                    .is_some_and(|value| value.len() > 2048)
+                    .is_some_and(|value| value.chars().count() > 2048)
                 || invoice
                     .pdf_url
                     .as_ref()
-                    .is_some_and(|value| value.len() > 2048)
+                    .is_some_and(|value| value.chars().count() > 2048)
                 || invoice.due_at.is_some_and(|value| value < 0)
                 || invoice
                     .payment_state
@@ -456,7 +456,7 @@ fn validate_jobs(jobs: &[BillingJobView]) -> Result<(), BusinessError> {
                 || job
                     .last_error
                     .as_ref()
-                    .is_some_and(|value| value.len() > 4000)
+                    .is_some_and(|value| value.chars().count() > 4000)
         })
     {
         return Err(source_invalid());
@@ -509,4 +509,87 @@ pub fn validate_workspace(
     validate_jobs(&workspace.jobs)?;
     validate_legacy(&workspace.legacy)?;
     Ok(workspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn period() -> BillingPeriodView {
+        BillingPeriodView {
+            id: "period-1".into(),
+            month: "2026-11".into(),
+            start_at: 1,
+            end_at: 2,
+            plan_id: "platform_usage".into(),
+            plan_revision: 1,
+            support_satang: 0,
+            costs_complete: true,
+            closed_at: None,
+        }
+    }
+
+    fn invoice(hosted_url: String) -> BillingInvoiceView {
+        BillingInvoiceView {
+            id: "invoice-1".into(),
+            period_id: "period-1".into(),
+            kind: "main".into(),
+            status: "draft".into(),
+            total_satang: 0,
+            lines_json: "[]".into(),
+            stripe_id: None,
+            hosted_url: Some(hosted_url),
+            pdf_url: None,
+            due_at: None,
+            payment_state: None,
+            created_at: 1,
+            original_invoice_id: None,
+        }
+    }
+
+    #[test]
+    fn url_and_last_error_bounds_count_unicode_scalars() {
+        assert!(validate_invoices(&[invoice("ก".repeat(2048))], &[period()]).is_ok());
+        assert!(validate_invoices(&[invoice("😀".repeat(2048))], &[period()]).is_ok());
+        assert!(validate_invoices(&[invoice("ก".repeat(2049))], &[period()]).is_err());
+        let job = |last_error: String| BillingJobView {
+            id: "job-1".into(),
+            state: "pending".into(),
+            last_error: Some(last_error),
+        };
+        assert!(validate_jobs(&[job("😀".repeat(4000))]).is_ok());
+        assert!(validate_jobs(&[job("ก".repeat(4000))]).is_ok());
+        assert!(validate_jobs(&[job("ก".repeat(4001))]).is_err());
+    }
+
+    #[test]
+    fn lines_and_card_bounds_count_unicode_scalars() {
+        assert!(valid_invoice_lines(&format!("[\"{}\"]", "ก".repeat(2_000_000))));
+        assert!(!valid_invoice_lines(&format!(
+            "[\"{}\"]",
+            "ก".repeat(LINE_LIMIT * 1024 + 1)
+        )));
+        let account = |card_json: String| BillingAccountView {
+            holding_id: "h001".into(),
+            version: 0,
+            customer_id: None,
+            payment_mode: "manual".into(),
+            consent_at: None,
+            setup_state: None,
+            card_json: Some(card_json),
+        };
+        let holding = HoldingId::new("h001").unwrap();
+        assert!(validate_account(&Some(account("ก".repeat(CARD_LIMIT))), &holding).is_ok());
+        assert!(validate_account(&Some(account("😀".repeat(CARD_LIMIT + 1))), &holding).is_err());
+    }
+
+    #[test]
+    fn month_bound_counts_unicode_scalars() {
+        assert!(valid_month("2027-02"));
+        assert!(!valid_month("２０２７-０２"));
+        assert!(!valid_month("2027-0ก"));
+        assert!(!valid_month("😀027-02"));
+        assert!(!valid_month("2027-00"));
+        assert!(!valid_month("2027-13"));
+    }
 }

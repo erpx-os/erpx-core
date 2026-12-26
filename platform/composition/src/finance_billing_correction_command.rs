@@ -234,7 +234,7 @@ impl erpx_finance_server::public::finance_billing_correction_command_http::Finan
                                 (facts, Some(witness))
                             };
                             lock_finance_billing_correction_command_sources(c).await?;
-                            let actor = billing_correction_actor(&current);
+                            let actor = billing_correction_actor(current);
                             let result = prepare_billing_correction(
                                 c,
                                 &actor,
@@ -378,7 +378,7 @@ impl erpx_finance_server::public::finance_billing_correction_command_http::Finan
                                 (facts, Some(witness))
                             };
                             lock_finance_billing_correction_command_sources(c).await?;
-                            let actor = billing_correction_actor(&current);
+                            let actor = billing_correction_actor(current);
                             let now = clock.now().get();
                             let result = if action == "post" {
                                 erpx_finance_server::public::finance_billing_correction_command_http::FinanceBillingCorrectionDecideResult::Posted(
@@ -539,7 +539,7 @@ impl erpx_finance_server::public::finance_billing_correction_command_http::Finan
                                 (facts, Some(witness))
                             };
                             lock_finance_billing_correction_command_sources(c).await?;
-                            let actor = billing_correction_actor(&current);
+                            let actor = billing_correction_actor(current);
                             let result = prepare_business_billing_revision(
                                 c,
                                 &actor,

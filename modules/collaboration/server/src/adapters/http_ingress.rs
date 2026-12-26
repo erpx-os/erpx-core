@@ -69,7 +69,7 @@ pub(crate) fn valid_origin(host: &str, origin: &str) -> bool {
 }
 
 fn key_valid(value: &str) -> bool {
-    let len = value.len();
+    let len = value.chars().count();
     (8..=180).contains(&len)
         && value
             .bytes()

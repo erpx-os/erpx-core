@@ -161,7 +161,7 @@ impl SalesDeliveryCommand {
         let mut seen = std::collections::BTreeSet::new();
         for line in &self.lines {
             if line.line_id.is_empty()
-                || line.line_id.len() > 200
+                || line.line_id.chars().count() > 200
                 || !seen.insert(line.line_id.as_str())
                 || !(1..=MAX_SAFE).contains(&line.quantity_milli)
                 || line.allocations.len() > MAX_ALLOCATIONS
@@ -375,7 +375,7 @@ pub type SalesDeliveryOrderLine = crate::domain::receipt::ReceiptOrderLine;
 pub fn sales_delivery_number(request_hash: &str) -> Result<String, BusinessError> {
     let suffix = request_hash
         .get(..24)
-        .filter(|value| value.len() == 24)
+        .filter(|value| value.chars().count() == 24)
         .ok_or_else(source_invalid)?;
     Ok(format!("DN-{}", suffix.to_uppercase()))
 }

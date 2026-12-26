@@ -7,6 +7,8 @@ use sqlx::{Connection, PgConnection};
 use std::future::Future;
 type Error = PgTransactionError<BusinessError>;
 type Unit = (String, i32, String, String);
+type RetainedQualityRow = (String, Vec<Value>, (Option<Value>, Option<Value>));
+type RetainedQualityCountRow = (String, Vec<Value>, (Vec<Value>, Vec<Value>));
 const MESSAGE: &str = "Quality handoff: review the source record";
 fn changed() -> Error {
     BusinessError::new(
@@ -166,7 +168,7 @@ pub async fn stage_quality_notifications<S: PgQualityNotificationSource>(
 pub struct RetainedQualityNotifications {
     unit: Unit,
     facts: QualityNotificationFacts,
-    retained: Vec<(String, Vec<Value>, (Option<Value>, Option<Value>))>,
+    retained: Vec<RetainedQualityRow>,
 }
 impl RetainedQualityNotifications {
     pub async fn require_current<S: PgQualityNotificationSource>(
@@ -375,7 +377,7 @@ async fn stage_quality_count_notices_inner<S: PgQualityCountNoticeSource>(
 pub struct RetainedQualityCountNotices {
     unit: Unit,
     facts: QualityCountNoticeFacts,
-    retained: Vec<(String, Vec<Value>, (Vec<Value>, Vec<Value>))>,
+    retained: Vec<RetainedQualityCountRow>,
     child_prefix: Vec<Value>,
 }
 impl RetainedQualityCountNotices {

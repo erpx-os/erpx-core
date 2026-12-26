@@ -1,6 +1,6 @@
 import {nativeFinanceReadAll} from './native-finance-read';
 import {financeSourceAccess} from "@erpx/finance-server/adapters/source-purchases";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { createFinanceExpansionWork, type DueWorkRow, type CloseWorkPeriod } from '@erpx/finance-server/application/expansion-work';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { requirePermission } from '@erpx/identity-access-server/public/iam-permissions';

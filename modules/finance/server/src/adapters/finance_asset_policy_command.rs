@@ -382,7 +382,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -514,11 +514,10 @@ pub fn validate_run_input(input: &AssetPolicyRunInput) -> Result<PreparedRun, Bu
     {
         return Err(fail());
     }
-    if let Some(month) = &input.depreciation_month {
-        if !valid_depreciation_month(month) {
+    if let Some(month) = &input.depreciation_month
+        && !valid_depreciation_month(month) {
             return Err(fail());
         }
-    }
     let usage_evidence = match &input.usage_evidence {
         Some(text) => Some(trimmed_in_range(text, 3, 2000).ok_or_else(fail)?),
         None => None,
@@ -589,7 +588,7 @@ fn policy_json(policy: &DepreciationPolicy) -> String {
 /// present through its schema default, books in client order).
 fn policy_input_json(prepared: &PreparedPolicy) -> String {
     let mut out = String::from("{");
-    let mut push = |out: &mut String, first: &mut bool, key: &str, raw: String| {
+    let push = |out: &mut String, first: &mut bool, key: &str, raw: String| {
         if !*first {
             out.push(',');
         }
@@ -886,25 +885,38 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct CommitReceiptParams<'a, T> {
+    c: &'a mut PgConnection,
+    actor: &'a FinanceAssetPolicyCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 /// Commit the workflow receipt envelope on the caller's unit
 /// through the admitted `finance_command_receipt` kind, with the
 /// retained TS `nativeFinanceCommit` values. The business writes
 /// already executed on this unit share its transaction, so
 /// receipt and effects commit or roll back together.
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &FinanceAssetPolicyCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
-) -> Result<T, Error>
+async fn commit_receipt<T>(params: CommitReceiptParams<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitReceiptParams {
+        c,
+        actor,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = params;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1049,18 +1061,15 @@ struct EditionRow {
 }
 
 struct RunRow {
-    id: String,
     asset_id: String,
     policy_id: String,
     ordinal: i64,
-    entry_date: String,
     version: i64,
     status: String,
     input_json: String,
     result_json: String,
     source_hash: String,
     journal_ids_json: String,
-    reversal_ids_json: String,
     prepared_by: String,
 }
 
@@ -1093,7 +1102,6 @@ struct PostedRunRow {
 }
 
 struct PeriodRow {
-    id: String,
     state: String,
     start_date: String,
     end_date: String,
@@ -1222,18 +1230,15 @@ async fn read_run(c: &mut PgConnection, id: &str, company: &str) -> Result<Optio
         .await?;
     row.map(|row| {
         Ok(RunRow {
-            id: row.try_get("id")?,
             asset_id: row.try_get("asset_id")?,
             policy_id: row.try_get("policy_id")?,
             ordinal: row.try_get("ordinal")?,
-            entry_date: row.try_get("entry_date")?,
             version: row.try_get("version")?,
             status: row.try_get("status")?,
             input_json: row.try_get("input_json")?,
             result_json: row.try_get("result_json")?,
             source_hash: row.try_get("source_hash")?,
             journal_ids_json: row.try_get("journal_ids_json")?,
-            reversal_ids_json: row.try_get("reversal_ids_json")?,
             prepared_by: row.try_get("prepared_by")?,
         })
     })
@@ -1393,7 +1398,6 @@ async fn read_period(
         .await?;
     row.map(|row| {
         Ok(PeriodRow {
-            id: row.try_get("id")?,
             state: row.try_get("state")?,
             start_date: row.try_get("start_date")?,
             end_date: row.try_get("end_date")?,
@@ -1666,7 +1670,6 @@ struct LegacyRow {
 }
 
 struct CarryingRunRow {
-    id: String,
     ordinal: i64,
     status: String,
     result_json: String,
@@ -1876,7 +1879,6 @@ async fn carrying_evidence(
     let mut runs: Vec<CarryingRunRow> = Vec::new();
     for row in run_rows {
         runs.push(CarryingRunRow {
-            id: row.try_get("id")?,
             ordinal: row.try_get("ordinal")?,
             status: row.try_get("status")?,
             result_json: row.try_get("result_json")?,
@@ -1887,7 +1889,7 @@ async fn carrying_evidence(
         });
     }
     let mut ids: Vec<String> = Vec::new();
-    let mut push_id = |ids: &mut Vec<String>, value: &str| {
+    let push_id = |ids: &mut Vec<String>, value: &str| {
         if !ids.iter().any(|existing| existing == value) {
             ids.push(value.to_owned());
         }
@@ -2149,11 +2151,10 @@ async fn carrying_evidence(
                 let mut adjustment_ids: Vec<String> = Vec::new();
                 for adjustment in &adjustments {
                     for candidate in [&adjustment.journal_id, &adjustment.reversal_journal_id] {
-                        if let Some(id) = candidate {
-                            if !ids.contains(id) {
+                        if let Some(id) = candidate
+                            && !ids.contains(id) {
                                 push_id(&mut adjustment_ids, id);
                             }
-                        }
                     }
                 }
                 let adjustment_lines = read_carrying_lines(c, &adjustment_ids).await?;
@@ -2179,16 +2180,17 @@ async fn carrying_evidence(
                         )
                     })
                     .collect();
+                let restored_json = format!(
+                    "[{}]",
+                    restored.iter().map(opening_json).collect::<Vec<_>>().join(",")
+                );
                 proof_entries.push(format!(
                     "{{\"start\":{{\"id\":{},\"effective_date\":{},\"opening_hash\":{}}},\"opening\":{},\"mappedOpening\":{},\"projections\":[{}],\"adjustments\":[{}]}}",
                     json_string(&start.id),
                     json_string(&start.effective_date),
                     json_string(&start.opening_hash),
                     opening_body,
-                    format!(
-                        "[{}]",
-                        restored.iter().map(opening_json).collect::<Vec<_>>().join(",")
-                    ),
+                    restored_json,
                     proof_projections.join(","),
                     proof_adjustments.join(","),
                 ));
@@ -2262,11 +2264,10 @@ async fn carrying_evidence(
         if run.entry_date > latest_accounting_date {
             latest_accounting_date = run.entry_date.clone();
         }
-        if let Some(reversal_date) = &run.reversal_entry_date {
-            if reversal_date.as_str() > latest_accounting_date.as_str() {
+        if let Some(reversal_date) = &run.reversal_entry_date
+            && reversal_date.as_str() > latest_accounting_date.as_str() {
                 latest_accounting_date = reversal_date.clone();
             }
-        }
     }
     Ok(CarryingEvidence {
         latest_accounting_date,
@@ -2289,7 +2290,6 @@ fn carrying_json(evidence: &CarryingEvidence) -> String {
 }
 
 struct PolicyEvidence {
-    asset: AssetRow,
     parent: Option<EditionRow>,
     basis: StoredBasis,
     hash: String,
@@ -2323,17 +2323,16 @@ async fn policy_evidence(
         Some(parent_id) => Some(get_edition(c, actor, parent_id).await?),
         None => None,
     };
-    if let Some(parent) = &parent {
-        if parent.status != "active"
+    if let Some(parent) = &parent
+        && (parent.status != "active"
             || Some(parent.version) != input.parent_version
-            || parent.asset_id != asset.id
+            || parent.asset_id != asset.id)
         {
             return Err(conflict(
                 "ASSET_POLICY_CHANGED",
                 "Amend the active policy using its current version.",
             ));
         }
-    }
     if parent.is_none()
         && (!history.is_empty()
             || ((legacy > 0 || asset.accumulated_depreciation_minor != 0)
@@ -2398,7 +2397,6 @@ async fn policy_evidence(
         basis: carrying.basis,
         hash: sha256_hex(&hash_input),
         parent,
-        asset,
     })
 }
 
@@ -2657,7 +2655,6 @@ fn journal_line(
 }
 
 struct PreparedJournal {
-    journal_id: String,
     source_type: String,
     chart_id: String,
     lines: Vec<JournalLineDraft>,
@@ -2667,10 +2664,7 @@ struct PreparedJournal {
 /// whose delta against the primary amount is nonzero (secondary
 /// books journal only the delta). Keyed `journal-{key}:{n}` in
 /// book order, skipping zero-delta books.
-fn build_journals(
-    evidence: &RunEvidence,
-    command: &CommandKey,
-) -> Result<Vec<PreparedJournal>, Error> {
+fn build_journals(evidence: &RunEvidence) -> Result<Vec<PreparedJournal>, Error> {
     let dimensions = dimensions_json(&evidence.definition.dimensions);
     let primary_amount = units_of(&evidence.primary_amount)?;
     let mut output: Vec<PreparedJournal> = Vec::new();
@@ -2702,9 +2696,7 @@ fn build_journals(
             journal_line(&book.expense_account, &absolute, positive, &dimensions)?,
             journal_line(&book.accumulated_account, &absolute, !positive, &dimensions)?,
         ];
-        let subkey = format!("{}:{}", command.as_str(), output.len());
         output.push(PreparedJournal {
-            journal_id: format!("journal-{subkey}"),
             source_type: source_type.to_owned(),
             chart_id: book.chart_id.clone(),
             lines,
@@ -2713,22 +2705,34 @@ fn build_journals(
     Ok(output)
 }
 
+struct ValidateJournalParams<'a> {
+    c: &'a mut PgConnection,
+    actor: &'a FinanceAssetPolicyCommandActor,
+    chart_id: &'a str,
+    period_id: &'a str,
+    entry_date: &'a str,
+    currency: &'a str,
+    lines: &'a [JournalLineDraft],
+    subkey: &'a str,
+}
+
 /// TS journal preparation retained checks (chart, period, money
 /// scale, line balance, active posting accounts), specialised to
 /// the identity FX: book evidence has already pinned every
 /// journal currency to its chart base currency, so the
 /// functional rate is exactly 1_000_000 micros. Returns the
 /// key-derived journal id and number for `subkey`.
-async fn validate_journal(
-    c: &mut PgConnection,
-    actor: &FinanceAssetPolicyCommandActor,
-    chart_id: &str,
-    period_id: &str,
-    entry_date: &str,
-    currency: &str,
-    lines: &[JournalLineDraft],
-    subkey: &str,
-) -> Result<(String, String), Error> {
+async fn validate_journal(params: ValidateJournalParams<'_>) -> Result<(String, String), Error> {
+    let ValidateJournalParams {
+        c,
+        actor,
+        chart_id,
+        period_id,
+        entry_date,
+        currency,
+        lines,
+        subkey,
+    } = params;
     let chart_sql = plan_sql(RD_ACTIVE_CHART_BASE_CURRENCY, 2).await?;
     let chart = sqlx::query(sqlx::AssertSqlSafe(chart_sql))
         .bind(chart_id)
@@ -2847,16 +2851,16 @@ async fn insert_journal(
     subkey: &str,
     now: i64,
 ) -> Result<String, Error> {
-    let (journal_id, number) = validate_journal(
+    let (journal_id, number) = validate_journal(ValidateJournalParams {
         c,
         actor,
-        &prepared.chart_id,
+        chart_id: &prepared.chart_id,
         period_id,
         entry_date,
         currency,
-        &prepared.lines,
+        lines: &prepared.lines,
         subkey,
-    )
+    })
     .await?;
     let result = sqlx::query(
         "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,is_opening,status,created_by,posted_by,posted_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
@@ -3239,30 +3243,44 @@ pub async fn prepare_asset_policy(
         version: 1,
     };
     let hash = fingerprint(actor, PREPARE_OPERATION, &id, &input_json);
-    commit_receipt(
+    commit_receipt(CommitReceiptParams {
         c,
         actor,
-        PREPARE_OPERATION,
-        &id,
-        1,
-        &hash,
+        operation: PREPARE_OPERATION,
+        record_id: &id,
+        version: 1,
+        request_hash: &hash,
         command,
         now,
-        &result,
-    )
+        result: &result,
+    })
     .await
 }
 
+pub struct DecideAssetPolicyParams<'a> {
+    pub c: &'a mut PgConnection,
+    pub actor: &'a FinanceAssetPolicyCommandActor,
+    pub facts: &'a FinanceAssetPolicyCommandFacts,
+    pub command: &'a CommandKey,
+    pub edition_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a AssetPolicyDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_asset_policy(
-    c: &mut PgConnection,
-    actor: &FinanceAssetPolicyCommandActor,
-    facts: &FinanceAssetPolicyCommandFacts,
-    command: &CommandKey,
-    edition_id: &str,
-    action: &str,
-    input: &AssetPolicyDecisionInput,
-    now: i64,
+    params: DecideAssetPolicyParams<'_>,
 ) -> Result<DecidedAssetPolicyResult, Error> {
+    let DecideAssetPolicyParams {
+        c,
+        actor,
+        facts,
+        command,
+        edition_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3320,17 +3338,17 @@ pub async fn decide_asset_policy(
         version: decision.expected_version + 1,
     };
     let hash = fingerprint(actor, operation, edition_id, &input_json);
-    commit_receipt(
+    commit_receipt(CommitReceiptParams {
         c,
         actor,
         operation,
-        edition_id,
-        decision.expected_version + 1,
-        &hash,
+        record_id: edition_id,
+        version: decision.expected_version + 1,
+        request_hash: &hash,
         command,
         now,
-        &result,
-    )
+        result: &result,
+    })
     .await
 }
 
@@ -3365,18 +3383,18 @@ pub async fn prepare_asset_policy_run(
     let evidence = run_evidence(c, actor, &policy, &run).await?;
     // Draft journals are validated and discarded, exactly like
     // the TS ports (see module docs).
-    let journals = build_journals(&evidence, command)?;
+    let journals = build_journals(&evidence)?;
     for (index, prepared) in journals.iter().enumerate() {
-        validate_journal(
+        validate_journal(ValidateJournalParams {
             c,
             actor,
-            &prepared.chart_id,
-            &run.period_id,
-            &run.entry_date,
-            &evidence.asset.currency,
-            &prepared.lines,
-            &format!("{}:{index}", command.as_str()),
-        )
+            chart_id: &prepared.chart_id,
+            period_id: &run.period_id,
+            entry_date: &run.entry_date,
+            currency: &evidence.asset.currency,
+            lines: &prepared.lines,
+            subkey: &format!("{}:{index}", command.as_str()),
+        })
         .await?;
     }
     insert_run_row(
@@ -3397,17 +3415,17 @@ pub async fn prepare_asset_policy_run(
         result: evidence.result.clone(),
     };
     let hash = fingerprint(actor, RUN_PREPARE_OPERATION, &run_id, &wrapper_json);
-    commit_receipt(
+    commit_receipt(CommitReceiptParams {
         c,
         actor,
-        RUN_PREPARE_OPERATION,
-        &run_id,
-        1,
-        &hash,
+        operation: RUN_PREPARE_OPERATION,
+        record_id: &run_id,
+        version: 1,
+        request_hash: &hash,
         command,
         now,
-        &result,
-    )
+        result: &result,
+    })
     .await
 }
 
@@ -3470,7 +3488,7 @@ pub async fn decide_asset_policy_run(
                 "Asset, policy or book evidence changed. Reject and prepare again.",
             ));
         }
-        let journals = build_journals(evidence, command)?;
+        let journals = build_journals(evidence)?;
         let mut stored_refs: Vec<String> = Vec::new();
         for (index, prepared) in journals.iter().enumerate() {
             let journal_id = insert_journal(
@@ -3518,6 +3536,14 @@ pub async fn decide_asset_policy_run(
                 .collect::<Vec<_>>()
                 .join(",")
         );
+        let journal_ids_json = format!(
+            "[{}]",
+            journal_ids
+                .iter()
+                .map(|id| json_string(id))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         let payload = format!(
             "{{\"policyId\":{},\"runId\":{},\"ordinal\":{},\"units\":{},\"books\":{},\"journalIds\":{}}}",
             json_string(&policy.id),
@@ -3525,14 +3551,7 @@ pub async fn decide_asset_policy_run(
             evidence.result.ordinal,
             evidence.result.units,
             payload_books,
-            format!(
-                "[{}]",
-                journal_ids
-                    .iter()
-                    .map(|id| json_string(id))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
+            journal_ids_json,
         );
         insert_asset_event(
             c,
@@ -3575,17 +3594,17 @@ pub async fn decide_asset_policy_run(
         journal_ids,
     };
     let hash = fingerprint(actor, operation, run_id, &input_json);
-    commit_receipt(
+    commit_receipt(CommitReceiptParams {
         c,
         actor,
         operation,
-        run_id,
-        decision.expected_version + 1,
-        &hash,
+        record_id: run_id,
+        version: decision.expected_version + 1,
+        request_hash: &hash,
         command,
         now,
-        &result,
-    )
+        result: &result,
+    })
     .await
 }
 
@@ -3707,17 +3726,17 @@ pub async fn reverse_asset_policy_run(
         reversal_journal_ids: reversal_ids,
     };
     let hash = fingerprint(actor, REVERSE_OPERATION, run_id, &input_json);
-    commit_receipt(
+    commit_receipt(CommitReceiptParams {
         c,
         actor,
-        REVERSE_OPERATION,
-        run_id,
-        reversal.expected_version + 1,
-        &hash,
+        operation: REVERSE_OPERATION,
+        record_id: run_id,
+        version: reversal.expected_version + 1,
+        request_hash: &hash,
         command,
         now,
-        &result,
-    )
+        result: &result,
+    })
     .await
 }
 

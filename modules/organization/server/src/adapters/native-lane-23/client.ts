@@ -91,7 +91,7 @@ type Configuration = Readonly<{
 
 const MAX_HOLDINGS = 64;
 const MAX_ROWS = 20_000;
-const MAX_IDENTIFIER_BYTES = 200;
+const MAX_IDENTIFIER_SCALARS = 200;
 const CONTEXT_HEADERS = [
   'cookie',
   'origin',
@@ -129,7 +129,7 @@ const headersLike = (value: unknown): value is Headers =>
   typeof (value as { get?: unknown } | null)?.get === 'function';
 
 const identifier = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && new TextEncoder().encode(value).length <= MAX_IDENTIFIER_BYTES;
+  typeof value === 'string' && value.length > 0 && [...value].length <= MAX_IDENTIFIER_SCALARS;
 
 const nullableIdentifier = (value: unknown): value is string | null =>
   value === null || identifier(value);

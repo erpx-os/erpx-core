@@ -8,6 +8,7 @@
 //! passthrough) on the caller's Holding transaction. Distinct
 //! from the people-grants preview/apply surface.
 pub use crate::adapters::iam_grants::{
-    CONTRACT_VERSION, IamGrantActor, IamGrantInput, IamGrantRoleFact, insert_iam_grant,
+    CONTRACT_VERSION, IamGrantActor, IamGrantInput, IamGrantInsert, IamGrantRoleFact,
+    insert_iam_grant,
     parse_iam_grant_input, validate_iam_grant,
 };

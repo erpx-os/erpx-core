@@ -41,7 +41,7 @@ impl TaskRerouteInput {
             instance_version: wire.instance_version,
         };
         if input.approver_user_id.is_empty()
-            || input.approver_user_id.len() > MAX_TEXT
+            || input.approver_user_id.chars().count() > MAX_TEXT
             || input.approver_user_id.chars().any(char::is_control)
             || !(MIN_REASON..=MAX_REASON).contains(&input.reason.chars().count())
             || input.reason.contains('\0')
@@ -174,4 +174,29 @@ pub fn plan_task_reroute(
             .clone()
             .unwrap_or_else(|| format!("{}_{}", instance.phase, step.ordinal)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approver_bound_counts_unicode_scalars() {
+        let at_limit = serde_json::json!({
+            "approverUserId": "é".repeat(MAX_TEXT),
+            "reason": "abc",
+            "expectedVersion": 1,
+            "instanceVersion": 1
+        })
+        .to_string();
+        assert!(TaskRerouteInput::parse(&at_limit).is_ok());
+        let over_limit = serde_json::json!({
+            "approverUserId": "é".repeat(MAX_TEXT + 1),
+            "reason": "abc",
+            "expectedVersion": 1,
+            "instanceVersion": 1
+        })
+        .to_string();
+        assert!(TaskRerouteInput::parse(&over_limit).is_err());
+    }
 }

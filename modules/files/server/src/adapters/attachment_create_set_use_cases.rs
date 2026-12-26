@@ -253,9 +253,9 @@ where
     {
         return Ok(Some(row));
     }
-    Ok(ports
+    ports
         .read_set_alias(c, reader.company_id().as_str(), reader.user_id(), id)
-        .await?)
+        .await
 }
 
 async fn set_view_of<C, P>(
@@ -282,6 +282,13 @@ where
     Ok(set_view(row, links, sanitization_attested))
 }
 
+pub struct CreateSetCall<'a> {
+    pub idempotency_key: &'a str,
+    pub environment: &'a AttachmentCreateSetEnvironment,
+    pub compatibility_adapter: bool,
+    pub now: i64,
+}
+
 /// Create one draft attachment set, mirroring TS `createAttachmentSet`
 /// exactly, including gate order. A recorded replay opens no new intake
 /// and therefore skips the scanner gate, as retained.
@@ -290,14 +297,17 @@ pub async fn create_attachment_set<C, P>(
     ports: &P,
     reader: &AttachmentReader,
     input: &CreateAttachmentSetInput,
-    idempotency_key: &str,
-    environment: &AttachmentCreateSetEnvironment,
-    compatibility_adapter: bool,
-    now: i64,
+    call: CreateSetCall<'_>,
 ) -> Result<AttachmentSetView, Error>
 where
     P: AttachmentSetCreatePorts<C>,
 {
+    let CreateSetCall {
+        idempotency_key,
+        environment,
+        compatibility_adapter,
+        now,
+    } = call;
     if input.target_type == "project" {
         return Err(unavailable(
             "NATIVE_PROJECT_FILES_REQUIRED",
@@ -769,10 +779,12 @@ mod tests {
                 &ports,
                 &reader,
                 &input,
-                "key-1",
-                &environment,
-                false,
-                100,
+                CreateSetCall {
+                    idempotency_key: "key-1",
+                    environment: &environment,
+                    compatibility_adapter: false,
+                    now: 100,
+                },
             )
             .await
         })

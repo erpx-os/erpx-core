@@ -24,6 +24,9 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2 AND authority_json::jsonb->>'companyId'=$3 AND authority_json::jsonb->>'assignmentId'=$4 AND authority_json::jsonb->>'userId'=$5";
+const RECEIPT_EXISTS_SQL: &str = "SELECT 1 FROM command_receipts WHERE command_id=$1";
+
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
@@ -322,13 +325,22 @@ impl WorkforceCommandRepository for PgWorkforceCommand<'_> {
     ) -> WorkforceCommandFuture<'b, Option<StoredWorkforceReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-            )
-            .bind(key)
-            .fetch_optional(&mut *self.connection)
-            .await?;
+            let row = sqlx::query(RECEIPT_SQL)
+                .bind(key)
+                .bind(&self.user_id)
+                .bind(self.company.as_str())
+                .bind(&self.assignment_id)
+                .bind(&self.user_id)
+                .fetch_optional(&mut *self.connection)
+                .await?;
             let Some(row) = row else {
+                let exists = sqlx::query_scalar::<_, i32>(RECEIPT_EXISTS_SQL)
+                    .bind(key)
+                    .fetch_optional(&mut *self.connection)
+                    .await?;
+                if exists.is_some() {
+                    return Err(idempotency_conflict().into());
+                }
                 return Ok(None);
             };
             let request_hash = row.try_get::<String, _>("request_hash")?;
@@ -1086,5 +1098,23 @@ impl<'c> PgWorkforceReader<'c> {
             branch_id: row.try_get("branch_id")?,
             department_id: row.try_get("department_id")?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RECEIPT_EXISTS_SQL, RECEIPT_SQL};
+
+    #[test]
+    fn receipt_replay_is_scoped_to_persisted_actor_before_decode() {
+        assert!(RECEIPT_SQL.contains("command_id=$1"));
+        assert!(RECEIPT_SQL.contains("actor_id=$2"));
+        assert!(RECEIPT_SQL.contains("authority_json::jsonb->>'companyId'=$3"));
+        assert!(RECEIPT_SQL.contains("authority_json::jsonb->>'assignmentId'=$4"));
+        assert!(RECEIPT_SQL.contains("authority_json::jsonb->>'userId'=$5"));
+        assert!(!RECEIPT_SQL.contains('?'));
+        assert!(RECEIPT_EXISTS_SQL.contains("command_id=$1"));
+        assert!(!RECEIPT_EXISTS_SQL.contains("result_json"));
+        assert!(!RECEIPT_EXISTS_SQL.contains('?'));
     }
 }

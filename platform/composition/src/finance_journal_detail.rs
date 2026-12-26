@@ -26,8 +26,12 @@ use erpx_finance_server::public::{
     sales_invoice_list::*,
     sales_receipts::*,
     sales_workspace::{
-        lock_sales_workspace_sources, read_sales_workspace, SalesWorkspace,
-        SalesWorkspaceCommercePort, SalesWorkspaceQuery,
+        lock_sales_workspace_sources, read_sales_workspace, SalesDocumentsPageRequest,
+        SalesWorkspace, SalesWorkspaceCommercePort, SalesWorkspaceQuery,
+    },
+    receivable_post::{
+        PgReceivablePostSource, ReceivablePostResult, ReceivablePostSourceFacts,
+        lock_receivable_post_sources, post_receivable_invoice_with_source,
     },
     supplier_bill::*,
 };
@@ -46,6 +50,7 @@ use erpx_finance_server::public::company_money::{
     quote_money_conversion, MONEY_PREFERENCE_OPERATION, MONEY_RATE_OPERATION,
     MONEY_SCALE_OPERATION,
 };
+use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_owner_write_application::{
     OwnerWriteRepository, execute_command,
 };
@@ -228,6 +233,12 @@ pub struct FinanceSalesInvoiceListReadResponse {
 }
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+pub struct FinanceSalesWorkspaceReadResponse {
+    pub data: SalesWorkspace,
+    pub context: FinanceRenderedWorkContext,
+}
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct FinanceSalesInvoiceCreateResponse {
     pub data: SalesInvoiceCreateResult,
 }
@@ -260,6 +271,11 @@ pub struct FinanceSupplierBillVoidResponse {
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct FinanceSupplierBillPostResponse {
     pub data: SupplierBillPostResult,
+}
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+pub struct FinanceReceivablePostResponse {
+    pub data: ReceivablePostResult,
 }
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
@@ -298,6 +314,13 @@ pub struct FinancePeriodCloseWorkspaceResponse {
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct FinanceInvoicePageResponse {
     pub data: InvoicePage,
+    pub context: FinanceRenderedWorkContext,
+}
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+pub struct FinanceInvoiceDetailResponse {
+    #[cfg_attr(feature="contracts",ts(type="Record<string, unknown>"),schema(value_type=Object))]
+    pub data: serde_json::Value,
     pub context: FinanceRenderedWorkContext,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -887,6 +910,20 @@ impl HoldingWorkSourcePreparation for SupplierBillPostSources {
 }
 
 #[derive(Clone)]
+struct ReceivablePostSources;
+impl HoldingWorkSourcePreparation for ReceivablePostSources {
+    fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            erpx_commerce_server::public::finance_payable_source::lock_commerce_payable_sources(c)
+                .await?;
+            lock_commercial_authority_sources(c).await?;
+            lock_receivable_post_sources(c).await?;
+            Ok(())
+        })
+    }
+}
+
+#[derive(Clone)]
 struct SupplierBillReadSources;
 impl HoldingWorkSourcePreparation for SupplierBillReadSources {
     fn prepare<'c>(&'c self, c: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
@@ -969,6 +1006,58 @@ impl PgSupplierBillSource for FinanceSupplierBillSource {
     }
 }
 
+struct FinanceReceivablePostSource;
+impl PgReceivablePostSource for FinanceReceivablePostSource {
+    fn load(
+        &mut self,
+        c: &mut PgConnection,
+        company_id: &str,
+        source_type: &str,
+        source_id: &str,
+    ) -> impl std::future::Future<Output = Result<Option<ReceivablePostSourceFacts>, Error>> + Send
+    {
+        Box::pin(async move {
+            match source_type {
+                "commerce_fulfillment" => {
+                    let source = erpx_commerce_server::public::finance_payable_source::load_commerce_payable_source(
+                        c, company_id, source_id,
+                    )
+                    .await
+                    .map_err(PgTransactionError::Business)?;
+                    match source {
+                        None => Ok(None),
+                        Some(source) => {
+                            let posted = if source.completion_kind == "service" {
+                                true
+                            } else if let Some(journal_id) = source.journal_id.as_deref() {
+                                sqlx::query_scalar::<_, bool>(
+                                    "SELECT EXISTS(SELECT 1 FROM finance_journals \
+                                     WHERE id=$1 AND company_id=$2 AND status='posted')",
+                                )
+                                .bind(journal_id)
+                                .bind(company_id)
+                                .fetch_one(&mut *c)
+                                .await?
+                            } else {
+                                false
+                            };
+                            Ok(Some(ReceivablePostSourceFacts {
+                                source_type: "commerce_fulfillment".into(),
+                                source_id: source.fulfillment_id,
+                                source_version: source.fulfillment_version,
+                                status: source.order_kind,
+                                invoice_id: source.invoice_id,
+                                posted,
+                            }))
+                        }
+                    }
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+}
+
 struct FinanceSupplierBillMatch;
 impl PgSupplierBillMatch for FinanceSupplierBillMatch {
     fn load(
@@ -1022,38 +1111,35 @@ impl PgSupplierBillMatch for FinanceSupplierBillMatch {
         &mut self,
         c: &mut PgConnection,
         company_id: &str,
-        match_id: &str,
-        expected_version: i64,
-        invoice_id: &str,
-        actor_id: &str,
-        command_id: &str,
-        now: i64,
-        branch_id: &str,
-        department_id: Option<&str>,
+        post: SupplierBillMatchStagePost<'_>,
     ) -> impl std::future::Future<Output = Result<(), Error>> + Send {
         Box::pin(async move {
             erpx_procurement_server::public::finance_supplier_bill_match::stage_procurement_supplier_bill_match_post(
                 c,
-                company_id,
-                match_id,
-                expected_version,
-                invoice_id,
-                actor_id,
-                command_id,
-                now,
+                &erpx_procurement_server::public::finance_supplier_bill_match::SupplierBillMatchPost {
+                    company_id,
+                    match_id: post.match_id,
+                    expected_version: post.expected_version,
+                    invoice_id: post.invoice_id,
+                    actor_id: post.actor_id,
+                    command_id: post.command_id,
+                    now: post.now,
+                },
             )
             .await
             .map_err(PgTransactionError::Business)?;
             erpx_collaboration_server::public::supplier_bill_match_notification::stage_supplier_bill_match_notification(
                 c,
-                company_id,
-                match_id,
-                expected_version + 1,
-                "posted",
-                branch_id,
-                department_id,
-                command_id,
-                now,
+                erpx_collaboration_server::public::supplier_bill_match_notification::BillMatchNotification {
+                    company_id,
+                    match_id: post.match_id,
+                    version: post.expected_version + 1,
+                    status: "posted",
+                    branch_id: post.branch_id,
+                    department_id: post.department_id,
+                    command_id: post.command_id,
+                    now: post.now,
+                },
             )
             .await
             .map_err(PgTransactionError::Business)
@@ -1063,40 +1149,36 @@ impl PgSupplierBillMatch for FinanceSupplierBillMatch {
         &mut self,
         c: &mut PgConnection,
         company_id: &str,
-        match_id: &str,
-        expected_version: i64,
-        invoice_id: &str,
-        actor_id: &str,
-        command_id: &str,
-        now: i64,
-        reason: &str,
-        branch_id: &str,
-        department_id: Option<&str>,
+        ret: SupplierBillMatchStageReturn<'_>,
     ) -> impl std::future::Future<Output = Result<(), Error>> + Send {
         Box::pin(async move {
             erpx_procurement_server::public::finance_supplier_bill_match::stage_procurement_supplier_bill_match_return(
                 c,
-                company_id,
-                match_id,
-                expected_version,
-                invoice_id,
-                actor_id,
-                command_id,
-                now,
-                reason,
+                &erpx_procurement_server::public::finance_supplier_bill_match::SupplierBillMatchReturn {
+                    company_id,
+                    match_id: ret.match_id,
+                    expected_version: ret.expected_version,
+                    invoice_id: ret.invoice_id,
+                    actor_id: ret.actor_id,
+                    command_id: ret.command_id,
+                    now: ret.now,
+                    reason: ret.reason,
+                },
             )
             .await
             .map_err(PgTransactionError::Business)?;
             erpx_collaboration_server::public::supplier_bill_match_notification::stage_supplier_bill_match_notification(
                 c,
-                company_id,
-                match_id,
-                expected_version + 1,
-                "returned",
-                branch_id,
-                department_id,
-                command_id,
-                now,
+                erpx_collaboration_server::public::supplier_bill_match_notification::BillMatchNotification {
+                    company_id,
+                    match_id: ret.match_id,
+                    version: ret.expected_version + 1,
+                    status: "returned",
+                    branch_id: ret.branch_id,
+                    department_id: ret.department_id,
+                    command_id: ret.command_id,
+                    now: ret.now,
+                },
             )
             .await
             .map_err(PgTransactionError::Business)
@@ -1316,13 +1398,16 @@ impl SalesWorkspaceCommercePort for SalesWorkspaceCommerce {
     fn sales_documents_page<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        view: &'a str,
-        q: &'a str,
-        status: &'a str,
-        start_date: Option<&'a str>,
-        end_date: Option<&'a str>,
-        cursor: Option<&'a str>,
+        request: SalesDocumentsPageRequest<'a>,
     ) -> erpx_finance_server::public::sales_workspace::SalesWorkspaceCommerceFuture<'a> {
+        let SalesDocumentsPageRequest {
+            view,
+            q,
+            status,
+            start_date,
+            end_date,
+            cursor,
+        } = request;
         Box::pin(async move {
             // TS `requireCommercePurchasedRead` (purchase-boundary.ts:88):
             // the commerce env mode gates a history-purpose purchase
@@ -1643,12 +1728,27 @@ fn admit_reply(reply: &ReadResponse) -> Result<(), BusinessError> {
         )
     })
 }
+fn require_journal_actor_company(
+    actor: &FinanceActor,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    if &actor.company_id != company {
+        return Err(scope());
+    }
+    Ok(())
+}
 fn scope() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
         "JOURNAL_NOT_FOUND",
         "Journal not found.",
     )
+}
+pub struct DecideSupplierBatchArgs {
+    pub command: CommandKey,
+    pub id: String,
+    pub decision: &'static str,
+    pub body: erpx_finance_server::public::supplier_batch::SupplierBatchDecisionInput,
 }
 pub struct FinanceJournalDetailService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
@@ -1962,7 +2062,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &PurchaseRequest {
                                 capabilities: vec!["finance.accounting".into()],
                                 purpose: CapabilityPurpose::History,
-                                mode: PackageEnforcementMode::Enforced,
+                                mode: configuration.purchase_mode(),
                             },
                             clock.now(),
                         )
@@ -2084,7 +2184,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                     &PurchaseRequest {
                         capabilities: vec![capability.into()],
                         purpose,
-                        mode: PackageEnforcementMode::Enforced,
+                        mode: configuration.purchase_mode(),
                     },
                     now,
                 )
@@ -2159,7 +2259,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
             &PurchaseRequest {
                 capabilities: vec![capability.into()],
                 purpose,
-                mode: PackageEnforcementMode::Enforced,
+                mode: configuration.purchase_mode(),
             },
             now,
         )
@@ -2518,7 +2618,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                                 .clone()
                                 .unwrap_or_else(|| "USD".to_owned()),
                             display_currency: preference
-                                .or_else(|| settings)
+                                .or(settings)
                                 .unwrap_or_else(|| "USD".to_owned()),
                             scales,
                             rates,
@@ -2681,7 +2781,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &mut repository,
                         )
                         .await
-                        .map_err(PgTransactionError::Business)?;
+                        .map_err(crate::finance_owner_write::owner_write_transaction_error)?;
                         Ok(result)
                     })
                 },
@@ -2829,7 +2929,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &mut repository,
                         )
                         .await
-                        .map_err(PgTransactionError::Business)?;
+                        .map_err(crate::finance_owner_write::owner_write_transaction_error)?;
                         Ok(result)
                     })
                 },
@@ -2930,8 +3030,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &body.currency,
                         )
                         .await?
-                        {
-                            if existing != body.scale {
+                            && existing != body.scale {
                                 return Err(BusinessError::new(
                                     FailureKind::Conflict,
                                     "CURRENCY_SCALE_LOCKED",
@@ -2939,7 +3038,6 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                                 )
                                 .into());
                             }
-                        }
                         let actor = crate::finance_journal_actor::command_actor(current)?;
                         let now = clock.now().get();
                         let user_id = current.user_id().clone();
@@ -2987,7 +3085,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             &mut repository,
                         )
                         .await
-                        .map_err(PgTransactionError::Business)?;
+                        .map_err(crate::finance_owner_write::owner_write_transaction_error)?;
                         Ok(result)
                     })
                 },
@@ -3567,6 +3665,89 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
             .await
     }
 
+    pub async fn finance_invoice_detail<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        id: String,
+    ) -> Result<FinanceInvoiceDetailResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: "finance.read".into(),
+                    module: Some("finance".into()),
+                    destination: "finance/invoices".into(),
+                    api: true,
+                },
+                FinanceInvoiceReadSources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let id = id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("finance.read")?;
+                        current.require_permission("module.finance.read")?;
+                        let workspace = current.selection().workspace();
+                        if workspace.branch_id.is_some() || workspace.department_id.is_some() {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "COMPANY_SCOPE_REQUIRED",
+                                "Use a Company Finance assignment for the Company invoice view.",
+                            )
+                            .into());
+                        }
+                        Self::require_sales_purchase(
+                            c,
+                            current,
+                            &configuration,
+                            CapabilityPurpose::History,
+                            clock.now(),
+                        )
+                        .await?;
+                        let data = read_invoice_by_id(
+                            c,
+                            configuration.company.as_str(),
+                            &id,
+                            &ReadFacts {
+                                has_permission: true,
+                                purchased: true,
+                                enforcement_disabled: false,
+                            },
+                        )
+                        .await?;
+                        Ok(FinanceInvoiceDetailResponse {
+                            data,
+                            context: rendered(current)?,
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn finance_invoice_aging<Input>(
         &self,
@@ -4133,13 +4314,15 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             let journal_actor = finance_actor(current);
                             void_posted_supplier_bill(
                                 c,
-                                &actor,
-                                &journal_actor,
-                                &command,
-                                &id,
-                                same_person,
-                                &body,
-                                now.get(),
+                                VoidPostedSupplierBill {
+                                    actor: &actor,
+                                    journal_actor: &journal_actor,
+                                    command: &command,
+                                    id: &id,
+                                    same_person_as_creator: same_person,
+                                    input: &body,
+                                    now: now.get(),
+                                },
                             )
                             .await?
                         } else {
@@ -4155,27 +4338,31 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         if let Some(matched) = matched {
                             erpx_procurement_server::public::finance_supplier_bill_match::stage_procurement_supplier_bill_match_return(
                                 c,
-                                &actor.company_id,
-                                &matched.match_id,
-                                matched.match_version,
-                                &id,
-                                actor.user_id.as_str(),
-                                command.as_str(),
-                                now.get(),
-                                "Matched payable voided",
+                                &erpx_procurement_server::public::finance_supplier_bill_match::SupplierBillMatchReturn {
+                                    company_id: &actor.company_id,
+                                    match_id: &matched.match_id,
+                                    expected_version: matched.match_version,
+                                    invoice_id: &id,
+                                    actor_id: actor.user_id.as_str(),
+                                    command_id: command.as_str(),
+                                    now: now.get(),
+                                    reason: "Matched payable voided",
+                                },
                             )
                             .await
                             .map_err(PgTransactionError::Business)?;
                             erpx_collaboration_server::public::supplier_bill_match_notification::stage_supplier_bill_match_notification(
                                 c,
-                                &actor.company_id,
-                                &matched.match_id,
-                                matched.match_version + 1,
-                                "returned",
-                                &matched.branch_id,
-                                matched.department_id.as_deref(),
-                                command.as_str(),
-                                now.get(),
+                                erpx_collaboration_server::public::supplier_bill_match_notification::BillMatchNotification {
+                                    company_id: &actor.company_id,
+                                    match_id: &matched.match_id,
+                                    version: matched.match_version + 1,
+                                    status: "returned",
+                                    branch_id: &matched.branch_id,
+                                    department_id: matched.department_id.as_deref(),
+                                    command_id: command.as_str(),
+                                    now: now.get(),
+                                },
                             )
                             .await
                             .map_err(PgTransactionError::Business)?;
@@ -4292,6 +4479,109 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         )
                         .await?;
                         Ok(FinanceSupplierBillPostResponse { data })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn post_receivable_invoice<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        command: CommandKey,
+        id: String,
+        body: erpx_finance_server::public::receivable_post::ReceivablePostInput,
+    ) -> Result<FinanceReceivablePostResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = true;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: "finance.write".into(),
+                    module: Some("finance".into()),
+                    destination: "finance/sales-invoices".into(),
+                    api: true,
+                },
+                ReceivablePostSources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    let id = id.clone();
+                    let body = body.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("finance.write")?;
+                        current.require_permission("finance.approve")?;
+                        current.require_permission("module.finance.read")?;
+                        let workspace = current.selection().workspace();
+                        if workspace.branch_id.is_some() || workspace.department_id.is_some() {
+                            return Err(BusinessError::new(
+                                FailureKind::Forbidden,
+                                "COMPANY_SCOPE_REQUIRED",
+                                "Use a Company Finance assignment to post a receivable invoice.",
+                            )
+                            .into());
+                        }
+                        let now = clock.now();
+                        Self::require_accounting_purchase(
+                            c,
+                            current,
+                            &configuration,
+                            CapabilityPurpose::SettleExisting,
+                            now,
+                        )
+                        .await?;
+                        let creator: Option<String> = sqlx::query_scalar(
+                            "SELECT created_by FROM finance_invoices WHERE company_id=$1 AND id=$2",
+                        )
+                        .bind(configuration.company.as_str())
+                        .bind(&id)
+                        .fetch_optional(&mut *c)
+                        .await?;
+                        let same_person = match creator {
+                            Some(creator) => current.same_person_user(&UserId::new(creator)?),
+                            None => false,
+                        };
+                        let actor = command_actor(current)?;
+                        let journal_actor = finance_actor(current);
+                        let mut authority = SupplierBillJournalAuthority(current);
+                        let mut source = FinanceReceivablePostSource;
+                        let data = post_receivable_invoice_with_source(
+                            c,
+                            &actor,
+                            &journal_actor,
+                            &command,
+                            &id,
+                            same_person,
+                            &body,
+                            clock.as_ref(),
+                            &mut authority,
+                            &mut source,
+                        )
+                        .await?;
+                        Ok(FinanceReceivablePostResponse { data })
                     })
                 },
             )
@@ -4494,14 +4784,17 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        command: CommandKey,
-        id: String,
-        decision: &'static str,
-        body: erpx_finance_server::public::supplier_batch::SupplierBatchDecisionInput,
+        args: DecideSupplierBatchArgs,
     ) -> Result<FinanceSupplierBatchResultResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let DecideSupplierBatchArgs {
+            command,
+            id,
+            decision,
+            body,
+        } = args;
         let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let permission = if decision == "approve" {
@@ -4520,15 +4813,17 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                 let can_approve = current.has_permission("finance.approve");
                 let data = crate::finance_supplier_batch::decide(
                     c,
-                    &actor,
-                    &configuration,
-                    clock.as_ref(),
-                    &command,
-                    &id,
-                    &body,
-                    decision,
-                    can_approve,
-                    clock.now().get(),
+                    crate::finance_supplier_batch::DecideArgs {
+                        actor: &actor,
+                        configuration: &configuration,
+                        clock: clock.as_ref(),
+                        command: &command,
+                        id: &id,
+                        input: &body,
+                        decision,
+                        can_approve,
+                        now: clock.now().get(),
+                    },
                 )
                 .await?;
                 Ok(FinanceSupplierBatchResultResponse { data })
@@ -4567,13 +4862,15 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                     let actor = command_actor(current)?;
                     let data = crate::finance_supplier_batch::export(
                         c,
-                        &actor,
-                        &configuration,
-                        clock.as_ref(),
-                        &command,
-                        &id,
-                        &body,
-                        clock.now().get(),
+                        crate::finance_supplier_batch::ExportArgs {
+                            actor: &actor,
+                            configuration: &configuration,
+                            clock: clock.as_ref(),
+                            command: &command,
+                            id: &id,
+                            input: &body,
+                            now: clock.now().get(),
+                        },
                     )
                     .await?;
                     Ok(FinanceSupplierBatchExportResponse { data })
@@ -4655,14 +4952,16 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                     let can_approve = current.has_permission("finance.approve");
                     let data = crate::finance_supplier_batch::record_result(
                         c,
-                        &actor,
-                        &configuration,
-                        clock.as_ref(),
-                        &command,
-                        &id,
-                        &body,
-                        can_approve,
-                        clock.now().get(),
+                        crate::finance_supplier_batch::RecordArgs {
+                            actor: &actor,
+                            configuration: &configuration,
+                            clock: clock.as_ref(),
+                            command: &command,
+                            id: &id,
+                            input: &body,
+                            can_approve,
+                            now: clock.now().get(),
+                        },
                     )
                     .await?;
                     Ok(FinanceSupplierInstructionResultResponse { data })
@@ -4702,13 +5001,15 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                     let actor = command_actor(current)?;
                     let data = crate::finance_supplier_batch::confirm(
                         c,
-                        &actor,
-                        &configuration,
-                        clock.as_ref(),
-                        &command,
-                        &id,
-                        &body,
-                        clock.now().get(),
+                        crate::finance_supplier_batch::ConfirmArgs {
+                            actor: &actor,
+                            configuration: &configuration,
+                            clock: clock.as_ref(),
+                            command: &command,
+                            id: &id,
+                            input: &body,
+                            now: clock.now().get(),
+                        },
                     )
                     .await?;
                     Ok(FinanceSupplierInstructionConfirmResponse { data })
@@ -5030,16 +5331,16 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             actor: actor.user_id.clone(),
                             now,
                         };
-                        let data = close_period_with_evidence(
+                        let data = close_period_with_evidence(ClosePeriodWithEvidenceParams {
                             c,
-                            &actor,
-                            &command,
-                            &id,
-                            &body,
-                            true,
-                            now.get(),
-                            &mut evidence,
-                        )
+                            actor: &actor,
+                            command: &command,
+                            period_id: &id,
+                            input: &body,
+                            can_approve: true,
+                            now: now.get(),
+                            evidence: &mut evidence,
+                        })
                         .await?;
                         Ok(FinancePeriodCloseResponse { data })
                     })
@@ -5804,7 +6105,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
         proof: DeviceProof,
         input: Input,
         query: SalesWorkspaceQuery,
-    ) -> Result<SalesWorkspace, Error>
+    ) -> Result<FinanceSalesWorkspaceReadResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
@@ -5852,7 +6153,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             purchases: configuration.purchases.clone(),
                             now: clock.now(),
                         };
-                        read_sales_workspace(
+                        let data = read_sales_workspace(
                             c,
                             configuration.company.as_str(),
                             workspace.branch_id.as_ref().map(|value| value.as_str()),
@@ -5861,7 +6162,11 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                             current.has_permission("commerce.read"),
                             Some(&commerce),
                         )
-                        .await
+                        .await?;
+                        Ok(FinanceSalesWorkspaceReadResponse {
+                            data,
+                            context: rendered(current)?,
+                        })
                     })
                 },
             )
@@ -6015,12 +6320,8 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         )
                         .await?;
                         let purchase = inspection.witness;
-                        let actor = FinanceActor {
-                            holding_id: current.holding_id().clone(),
-                            company_id: configuration.company.clone(),
-                            user_id: current.user_id().clone(),
-                            assignment_id: current.selection().assignment().id.clone(),
-                        };
+                        let actor = finance_actor(current);
+                        require_journal_actor_company(&actor, &configuration.company)?;
                         let source_context=crate::field_service_source_record::SourceRecordContext{purchase_locks:None,actor:current,holding:&configuration.holding,company:&configuration.company,catalogue:&configuration.purchases,clock:clock.as_ref()};
                         // A client label cannot choose this admission. Finance
                         // proves the exact invoice/book edge, then the existing
@@ -6166,6 +6467,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         // Invoice history above also retains denied-base versus
                         // included-Service status and its selected witness.
 
+                        require_selected_actor_current(c, current, clock.now().get()).await?;
                         if clock.now().get() >= current.expires_at() {
                             return Err(scope().into());
                         }
@@ -6174,5 +6476,119 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                 },
             )
             .await
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{
+        FinanceActor, FinanceJournalEnvironment, FinanceJournalReadConfiguration,
+        require_journal_actor_company,
+    };
+    use erpx_commercial_server::public::purchases::PackageEnforcementMode;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+    use std::sync::Arc;
+
+    fn configuration() -> FinanceJournalReadConfiguration {
+        FinanceJournalReadConfiguration::new(
+            FinanceJournalEnvironment::Development,
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("beacon-co").unwrap(),
+            Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+            ),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn default_purchase_mode_is_enforced() {
+        assert_eq!(
+            configuration().purchase_mode(),
+            PackageEnforcementMode::Enforced
+        );
+    }
+
+    #[test]
+    fn journal_actor_company_must_match_configured_company() {
+        let company = CompanyId::new("beacon-co").unwrap();
+        let actor = FinanceActor {
+            user_id: UserId::new("user").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: company.clone(),
+            assignment_id: AssignmentId::new("grant").unwrap(),
+        };
+        assert!(require_journal_actor_company(&actor, &company).is_ok());
+        let foreign = FinanceActor {
+            company_id: CompanyId::new("foreign-co").unwrap(),
+            ..actor
+        };
+        let error = require_journal_actor_company(&foreign, &company).unwrap_err();
+        assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+    }
+
+    #[test]
+    fn with_purchase_mode_overrides() {
+        assert_eq!(
+            configuration()
+                .with_purchase_mode(PackageEnforcementMode::Disabled)
+                .purchase_mode(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            configuration()
+                .with_purchase_mode(PackageEnforcementMode::Shadow)
+                .purchase_mode(),
+            PackageEnforcementMode::Shadow
+        );
+    }
+
+    #[test]
+    fn sales_workspace_response_carries_data_and_authorized_context() {
+        use erpx_finance_server::public::journal_detail::FinanceReadInteger;
+        use erpx_finance_server::public::sales_workspace::{SalesWorkspace, SalesWorkspaceQuery};
+        let reply = super::FinanceSalesWorkspaceReadResponse {
+            data: SalesWorkspace {
+                query: SalesWorkspaceQuery {
+                    tab: "invoices".into(),
+                    q: String::new(),
+                    status: String::new(),
+                    start_date: None,
+                    end_date: None,
+                    cursor: None,
+                    currency: None,
+                    queue: None,
+                },
+                summary: Vec::new(),
+                received: Vec::new(),
+                page: None,
+                permission_required: None,
+            },
+            context: super::FinanceRenderedWorkContext {
+                user_id: "user-9".into(),
+                holding_id: "h001".into(),
+                company_id: "acme-co".into(),
+                branch_id: None,
+                department_id: None,
+                branch_slug: None,
+                department_slug: None,
+                assignment_id: "grant-1".into(),
+                assignment_version: FinanceReadInteger::new(2).unwrap(),
+                revision: FinanceReadInteger::new(1).unwrap(),
+                role: "accountant".into(),
+                assignment_scope_kind: "holding".into(),
+                modules: vec!["finance".into()],
+                permissions: vec!["finance.read".into()],
+                expires_at: FinanceReadInteger::new(9_999).unwrap(),
+            },
+        };
+        let value = serde_json::to_value(reply).unwrap();
+        assert_eq!(value["data"]["query"]["tab"], "invoices");
+        assert_eq!(value["context"]["companyId"], "acme-co");
+        assert_eq!(value["context"]["userId"], "user-9");
+        assert_eq!(value["context"]["role"], "accountant");
+        assert_eq!(
+            value["context"]["permissions"],
+            serde_json::json!(["finance.read"])
+        );
     }
 }

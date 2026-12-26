@@ -22,7 +22,7 @@ export type UsageHolding = {
 export type AiRow = {
   id: string; company_id: string; branch_id: string | null;
   model: string; feature: string; status: string | null; input_tokens: number;
-  output_tokens: number; funding_source: "erpx" | "byok" | "simulation" | "unknown";
+  output_tokens: number; funding_source: "erpx" | "byok" | "local" | "simulation" | "unknown";
   created_at: number;
   gateway_status: "reserved" | "succeeded" | "failed" | null;
   provider: string | null; gateway_model: string | null; units_json: string | null;

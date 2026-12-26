@@ -40,7 +40,7 @@ pub fn parse_ask_body(value: &Value) -> Result<AssistantAskRequest, BusinessErro
     let path = object
         .get("path")
         .and_then(Value::as_str)
-        .filter(|value| (1..=1500).contains(&value.len()))
+        .filter(|value| (1..=1500).contains(&value.chars().count()))
         .ok_or_else(|| invalid("VALIDATION_FAILED", "Use a valid assistant question."))?
         .to_owned();
     let mode = match object.get("mode") {
@@ -67,7 +67,7 @@ pub fn parse_ask_body(value: &Value) -> Result<AssistantAskRequest, BusinessErro
             .iter()
             .map(|item| {
                 item.as_str()
-                    .filter(|value| (1..=1500).contains(&value.len()))
+                    .filter(|value| (1..=1500).contains(&value.chars().count()))
                     .map(str::to_owned)
                     .ok_or_else(|| invalid("VALIDATION_FAILED", "Use a valid assistant question."))
             })
@@ -118,7 +118,7 @@ pub fn validate_answer(
         for item in items {
             let id = item
                 .as_str()
-                .filter(|value| value.len() <= 180)
+                .filter(|value| value.chars().count() <= 180)
                 .ok_or_else(invalid_answer)?;
             if known_source_ids.contains(id) {
                 source_ids.push(Value::String(id.to_owned()));
@@ -135,7 +135,7 @@ pub fn validate_answer(
         for item in items {
             let text = item
                 .as_str()
-                .filter(|value| value.len() <= 250)
+                .filter(|value| value.chars().count() <= 250)
                 .ok_or_else(invalid_answer)?;
             follow_ups.push(Value::String(text.to_owned()));
         }

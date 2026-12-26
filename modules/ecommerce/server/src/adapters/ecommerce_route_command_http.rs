@@ -24,6 +24,7 @@ use super::ecommerce_listing_http::{
     EcommerceListingChangeHttpRequest, EcommerceListingCreateHttpRequest,
     EcommerceListingHttpBackend, parse_change, parse_create,
 };
+use crate::domain::cart::valid_cart_identifier;
 use crate::domain::command::request_invalid;
 use crate::domain::ecommerce_route_command::{EcommerceRouteCommand, ecommerce_route_command};
 use erpx_platform_runtime_server::public::http_support::{
@@ -136,6 +137,20 @@ fn stripped_bytes(body: &Value) -> Result<Vec<u8>, BusinessError> {
     serde_json::to_vec(body).map_err(|_| request_invalid())
 }
 
+fn cart_record_id(value: &str) -> Result<RecordId, BusinessError> {
+    if !valid_cart_identifier(value) {
+        return Err(request_invalid());
+    }
+    RecordId::new(value).map_err(|_| request_invalid())
+}
+
+fn checkout_record_id(value: &str) -> Result<RecordId, BusinessError> {
+    if value.chars().any(char::is_whitespace) {
+        return Err(request_invalid());
+    }
+    RecordId::new(value).map_err(|_| request_invalid())
+}
+
 fn finish(response: EcommerceHttpResponse, message: &'static str) -> Result<Value, BusinessError> {
     if !valid_command(&response.data) || !response.context.is_object() {
         return Err(receipt_invalid(message));
@@ -149,7 +164,7 @@ impl EcommerceRouteCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -377,7 +392,7 @@ impl EcommerceRouteCommandHttpState {
                 )
             }
             EcommerceRouteCommand::CartLine { cart_id, body } => {
-                let cart_id = RecordId::new(cart_id).map_err(|_| request_invalid())?;
+                let cart_id = cart_record_id(cart_id)?;
                 let command = parse_line(&stripped_bytes(&body)?, key, cart_id)?;
                 let validated = command.validate()?;
                 let response = found
@@ -401,7 +416,7 @@ impl EcommerceRouteCommandHttpState {
                 )
             }
             EcommerceRouteCommand::CartAbandon { cart_id, body } => {
-                let cart_id = RecordId::new(cart_id).map_err(|_| request_invalid())?;
+                let cart_id = cart_record_id(cart_id)?;
                 let command = parse_abandon(&stripped_bytes(&body)?, key, cart_id)?;
                 let validated = command.validate()?;
                 let response = found
@@ -428,6 +443,7 @@ impl EcommerceRouteCommandHttpState {
                 order_date,
                 due_date,
             } => {
+                cart_record_id(cart_id)?;
                 let response = found
                     .target
                     .route_backend
@@ -451,6 +467,7 @@ impl EcommerceRouteCommandHttpState {
                 checkout_id,
                 body: action_body,
             } => {
+                checkout_record_id(checkout_id)?;
                 let response = found
                     .target
                     .route_backend
@@ -788,5 +805,118 @@ mod tests {
         );
         assert!(seen[9].contains("\"approve-order\""), "{seen:?}");
         assert!(!seen[9].contains("entity"), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn dispatch_denies_malformed_cart_ids_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let router =
+            ecommerce_route_command_http_router(vec![target(probe.clone())]).expect("router");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        for cart_id in ["bad id", "a/b", "..", "../cart-1", "a\\b", " cart-1"] {
+            let line = json!({
+                "entity": "cart-line",
+                "cartId": cart_id,
+                "expectedVersion": 1,
+                "listingId": "listing-1",
+                "listingVersion": 1,
+                "quantity": "2"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&line)).await;
+            assert_eq!(status, 422, "{line} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+            let abandon = json!({
+                "entity": "cart",
+                "id": cart_id,
+                "action": "abandon",
+                "expectedVersion": 2,
+                "reason": "Customer cancelled"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&abandon)).await;
+            assert_eq!(status, 422, "{abandon} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+            let checkout = json!({
+                "entity": "checkout",
+                "cartId": cart_id,
+                "expectedVersion": 1,
+                "orderDate": "2026-03-01",
+                "dueDate": "2026-03-05"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&checkout)).await;
+            assert_eq!(status, 422, "{checkout} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+        }
+        server.abort();
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_denies_malformed_checkout_ids_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let router =
+            ecommerce_route_command_http_router(vec![target(probe.clone())]).expect("router");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let denied = vec![
+            "".to_owned(),
+            "   ".to_owned(),
+            "bad id".to_owned(),
+            " checkout-1".to_owned(),
+            "checkout-1 ".to_owned(),
+            format!("bad{}id", char::from_u32(9).unwrap()),
+            format!("bad{}id", char::from_u32(1).unwrap()),
+            "x".repeat(201),
+        ];
+        for checkout_id in &denied {
+            let body = json!({
+                "entity": "checkout",
+                "id": checkout_id,
+                "action": "approve-order",
+                "expectedVersion": 1,
+                "reason": "Order approved"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&body)).await;
+            assert_eq!(status, 422, "{body} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+        }
+        assert!(probe.seen.lock().unwrap().is_empty());
+        let backslash = format!("a{}b", char::from_u32(92).unwrap());
+        let allowed = vec![backslash.clone(), "a/b".to_owned(), "..".to_owned()];
+        for checkout_id in &allowed {
+            let body = json!({
+                "entity": "checkout",
+                "id": checkout_id,
+                "action": "approve-order",
+                "expectedVersion": 1,
+                "reason": "Order approved"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&body)).await;
+            assert_eq!(status, 200, "{body} -> {text}");
+        }
+        server.abort();
+        let seen = probe.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(
+            seen[0].starts_with(&format!("route-checkout-action:{backslash}:")),
+            "{seen:?}"
+        );
+        assert!(seen[1].starts_with("route-checkout-action:a/b:"), "{seen:?}");
+        assert!(seen[2].starts_with("route-checkout-action:..:"), "{seen:?}");
     }
 }

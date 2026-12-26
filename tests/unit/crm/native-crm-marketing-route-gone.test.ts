@@ -47,9 +47,12 @@ describe('crm-marketing route gone (native-owned)', () => {
       holdingPaths: { method: string; path: string }[];
     };
     expect(gateway.holdingPaths).toContainEqual({ method: 'GET', path: 'reports/crm-marketing' });
-    expect(gateway.holdingPaths).not.toContainEqual({ method: 'GET', path: 'reports/sales-crm' });
+    expect(gateway.holdingPaths).toContainEqual({ method: 'GET', path: 'reports/sales-crm' });
     expect(
       gateway.holdingPaths.filter((e) => e.path === 'reports/crm-marketing'),
+    ).toHaveLength(1);
+    expect(
+      gateway.holdingPaths.filter((e) => e.path === 'reports/sales-crm'),
     ).toHaveLength(1);
   });
 

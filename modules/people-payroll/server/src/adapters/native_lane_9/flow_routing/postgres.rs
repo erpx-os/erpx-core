@@ -7,7 +7,6 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::BusinessError;
-use sha2::Digest;
 use sqlx::Row;
 
 /// `readWorkflowPaymentBatches` in `adapters/workflow-flow-routing-facts.ts`.
@@ -123,6 +122,7 @@ impl PaymentBatchRead for PgPaymentBatchRead {
 
 #[cfg(test)]
 mod tests {
+    use sha2::Digest;
     use super::*;
 
     #[test]

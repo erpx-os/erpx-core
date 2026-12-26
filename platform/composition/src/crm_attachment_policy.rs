@@ -279,7 +279,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAttachmentPolicyService<C> {
                         };
                         Ok(AttachmentPolicyHttpResponse {
                             data,
-                            context: context(&current),
+                            context: context(current),
                         })
                     })
                 },

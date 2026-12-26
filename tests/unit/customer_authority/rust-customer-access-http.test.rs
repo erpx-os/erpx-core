@@ -94,7 +94,7 @@ impl CustomerAccessHttpBackend for Probe {
             Ok(CustomerAccessHttpResponse {
                 data: match request.command {
                     CustomerAccessHttpCommand::BrowserSources => {
-                        serde_json::json!({"sources": [{"id": "synthetic"}]})
+                        serde_json::json!({"rows": [], "sources": [{"id": "synthetic"}]})
                     }
                     CustomerAccessHttpCommand::Workspace => {
                         serde_json::json!({"rows": [], "sources": []})
@@ -765,7 +765,7 @@ async fn browser_ingress_requires_public_transport_and_retains_only_browser_data
 
     let (status, body, raw) = http(addr, public(get(path, host))).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body, serde_json::json!({"data":{"sources":[{"id":"synthetic"}]}}));
+    assert_eq!(body, serde_json::json!({"data":{"rows":[],"sources":[{"id":"synthetic"}]}}));
     assert!(raw.to_ascii_lowercase().contains("cache-control: private, no-store"));
 
     let with_origin = |raw: String, origin: &str| {

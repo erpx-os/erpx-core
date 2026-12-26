@@ -27,9 +27,11 @@ use crate::domain::front_app::{
 };
 use crate::domain::front_quick_access::front_action_item_ids;
 use erpx_identity_access_server::public::front_authority::{
-    front_has_permission, FrontAccessFacts as IdentityAccessFacts, PgFrontAuthority,
+    front_has_permission_in_edition, FrontAccessFacts as IdentityAccessFacts, PgFrontAuthority,
 };
-use erpx_identity_access_server::public::permission_catalog::PermissionCatalog;
+use erpx_identity_access_server::public::permission_catalog::{
+    PermissionCatalog, PermissionEdition,
+};
 use erpx_organization_server::public::front_company_facts::PgFrontCompanyFacts;
 use erpx_organization_server::public::workspace_choices::PgWorkspaceChoices;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
@@ -70,13 +72,11 @@ fn headers_map(facts: &FrontHeaderFacts) -> HeaderMap {
         ("origin", facts.origin.as_deref()),
         ("cookie", facts.cookie.as_deref()),
     ] {
-        if let Some(value) = value {
-            if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
-                if let Ok(value) = HeaderValue::from_str(value) {
+        if let Some(value) = value
+            && let Ok(name) = HeaderName::from_bytes(name.as_bytes())
+                && let Ok(value) = HeaderValue::from_str(value) {
                     headers.insert(name, value);
                 }
-            }
-        }
     }
     headers
 }
@@ -112,6 +112,57 @@ fn location_unavailable() -> BusinessError {
         "WORKSPACE_NOT_FOUND",
         "This storefront location is unavailable.",
     )
+}
+
+fn deployment_edition(actor: &FrontActorFacts) -> PermissionEdition {
+    match actor.iam.get("deploymentEdition").and_then(Value::as_str) {
+        Some("enterprise") => PermissionEdition::Enterprise,
+        _ => PermissionEdition::Community,
+    }
+}
+
+fn edition_label(edition: PermissionEdition) -> &'static str {
+    match edition {
+        PermissionEdition::Enterprise => "enterprise",
+        PermissionEdition::Community => "community",
+    }
+}
+
+fn front_actions(
+    catalog: &PermissionCatalog,
+    app: FrontAppKind,
+    actor: &FrontActorFacts,
+) -> Vec<String> {
+    let permissions: Option<Vec<String>> = actor
+        .iam
+        .get("permissions")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    let workspace_kind = if actor.department_id.is_some() {
+        "department"
+    } else if actor.branch_id.is_some() {
+        "branch"
+    } else {
+        "holding"
+    };
+    let edition = deployment_edition(actor);
+    front_action_item_ids(app, |permission| {
+        front_has_permission_in_edition(
+            catalog,
+            &actor.user_id,
+            &actor.role,
+            workspace_kind,
+            permissions.as_deref(),
+            permission,
+            edition,
+        )
+    })
 }
 
 struct OwnedAssignment {
@@ -300,15 +351,15 @@ impl FrontAuthorityBackend {
             options: options
                 .iter()
                 .map(|option| FrontRoleOptionFact {
-                    id: (*option).id.to_owned(),
-                    version: (*option).version,
+                    id: option.id.to_owned(),
+                    version: option.version,
                 })
                 .collect(),
             selection_revision: raw.selection.as_ref().map(|s| s.revision),
             selection_assignment_id: raw.selection.as_ref().and_then(|s| s.assignment_id.clone()),
             selection_assignment_version: raw.selection.as_ref().and_then(|s| s.assignment_version),
-            selected_assignment_id: selected.map(|option| (*option).id.to_owned()),
-            selected_assignment_version: selected.and_then(|option| (*option).version),
+            selected_assignment_id: selected.map(|option| option.id.to_owned()),
+            selected_assignment_version: selected.and_then(|option| option.version),
         })
     }
 
@@ -500,6 +551,14 @@ impl FrontCatchAllBackend for FrontAuthorityBackend {
                     true,
                 )
                 .await?;
+            let edition = edition_label(actor.deployment_edition);
+            let mut iam = actor.iam;
+            if let Value::Object(fields) = &mut iam {
+                fields.insert(
+                    "deploymentEdition".to_owned(),
+                    Value::String(edition.to_owned()),
+                );
+            }
             Ok(FrontActorFacts {
                 user_id: actor.user_id,
                 session_id: actor.session_id,
@@ -511,7 +570,7 @@ impl FrontCatchAllBackend for FrontAuthorityBackend {
                 assignment_id: Some(actor.assignment_id),
                 role: actor.role,
                 authority: actor.authority,
-                iam: actor.iam,
+                iam,
             })
         })
     }
@@ -566,34 +625,7 @@ impl FrontCatchAllBackend for FrontAuthorityBackend {
         app: FrontAppKind,
         actor: &FrontActorFacts,
     ) -> Vec<String> {
-        let permissions: Option<Vec<String>> = actor
-            .iam
-            .get("permissions")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            });
-        let workspace_kind = if actor.department_id.is_some() {
-            "department"
-        } else if actor.branch_id.is_some() {
-            "branch"
-        } else {
-            "holding"
-        };
-        front_action_item_ids(app, |permission| {
-            front_has_permission(
-                &self.catalog,
-                &actor.user_id,
-                &actor.role,
-                workspace_kind,
-                permissions.as_deref(),
-                permission,
-            )
-        })
+        front_actions(&self.catalog, app, actor)
     }
 
     fn select_role<'a>(
@@ -629,6 +661,49 @@ impl FrontCatchAllBackend for FrontAuthorityBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_identity_access_server::public::permission_catalog::{
+        PermissionAvailability, PermissionMetadata, PermissionNamespace,
+    };
+
+    fn meta(id: &str, edition: PermissionEdition) -> PermissionMetadata {
+        PermissionMetadata {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            module: "test".to_owned(),
+            roles: vec!["cashier".to_owned()],
+            conditions: Vec::new(),
+            risk: "normal".to_owned(),
+            availability: PermissionAvailability::Live,
+            namespace: PermissionNamespace::Customer,
+            permitted_scopes: None,
+            identity_based: false,
+            edition,
+        }
+    }
+
+    fn catalog() -> PermissionCatalog {
+        PermissionCatalog::new(vec![
+            meta("pos.read", PermissionEdition::Community),
+            meta("pos.sell", PermissionEdition::Enterprise),
+        ])
+        .unwrap()
+    }
+
+    fn actor(iam: Value) -> FrontActorFacts {
+        FrontActorFacts {
+            user_id: "u-1".into(),
+            session_id: "s-1".into(),
+            holding_id: "h-1".into(),
+            holding_slug: "acme".into(),
+            company_id: "co-1".into(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: Some("a-1".into()),
+            role: "cashier".into(),
+            authority: serde_json::json!({}),
+            iam,
+        }
+    }
 
     #[test]
     fn location_parts_mirror_front_scope_from_location_parse() {
@@ -662,5 +737,70 @@ mod tests {
             assert_eq!(error.code, "WORKSPACE_NOT_FOUND", "{bad}");
             assert_eq!(error.message, "Choose a valid Company location.", "{bad}");
         }
+    }
+
+    #[test]
+    fn unspecified_edition_fails_closed_to_community_at_front_check() {
+        let catalog = catalog();
+        let community_only = vec!["history".to_owned()];
+        let held = actor(serde_json::json!({"permissions": ["pos.sell", "pos.read"]}));
+        assert_eq!(deployment_edition(&held), PermissionEdition::Community);
+        assert_eq!(
+            front_actions(&catalog, FrontAppKind::Pos, &held),
+            community_only
+        );
+        for stamp in [
+            "community",
+            "ENTERPRISE",
+            "Enterprise",
+            "admin",
+            " enterprise",
+        ] {
+            let held = actor(serde_json::json!({
+                "permissions": ["pos.sell", "pos.read"],
+                "deploymentEdition": stamp,
+            }));
+            assert_eq!(deployment_edition(&held), PermissionEdition::Community, "{stamp}");
+            assert_eq!(
+                front_actions(&catalog, FrontAppKind::Pos, &held),
+                community_only,
+                "{stamp}"
+            );
+        }
+        for stamp in [
+            serde_json::json!(42),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            let held = actor(serde_json::json!({
+                "permissions": ["pos.sell", "pos.read"],
+                "deploymentEdition": stamp,
+            }));
+            assert_eq!(deployment_edition(&held), PermissionEdition::Community);
+            assert_eq!(
+                front_actions(&catalog, FrontAppKind::Pos, &held),
+                community_only
+            );
+        }
+    }
+
+    #[test]
+    fn verified_enterprise_edition_admits_enterprise_actions_at_front_check() {
+        let catalog = catalog();
+        let held = actor(serde_json::json!({
+            "permissions": ["pos.sell", "pos.read"],
+            "deploymentEdition": "enterprise",
+        }));
+        assert_eq!(deployment_edition(&held), PermissionEdition::Enterprise);
+        assert_eq!(
+            front_actions(&catalog, FrontAppKind::Pos, &held),
+            vec![
+                "sale".to_owned(),
+                "shifts".to_owned(),
+                "history".to_owned()
+            ]
+        );
+        assert_eq!(edition_label(PermissionEdition::Enterprise), "enterprise");
+        assert_eq!(edition_label(PermissionEdition::Community), "community");
     }
 }

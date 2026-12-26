@@ -381,15 +381,21 @@ test('outside a request scope only byte-identical system-planner kinds fall back
   const statement={bind:vi.fn()};
   const db={prepare:()=>statement} as unknown as Parameters<typeof nativeNotificationStatement>[0];
   const base={companyId:actor.companyId,userId:actor.userId,recordType:'post',recordId:'record',recordVersion:1,message:'Fixture'};
-  for(const kind of ['legal_law_source','social_agent_reply','collaboration_card_history','customer_portal','payroll_advance','explicit']){
+  for(const kind of ['legal_law_source','social_agent_reply','customer_portal','payroll_advance','explicit']){
    await expect(nativeNotificationStatement(db,actor,{...base,kind},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  }
+  for(const kind of ['collaboration_card_history','collaboration_action_cards']){
+   await expect(nativeNotificationStatement(db,{...actor,branchId:'branch'}, {...base,kind},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   }
   await expect(nativeNotificationStatement(db,actor,{...base,kind:'organization_change',companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   await expect(nativeNotificationStatement(db,actor,{...base,companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
+  await expect(nativeNotificationStatement(db,actor,{...base,kind:'collaboration_record_relations',companyId:'other-company'},'fixture-key',1)).rejects.toMatchObject({status:503,code:'NATIVE_COLLABORATION_AUTHORITY_INVALID'});
   expect(received).toEqual([]);
   await nativeNotificationStatement(db,actor,{...base,kind:'organization_change'},'fixture-key',1);
   await nativeNotificationStatement(db,actor,base,'fixture-key',1);
-  expect(received).toEqual(Array(2).fill(`/api/v1/companies/${actor.companyId}/collaboration/notification-statement`));
+  for(const kind of ['collaboration_card_history','collaboration_record_relations','collaboration_action_cards','collaboration_eligible_people'])await nativeNotificationStatement(db,actor,{...base,kind},'fixture-key',1);
+  await nativeNotificationStatement(db,{...actor,branchId:'branch'},{...base,kind:'collaboration_record_relations'},'fixture-key',1);
+  expect(received).toEqual(Array(7).fill(`/api/v1/companies/${actor.companyId}/collaboration/notification-statement`));
  }finally{vi.doUnmock('next/headers');vi.resetModules();vi.unstubAllEnvs();await new Promise<void>(done=>server.close(()=>done()));}
 });
 
@@ -480,21 +486,18 @@ describe('Apps API v1 native route cutover',()=>{
  const routes='products/apps/ui/src/routes/api/v1/holdings/[holdingSlug]/';
  afterEach(()=>{vi.unstubAllGlobals();delete process.env.ERPX_NATIVE_COLLABORATION_CONFIG;});
 
- test('Feed list and comments use Rust ingress, collaboration retains its declaration and stories TS route is retired',()=>{
-  const collab=read(routes+'collaboration/route.ts');
+ test('Feed list, comments, collaboration and stories TS routes are retired behind Rust ingress',()=>{
   for(const folder of [routes,'apps/launcher/src/app/api/v1/holdings/[holdingSlug]/','apps/compat/src/app/api/v1/holdings/[holdingSlug]/']){
    expect(existsSync(resolve(root,folder+'feed/route.ts'))).toBe(false);
    expect(existsSync(resolve(root,folder+'posts/[id]/comments/route.ts'))).toBe(false);
    expect(existsSync(resolve(root,folder+'stories/route.ts'))).toBe(false);
+   expect(existsSync(resolve(root,folder+'collaboration/route.ts'))).toBe(false);
   }
   const gateway=read('scripts/local/native-cutover-routes.ts');
   expect(gateway).toContain('owner === "feed" && segment === undefined) return "social"');
   expect(gateway).toContain('const [action] = tail;');
   expect(gateway).toContain('action === "comments"');
   expect(gateway).toContain('if (method === "PUT" && isHoldingSocialActionPath(url, holdingSlug)) return "social";');
-  expect(collab).not.toContain('collaborationWorkspace');
-  expect(collab).not.toContain('nativeCollaborationAvailable');
-  expect(collab).toContain('nativeCollaborationWorkspace(r,');
  });
 
  test('native routers are mounted and their owners execute SQL in Rust',()=>{

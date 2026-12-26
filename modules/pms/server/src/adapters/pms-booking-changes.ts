@@ -15,12 +15,13 @@ import { createPmsBookingChange, type PmsBookingChangeUnit, type PmsBookingChang
 import { holdingResources as resolveResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import { requirePmsPropertyPurchase, withPmsPropertyPurchasedTransaction } from "@erpx/pms-server/adapters/property-purchase-boundary";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
+import { ownerWrite } from "./pms-owner-write-rows";
 const signature = (env: BookingEnv, payload: string) => createHmac('sha256', env.secret).update(`pms-change:${payload}`).digest('base64url');
 function signed(p: Proposal, env: BookingEnv) { const payload = Buffer.from(JSON.stringify(p)).toString('base64url'); return `${payload}.${signature(env, payload)}`; }
 function read(token: string, env: BookingEnv): Proposal { const [body, sig, extra] = token.split("."), expected = signature(env, body ?? ''); if (extra || !body || !sig || sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected)))
     throw new ApiError(422, 'PMS_PROPOSAL_INVALID', 'Review a new proposal'); return JSON.parse(Buffer.from(body, 'base64url').toString()); }
 function unit(db: SqlDatabase, whole?: TransactionalSqlDatabase, companyId = ''): PmsBookingChangeUnit {
-        const write = (kind: string, values: unknown[]): any => nativePmsOwnerWrite(companyId, kind, values);
+        const write = ownerWrite(companyId);
     return {
         requirePurchase: input => requirePmsPropertyPurchase(db, input),
         readPmsRecords: (facts: {
@@ -163,6 +164,5 @@ export function settleBookingChange(tx: SqlDatabase, s: Snapshot, payment: Booki
     env: BookingEnv;
 }) { return application.settleBookingChange(unit(tx, undefined), s, payment, result); }
 import { pmsBookingChangeFacts } from "@erpx/pos-server/public/pms-booking-change-facts";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
 function requireWhole(db: TransactionalSqlDatabase | undefined): TransactionalSqlDatabase { if (!db)
     throw new Error("A booking checkout requires the owning transaction-capable connection"); return db; }

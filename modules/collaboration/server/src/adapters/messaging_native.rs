@@ -2,7 +2,7 @@
 //! current Company membership and the stable direct-conversation key.
 use crate::domain::messaging_native::{
     HistoryCursor, MessagingActor, OwnerPlan, Receipt, RoomKind, RoomSnapshot, plan_receipt,
-    require_member, room_not_found,
+    room_not_found,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_organization_server::public::organization_nodes::{

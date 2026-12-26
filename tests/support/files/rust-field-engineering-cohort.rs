@@ -70,7 +70,8 @@ pub async fn open() -> (account::System, Vec<DatabasePool>) {
         let name = format!("erpx_dev_rust_{token}");
         let mut url = admin.clone().database(&name).to_url_lossy();
         url.set_query(None);
-        let lease = LeasedDevelopmentDatabase::parse(url.as_str(), token).unwrap();
+        let slot = binding.to_lowercase();
+        let lease = LeasedDevelopmentDatabase::parse_scoped(url.as_str(), token, &slot).unwrap();
         let pool = lease
             .connect(PoolLimits {
                 max_connections: 3,

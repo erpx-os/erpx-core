@@ -7,13 +7,12 @@
 
 use crate::adapters::native_lane_6::{
     application::{ChartListFuture, ChartListRead},
-    domain::{PG_CHART_LIST_SQL, TS_CHART_LIST_SQL, project_row, unavailable},
+    domain::{PG_CHART_LIST_SQL, project_row, unavailable},
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::Value;
 
 /// Postgres-backed owner reader bound to exactly one Holding pool.
 pub struct PgChartListRead {
@@ -61,6 +60,7 @@ impl ChartListRead for PgChartListRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_lane_6::domain::TS_CHART_LIST_SQL;
 
     #[test]
     fn native_lane_6_owner_statement_keeps_the_retired_head() {

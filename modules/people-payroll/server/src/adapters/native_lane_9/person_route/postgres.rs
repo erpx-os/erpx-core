@@ -6,7 +6,6 @@
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json;
-use sha2::Digest;
 use sqlx::Row;
 
 use super::application::{PersonRouteRead, RouteFuture};
@@ -64,6 +63,7 @@ impl PersonRouteRead for PgPersonRouteRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
 
     #[test]
     fn statement_keeps_owner_scope_and_guard() {

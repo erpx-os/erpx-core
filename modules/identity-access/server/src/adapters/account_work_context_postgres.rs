@@ -32,7 +32,9 @@ use crate::domain::native_r3_account_work_context::{
     AccountAccessFacts, ActiveSelection, PlatformFacts, ResolvedScope, SelectionInput, SessionUser,
     WorkContextFuture, WorkContextPorts,
 };
-use crate::domain::work_context::{HoldingWorkspaceRequest, WorkspaceLineageFact};
+use crate::domain::work_context::{
+    HoldingWorkspaceRequest, WorkContextRequest, WorkspaceLineageFact,
+};
 use erpx_organization_server::public::workspace_choices::{HoldingIdentity, PgWorkspaceChoices};
 use erpx_organization_server::public::{
     PgOrganizationReader, WorkspaceRouteQuery, read_company_context, resolve_workspace,
@@ -245,8 +247,7 @@ impl PgWorkContextPorts {
             .iter()
             .find(|target| {
                 target
-                    .audience
-                    .splitn(4, ':')
+                    .audience.split(':')
                     .nth(2)
                     .is_some_and(|id| id == holding_id.as_str())
             })
@@ -917,6 +918,19 @@ fn initial_role(
     InitialRole::Unselected
 }
 
+fn selection_identity_matches(
+    session_id: &str,
+    user_id: &str,
+    company_id: &str,
+    holding_id: &str,
+    request: &WorkContextRequest,
+) -> bool {
+    session_id == request.session_id.as_str()
+        && user_id == request.user_id.as_str()
+        && company_id == request.company_id.as_str()
+        && holding_id == request.holding_id.as_str()
+}
+
 /// Selection source fences (composition `RoleSources`): work roles,
 /// local preference store, workflow audit sources.
 #[derive(Clone)]
@@ -989,6 +1003,10 @@ impl PgWorkContextPorts {
         let proof = self.proof(headers)?;
         let inspector = self.inspector(&entry)?;
         let company_id = CompanyId::new(input.company_id.clone()).map_err(|_| unavailable())?;
+        let input_session = input.session_id.clone();
+        let input_user = input.user_id.clone();
+        let input_company = input.company_id.clone();
+        let input_holding = input.holding_id.clone();
         let now = self.now();
         inspector
             .with_account_work(
@@ -1003,7 +1021,20 @@ impl PgWorkContextPorts {
                 },
                 SelectionSources,
                 move |c, scope| {
+                    let input_session = input_session.clone();
+                    let input_user = input_user.clone();
+                    let input_company = input_company.clone();
+                    let input_holding = input_holding.clone();
                     Box::pin(async move {
+                        if !selection_identity_matches(
+                            &input_session,
+                            &input_user,
+                            &input_company,
+                            &input_holding,
+                            scope.request(),
+                        ) {
+                            return Err(changed().into());
+                        }
                         let before = read_account_work_roles(&mut *c, scope, now, false)
                             .await
                             .map_err(tx_business)?;
@@ -1057,10 +1088,23 @@ impl PgWorkContextPorts {
                                 .map_err(tx_business)?;
                             return Ok(before.selection().map(domain_selection));
                         };
-                        let selected = before
-                            .select(&mut *c, scope, &assignment.id, assignment.version, 0, now)
-                            .await
-                            .map_err(tx_business)?;
+                        let selected = if restoring {
+                            before
+                                .select_restoring(
+                                    &mut *c,
+                                    scope,
+                                    &assignment.id,
+                                    assignment.version,
+                                    0,
+                                    now,
+                                )
+                                .await
+                        } else {
+                            before
+                                .select(&mut *c, scope, &assignment.id, assignment.version, 0, now)
+                                .await
+                        }
+                        .map_err(tx_business)?;
                         let saved = if selected.changed() && !restoring {
                             preference
                                 .remember(&mut *c, &assignment, now)
@@ -1418,5 +1462,70 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn saved_preference_outside_eligible_workspace_restores_only_when_still_assigned() {
+        let saved = reference("saved", 1);
+        let other = reference("other", 1);
+        match initial_role(false, Some(&saved), &[saved.clone()], &[]) {
+            InitialRole::Select {
+                assignment,
+                restoring,
+            } => {
+                assert_eq!(assignment, saved);
+                assert!(restoring);
+            }
+            _ => panic!("expected saved-choice restore outside eligible workspace"),
+        }
+        assert!(matches!(
+            initial_role(
+                false,
+                Some(&reference("revoked", 1)),
+                &[saved.clone(), other.clone()],
+                &[saved.clone(), other],
+            ),
+            InitialRole::Unselected
+        ));
+        match initial_role(false, Some(&reference("saved", 2)), &[saved.clone()], &[saved]) {
+            InitialRole::Select {
+                assignment,
+                restoring,
+            } => {
+                assert_eq!(assignment, reference("saved", 1));
+                assert!(!restoring);
+            }
+            _ => panic!("expected eligible initialization for stale saved version"),
+        }
+    }
+
+    fn work_request(
+        holding_id: &str,
+        company_id: &str,
+        session_id: &str,
+        user_id: &str,
+    ) -> WorkContextRequest {
+        WorkContextRequest {
+            holding_id: HoldingId::new(holding_id).unwrap(),
+            company_id: CompanyId::new(company_id).unwrap(),
+            branch_slug: None,
+            department_slug: None,
+            session_id: RecordId::new(session_id).unwrap(),
+            user_id: UserId::new(user_id).unwrap(),
+            session_expires_at: 1,
+            expected: None,
+            mutation: false,
+        }
+    }
+
+    #[test]
+    fn selection_identity_binds_access_facts_to_verified_request() {
+        let request = work_request("h001", "c1", "s1", "u1");
+        assert!(selection_identity_matches("s1", "u1", "c1", "h001", &request));
+        assert!(!selection_identity_matches("s2", "u1", "c1", "h001", &request));
+        assert!(!selection_identity_matches("s1", "u2", "c1", "h001", &request));
+        assert!(!selection_identity_matches("s1", "u1", "c2", "h001", &request));
+        assert!(!selection_identity_matches("s1", "u1", "c1", "h002", &request));
+        assert!(!selection_identity_matches("", "", "", "", &request));
     }
 }

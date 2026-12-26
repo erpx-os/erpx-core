@@ -34,7 +34,7 @@
 //! Collaboration-owned system-notification plan remains the
 //! composition alternative when bound there.
 use crate::adapters::staff_approval::StaffApprovalStep;
-use crate::domain::workflow_wave3::{WF_NATIVE_COMMAND_ASSERTIONS_3, WorkflowWave3Statement, plan};
+use crate::domain::workflow_wave3::{WorkflowWave3Statement, assertion_statement};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -100,8 +100,91 @@ pub trait ApprovalOpenGuardPort: Sync {
 
 impl ApprovalOpenGuardPort for () {}
 
+const STAFF_CONDITION: &str = r#"(SELECT COUNT(*) FROM (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id
+    WHERE iam_same_person(p.user_id,?,p.company_id) AND p.company_id=? AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active'
+    AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1
+    AND EXISTS(SELECT 1 FROM assignments WHERE iam_same_person(user_id,?,company_id) AND company_id=? AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?)"#;
+
+const ROLE_CONDITION: &str = r#"EXISTS(SELECT 1 FROM assignments WHERE user_id=? AND company_id=? AND iam_role_allows(role,company_id,'workflow.'||?) AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>? AND
+    (scope_kind='holding' OR (?='hr_admin' AND ((scope_kind='branch' AND scope_node_id=?) OR (scope_kind='department' AND scope_node_id=?)))) )"#;
+
+const APPOINTED_CONDITION: &str = r#"EXISTS(SELECT 1 FROM authority_seats seat JOIN (SELECT "id","user_id","company_id","legal_name","preferred_name","email","phone","country_code","status","version","created_by","created_at","updated_at","merged_into_id","work_email","work_phone" FROM hr_people) person ON person.id=seat.person_id AND person.company_id=seat.company_id WHERE seat.company_id=? AND seat.kind='hr' AND seat.scope_id=seat.company_id AND seat.person_id=? AND iam_same_person(person.user_id,?,person.company_id) AND person.status='active' AND seat.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
+
+pub fn approval_open_guard_conditions(
+    company_id: &str,
+) -> Result<ApprovalGuardConditions, BusinessError> {
+    if company_id.trim().is_empty() || company_id.chars().count() > 200 {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "APPROVAL_OPEN_GUARD_UNAVAILABLE",
+            "The approval open guard conditions are unavailable.",
+        ));
+    }
+    Ok(ApprovalGuardConditions {
+        staff: STAFF_CONDITION.to_owned(),
+        role: ROLE_CONDITION.to_owned(),
+        appointed: Some(APPOINTED_CONDITION.to_owned()),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PgApprovalOpenGuards;
+
+impl ApprovalOpenGuardPort for PgApprovalOpenGuards {
+    fn guard_conditions<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        company_id: &'a str,
+    ) -> PgWorkFuture<'a, ApprovalGuardConditions, BusinessError> {
+        Box::pin(async move {
+            approval_open_guard_conditions(company_id).map_err(PgTransactionError::Business)
+        })
+    }
+}
+
 fn input_invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("APPROVAL_OPEN_GUARD_INPUT_INVALID", message)
+}
+
+fn validate_facts(facts: &ApprovalOpenGuardFacts<'_>) -> Result<(), BusinessError> {
+    if facts.company_id.trim().is_empty() || facts.company_id.chars().count() > 200 {
+        return Err(input_invalid("The approval company is invalid."));
+    }
+    if facts.record_id.is_empty() {
+        return Err(input_invalid("The approval record is invalid."));
+    }
+    match facts.kind {
+        "expense" | "leave" | "leave_cancellation" | "overtime" => {
+            if !matches!(facts.phase, "request" | "start" | "completion") {
+                return Err(BusinessError::invalid(
+                    "OWNER_APPROVAL_PHASE_INVALID",
+                    "Use a request, start or completion approval phase.",
+                ));
+            }
+        }
+        "task" => {
+            if !matches!(facts.phase, "start" | "completion") {
+                return Err(BusinessError::invalid(
+                    "TASK_APPROVAL_PHASE_INVALID",
+                    "Use a start or completion task approval phase.",
+                ));
+            }
+        }
+        "legal" => {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "LEGAL_OWNER_REQUIRED",
+                "Use the Legal approval endpoint with record access checks.",
+            ));
+        }
+        _ => {
+            return Err(BusinessError::invalid(
+                "OWNER_APPROVAL_KIND_INVALID",
+                "Use an expense, leave, leave_cancellation or overtime approval.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn number(value: i64) -> Value {
@@ -115,20 +198,13 @@ fn optional(value: Option<&str>) -> Value {
     }
 }
 
-/// One `command_assertions` statement through the native planner,
-/// identical to `command_guards::assertion`.
 fn assertion(
     key: &str,
     step: String,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 3);
-    values.push(Value::String(key.to_owned()));
-    values.push(Value::String(step));
-    values.extend(args);
-    values.push(Value::String(condition.to_owned()));
-    plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, &step, condition, args)
 }
 
 /// Retained role permission mapping (`roleGuard`): department and
@@ -162,6 +238,7 @@ pub fn plan_open_approval_guards(
     facts: &ApprovalOpenGuardFacts<'_>,
     conditions: ApprovalGuardConditions,
 ) -> Result<Vec<WorkflowWave3Statement>, BusinessError> {
+    validate_facts(facts)?;
     let mut statements = Vec::new();
     for (index, check) in facts.checks.iter().enumerate() {
         statements.push(assertion(
@@ -186,27 +263,27 @@ pub fn plan_open_approval_guards(
             ],
         )?);
         if step.authority == "hr_admin" || step.authority == "holding_owner" {
-            if step.authority == "hr_admin" {
-                if let Some(appointed) = appointed_person(step.snapshot_json.as_deref()) {
-                    let condition = conditions.appointed.as_deref().ok_or_else(|| {
-                        BusinessError::new(
-                            FailureKind::Unavailable,
-                            "APPROVAL_OPEN_GUARD_UNAVAILABLE",
-                            "The appointed-HR guard condition is unavailable.",
-                        )
-                    })?;
-                    statements.push(assertion(
-                        facts.key,
-                        format!("route-role-{ordinal}"),
-                        condition,
-                        vec![
-                            Value::String(facts.company_id.to_owned()),
-                            Value::String(appointed),
-                            Value::String(step.user_id.clone()),
-                        ],
-                    )?);
-                    continue;
-                }
+            if step.authority == "hr_admin"
+                && let Some(appointed) = appointed_person(step.snapshot_json.as_deref())
+            {
+                let condition = conditions.appointed.as_deref().ok_or_else(|| {
+                    BusinessError::new(
+                        FailureKind::Unavailable,
+                        "APPROVAL_OPEN_GUARD_UNAVAILABLE",
+                        "The appointed-HR guard condition is unavailable.",
+                    )
+                })?;
+                statements.push(assertion(
+                    facts.key,
+                    format!("route-role-{ordinal}"),
+                    condition,
+                    vec![
+                        Value::String(facts.company_id.to_owned()),
+                        Value::String(appointed),
+                        Value::String(step.user_id.clone()),
+                    ],
+                )?);
+                continue;
             }
             statements.push(assertion(
                 facts.key,
@@ -246,6 +323,7 @@ pub fn plan_open_approval_notifications(
     facts: &ApprovalOpenGuardFacts<'_>,
     notification_ids: &[String],
 ) -> Result<Vec<WorkflowWave3Statement>, BusinessError> {
+    validate_facts(facts)?;
     let Some(first) = facts.steps.first() else {
         return Ok(Vec::new());
     };
@@ -370,10 +448,26 @@ pub async fn execute_approval_open_statements(
         for value in &statement.values {
             query = match value {
                 Value::String(text) => query.bind(text.clone()),
-                Value::Number(number) => query.bind(number.as_i64().unwrap_or_default()),
+                Value::Number(number) => {
+                    let integer = number
+                        .as_i64()
+                        .or_else(|| number.as_u64().and_then(|unsigned| i64::try_from(unsigned).ok()))
+                        .ok_or_else(|| {
+                            PgTransactionError::Business(BusinessError::invalid(
+                                "APPROVAL_OPEN_GUARD_INPUT_INVALID",
+                                "Guard binds must be exact integers.",
+                            ))
+                        })?;
+                    query.bind(integer)
+                }
                 Value::Bool(flag) => query.bind(*flag),
                 Value::Null => query.bind(Option::<String>::None),
-                other => query.bind(other.to_string()),
+                Value::Array(_) | Value::Object(_) => {
+                    return Err(PgTransactionError::Business(BusinessError::invalid(
+                        "APPROVAL_OPEN_GUARD_INPUT_INVALID",
+                        "Guard binds must be scalars.",
+                    )));
+                }
             };
         }
         query
@@ -572,5 +666,137 @@ mod tests {
         ));
         assert_eq!(other.kind, FailureKind::Unavailable);
         assert_eq!(other.code, "WORKFLOW_APPROVAL_UNAVAILABLE");
+    }
+
+    #[test]
+    fn registry_conditions_match_owner_pins() {
+        use sha2::{Digest, Sha256};
+        let conditions = approval_open_guard_conditions("company").unwrap();
+        let pin = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+        assert_eq!(conditions.staff.len(), 1318);
+        assert_eq!(
+            pin(&conditions.staff),
+            "d5414674831275d080e180c5eaf298a56b8adfe61fbf0d0ee3bb1a4dcbac6848"
+        );
+        assert_eq!(conditions.staff.matches('?').count(), 6);
+        assert_eq!(conditions.role.len(), 515);
+        assert_eq!(
+            pin(&conditions.role),
+            "9aef7ac64c0d34e512d61b54622d1e718a89440b8231ef0456f93b31edfd9ba8"
+        );
+        assert_eq!(conditions.role.matches('?').count(), 8);
+        let appointed = conditions.appointed.as_deref().unwrap();
+        assert_eq!(appointed.len(), 596);
+        assert_eq!(
+            pin(appointed),
+            "51bae8de4e340e435e831e877e1404939f507b314582dfac8713a7f3ada4f1c0"
+        );
+        assert_eq!(appointed.matches('?').count(), 3);
+        fn assert_port<P: ApprovalOpenGuardPort>() {}
+        assert_port::<PgApprovalOpenGuards>();
+    }
+
+    #[test]
+    fn registry_conditions_refuse_unscoped_company() {
+        for company in ["", "   "] {
+            let error = approval_open_guard_conditions(company).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "APPROVAL_OPEN_GUARD_UNAVAILABLE");
+        }
+        let long = "c".repeat(201);
+        assert_eq!(
+            approval_open_guard_conditions(&long).unwrap_err().code,
+            "APPROVAL_OPEN_GUARD_UNAVAILABLE"
+        );
+        assert!(approval_open_guard_conditions(&"c".repeat(200)).is_ok());
+    }
+
+    #[test]
+    fn registry_conditions_stage_company_fenced_guards() {
+        let steps = vec![
+            step("named", "alice", &["alice"], None),
+            step("hr_admin", "bob", &["bob"], None),
+            step(
+                "hr_admin",
+                "carol",
+                &["carol"],
+                Some("{\"appointmentKind\":\"hr\",\"appointedPersonId\":\"person-carol\"}"),
+            ),
+            step("holding_owner", "dave", &["dave"], None),
+        ];
+        let conditions = approval_open_guard_conditions("company").unwrap();
+        let statements = plan_open_approval_guards(&facts(&steps, &[]), conditions).unwrap();
+        assert_eq!(statements.len(), 7);
+        for statement in &statements {
+            assert_eq!(statement.sql.matches('?').count(), statement.values.len());
+        }
+        assert!(statements[0].sql.contains("p.company_id=?"));
+        assert_eq!(statements[0].values[3], Value::String("company".into()));
+        assert_eq!(statements[0].values[5], Value::String("company".into()));
+        assert!(statements[2].sql.contains("company_id=?"));
+        assert_eq!(statements[2].values[3], Value::String("company".into()));
+        assert!(statements[4].sql.contains("seat.company_id=?"));
+        assert_eq!(statements[4].values[2], Value::String("company".into()));
+    }
+
+    #[test]
+    fn guard_plan_refuses_foreign_company_and_unsupported_target() {
+        let steps = vec![step("named", "alice", &["alice"], None)];
+        let base = facts(&steps, &[]);
+        for company in ["", "   "] {
+            let mut bad = base.clone();
+            bad.company_id = company;
+            let error = plan_open_approval_guards(&bad, conditions()).unwrap_err();
+            assert_eq!(error.code, "APPROVAL_OPEN_GUARD_INPUT_INVALID");
+            assert_eq!(
+                plan_open_approval_notifications(&bad, &["n-1".into()]).unwrap_err().code,
+                "APPROVAL_OPEN_GUARD_INPUT_INVALID"
+            );
+        }
+        let long = "c".repeat(201);
+        let mut bad = base.clone();
+        bad.company_id = &long;
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "APPROVAL_OPEN_GUARD_INPUT_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.record_id = "";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "APPROVAL_OPEN_GUARD_INPUT_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.kind = "legal";
+        let error = plan_open_approval_guards(&bad, conditions()).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "LEGAL_OWNER_REQUIRED");
+        assert_eq!(
+            plan_open_approval_notifications(&bad, &["n-1".into()]).unwrap_err().code,
+            "LEGAL_OWNER_REQUIRED"
+        );
+        let mut bad = base.clone();
+        bad.kind = "payroll";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "OWNER_APPROVAL_KIND_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.kind = "task";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "TASK_APPROVAL_PHASE_INVALID"
+        );
+        let mut bad = base.clone();
+        bad.phase = "bogus";
+        assert_eq!(
+            plan_open_approval_guards(&bad, conditions()).unwrap_err().code,
+            "OWNER_APPROVAL_PHASE_INVALID"
+        );
+        let mut good = base.clone();
+        good.kind = "task";
+        good.phase = "start";
+        assert!(plan_open_approval_guards(&good, conditions()).is_ok());
+        assert!(plan_open_approval_notifications(&good, &["n-1".into()]).is_ok());
     }
 }

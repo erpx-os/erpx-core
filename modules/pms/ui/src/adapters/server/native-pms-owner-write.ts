@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 
@@ -6,6 +7,12 @@ type Settings = Readonly<{
   privateBaseUrl: string;
   timeoutMs: number;
   holdings: ReadonlyArray<Readonly<{ origin: string; holdingSlug: string; holdingId: string }>>;
+}>;
+
+export type NativePmsWorkerIdentity = Readonly<{
+  userId: string;
+  assignmentId: string;
+  authority?: Readonly<Record<string, unknown>>;
 }>;
 
 export type NativePmsOwnerWriteResult = Readonly<{
@@ -32,9 +39,19 @@ function configuration(): Settings {
 
 /** Idempotency-Key accepted by the native CommandKey validator. */
 function safeKey(kind: string, values: readonly unknown[], supplied?: string): string {
-  const source = supplied || `${kind}:${String(values[0] ?? '')}`;
-  const cleaned = source.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 160);
-  return cleaned.length >= 8 ? cleaned : `pms-owner:${cleaned}`;
+  if (supplied) {
+    const cleaned = supplied.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 160);
+    return cleaned.length >= 8 ? cleaned : `pms-owner:${cleaned}`;
+  }
+  try {
+    const digest = createHash('sha256')
+      .update(JSON.stringify([kind, values], (_key, value) => typeof value === 'bigint' ? value.toString() : value))
+      .digest('hex');
+    return `${kind}:${digest}`;
+  } catch {
+    const cleaned = `${kind}:${String(values[0] ?? '')}`.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 160);
+    return cleaned.length >= 8 ? cleaned : `pms-owner:${cleaned}`;
+  }
 }
 
 function parse(response: Response, body: unknown): NativePmsOwnerWriteResult {
@@ -61,6 +78,7 @@ async function executeNativePmsOwnerWrite(
   suppliedKey?: string,
   now = Date.now(),
   actor?: WorkContext,
+  worker?: NativePmsWorkerIdentity,
 ): Promise<NativePmsOwnerWriteResult> {
   const config = configuration();
   const key = safeKey(kind, values, suppliedKey);
@@ -91,6 +109,18 @@ async function executeNativePmsOwnerWrite(
     if (actor.departmentId) headers.set('x-erpx-workspace-department', actor.departmentId);
     url = `${config.privateBaseUrl}/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/pms/owner-write`;
   } else {
+    if (worker) {
+      headers.set('x-erpx-actor-user', worker.userId);
+      headers.set('x-erpx-context-assignment', worker.assignmentId);
+      headers.set(
+        'x-erpx-authority-json',
+        JSON.stringify(
+          worker.authority && Object.keys(worker.authority).length > 0
+            ? worker.authority
+            : { revision: 0, assignmentVersion: 0 },
+        ),
+      );
+    }
     url = `${config.privateBaseUrl}/api/v1/companies/${encodeURIComponent(resolvedCompany)}/pms/owner-write`;
   }
   let response: Response;
@@ -121,10 +151,11 @@ export function nativePmsOwnerWrite(
   suppliedKey?: string,
   now = Date.now(),
   actor?: WorkContext,
+  worker?: NativePmsWorkerIdentity,
 ): NativePmsOwnerWrite {
   let pending: Promise<NativePmsOwnerWriteResult> | null = null;
   const run = (): Promise<NativePmsOwnerWriteResult> =>
-    (pending ??= executeNativePmsOwnerWrite(companyId, kind, values, suppliedKey, now, actor));
+    (pending ??= executeNativePmsOwnerWrite(companyId, kind, values, suppliedKey, now, actor, worker));
   return {
     __pmsOwnerWrite: true,
     run,

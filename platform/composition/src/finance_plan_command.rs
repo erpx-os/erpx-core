@@ -26,9 +26,9 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_plan_command::{
-    FinancePlanCommandActor, FinancePlanCommandFacts, decide_finance_plan, import_budget_csv,
-    lock_finance_plan_command_sources, prepare_budget_edition, prepare_financial_report,
-    prepare_forecast_edition, snapshot_financial_report,
+    DecidePlan, FinancePlanCommandActor, FinancePlanCommandFacts, decide_finance_plan,
+    import_budget_csv, lock_finance_plan_command_sources, prepare_budget_edition,
+    prepare_financial_report, prepare_forecast_edition, snapshot_financial_report,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -231,7 +231,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
-                            let actor = plan_actor(&current);
+                            let actor = plan_actor(current);
                             let result = prepare_budget_edition(
                                 c,
                                 &actor,
@@ -367,7 +367,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
-                            let actor = plan_actor(&current);
+                            let actor = plan_actor(current);
                             let result = import_budget_csv(
                                 c,
                                 &actor,
@@ -503,7 +503,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
-                            let actor = plan_actor(&current);
+                            let actor = plan_actor(current);
                             let result = prepare_forecast_edition(
                                 c,
                                 &actor,
@@ -639,7 +639,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
-                            let actor = plan_actor(&current);
+                            let actor = plan_actor(current);
                             let result = prepare_financial_report(
                                 c,
                                 &actor,
@@ -785,16 +785,18 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
-                            let actor = plan_actor(&current);
+                            let actor = plan_actor(current);
                             let result = decide_finance_plan(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &edition_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                DecidePlan {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    edition_id: &edition_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -927,7 +929,7 @@ impl erpx_finance_server::public::finance_plan_command_http::FinancePlanCommandH
                                 (facts, Some(witness))
                             };
                             lock_finance_plan_command_sources(c).await?;
-                            let actor = plan_actor(&current);
+                            let actor = plan_actor(current);
                             let result = snapshot_financial_report(
                                 c,
                                 &actor,

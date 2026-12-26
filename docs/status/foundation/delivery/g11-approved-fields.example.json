@@ -1,0 +1,59 @@
+{
+  "supplementaryMenuExtensionFields": [
+    {
+      "holdingId": "h001",
+      "companyId": "acme-co",
+      "extensionFields": [
+        "shift.note",
+        "shift.hours",
+        "shift.amount",
+        "shift.reviewed",
+        "shift.starts_on"
+      ]
+    },
+    {
+      "holdingId": "h001",
+      "companyId": "co-1",
+      "extensionFields": [
+        "shift.note",
+        "shift.hours",
+        "shift.amount",
+        "shift.reviewed",
+        "shift.starts_on"
+      ]
+    },
+    {
+      "holdingId": "h002",
+      "companyId": "northstar-co",
+      "extensionFields": [
+        "shift.note",
+        "shift.hours",
+        "shift.amount",
+        "shift.reviewed",
+        "shift.starts_on"
+      ]
+    },
+    {
+      "holdingId": "h003",
+      "companyId": "erpx-co",
+      "extensionFields": [
+        "shift.note",
+        "shift.hours",
+        "shift.amount",
+        "shift.reviewed",
+        "shift.starts_on"
+      ]
+    },
+    {
+      "holdingId": "h003",
+      "companyId": "erpx-dev",
+      "extensionFields": [
+        "shift.note",
+        "shift.hours",
+        "shift.amount",
+        "shift.reviewed",
+        "shift.starts_on"
+      ]
+    }
+  ]
+}

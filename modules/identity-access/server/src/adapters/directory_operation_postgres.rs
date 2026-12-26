@@ -279,15 +279,17 @@ async fn connection_row(
         provider: row.try_get("provider")?,
         config: row.try_get("config")?,
         status,
-        version: row.try_get("version")?,
+        version: i64::from(row.try_get::<i32, _>("version")?),
     })
 }
 
 fn state_from_row(row: &sqlx::postgres::PgRow) -> Result<State, Error> {
     let inventory: Option<Value> = row.try_get("inventory")?;
     Ok(State {
-        version: row.try_get("version")?,
-        tested_version: row.try_get("tested_version")?,
+        version: i64::from(row.try_get::<i32, _>("version")?),
+        tested_version: row
+            .try_get::<Option<i32>, _>("tested_version")?
+            .map(i64::from),
         write_enabled: row.try_get("write_enabled")?,
         inventory: inventory
             .filter(|value| !value.is_null())
@@ -836,14 +838,13 @@ fn simulate(
     }
     let mut targets = BTreeSet::new();
     for action in &actions {
-        if let Some(id) = action.object_id() {
-            if !targets.insert(id) {
+        if let Some(id) = action.object_id()
+            && !targets.insert(id) {
                 return Err(conflict(
                     "DIRECTORY_BATCH_DEPENDENCY",
                     "Apply one change per object, then refresh before dependent changes.",
                 ));
             }
-        }
     }
     Ok(())
 }
@@ -982,8 +983,7 @@ async fn prepare_preview(
             member_ids,
             action,
         } = action
-        {
-            if action == "remove" {
+            && action == "remove" {
                 for (member, source) in
                     preview_membership_claims(connection, &conn, object_id, member_ids).await?
                 {
@@ -992,7 +992,6 @@ async fn prepare_preview(
                     ));
                 }
             }
-        }
     }
     let evidence = PreviewEvidence {
         connection_version: conn.version,
@@ -1072,8 +1071,8 @@ fn job_from_row(row: &sqlx::postgres::PgRow) -> Result<Job, Error> {
         id: row.try_get("id")?,
         company_id: row.try_get("company_id")?,
         connection_id: row.try_get("connection_id")?,
-        connection_version: row.try_get("connection_version")?,
-        state_version: row.try_get("state_version")?,
+        connection_version: i64::from(row.try_get::<i32, _>("connection_version")?),
+        state_version: i64::from(row.try_get::<i32, _>("state_version")?),
         status: row.try_get("status")?,
         definition: serde_json::from_value(definition).map_err(|_| unavailable_row())?,
         evidence: evidence_from_value(evidence),
@@ -1180,9 +1179,9 @@ pub async fn directory_automation_data(
                 "id": row.try_get::<String,_>("id")?,
                 "name": row.try_get::<String,_>("name")?,
                 "provider": row.try_get::<String,_>("provider")?,
-                "version": row.try_get::<i64,_>("version")?,
+                "version": i64::from(row.try_get::<i32,_>("version")?),
                 "writeEnabled": row.try_get::<Option<bool>,_>("write_enabled")?.unwrap_or(false),
-                "testedVersion": row.try_get::<Option<i64>,_>("automation_tested")?,
+                "testedVersion": row.try_get::<Option<i32>,_>("automation_tested")?.map(i64::from),
                 "inventory": inventory.filter(|value| !value.is_null()),
                 "mappings": mappings,
             }))
@@ -1202,7 +1201,7 @@ pub async fn directory_automation_data(
             "id": row.try_get::<String,_>("id")?,
             "connection_id": row.try_get::<String,_>("connection_id")?,
             "status": row.try_get::<String,_>("status")?,
-            "version": row.try_get::<i64,_>("version")?,
+            "version": i64::from(row.try_get::<i32,_>("version")?),
             "definition": row.try_get::<Value,_>("definition")?,
             "last_error": optional_string(&row, "last_error")?,
             "result": row.try_get::<Option<Value>,_>("result")?,
@@ -1489,16 +1488,29 @@ pub async fn prepare_preview_evidence(
     Ok((preview.evidence.value(), preview.state_version))
 }
 
+pub struct SubmitChangeInput<'a> {
+    pub actor: &'a DirectoryOperationActor,
+    pub input: DirectoryChangeInput,
+    pub token: &'a str,
+    pub key: &'a str,
+    pub direct: bool,
+    pub fresh: bool,
+    pub now: i64,
+}
+
 pub async fn submit_change(
     connection: &mut PgConnection,
-    actor: &DirectoryOperationActor,
-    input: DirectoryChangeInput,
-    token: &str,
-    key: &str,
-    direct: bool,
-    fresh: bool,
-    now: i64,
+    request: SubmitChangeInput<'_>,
 ) -> Result<Value, Error> {
+    let SubmitChangeInput {
+        actor,
+        input,
+        token,
+        key,
+        direct,
+        fresh,
+        now,
+    } = request;
     ready(connection).await?;
     allowed(
         connection,
@@ -1687,11 +1699,10 @@ pub async fn apply_operation_review(
             DirectoryAction::AccountEnable { .. } | DirectoryAction::GroupMembers { .. }
         ) {
             for (_, user_id, company_id) in &current.evidence.identity_links {
-                if let Some(user_id) = user_id {
-                    if same_person(connection, user_id, &actor.user_id, company_id).await? {
+                if let Some(user_id) = user_id
+                    && same_person(connection, user_id, &actor.user_id, company_id).await? {
                         return Err(beneficiary_review().into());
                     }
-                }
             }
         }
         for company_id in &current.evidence.companies {
@@ -2086,7 +2097,7 @@ async fn drain_one(
             }
         }
     } else {
-        let reviewed_by: Option<String> = job.review_id.as_deref().map(|_| ()).and_then(|_| None);
+        let reviewed_by: Option<String> = job.review_id.as_deref().map(|_| ()).and(None);
         let _ = reviewed_by;
         let review =
             sqlx::query("SELECT reviewed_by FROM iam_reviews WHERE id=$1 AND status='approved'")
@@ -2150,8 +2161,7 @@ async fn drain_one(
             member_ids,
             action: membership,
         } = action
-        {
-            if membership == "remove" {
+            && membership == "remove" {
                 let sources = membership_sources(connection, &conn, object_id, member_ids).await?;
                 if let Some(provision_id) = &job.provision_id {
                     let provision =
@@ -2191,7 +2201,6 @@ async fn drain_one(
                     return Err(membership_source_retained().into());
                 }
             }
-        }
         let result = match &executable {
             DirectoryAction::GroupMembers {
                 member_ids,
@@ -2225,8 +2234,8 @@ async fn drain_one(
                     ..
                 } if action == "remove"
             );
-        if withdraws {
-            if let DirectoryAction::GroupMembers {
+        if withdraws
+            && let DirectoryAction::GroupMembers {
                 object_id,
                 member_ids,
                 ..
@@ -2243,7 +2252,6 @@ async fn drain_one(
                 .execute(&mut *connection)
                 .await?;
             }
-        }
         sqlx::query("UPDATE people_directory_operations SET steps=$2 WHERE id=$1")
             .bind(&job.id)
             .bind(json!(steps))

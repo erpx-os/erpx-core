@@ -20,20 +20,21 @@ pub struct EmailDeliveryInput {
 
 impl EmailDeliveryInput {
     pub fn validate(&self) -> Result<(), BusinessError> {
-        let bounded = |value: &str, max: usize| !value.trim().is_empty() && value.len() <= max;
+        let bounded =
+            |value: &str, max: usize| !value.trim().is_empty() && value.chars().count() <= max;
         let valid = bounded(&self.id, MAX_FIELD)
             && bounded(&self.delivery_key, MAX_FIELD)
             && bounded(&self.recipient, 320)
             && !self.subject.is_empty()
-            && self.subject.len() <= MAX_FIELD
-            && self.body_text.len() <= MAX_BODY
+            && self.subject.chars().count() <= MAX_FIELD
+            && self.body_text.chars().count() <= MAX_BODY
             && self.body_ciphertext.as_deref().is_none_or(|value| {
-                !value.is_empty() && value.len() <= MAX_BODY && value.starts_with("v1.")
+                !value.is_empty() && value.chars().count() <= MAX_BODY && value.starts_with("v1.")
             })
             && bounded(&self.provider_id, MAX_FIELD)
             && self.created_at > 0
             && self.metadata_json.starts_with('{')
-            && self.metadata_json.len() <= MAX_FIELD;
+            && self.metadata_json.chars().count() <= MAX_FIELD;
         if valid {
             Ok(())
         } else {
@@ -69,6 +70,25 @@ mod tests {
         let mut encrypted = input();
         encrypted.body_ciphertext = Some("v1.abc.def.xyz".into());
         assert!(encrypted.validate().is_ok());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut at_limit = input();
+        at_limit.subject = "ก".repeat(MAX_FIELD);
+        assert!(at_limit.validate().is_ok());
+        let mut emoji = input();
+        emoji.subject = "😀".repeat(MAX_FIELD);
+        assert!(emoji.validate().is_ok());
+        let mut over = input();
+        over.subject = "ก".repeat(MAX_FIELD + 1);
+        assert!(over.validate().is_err());
+        let mut body = input();
+        body.body_text = "ก".repeat(MAX_BODY);
+        assert!(body.validate().is_ok());
+        let mut body_over = input();
+        body_over.body_text = "😀".repeat(MAX_BODY + 1);
+        assert!(body_over.validate().is_err());
     }
 
     #[test]

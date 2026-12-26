@@ -6,7 +6,7 @@ import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 /** Structured census for the native people-evaluation reads: the statement
  * text lives in the Rust-owned plan kinds, so this policy only reports the
  * open/enforced mode, the permitted flag and the exact bind order the

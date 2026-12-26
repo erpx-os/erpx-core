@@ -1,5 +1,7 @@
 //! Native standalone sales-invoice create. Finance owns the invoice, line
 //! revision, Money evidence and command receipt in the caller's transaction.
+use super::company_money_read::company_currency_scale;
+use super::postgres_journal_facts::embedded_currency_rules;
 use crate::domain::money::js_trim;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -219,8 +221,31 @@ pub(crate) fn authority_json(actor: &SalesInvoiceCommandActor) -> String {
     .to_string()
 }
 
+fn replay_bound(
+    operation: Option<&str>,
+    actor_id: Option<&str>,
+    record_id: Option<&str>,
+    authority_json: Option<&str>,
+    actor: &SalesInvoiceCommandActor,
+    invoice_id: &str,
+) -> bool {
+    let company = authority_json
+        .and_then(|value| serde_json::from_str::<Value>(value).ok())
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    operation == Some("finance.sales-invoice.prepare")
+        && actor_id == Some(actor.user_id.as_str())
+        && record_id == Some(invoice_id)
+        && company.as_deref() == Some(actor.company_id.as_str())
+}
+
 fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    let value = js_trim(value);
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
             "Use a positive quantity and unit price.",
@@ -230,7 +255,12 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || (value.contains('.') && fraction.is_empty())
+        || (fraction.chars().count() > scale as usize
+            && fraction
+                .bytes()
+                .skip(scale as usize)
+                .any(|byte| byte != b'0'))
     {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
@@ -243,17 +273,20 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
             "Use a positive quantity and unit price.",
         )
     })?;
-    let fraction = if fraction.is_empty() {
-        0
-    } else {
-        format!("{fraction:0<width$}", width = scale as usize)
-            .parse::<i128>()
-            .map_err(|_| {
-                invalid(
-                    "INVALID_INVOICE_LINE",
-                    "Use a positive quantity and unit price.",
-                )
-            })?
+    let fraction = {
+        let retained = &fraction[..fraction.len().min(scale as usize)];
+        if retained.is_empty() {
+            0
+        } else {
+            format!("{retained:0<width$}", width = scale as usize)
+                .parse::<i128>()
+                .map_err(|_| {
+                    invalid(
+                        "INVALID_INVOICE_LINE",
+                        "Use a positive quantity and unit price.",
+                    )
+                })?
+        }
     };
     whole
         .checked_mul(10i128.pow(scale))
@@ -268,7 +301,8 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 80 {
+    let value = js_trim(value);
+    if value.is_empty() || value.chars().count() > 80 {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
             "A confirmed manual currency rate is required.",
@@ -278,7 +312,12 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || (value.contains('.') && fraction.is_empty())
+        || (fraction.chars().count() > scale as usize
+            && fraction
+                .bytes()
+                .skip(scale as usize)
+                .any(|byte| byte != b'0'))
     {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
@@ -291,17 +330,20 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
             "A confirmed manual currency rate is required.",
         )
     })?;
-    let fraction = if fraction.is_empty() {
-        0
-    } else {
-        format!("{fraction:0<width$}", width = scale as usize)
-            .parse::<i128>()
-            .map_err(|_| {
-                invalid(
-                    "MANUAL_RATE_REQUIRED",
-                    "A confirmed manual currency rate is required.",
-                )
-            })?
+    let fraction = {
+        let retained = &fraction[..fraction.len().min(scale as usize)];
+        if retained.is_empty() {
+            0
+        } else {
+            format!("{retained:0<width$}", width = scale as usize)
+                .parse::<i128>()
+                .map_err(|_| {
+                    invalid(
+                        "MANUAL_RATE_REQUIRED",
+                        "A confirmed manual currency rate is required.",
+                    )
+                })?
+        }
     };
     whole
         .checked_mul(10i128.pow(scale))
@@ -320,13 +362,30 @@ fn minor_decimal(value: i64) -> String {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
-        && value.as_bytes()[4] == b'-'
-        && value.as_bytes()[7] == b'-'
-        && value
+    if value.len() != 10
+        || value.as_bytes()[4] != b'-'
+        || value.as_bytes()[7] != b'-'
+        || !value
             .bytes()
             .enumerate()
             .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i64 = value[..4].parse().unwrap_or(0);
+    let month: i64 = value[5..7].parse().unwrap_or(0);
+    let day: i64 = value[8..].parse().unwrap_or(0);
+    if year == 0 || !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (1..=days).contains(&day)
 }
 
 /// Zod `z.string().trim().min().max()` length: ECMAScript `trim`, then
@@ -345,12 +404,12 @@ fn trimmed_cp_len(value: &str) -> usize {
 
 fn validate(input: &SalesInvoiceCreateInput) -> Result<(), Error> {
     if input.party_id.is_empty()
-        || input.party_id.len() > 200
+        || input.party_id.chars().count() > 200
         || !valid_date(&input.invoice_date)
         || !valid_date(&input.due_date)
         || input.due_date < input.invoice_date
-        || input.currency.len() != 3
-        || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        || input.currency.chars().count() != 3
+        || !input.currency.bytes().all(|byte| byte.is_ascii_alphabetic())
         || !input.completion_confirmed
         || !(3..=2000).contains(&trimmed_cp_len(&input.completion_note))
         || input.lines.is_empty()
@@ -370,6 +429,47 @@ fn validate(input: &SalesInvoiceCreateInput) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn normalize(input: &SalesInvoiceCreateInput) -> SalesInvoiceCreateInput {
+    let mut normalized = input.clone();
+    normalized.currency = normalized.currency.to_ascii_uppercase();
+    normalized.completion_note = js_trim(&normalized.completion_note).to_owned();
+    for line in &mut normalized.lines {
+        line.description = js_trim(&line.description).to_owned();
+        line.quantity = js_trim(&line.quantity).to_owned();
+        line.unit_price = js_trim(&line.unit_price).to_owned();
+    }
+    normalized
+}
+
+fn require_supported_scale(currency: &str, configured: Option<i64>) -> Result<(), Error> {
+    let rules = embedded_currency_rules().map_err(|_| unavailable())?;
+    let scale = rules.scale(currency, configured).map_err(|error| {
+        let message = error.0;
+        invalid(
+            "CURRENCY_SCALE_REQUIRED",
+            if message.contains("Unknown ISO 4217") {
+                "Unknown ISO 4217 currency."
+            } else {
+                "Configure the currency's minor units."
+            },
+        )
+    })?;
+    if scale != 2 {
+        return Err(invalid(
+            "FINANCE_CURRENCY_SCALE_UNSUPPORTED",
+            "This Finance ledger currently accepts currencies with two minor-unit decimals.",
+        ));
+    }
+    Ok(())
+}
+
+fn latest_fallback(
+    rows: &[(String, String, String, i64)],
+) -> Option<&(String, String, String, i64)> {
+    rows.iter()
+        .max_by(|left, right| left.3.cmp(&right.3).then_with(|| left.0.cmp(&right.0)))
 }
 
 fn calculate_lines(
@@ -473,6 +573,33 @@ struct Fx {
     used_latest_fallback: bool,
 }
 
+fn fx_units(amount_minor: i64, source: i128) -> Result<i128, Error> {
+    let numerator = (amount_minor as i128)
+        .checked_mul(RATE_SCALE)
+        .and_then(|value| value.checked_mul(100))
+        .ok_or_else(|| {
+            invalid(
+                "MANUAL_RATE_REQUIRED",
+                "A confirmed manual currency rate is required.",
+            )
+        })?;
+    let denominator = source.checked_mul(100).filter(|value| *value > 0).ok_or_else(|| {
+        invalid(
+            "MANUAL_RATE_REQUIRED",
+            "A confirmed manual currency rate is required.",
+        )
+    })?;
+    numerator
+        .checked_add(denominator / 2)
+        .map(|value| value / denominator)
+        .ok_or_else(|| {
+            invalid(
+                "MANUAL_RATE_REQUIRED",
+                "A confirmed manual currency rate is required.",
+            )
+        })
+}
+
 async fn fx(
     c: &mut PgConnection,
     company: &str,
@@ -496,27 +623,23 @@ async fn fx(
     .bind(currency)
     .fetch_all(&mut *c)
     .await?;
-    let mut dated = None;
-    let mut latest: Option<(String, String, i64)> = None;
+    let mut collected: Vec<(String, String, String, i64)> = Vec::with_capacity(rows.len());
     for row in rows {
-        let id: String = row.try_get("id")?;
-        let effective: String = row.try_get("effective_date")?;
-        let rate: String = row.try_get("rate")?;
-        let confirmed: i64 = row.try_get("confirmed_at")?;
-        if effective.as_str() <= date && dated.is_none() {
-            dated = Some((id.clone(), rate.clone(), confirmed));
-        }
-        if latest
-            .as_ref()
-            .is_none_or(|(_, _, current)| confirmed > *current)
-        {
-            latest = Some((id, rate, confirmed));
-        }
+        collected.push((
+            row.try_get("id")?,
+            row.try_get("effective_date")?,
+            row.try_get("rate")?,
+            row.try_get("confirmed_at")?,
+        ));
     }
+    let dated = collected
+        .iter()
+        .find(|row| row.1.as_str() <= date)
+        .map(|row| (row.0.clone(), row.2.clone()));
     let (rate_id, rate, fallback) = match dated {
-        Some((id, rate, _)) => (id, rate, false),
-        None => latest
-            .map(|(id, rate, _)| (id, rate, true))
+        Some((id, rate)) => (id, rate, false),
+        None => latest_fallback(&collected)
+            .map(|row| (row.0.clone(), row.2.clone(), true))
             .ok_or_else(|| {
                 invalid(
                     "MANUAL_RATE_REQUIRED",
@@ -531,9 +654,7 @@ async fn fx(
             "A confirmed manual currency rate is required.",
         ));
     }
-    let numerator = amount_minor as i128 * RATE_SCALE * 100;
-    let denominator = source * 100;
-    let usd = (numerator + denominator / 2) / denominator;
+    let usd = fx_units(amount_minor, source)?;
     Ok(Fx {
         usd_units: usd,
         rate_id: Some(rate_id),
@@ -631,11 +752,7 @@ pub async fn create_sales_invoice(
         )
         .into());
     }
-    let mut normalized_input = input.clone();
-    normalized_input.completion_note = js_trim(&normalized_input.completion_note).to_owned();
-    for line in &mut normalized_input.lines {
-        line.description = js_trim(&line.description).to_owned();
-    }
+    let normalized_input = normalize(input);
     let input_json = serde_json::to_string(&normalized_input).map_err(|_| unavailable())?;
     let invoice_id = format!("invoice-{}-invoice", command.as_str());
     let request_hash = fingerprint(
@@ -645,15 +762,32 @@ pub async fn create_sales_invoice(
         &input_json,
     );
     let authority = authority_json(actor);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("sales-invoice-create-{}", command.as_str()))
+        .execute(&mut *c)
+        .await?;
     let existing = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(command.as_str())
     .fetch_optional(&mut *c)
     .await?;
     if let Some(row) = existing {
         let saved: String = row.try_get("request_hash")?;
-        if saved != request_hash {
+        let saved_operation: Option<String> = row.try_get("operation")?;
+        let saved_actor: Option<String> = row.try_get("actor_id")?;
+        let saved_record: Option<String> = row.try_get("record_id")?;
+        let saved_authority: Option<String> = row.try_get("authority_json")?;
+        if saved != request_hash
+            || !replay_bound(
+                saved_operation.as_deref(),
+                saved_actor.as_deref(),
+                saved_record.as_deref(),
+                saved_authority.as_deref(),
+                actor,
+                &invoice_id,
+            )
+        {
             return Err(conflict(
                 "IDEMPOTENCY_CONFLICT",
                 "This command key belongs to a different request.",
@@ -670,7 +804,7 @@ pub async fn create_sales_invoice(
          FROM finance_sales_defaults WHERE company_id=$1 AND currency=$2 AND status='approved' FOR SHARE",
     )
     .bind(&actor.company_id)
-    .bind(&input.currency)
+    .bind(&normalized_input.currency)
     .fetch_optional(&mut *c)
     .await?
     .ok_or_else(|| conflict("SALES_DEFAULTS_REQUIRED", "Ask Finance to approve sales defaults for this currency."))?;
@@ -695,7 +829,7 @@ pub async fn create_sales_invoice(
         c,
         &actor.company_id,
         &chart_id,
-        &input.currency,
+        &normalized_input.currency,
         &receivable_id,
     )
     .await?;
@@ -703,12 +837,12 @@ pub async fn create_sales_invoice(
         c,
         &actor.company_id,
         &chart_id,
-        &input.currency,
+        &normalized_input.currency,
         &revenue_id,
     )
     .await?;
     let tax = match tax_id.as_deref() {
-        Some(id) => Some(account(c, &actor.company_id, &chart_id, &input.currency, id).await?),
+        Some(id) => Some(account(c, &actor.company_id, &chart_id, &normalized_input.currency, id).await?),
         None => None,
     };
     if receivable.status != "active"
@@ -750,7 +884,7 @@ pub async fn create_sales_invoice(
     };
     let person_id: Option<String> = party_row.try_get("person_id")?;
     if party.kind != "customer"
-        || party.currency != input.currency
+        || party.currency != normalized_input.currency
         || party.status != "active"
         || person_id.is_some()
     {
@@ -759,19 +893,10 @@ pub async fn create_sales_invoice(
             "The invoice party is unavailable.",
         ));
     }
-    let configured_scale: Option<i16> = sqlx::query_scalar(
-        "SELECT scale FROM company_currency_scales WHERE company_id=$1 AND currency=$2",
-    )
-    .bind(&actor.company_id)
-    .bind(&input.currency)
-    .fetch_optional(&mut *c)
-    .await?;
-    if configured_scale.is_some_and(|scale| scale != 2) {
-        return Err(invalid(
-            "FINANCE_CURRENCY_SCALE_UNSUPPORTED",
-            "This Finance ledger currently accepts currencies with two minor-unit decimals.",
-        ));
-    }
+    let configured_scale = company_currency_scale(c, &actor.company_id, &normalized_input.currency)
+        .await
+        .map_err(|_| unavailable())?;
+    require_supported_scale(&normalized_input.currency, configured_scale)?;
     let lines = calculate_lines(input, tax.as_ref().map(|value| value.id.as_str()))?;
     let subtotal: i64 = lines.iter().map(|line| line.subtotal_minor).sum();
     let tax_total: i64 = lines.iter().map(|line| line.tax_minor).sum();
@@ -792,7 +917,7 @@ pub async fn create_sales_invoice(
     let money = fx(
         c,
         &actor.company_id,
-        &input.currency,
+        &normalized_input.currency,
         &input.invoice_date,
         total,
     )
@@ -809,7 +934,7 @@ pub async fn create_sales_invoice(
     .bind(&number)
     .bind(&input.invoice_date)
     .bind(&input.due_date)
-    .bind(&input.currency)
+    .bind(&normalized_input.currency)
     .bind(subtotal)
     .bind(tax_total)
     .bind(total)
@@ -859,7 +984,7 @@ pub async fn create_sales_invoice(
         .bind(line.subtotal_minor)
         .bind(line.tax_minor)
         .bind(line.total_minor)
-        .bind(&input.currency)
+        .bind(&normalized_input.currency)
         .bind(&revenue.id)
         .bind(&line.tax_account_id)
         .bind(snapshot.to_string())
@@ -876,7 +1001,7 @@ pub async fn create_sales_invoice(
     .bind(&actor.company_id)
     .bind(&invoice_id)
     .bind(&input.invoice_date)
-    .bind(&input.currency)
+    .bind(&normalized_input.currency)
     .bind(total.to_string())
     .bind(money.usd_units.to_string())
     .bind(money.rate_id.as_deref())
@@ -898,7 +1023,7 @@ pub async fn create_sales_invoice(
         "invoiceNumber": &number,
         "invoiceDate": &input.invoice_date,
         "dueDate": &input.due_date,
-        "currency": &input.currency,
+        "currency": &normalized_input.currency,
         "subtotal": minor_decimal(subtotal),
         "tax": minor_decimal(tax_total),
         "taxAccountId": tax.as_ref().map(|value| value.id.clone()),
@@ -980,6 +1105,41 @@ mod tests {
         }
     }
     #[test]
+    fn validate_rejects_impossible_calendar_dates() {
+        for date in [
+            "2026-02-30",
+            "2023-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-01-00",
+            "0000-01-01",
+        ] {
+            let mut value = input();
+            value.invoice_date = date.into();
+            value.due_date = "2026-12-31".into();
+            assert_eq!(
+                error_code(validate(&value).unwrap_err()),
+                "INVALID_SALES_INVOICE",
+                "{date}"
+            );
+        }
+        let mut impossible_due = input();
+        impossible_due.invoice_date = "2026-02-01".into();
+        impossible_due.due_date = "2026-02-30".into();
+        assert_eq!(
+            error_code(validate(&impossible_due).unwrap_err()),
+            "INVALID_SALES_INVOICE"
+        );
+        for (invoice, due) in [("2024-02-29", "2024-03-01"), ("2000-02-29", "2000-03-01")] {
+            let mut value = input();
+            value.invoice_date = invoice.into();
+            value.due_date = due.into();
+            assert!(validate(&value).is_ok(), "{invoice}");
+        }
+    }
+    #[test]
     fn trimmed_note_and_description_use_js_trim_and_codepoint_length_like_zod() {
         // Baseline ascii, plus JS-trim of NBSP/ideographic space.
         assert!(validate(&input()).is_ok());
@@ -1043,5 +1203,195 @@ mod tests {
         value.lines[0].description = "\u{feff}  Service  \u{00a0}".into();
         let lines = calculate_lines(&value, None).unwrap();
         assert_eq!(lines[0].description, "Service");
+    }
+    #[test]
+    fn decimal_parser_trims_and_tolerates_only_zero_excess_like_legacy() {
+        assert_eq!(decimal_units("1.1", 3).unwrap(), 1100);
+        assert_eq!(decimal_units(" 1.10 ", 3).unwrap(), 1100);
+        assert_eq!(decimal_units("\u{feff}1.1000\u{00a0}", 3).unwrap(), 1100);
+        assert_eq!(decimal_units("1.1000", 3).unwrap(), 1100);
+        assert_eq!(decimal_units("100.000", 2).unwrap(), 10_000);
+        for value in ["1.", "1.1234", ".5", "", "  ", "\u{0085}1"] {
+            assert_eq!(
+                error_code(decimal_units(value, 3).unwrap_err()),
+                "INVALID_INVOICE_LINE",
+                "{value:?}"
+            );
+        }
+        assert_eq!(
+            error_code(decimal_units("1.001", 2).unwrap_err()),
+            "INVALID_INVOICE_LINE"
+        );
+        assert_eq!(
+            decimal_units_unbounded(" 2.5 ", 18).unwrap(),
+            2_500_000_000_000_000_000
+        );
+        assert_eq!(
+            decimal_units_unbounded("2.5000000000000000000", 18).unwrap(),
+            2_500_000_000_000_000_000
+        );
+        for value in ["1.", "1.0000000000000000001"] {
+            assert_eq!(
+                error_code(decimal_units_unbounded(value, 18).unwrap_err()),
+                "MANUAL_RATE_REQUIRED",
+                "{value:?}"
+            );
+        }
+    }
+    #[test]
+    fn validate_accepts_lowercase_currency_like_legacy_transform() {
+        for currency in ["thb", "Thb", "THB"] {
+            let mut value = input();
+            value.currency = currency.into();
+            assert!(validate(&value).is_ok(), "{currency}");
+        }
+        for currency in ["TH1", "TH", "T B"] {
+            let mut value = input();
+            value.currency = currency.into();
+            assert_eq!(
+                error_code(validate(&value).unwrap_err()),
+                "INVALID_SALES_INVOICE",
+                "{currency}"
+            );
+        }
+    }
+    #[test]
+    fn fx_units_rejects_overflow_instead_of_wrapping() {
+        assert_eq!(fx_units(10_000, 10i128.pow(18)).unwrap(), 10_000);
+        assert_eq!(fx_units(10_000, 2 * 10i128.pow(18)).unwrap(), 5_000);
+        for source in [i128::MAX / 50, 0] {
+            assert_eq!(
+                error_code(fx_units(10_000, source).unwrap_err()),
+                "MANUAL_RATE_REQUIRED"
+            );
+        }
+        assert_eq!(
+            error_code(fx_units(i64::MAX, 10i128.pow(18)).unwrap_err()),
+            "MANUAL_RATE_REQUIRED"
+        );
+    }
+    fn actor() -> SalesInvoiceCommandActor {
+        SalesInvoiceCommandActor {
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "accountant".into(),
+            session_id: "session-1".into(),
+            revision: 1,
+            assignment_version: 1,
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: "company-1".into(),
+            iam_json: "{}".into(),
+        }
+    }
+    #[test]
+    fn replay_requires_operation_actor_record_and_company() {
+        let actor = actor();
+        let authority = authority_json(&actor);
+        let bound = |operation: &str, actor_id: &str, record: &str, current: &SalesInvoiceCommandActor| {
+            replay_bound(
+                Some(operation),
+                Some(actor_id),
+                Some(record),
+                Some(&authority),
+                current,
+                "invoice-key-invoice",
+            )
+        };
+        assert!(bound(
+            "finance.sales-invoice.prepare",
+            "user-1",
+            "invoice-key-invoice",
+            &actor
+        ));
+        assert!(!bound(
+            "finance.invoice.create",
+            "user-1",
+            "invoice-key-invoice",
+            &actor
+        ));
+        assert!(!bound(
+            "finance.sales-invoice.prepare",
+            "user-2",
+            "invoice-key-invoice",
+            &actor
+        ));
+        assert!(!bound(
+            "finance.sales-invoice.prepare",
+            "user-1",
+            "invoice-other-invoice",
+            &actor
+        ));
+        let mut other_company = actor.clone();
+        other_company.company_id = "company-2".into();
+        assert!(!bound(
+            "finance.sales-invoice.prepare",
+            "user-1",
+            "invoice-key-invoice",
+            &other_company
+        ));
+        assert!(!replay_bound(
+            None,
+            None,
+            None,
+            None,
+            &actor,
+            "invoice-key-invoice"
+        ));
+    }
+    #[test]
+    fn normalization_trims_quantities_so_whitespace_retries_replay() {
+        let mut padded = input();
+        padded.currency = "thb".into();
+        padded.completion_note = "  Work completed  ".into();
+        padded.lines[0].description = "  Service  ".into();
+        padded.lines[0].quantity = " 1 ".into();
+        padded.lines[0].unit_price = "\u{feff}100.00\u{00a0}".into();
+        let normalized = normalize(&padded);
+        assert_eq!(normalized.currency, "THB");
+        assert_eq!(normalized.completion_note, "Work completed");
+        assert_eq!(normalized.lines[0].description, "Service");
+        assert_eq!(normalized.lines[0].quantity, "1");
+        assert_eq!(normalized.lines[0].unit_price, "100.00");
+        assert_eq!(
+            serde_json::to_string(&normalize(&padded)).unwrap(),
+            serde_json::to_string(&normalize(&input())).unwrap()
+        );
+    }
+    #[test]
+    fn supported_scale_uses_iso_definition_before_company_row() {
+        assert!(require_supported_scale("THB", None).is_ok());
+        assert!(require_supported_scale("THB", Some(3)).is_ok());
+        assert!(require_supported_scale("USD", None).is_ok());
+        assert_eq!(
+            error_code(require_supported_scale("JPY", None).unwrap_err()),
+            "FINANCE_CURRENCY_SCALE_UNSUPPORTED"
+        );
+        assert_eq!(
+            error_code(require_supported_scale("JPY", Some(2)).unwrap_err()),
+            "FINANCE_CURRENCY_SCALE_UNSUPPORTED"
+        );
+        assert!(require_supported_scale("XXX", Some(2)).is_ok());
+        assert_eq!(
+            error_code(require_supported_scale("XXX", None).unwrap_err()),
+            "CURRENCY_SCALE_REQUIRED"
+        );
+        assert_eq!(
+            error_code(require_supported_scale("ZZZ", Some(2)).unwrap_err()),
+            "CURRENCY_SCALE_REQUIRED"
+        );
+    }
+    #[test]
+    fn latest_fallback_breaks_confirmed_ties_by_greatest_id() {
+        let tied = |rows: Vec<(String, String, String, i64)>| {
+            latest_fallback(&rows).map(|row| row.0.clone()).unwrap()
+        };
+        let row = |id: &str, confirmed: i64| (id.into(), "2027-01-01".into(), "1".into(), confirmed);
+        assert_eq!(tied(vec![row("id-b", 100), row("id-a", 100)]), "id-b");
+        assert_eq!(tied(vec![row("id-a", 100), row("id-b", 100)]), "id-b");
+        assert_eq!(tied(vec![row("id-z", 100), row("id-a", 101)]), "id-a");
+        assert!(latest_fallback(&[]).is_none());
     }
 }

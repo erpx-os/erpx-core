@@ -34,7 +34,7 @@ impl PostgresAccountWorkContextInvalidation {
         let mut bindings = BTreeSet::new();
         if holdings.values().any(|binding| {
             binding.write_binding.is_empty()
-                || binding.write_binding.len() > 128
+                || binding.write_binding.chars().count() > 128
                 || !binding
                     .write_binding
                     .bytes()

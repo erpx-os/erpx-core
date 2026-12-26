@@ -99,17 +99,12 @@ fn caller(headers: &HeaderMap) -> Result<Caller, BusinessError> {
 /// owns the command receipt, audit and outbox retention.
 pub struct PeoplePayrollNativeBackend<C> {
     holding: DatabasePool,
-    control: DatabasePool,
     clock: Arc<C>,
 }
 
 impl<C: Clock + Send + Sync + 'static> PeoplePayrollNativeBackend<C> {
-    pub fn new(holding: DatabasePool, control: DatabasePool, clock: Arc<C>) -> Self {
-        Self {
-            holding,
-            control,
-            clock,
-        }
+    pub fn new(holding: DatabasePool, _control: DatabasePool, clock: Arc<C>) -> Self {
+        Self { holding, clock }
     }
 }
 

@@ -37,8 +37,10 @@ pub struct AdvanceTarget {
     pub origin: String,
 }
 
+type Targets = BTreeMap<(String, String), (AdvanceTarget, Arc<AdvancePorts>)>;
+
 struct AdvanceState {
-    targets: BTreeMap<(String, String), (AdvanceTarget, Arc<AdvancePorts>)>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -123,7 +125,7 @@ fn actor(headers: &HeaderMap) -> Result<AdvanceActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (AdvanceTarget, Arc<AdvancePorts>)>,
-) -> Result<BTreeMap<(String, String), (AdvanceTarget, Arc<AdvancePorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -146,7 +148,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), (AdvanceTarget, Arc<AdvancePorts>)>) -> Router {
+fn finish(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/advances",
@@ -292,10 +294,12 @@ async fn decide_h(
 
 #[cfg(test)]
 mod tests {
-    use super::super::application::{AdvanceFuture, AdvanceNoticePort, AdvanceReads, AdvanceUnit};
+    use super::super::application::{
+        AdvanceFuture, AdvanceNoticePort, AdvanceReads, AdvanceUnit, DecisionCommit,
+        DecisionNotice, RequestCommit,
+    };
     use super::super::domain::{
-        AdvanceActor, AdvanceRow, DecisionInput, DecisionResult, EngagementRow, Repayment,
-        RequestInput, RequestResult, Stmt,
+        AdvanceActor, AdvanceRow, DecisionResult, EngagementRow, RequestResult, Stmt,
     };
     use super::*;
 
@@ -349,14 +353,7 @@ mod tests {
         }
         fn decision_notice<'a>(
             &'a self,
-            _a: &'a AdvanceActor,
-            _notice: &'a str,
-            _c: &'a str,
-            _by: &'a str,
-            _id: &'a str,
-            _v: i64,
-            _approved: bool,
-            _n: i64,
+            _n: &'a DecisionNotice<'a>,
         ) -> AdvanceFuture<'a, Vec<Stmt>> {
             Box::pin(async move { Ok(Vec::new()) })
         }
@@ -381,16 +378,14 @@ mod tests {
         }
         fn commit_request<'a>(
             &'a self,
-            _a: &'a AdvanceActor,
-            e: &'a EngagementRow,
-            i: &'a RequestInput,
-            amount_minor: i64,
-            _notice: &'a [Stmt],
-            k: &'a str,
-            _n: i64,
+            c: &'a RequestCommit<'a>,
         ) -> AdvanceFuture<'a, RequestResult> {
-            let (eid, pid, key) = (e.id.clone(), e.person_id.clone(), k.to_owned());
-            let _ = i;
+            let amount_minor = c.amount_minor;
+            let (eid, pid, key) = (
+                c.engagement.id.clone(),
+                c.engagement.person_id.clone(),
+                c.key.to_owned(),
+            );
             Box::pin(async move {
                 Ok(RequestResult {
                     id: format!("payroll-advance-{key}"),
@@ -404,16 +399,13 @@ mod tests {
         }
         fn commit_decide<'a>(
             &'a self,
-            _a: &'a AdvanceActor,
-            aid: &'a str,
-            i: &'a DecisionInput,
-            _r: &'a AdvanceRow,
-            _repay: &'a [Repayment],
-            _notice: &'a [Stmt],
-            _k: &'a str,
-            _n: i64,
+            c: &'a DecisionCommit<'a>,
         ) -> AdvanceFuture<'a, DecisionResult> {
-            let (aid, status, v) = (aid.to_owned(), i.action.clone(), i.expected_version + 1);
+            let (aid, status, v) = (
+                c.advance_id.to_owned(),
+                c.input.action.clone(),
+                c.input.expected_version + 1,
+            );
             Box::pin(async move {
                 Ok(DecisionResult {
                     id: aid,

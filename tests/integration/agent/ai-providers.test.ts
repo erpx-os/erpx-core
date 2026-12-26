@@ -16,13 +16,12 @@ import {
   resolveAiProvider,
 } from "@erpx/agent-server/public/ai-providers";
 import {
-  aiBaseUrl,
   generateProviderJson,
-  openAiKey,
   publicAddress,
-  sealAiKey,
 } from "@erpx/agent-server/public/ai-transport";
-import { seedAiProvider, seedAiSelection } from "./ai-provider-seed";
+import { openAiKey } from "@erpx/agent-server/adapters/ai-transport";
+import { aiBaseUrl } from "@erpx/agent-server/domain/transport";
+import { sealAiKey, seedAiProvider, seedAiSelection } from "./ai-provider-seed";
 import { createNativeAgentAiProviders } from "@erpx/platform-administration-ui/public/native-agent-ai-providers";
 import { administrationAccess } from "@erpx/platform-runtime-server/public/administration";
 import {

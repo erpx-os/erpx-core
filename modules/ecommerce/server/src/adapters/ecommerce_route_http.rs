@@ -81,10 +81,7 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -106,21 +103,22 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count())
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -207,9 +205,13 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// retained route treats as absent) reads the workspace; one bounded
 /// non-empty `id` reads that checkout detail. Anything else is malformed,
 /// never ignored.
+fn within_query_bound(raw: &str) -> bool {
+    raw.chars().count() <= QUERY_LIMIT
+}
+
 pub fn ecommerce_route_query(request: &Request) -> Result<EcommerceRouteQuery, BusinessError> {
     let raw = request.uri().query().unwrap_or("");
-    if raw.len() > QUERY_LIMIT {
+    if !within_query_bound(raw) {
         return Err(malformed());
     }
     let mut checkout_id: Option<String> = None;
@@ -379,6 +381,24 @@ mod tests {
             .header("host", "acme.example.test")
             .body(Body::empty())
             .expect("request")
+    }
+
+    #[test]
+    fn query_bound_counts_unicode_scalars() {
+        assert!(within_query_bound(&"é".repeat(QUERY_LIMIT)));
+        assert!(within_query_bound(&"😀".repeat(QUERY_LIMIT)));
+        assert!(!within_query_bound(&"é".repeat(QUERY_LIMIT + 1)));
+        assert!(!within_query_bound(&"😀".repeat(QUERY_LIMIT + 1)));
+        assert!(within_query_bound("id=checkout-1"));
+    }
+
+    #[test]
+    fn identifier_bound_counts_unicode_scalars() {
+        assert!(valid_id(&"é".repeat(200)));
+        assert!(!valid_id(&"é".repeat(201)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"😀".repeat(201)));
+        assert!(!valid_id(""));
     }
 
     #[test]

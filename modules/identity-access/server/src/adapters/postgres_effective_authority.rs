@@ -5,6 +5,10 @@ use crate::{
     application::work_context::inspect_current_work_selection,
     domain::{effective_authority::*, work_context::WorkContextRequest},
 };
+use super::deployment_edition::{
+    PgDeploymentEditionReader, lock_deployment_edition_sources,
+};
+use crate::domain::permission_catalog::PermissionEdition;
 use erpx_manage_erpx_server::public::{
     BetaPolicyReadPort, PgBetaPolicyReader, lock_beta_policy_sources,
 };
@@ -31,6 +35,7 @@ pub(crate) async fn lock_effective_authority_sources(
     lock_organization_authority_sources(&mut *connection).await?;
     lock_people_authority_sources(&mut *connection).await?;
     lock_beta_policy_sources(connection).await?;
+    lock_deployment_edition_sources(connection).await?;
     Ok(())
 }
 
@@ -44,7 +49,7 @@ pub async fn require_effective_authority_sources_held(
     if !connection.is_in_transaction() {
         return Err(PersistenceError::new("IAM_EFFECTIVE_AUTHORITY_TRANSACTION_REQUIRED").into());
     }
-    let held:bool=sqlx::query_scalar("SELECT count(DISTINCT relation)=20 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND relation IN ('assignments'::regclass,'iam_roles'::regclass,'iam_role_revisions'::regclass,'iam_members'::regclass,'iam_identities'::regclass,'iam_connections'::regclass,'iam_revoked_sessions'::regclass,'iam_emergency_sessions'::regclass,'active_work_contexts'::regclass,'iam_access_subjects'::regclass,'iam_access_invitations'::regclass,'um_attributes'::regclass,'um_values'::regclass,'um_groups'::regclass,'um_memberships'::regclass,'um_policies'::regclass,'um_attachments'::regclass,'um_candidates'::regclass,'iam_directory_source_selections'::regclass,'iam_directory_observation_sources'::regclass) AND granted AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')").fetch_one(&mut *connection).await?;
+    let held:bool=sqlx::query_scalar("SELECT count(DISTINCT relation)=21 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND relation IN ('assignments'::regclass,'iam_roles'::regclass,'iam_role_revisions'::regclass,'iam_members'::regclass,'iam_identities'::regclass,'iam_connections'::regclass,'iam_revoked_sessions'::regclass,'iam_emergency_sessions'::regclass,'active_work_contexts'::regclass,'iam_access_subjects'::regclass,'iam_access_invitations'::regclass,'um_attributes'::regclass,'um_values'::regclass,'um_groups'::regclass,'um_memberships'::regclass,'um_policies'::regclass,'um_attachments'::regclass,'um_candidates'::regclass,'iam_directory_source_selections'::regclass,'iam_directory_observation_sources'::regclass,'deployment_editions'::regclass) AND granted AND mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')").fetch_one(&mut *connection).await?;
     if !held {
         return Err(PersistenceError::new("IAM_EFFECTIVE_AUTHORITY_LOCKS_REQUIRED").into());
     }
@@ -55,6 +60,7 @@ pub async fn require_effective_authority_sources_held(
     )
     .await?;
     erpx_manage_erpx_server::public::require_beta_policy_sources_held(connection).await?;
+    super::deployment_edition::require_deployment_edition_sources_held(connection).await?;
     Ok(())
 }
 struct SnapshotClock(i64);
@@ -74,6 +80,20 @@ pub(crate) async fn current_authority_facts(
     connection: &mut PgConnection,
     request: &WorkContextRequest,
     now: i64,
+) -> Result<EffectiveAuthorityFacts, PgTransactionError<BusinessError>> {
+    let fact = PgDeploymentEditionReader::new(&mut *connection)
+        .company_deployment_edition(request.company_id.as_str())
+        .await?;
+    if fact.company_id != request.company_id.as_str() {
+        return Err(unavailable().into());
+    }
+    current_authority_facts_with_edition(connection, request, now, fact.edition).await
+}
+async fn current_authority_facts_with_edition(
+    connection: &mut PgConnection,
+    request: &WorkContextRequest,
+    now: i64,
+    deployment_edition: PermissionEdition,
 ) -> Result<EffectiveAuthorityFacts, PgTransactionError<BusinessError>> {
     let selection = inspect_current_work_selection(
         &mut PgWorkContextReader::new(request.holding_id.clone(), &mut *connection),
@@ -102,7 +122,20 @@ pub(crate) async fn current_authority_facts(
         selection,
         iam,
         beta: beta.enabled,
+        edition: deployment_edition,
     })
+}
+fn role_index(companies: &[String], company_id: &str) -> Option<usize> {
+    let exact: Vec<usize> = companies
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (c == company_id).then_some(i))
+        .collect();
+    match exact.len() {
+        1 => Some(exact[0]),
+        0 if companies.len() == 1 => Some(0),
+        _ => None,
+    }
 }
 /// Current IAM facts only, with no selected Work context or business actor.
 /// The caller must first retain the full policy source locks and prove its
@@ -112,12 +145,13 @@ pub(crate) async fn current_iam_authority_facts(
     request: &IamAuthorityQuery,
     now: i64,
 ) -> Result<CurrentIamAuthorityFacts, PgTransactionError<BusinessError>> {
-    let roles=sqlx::query("SELECT r.id,r.published_revision::bigint revision,v.permissions_json,v.grantable_json,v.scopes_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id IN ('*',$1) AND r.id=$2 AND r.status='active'")
+    let roles=sqlx::query("SELECT r.id,r.company_id,r.published_revision::bigint revision,v.permissions_json,v.grantable_json,v.scopes_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id IN ('*',$1) AND r.id=$2 AND r.status='active'")
         .bind(request.company_id.as_str()).bind(&request.role).fetch_all(&mut *connection).await?;
-    if roles.len() != 1 {
-        return Err(unavailable().into());
-    }
-    let role = &roles[0];
+    let companies: Vec<String> = roles
+        .iter()
+        .map(|r| r.try_get("company_id"))
+        .collect::<Result<_, _>>()?;
+    let role = &roles[role_index(&companies, request.company_id.as_str()).ok_or_else(unavailable)?];
     let role = EffectiveRoleFact {
         id: role.try_get("id")?,
         revision: role.try_get("revision")?,
@@ -241,4 +275,117 @@ pub(crate) async fn current_iam_authority_facts(
         hr,
         emergency_until,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::role_index;
+    use crate::adapters::deployment_edition::edition_from_stored;
+    use crate::domain::permission_catalog::{
+        PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+        PermissionNamespace,
+    };
+    use std::collections::BTreeSet;
+
+    fn meta(id: &str, edition: PermissionEdition) -> PermissionMetadata {
+        PermissionMetadata {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            module: "test".to_owned(),
+            roles: vec!["a".to_owned()],
+            conditions: Vec::new(),
+            risk: "normal".to_owned(),
+            availability: PermissionAvailability::Live,
+            namespace: PermissionNamespace::Customer,
+            permitted_scopes: None,
+            identity_based: false,
+            edition,
+        }
+    }
+
+    #[test]
+    fn default_community_edition_denies_enterprise_permission() {
+        let catalog = PermissionCatalog::new(vec![
+            meta("community.read", PermissionEdition::Community),
+            meta("enterprise.read", PermissionEdition::Enterprise),
+        ])
+        .unwrap();
+        let granted = BTreeSet::from([
+            "community.read".to_owned(),
+            "enterprise.read".to_owned(),
+        ]);
+        assert!(PermissionEdition::Community.is_community());
+        assert!(catalog.allows_current_permissions_in_edition(
+            "community.read",
+            "holding",
+            true,
+            &granted,
+            PermissionEdition::Community,
+        ));
+        assert!(!catalog.allows_current_permissions_in_edition(
+            "enterprise.read",
+            "holding",
+            true,
+            &granted,
+            PermissionEdition::Community,
+        ));
+        assert!(!catalog.allows_current_permissions(
+            "enterprise.read",
+            "holding",
+            true,
+            &granted,
+        ));
+        assert!(catalog.allows_current_permissions_in_edition(
+            "enterprise.read",
+            "holding",
+            true,
+            &granted,
+            PermissionEdition::Enterprise,
+        ));
+    }
+
+    #[test]
+    fn missing_deployment_fact_resolves_to_community_and_denies() {
+        let deployment = edition_from_stored(None).unwrap();
+        let catalog = PermissionCatalog::new(vec![
+            meta("community.read", PermissionEdition::Community),
+            meta("enterprise.read", PermissionEdition::Enterprise),
+        ])
+        .unwrap();
+        let granted = BTreeSet::from([
+            "community.read".to_owned(),
+            "enterprise.read".to_owned(),
+        ]);
+        assert!(deployment.is_community());
+        assert!(!catalog.allows_current_permissions_in_edition(
+            "enterprise.read",
+            "holding",
+            true,
+            &granted,
+            deployment,
+        ));
+    }
+
+    fn companies(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|c| (*c).to_owned()).collect()
+    }
+
+    #[test]
+    fn company_role_shadows_inherited_role() {
+        assert_eq!(role_index(&companies(&["*", "acme"]), "acme"), Some(1));
+        assert_eq!(role_index(&companies(&["acme", "*"]), "acme"), Some(0));
+    }
+
+    #[test]
+    fn single_role_row_keeps_allowed_access() {
+        assert_eq!(role_index(&companies(&["*"]), "acme"), Some(0));
+        assert_eq!(role_index(&companies(&["acme"]), "acme"), Some(0));
+    }
+
+    #[test]
+    fn ambiguous_role_rows_fail_closed() {
+        assert_eq!(role_index(&companies(&[]), "acme"), None);
+        assert_eq!(role_index(&companies(&["acme", "acme"]), "acme"), None);
+        assert_eq!(role_index(&companies(&["*", "*"]), "acme"), None);
+        assert_eq!(role_index(&companies(&["*", "other"]), "acme"), None);
+    }
 }

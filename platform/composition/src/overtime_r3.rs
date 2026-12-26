@@ -30,10 +30,9 @@ use erpx_collaboration_server::public::notification_statement::{
     NotificationStatementInput, plan_notification_statement,
 };
 use erpx_people_payroll_server::public::native_r3_overtime_commands::{
-    OvertimeActor as CommandActor, OvertimeAttachmentBindingPort, OvertimeBindingRequest, OvertimeBindingStep,
-    OvertimeCommandPort, OvertimeCommandPorts, OvertimeNotificationPort, OvertimePreparedBinding,
-    OvertimeTarget as CommandTarget, PgOvertimeCreate, PgOvertimePreview,
-    router as commands_router,
+    OvertimeCommandPorts, OvertimeNotificationPort, OvertimeNotifyRequest,
+    OvertimeTarget as CommandTarget, PgOvertimeCompanyAuthority, PgOvertimeCreate,
+    PgOvertimePreview, router as commands_router,
 };
 use erpx_people_payroll_server::public::overtime_flow_facts::{
     OvertimeApprovalClosePort, OvertimeApprovalOpenPort, OvertimeApprovalPreparePort,
@@ -47,11 +46,15 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgWorkFuture,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
-use erpx_workflow_server::public::approval_planning::{
-    DecisionOverride, OpenOwnerApproval, StaffApprovalStep, close_owner_approvals,
-    open_owner_approval, prepare_owner_decision_override, prepare_owner_decision_with_evidence,
+use erpx_workflow_server::public::approval_decision_guards::{
+    ApprovalDecisionGuardFacts, stage_and_execute_decision_guards,
 };
-use sqlx::PgConnection;
+use erpx_workflow_server::public::approval_planning::{
+    CloseOwnerApprovals, DecisionOverride, OpenOwnerApproval, PrepareOwnerDecision,
+    StaffApprovalStep, close_owner_approvals, current_approval, open_owner_approval,
+    prepare_owner_decision_override, prepare_owner_decision_with_evidence,
+};
+use sqlx::{PgConnection, Row};
 use std::{collections::BTreeSet, sync::Arc};
 use erpx_people_payroll_server::public::overtime_evidence::PgOvertimeEvidenceBinding;
 
@@ -169,6 +172,174 @@ impl OvertimeApprovalOpenPort for WorkflowOvertimeOpen {
     }
 }
 
+fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE",
+        "The native overtime backend is unavailable.",
+    )
+}
+
+fn pool_ids(raw: Option<&str>) -> Vec<String> {
+    raw.and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+        .unwrap_or_default()
+}
+
+struct GuardStepRow {
+    id: String,
+    ordinal: i64,
+    approver_user_id: String,
+    authority: String,
+    required_role: Option<String>,
+    stage: Option<String>,
+    state: String,
+    approver_pool_json: Option<String>,
+    route_snapshot_json: Option<String>,
+}
+
+fn has_next(steps: &[GuardStepRow], ordinal: i64) -> bool {
+    steps
+        .iter()
+        .any(|step| step.ordinal > ordinal && step.state == "pending")
+}
+
+async fn replayed(
+    connection: &mut PgConnection,
+    request: &OvertimePrepareRequest,
+) -> Result<bool, BusinessError> {
+    let row = sqlx::query(
+        "SELECT d.action FROM approval_decisions d \
+         JOIN approval_instances i ON i.id=d.instance_id \
+         WHERE d.command_id=$1 AND i.company_id=$2 AND i.record_type='overtime' AND i.record_id=$3 \
+         ORDER BY d.insertion_order DESC LIMIT 1",
+    )
+    .bind(&request.key)
+    .bind(&request.company_id)
+    .bind(&request.record_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(row.is_some())
+}
+
+async fn stage_overtime_guards(
+    connection: &mut PgConnection,
+    request: &OvertimePrepareRequest,
+) -> Result<(), BusinessError> {
+    if replayed(connection, request).await? {
+        return Ok(());
+    }
+    if (!request.approve && request.note.trim().is_empty())
+        || (request.override_decision && request.note.trim().chars().count() < 3)
+    {
+        return Ok(());
+    }
+    if request.override_decision && !request.can_override {
+        return Ok(());
+    }
+    let Some(instance) = current_approval(
+        connection,
+        &request.company_id,
+        "overtime",
+        &request.record_id,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    if instance.state != "pending" {
+        return Ok(());
+    }
+    if instance
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|reason| !reason.is_empty())
+    {
+        return Ok(());
+    }
+    let rows = sqlx::query(
+        "SELECT id,ordinal,approver_user_id,authority,required_role,stage,state,approver_pool_json,route_snapshot_json \
+         FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal LIMIT 100",
+    )
+    .bind(&instance.id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let steps: Vec<GuardStepRow> = rows
+        .iter()
+        .map(|row| {
+            Ok(GuardStepRow {
+                id: row.try_get("id").map_err(|_| unavailable())?,
+                ordinal: row.try_get("ordinal").map_err(|_| unavailable())?,
+                approver_user_id: row
+                    .try_get("approver_user_id")
+                    .map_err(|_| unavailable())?,
+                authority: row.try_get("authority").map_err(|_| unavailable())?,
+                required_role: row.try_get("required_role").map_err(|_| unavailable())?,
+                stage: row.try_get("stage").map_err(|_| unavailable())?,
+                state: row.try_get("state").map_err(|_| unavailable())?,
+                approver_pool_json: row
+                    .try_get("approver_pool_json")
+                    .map_err(|_| unavailable())?,
+                route_snapshot_json: row
+                    .try_get("route_snapshot_json")
+                    .map_err(|_| unavailable())?,
+            })
+        })
+        .collect::<Result<Vec<GuardStepRow>, BusinessError>>()?;
+    let Some(current) = steps
+        .iter()
+        .find(|step| step.ordinal == instance.current_step && step.state == "pending")
+    else {
+        return Ok(());
+    };
+    let step = StaffApprovalStep {
+        user_id: current.approver_user_id.clone(),
+        authority: current.authority.clone(),
+        candidate_user_ids: pool_ids(current.approver_pool_json.as_deref()),
+        required_role: current.required_role.clone(),
+        stage: current.stage.clone(),
+        snapshot_json: current.route_snapshot_json.clone(),
+    };
+    let facts = ApprovalDecisionGuardFacts {
+        key: &request.key,
+        company_id: &request.company_id,
+        kind: "overtime",
+        record_id: &request.record_id,
+        actor_user_id: &request.user_id,
+        actor_assignment_id: &request.assignment_id,
+        actor_role: &request.role,
+        approve: request.approve,
+        is_override: request.override_decision,
+        instance_id: &instance.id,
+        instance_version: instance.version,
+        instance_requester_user_id: &instance.requester_user_id,
+        instance_assignee_user_id: instance.assignee_user_id.as_deref(),
+        instance_branch_id: instance.branch_id.as_deref(),
+        instance_department_id: instance.department_id.as_deref(),
+        step: &step,
+        step_id: &current.id,
+        step_ordinal: current.ordinal,
+        step_pool_present: current
+            .approver_pool_json
+            .as_deref()
+            .is_some_and(|pool| !pool.is_empty()),
+        record_version: request.expected_version,
+        now: request.now,
+        authority_snapshot_guard: None,
+        has_next: has_next(&steps, current.ordinal),
+        next_recipients: &[],
+    };
+    stage_and_execute_decision_guards(
+        connection,
+        &crate::approval_open_policy::OwnerPolicy,
+        &crate::approval_decision_policy::OwnerPolicy,
+        &facts,
+    )
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct WorkflowOvertimePrepare;
 
@@ -179,20 +350,22 @@ impl OvertimeApprovalPreparePort for WorkflowOvertimePrepare {
         request: &'a OvertimePrepareRequest,
     ) -> PgWorkFuture<'a, OvertimePrepareOutcome, BusinessError> {
         Box::pin(async move {
+            stage_overtime_guards(connection, request).await?;
             let decision = if request.override_decision {
                 prepare_owner_decision_override(
                     connection,
-                    &request.company_id,
-                    &request.user_id,
-                    &request.assignment_id,
-                    &request.role,
-                    &request.key,
-                    &request.record_id,
-                    request.approve,
-                    &request.note,
-                    request.expected_version,
-                    request.now,
-                    "overtime",
+                    PrepareOwnerDecision {
+                        company_id: &request.company_id,
+                        user_id: &request.user_id,
+                        role: &request.role,
+                        key: &request.key,
+                        record_id: &request.record_id,
+                        approve: request.approve,
+                        note: &request.note,
+                        expected_version: request.expected_version,
+                        now: request.now,
+                        kind: "overtime",
+                    },
                     DecisionOverride {
                         can_override: request.can_override,
                         evidence_json: &request.evidence_json,
@@ -202,17 +375,18 @@ impl OvertimeApprovalPreparePort for WorkflowOvertimePrepare {
             } else {
                 prepare_owner_decision_with_evidence(
                     connection,
-                    &request.company_id,
-                    &request.user_id,
-                    &request.assignment_id,
-                    &request.role,
-                    &request.key,
-                    &request.record_id,
-                    request.approve,
-                    &request.note,
-                    request.expected_version,
-                    request.now,
-                    "overtime",
+                    PrepareOwnerDecision {
+                        company_id: &request.company_id,
+                        user_id: &request.user_id,
+                        role: &request.role,
+                        key: &request.key,
+                        record_id: &request.record_id,
+                        approve: request.approve,
+                        note: &request.note,
+                        expected_version: request.expected_version,
+                        now: request.now,
+                        kind: "overtime",
+                    },
                     &request.evidence_json,
                 )
                 .await?
@@ -238,14 +412,16 @@ impl OvertimeApprovalClosePort for WorkflowOvertimeClose {
         Box::pin(async move {
             close_owner_approvals(
                 connection,
-                &request.company_id,
-                &request.key,
-                &request.record_id,
-                &request.user_id,
-                &request.reason,
-                request.expected_version,
-                request.now,
-                "overtime",
+                CloseOwnerApprovals {
+                    company_id: &request.company_id,
+                    key: &request.key,
+                    record_id: &request.record_id,
+                    user_id: &request.user_id,
+                    reason: &request.reason,
+                    expected_version: request.expected_version,
+                    now: request.now,
+                    kind: "overtime",
+                },
             )
             .await
             .map_err(PgTransactionError::from)
@@ -302,31 +478,24 @@ fn renumber(sql: &str) -> String {
 struct CollaborationOvertimeNotify;
 
 impl OvertimeNotificationPort for CollaborationOvertimeNotify {
-    #[allow(clippy::too_many_arguments)]
     fn notify<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        company_id: &'a str,
-        user_id: &'a str,
-        record_type: &'a str,
-        record_id: &'a str,
-        record_version: i64,
-        message: &'a str,
-        now: i64,
+        request: &'a OvertimeNotifyRequest<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
-            let company = CompanyId::new(company_id.to_owned())?;
+            let company = CompanyId::new(request.company_id.to_owned())?;
             let planned = plan_notification_statement(
                 &company,
                 &NotificationStatementInput {
-                    company_id: company_id.to_owned(),
-                    user_id: user_id.to_owned(),
-                    record_type: record_type.to_owned(),
-                    record_id: record_id.to_owned(),
-                    record_version,
-                    message: message.to_owned(),
-                    now,
-                    idempotency_key: format!("overtime-{record_id}-{record_version}"),
+                    company_id: request.company_id.to_owned(),
+                    user_id: request.user_id.to_owned(),
+                    record_type: request.record_type.to_owned(),
+                    record_id: request.record_id.to_owned(),
+                    record_version: request.record_version,
+                    message: request.message.to_owned(),
+                    now: request.now,
+                    idempotency_key: format!("overtime-{}-{}", request.record_id, request.record_version),
                     ..Default::default()
                 },
             )?;
@@ -372,14 +541,17 @@ pub fn mount(
                     OvertimeCommandPorts::with_pg(
                         pools[index + 1].clone(),
                         Arc::new(PgOvertimePreview::new(pools[index + 1].clone())),
-                        Arc::new(PgOvertimeCreate::with_ports(
-                            pools[index + 1].clone(),
-                            Arc::new(WorkflowOvertimeOpen),
-                            Arc::new(WorkflowOvertimePrepare),
-                            Arc::new(WorkflowOvertimeClose),
-                            Arc::new(PgOvertimeEvidenceBinding),
-                            Arc::new(CollaborationOvertimeNotify),
-                        )),
+                        Arc::new(
+                            PgOvertimeCreate::with_ports(
+                                pools[index + 1].clone(),
+                                Arc::new(WorkflowOvertimeOpen),
+                                Arc::new(WorkflowOvertimePrepare),
+                                Arc::new(WorkflowOvertimeClose),
+                                Arc::new(PgOvertimeEvidenceBinding),
+                                Arc::new(CollaborationOvertimeNotify),
+                            )
+                            .with_authority(Arc::new(PgOvertimeCompanyAuthority)),
+                        ),
                     ),
                 )
             })
@@ -392,6 +564,9 @@ pub fn mount(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_people_payroll_server::public::native_r3_overtime_commands::{
+        OvertimeActor as CommandActor, OvertimeCommandPort,
+    };
     use std::future::Future;
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -412,6 +587,33 @@ mod tests {
             assignment_id: "a-1".into(),
             permissions: Vec::new(),
         }
+    }
+
+    fn guard_row(ordinal: i64, state: &str) -> GuardStepRow {
+        GuardStepRow {
+            id: format!("s-{ordinal}"),
+            ordinal,
+            approver_user_id: "u-1".into(),
+            authority: "department".into(),
+            required_role: None,
+            stage: None,
+            state: state.into(),
+            approver_pool_json: None,
+            route_snapshot_json: None,
+        }
+    }
+
+    #[test]
+    fn guard_facts_pool_and_next_mirror_persisted_rows() {
+        assert_eq!(pool_ids(Some("[\"a\",\"b\"]")), ["a", "b"]);
+        assert!(pool_ids(None).is_empty());
+        assert!(pool_ids(Some("not-json")).is_empty());
+        assert!(pool_ids(Some("[]")).is_empty());
+        let steps = vec![guard_row(1, "approved"), guard_row(2, "pending")];
+        assert!(has_next(&steps, 1));
+        assert!(!has_next(&steps, 2));
+        let done = vec![guard_row(1, "pending"), guard_row(2, "approved")];
+        assert!(!has_next(&done, 1));
     }
 
     #[test]
@@ -455,18 +657,14 @@ mod tests {
             let eligibility = port.eligibility(&who, &body, "k-1").await;
             (command, eligibility)
         });
-        // Slice C landed: the command arm parses first (`{}`
-        // fails the schema gate before any port touch), it no
-        // longer returns the stub code. Eligibility remains the
-        // stub until slice D.
+        // Slices C/D landed: both arms parse first (`{}`
+        // fails the schema gate before any port touch), exactly
+        // as the owner tests pin.
         let command_error = command.unwrap_err();
         assert_eq!(command_error.code, "VALIDATION_FAILED");
         assert_eq!(command_error.kind, FailureKind::InvalidInput);
         let eligibility_error = eligibility.unwrap_err();
-        assert_eq!(
-            eligibility_error.code,
-            "PEOPLE_PAYROLL_OVERTIME_COMMAND_UNAVAILABLE"
-        );
-        assert_eq!(eligibility_error.kind, FailureKind::Unavailable);
+        assert_eq!(eligibility_error.code, "VALIDATION_FAILED");
+        assert_eq!(eligibility_error.kind, FailureKind::InvalidInput);
     }
 }

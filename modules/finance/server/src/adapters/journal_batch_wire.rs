@@ -155,7 +155,7 @@ pub fn normalize_journal_batch(bytes: &[u8]) -> Result<JournalBatchWire, Journal
     let reason = string(&reason)?;
     let reason = reason.trim().to_owned();
     let units = reason.encode_utf16().count();
-    if units < 10 || units > 2000 {
+    if !(10..=2000).contains(&units) {
         return Err(validation(
             "A batch reason of 10 to 2000 characters is required.",
         ));

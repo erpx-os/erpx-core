@@ -681,10 +681,10 @@ mod tests {
             .find(|d| d.id == "crm-pipeline")
             .unwrap();
         assert_eq!(pipeline.label, "Pipeline");
-        assert!(pipeline.href.contains("view=pipeline"), "{}", pipeline.href);
+        assert!(pipeline.href.contains("/sales/pipeline"), "{}", pipeline.href);
         let maintenance = destinations.iter().find(|d| d.id == "maintenance").unwrap();
         assert!(
-            maintenance.href.contains("view=maintenance"),
+            maintenance.href.contains("/assets/maintenance"),
             "{}",
             maintenance.href
         );

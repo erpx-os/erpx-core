@@ -1,7 +1,7 @@
 import "server-only";
 
 import { nativeCommerceOwnerWrite, NativeCommerceOwnerWriteError } from "@erpx/commerce-server/adapters/native-owner-write";
-async function nativeBillingTest(kind: any, values: readonly unknown[], recordId: string, key: string, companyId: string): Promise<{ results: Record<string, unknown>[] }> {
+async function nativeBillingTest(kind: Parameters<typeof nativeCommerceOwnerWrite>[0], values: readonly unknown[], recordId: string, key: string, companyId: string): Promise<{ results: Record<string, unknown>[] }> {
   try { await nativeCommerceOwnerWrite(kind, values, recordId, 'system', key, companyId); }
   catch (error) { if (error instanceof NativeCommerceOwnerWriteError) throw new Error(error.code + ': ' + error.message); throw error; }
   return { results: [] };

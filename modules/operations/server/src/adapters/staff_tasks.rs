@@ -130,18 +130,29 @@ async fn read_task(
     image.map(|image| decode_task(&image)).transpose()
 }
 
+fn list_query(project_history: bool) -> String {
+    let gate = if project_history {
+        ""
+    } else {
+        " AND t.project_id IS NULL"
+    };
+    format!(
+        "{TASK_SELECT} WHERE t.company_id=$1 AND {} \
+         AND ($2::text IS NULL OR t.project_id=$2){} ORDER BY t.updated_at DESC,t.id LIMIT {}",
+        scope_predicate(),
+        gate,
+        MAX_LIST + 1
+    )
+}
+
 async fn list_tasks(
     connection: &mut PgConnection,
     actor: &StaffTaskActor,
     project_id: Option<&str>,
     now: i64,
+    project_history: bool,
 ) -> Result<Vec<TaskRow>, Error> {
-    let sql = format!(
-        "{TASK_SELECT} WHERE t.company_id=$1 AND {} \
-         AND ($2::text IS NULL OR t.project_id=$2) ORDER BY t.updated_at DESC,t.id LIMIT {}",
-        scope_predicate(),
-        MAX_LIST + 1
-    );
+    let sql = list_query(project_history);
     let images: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(&actor.company_id)
         .bind(project_id)
@@ -374,19 +385,32 @@ pub async fn notify_staff_record(
     Ok(())
 }
 
+pub struct NotifyStaffTaskApproval<'a> {
+    pub key: &'a str,
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub task_id: &'a str,
+    pub version: i64,
+    pub phase: &'a str,
+    pub now: i64,
+}
+
 /// Write the approver notification for one opened Staff Work approval step.
 /// Operations owns `staff_notifications`; Workflow/Composition must not write
 /// it directly. Idempotent per command and user.
 pub async fn notify_staff_task_approval(
     connection: &mut PgConnection,
-    key: &str,
-    company_id: &str,
-    user_id: &str,
-    task_id: &str,
-    version: i64,
-    phase: &str,
-    now: i64,
+    notification: NotifyStaffTaskApproval<'_>,
 ) -> Result<(), BusinessError> {
+    let NotifyStaffTaskApproval {
+        key,
+        company_id,
+        user_id,
+        task_id,
+        version,
+        phase,
+        now,
+    } = notification;
     let label = match phase {
         "start" => "Start",
         "completion" => "Completion",
@@ -433,10 +457,17 @@ async fn readback_task(
 
 pub struct PgStaffTasks<'a> {
     connection: &'a mut PgConnection,
+    project_history: bool,
 }
 impl<'a> PgStaffTasks<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            project_history: true,
+        }
+    }
+    pub fn set_project_history(&mut self, project_history: bool) {
+        self.project_history = project_history;
     }
 }
 
@@ -468,7 +499,16 @@ impl StaffTaskRepository for PgStaffTasks<'_> {
         actor: &'a StaffTaskActor,
         project_id: Option<&'a str>,
     ) -> StaffTaskFuture<'a, Vec<TaskRow>, Self::Error> {
-        Box::pin(async move { list_tasks(self.connection, actor, project_id, now_millis()).await })
+        Box::pin(async move {
+            list_tasks(
+                self.connection,
+                actor,
+                project_id,
+                now_millis(),
+                self.project_history,
+            )
+            .await
+        })
     }
 
     fn delegation<'a>(
@@ -1054,4 +1094,32 @@ pub async fn read_staff_task_record_origin(
         template_id: source.template_id,
         post_id: source.origin_post_id,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gated_list_query_filters_project_rows_before_limit() {
+        let sql = list_query(false);
+        let gate = sql.find("AND t.project_id IS NULL").expect("project gate");
+        let subquery_order = sql
+            .find("ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1")
+            .expect("delegation subquery order by");
+        let outer = format!("ORDER BY t.updated_at DESC,t.id LIMIT {}", MAX_LIST + 1);
+        let outer_order = sql.find(&outer).expect("outer order by/limit");
+        let outer_limit = sql
+            .find(&format!("LIMIT {}", MAX_LIST + 1))
+            .expect("outer limit");
+        assert!(subquery_order < gate);
+        assert!(gate < outer_order);
+        assert!(gate < outer_limit);
+        assert!(sql.contains("($2::text IS NULL OR t.project_id=$2)"));
+    }
+
+    #[test]
+    fn ungated_list_query_preserves_project_rows() {
+        assert!(!list_query(true).contains("AND t.project_id IS NULL"));
+    }
 }

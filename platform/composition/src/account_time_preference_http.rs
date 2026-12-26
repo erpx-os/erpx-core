@@ -246,12 +246,7 @@ impl<C: Clock + Send + Sync + 'static> AccountTimePreferenceHttpBackend
         request: AccountTimePreferenceHttpRequest<'a>,
     ) -> AccountTimePreferenceHttpFuture<'a, AccountTimePreferenceHttpResponse> {
         Box::pin(async move {
-            let AccountTimePreferenceHttpKind::Change { user_id } = request.kind else {
-                return Err(BusinessError::invalid(
-                    "ACCOUNT_TIME_PREFERENCE_REQUEST_INVALID",
-                    "Use one bounded account time-preference command.",
-                ));
-            };
+            let AccountTimePreferenceHttpKind::Change { user_id } = request.kind;
             // The private caller identity must match the aggregate in the body.
             if Self::caller(request.headers)? != user_id {
                 return Err(BusinessError::new(

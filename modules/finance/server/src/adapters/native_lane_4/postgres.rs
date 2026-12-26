@@ -21,8 +21,11 @@ pub const PG_ACCOUNTS_SQL: &str = "SELECT id,name,code,chart_id,category FROM fi
 pub const PG_CHARTS_SQL: &str = "SELECT id,name FROM finance_charts WHERE company_id=$1 AND base_currency='THB' AND status='active'";
 pub const PG_PARTIES_SQL: &str = "SELECT id,name FROM finance_parties WHERE company_id=$1 AND kind='customer' AND status='active' AND currency='THB' AND person_id IS NULL";
 
+#[cfg(test)]
 pub const TS_CHART_ACTIVE_SQL: &str = "SELECT id FROM finance_charts WHERE id=? AND company_id=? AND status='active' AND base_currency=?";
+#[cfg(test)]
 pub const TS_ACCOUNT_LIABILITY_SQL: &str = "SELECT id FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND currency=? AND category='liability' AND status='active'";
+#[cfg(test)]
 pub const TS_PARTY_CUSTOMER_SQL: &str = "SELECT 1 FROM finance_parties WHERE id=? AND company_id=? AND kind='customer' AND status='active' AND currency=? AND person_id IS NULL";
 
 pub const PG_CHART_ACTIVE_SQL: &str = "SELECT id FROM finance_charts WHERE id=$1 AND company_id=$2 AND status='active' AND base_currency=$3";
@@ -168,6 +171,7 @@ pub fn executed_sql(kind: ReferenceKind) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub fn rendered_guard_sql(kind: GuardKind) -> &'static str {
     match kind {
         GuardKind::ChartActive => TS_CHART_ACTIVE_SQL,
@@ -176,6 +180,7 @@ pub fn rendered_guard_sql(kind: GuardKind) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub fn executed_guard_sql(kind: GuardKind) -> &'static str {
     match kind {
         GuardKind::ChartActive => PG_CHART_ACTIVE_SQL,

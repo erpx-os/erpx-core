@@ -21,9 +21,9 @@ import { type BookingEnv, type BookingPaymentRow } from "@erpx/pms-server/domain
 import { settleBookingChange, publicChangeQuote, confirmBookingChange } from "@erpx/pms-server/public/pms-booking-changes";
 import { nativeFilesReadAll } from "@erpx/files-server/public/native-files-command";
 import { pmsPropertyPurchaseAllowed, pmsPropertyPurchaseFlags, requirePmsPropertyPurchase, withPmsPropertyPurchasedTransaction } from "@erpx/pms-server/adapters/property-purchase-boundary";
-import { pmsPackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
+import { pmsPackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
+import { ownerWrite } from "./pms-owner-write-rows";
 export async function bookingEnv(): Promise<BookingEnv> {
     const env = await runtimeEnv();
     return {
@@ -66,7 +66,7 @@ const same = (a: string, b: string) => {
     return x.length === y.length && timingSafeEqual(x, y);
 };
 function unit(db: SqlDatabase, whole?: TransactionalSqlDatabase, companyId = ''): PmsBookingUnit<SqlStatement> {
-        const write = (kind: string, values: unknown[]): any => nativePmsOwnerWrite(companyId, kind, values);
+        const write = ownerWrite(companyId);
     return {
         hydrateReceiptAllocationCredits: snapshot => hydratePmsReceiptAllocationCredits(db,snapshot),
         purchaseAllowed: (propertyId, purpose) => pmsPropertyPurchaseAllowed(db, propertyId, purpose),
@@ -222,7 +222,7 @@ function unit(db: SqlDatabase, whole?: TransactionalSqlDatabase, companyId = '')
         readPmsBookingLimits1: (facts: {
             fact0: string;
             bucket: number;
-        }) => write('pms_w042', [facts.fact0, facts.bucket]).then((r: any) => r.row as { count: number } | null),
+        }) => write('pms_w042', [facts.fact0, facts.bucket]).then(r => (r.results[0] ?? null) as { count: number } | null),
         readPmsProperties2: (facts: {
             propertyId: string;
             companyId: string;
@@ -238,7 +238,7 @@ function unit(db: SqlDatabase, whole?: TransactionalSqlDatabase, companyId = '')
             fact0: number;
             now: number;
             now2: number;
-        }) => write('pms_w044', [facts.fact0, facts.now, facts.now2]).then((r: any) => r.row as {
+        }) => write('pms_w044', [facts.fact0, facts.now, facts.now2]).then(r => (r.results[0] ?? null) as {
             id: string;
             property_id: string;
             reservation_id: string;

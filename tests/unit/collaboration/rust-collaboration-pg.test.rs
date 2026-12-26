@@ -332,7 +332,7 @@ async fn inbox_parity_page_projection_matches_ts_reader_rows() {
         let page = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), None, "", None, 100),
             false,
         )
@@ -426,7 +426,7 @@ async fn inbox_parity_unread_category_search_and_limit_clamp() {
         let unread = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(None, None, "", None, 100),
             false,
         )
@@ -440,7 +440,7 @@ async fn inbox_parity_unread_category_search_and_limit_clamp() {
         let calendar = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), Some("calendar"), "", None, 100),
             false,
         )
@@ -451,7 +451,7 @@ async fn inbox_parity_unread_category_search_and_limit_clamp() {
         let searched = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), None, "meeting", None, 100),
             false,
         )
@@ -462,7 +462,7 @@ async fn inbox_parity_unread_category_search_and_limit_clamp() {
         let clamped = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), None, "", None, 0),
             false,
         )
@@ -494,7 +494,7 @@ async fn inbox_parity_cursor_bytes_and_paging_match_ts() {
         let first = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), None, "Page", None, 2),
             false,
         )
@@ -511,7 +511,7 @@ async fn inbox_parity_cursor_bytes_and_paging_match_ts() {
         let second = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), None, "Page", first.next_cursor.clone(), 2),
             false,
         )
@@ -536,7 +536,7 @@ async fn inbox_parity_invalid_cursor_and_category_keep_ts_codes() {
         let error = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(None, None, "", Some("not-a-cursor".into()), 10),
             false,
         )
@@ -551,7 +551,7 @@ async fn inbox_parity_invalid_cursor_and_category_keep_ts_codes() {
         let error = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(None, Some("bogus"), "", None, 10),
             false,
         )
@@ -578,7 +578,7 @@ async fn inbox_parity_summary_counts_visible_unread_only() {
         let summary = PgUnitOfWork::new(pool.clone())
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
-                    let scope = parity_scope("grant-1", 0);
+                    let scope = parity_scope("grant-1", 1);
                     let mut probe = ParityProbe;
                     PgInboxUnit::new(connection, scope, &mut probe)
                         .summary()
@@ -619,7 +619,7 @@ async fn inbox_parity_field_and_broken_rows_fail_the_read() {
         let error = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), None, "", None, 100),
             false,
         )
@@ -647,7 +647,7 @@ async fn inbox_parity_field_and_broken_rows_fail_the_read() {
         let error = parity_page(
             pool.clone(),
             "grant-1",
-            0,
+            1,
             parity_query(Some("all"), None, "", None, 100),
             false,
         )
@@ -674,7 +674,7 @@ async fn inbox_parity_strict_and_personal_port_unavailable() {
         let strict = PgUnitOfWork::new(pool.clone())
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
-                    let scope = parity_scope("grant-1", 0);
+                    let scope = parity_scope("grant-1", 1);
                     let mut targets = unavailable_targets();
                     PgInboxUnit::new(connection, scope, &mut targets)
                         .notifications(parity_query(Some("all"), Some("work"), "", None, 100))
@@ -692,7 +692,7 @@ async fn inbox_parity_strict_and_personal_port_unavailable() {
         let personal = PgUnitOfWork::new(pool.clone())
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
-                    let scope = parity_scope("grant-1", 0);
+                    let scope = parity_scope("grant-1", 1);
                     let mut targets = unavailable_targets();
                     PgInboxUnit::new(connection, scope, &mut targets)
                         .for_personal_deliveries()
@@ -739,7 +739,7 @@ async fn inbox_parity_membership_version_and_transaction_guards() {
                 })
                 .await
         }
-        let error = summary_with(pool.clone(), "grant-missing", 0)
+        let error = summary_with(pool.clone(), "grant-missing", 1)
             .await
             .unwrap_err();
         assert_business(
@@ -757,8 +757,17 @@ async fn inbox_parity_membership_version_and_transaction_guards() {
             "INBOX_SOURCE_CHANGED",
             "Your selected assignment changed. Refresh and retry.",
         );
+        let error = summary_with(pool.clone(), "grant-1", 0)
+            .await
+            .unwrap_err();
+        assert_business(
+            error,
+            FailureKind::Conflict,
+            "INBOX_SOURCE_CHANGED",
+            "Your selected assignment changed. Refresh and retry.",
+        );
         let mut connection = pool.raw().acquire().await.unwrap();
-        let scope = parity_scope("grant-1", 0);
+        let scope = parity_scope("grant-1", 1);
         let mut probe = ParityProbe;
         let error = PgInboxUnit::new(&mut connection, scope, &mut probe)
             .notifications(parity_query(None, None, "", None, 10))
@@ -785,7 +794,7 @@ async fn inbox_parity_people_and_notices_envelopes() {
         let people = PgUnitOfWork::new(pool.clone())
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
-                    let scope = parity_scope("grant-1", 0);
+                    let scope = parity_scope("grant-1", 1);
                     let mut probe = ParityProbe;
                     let mut unit = PgInboxUnit::new(connection, scope, &mut probe);
                     let all = unit.people("").await?;
@@ -810,7 +819,9 @@ async fn inbox_parity_people_and_notices_envelopes() {
         let notices = PgUnitOfWork::new(pool.clone())
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
-                    let scope = InboxScope::new("co", "user-2", "grant-2", 1).unwrap();
+                    let scope = InboxScope::new("co", "user-2", "grant-2", 1)
+                        .unwrap()
+                        .assignment_version(1);
                     let mut probe = ParityProbe;
                     let mut unit = PgInboxUnit::new(connection, scope, &mut probe);
                     let sent = unit.notices().await?;
@@ -845,7 +856,7 @@ async fn inbox_parity_people_and_notices_envelopes() {
         let foreign = PgUnitOfWork::new(pool.clone())
             .run_once(TransactionOptions::default(), move |connection| {
                 Box::pin(async move {
-                    let scope = parity_scope("grant-1", 0);
+                    let scope = parity_scope("grant-1", 1);
                     let mut probe = ParityProbe;
                     PgInboxUnit::new(connection, scope, &mut probe)
                         .notice("notice-ok")

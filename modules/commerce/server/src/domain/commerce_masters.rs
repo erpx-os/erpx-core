@@ -64,7 +64,7 @@ fn text(
         .and_then(Value::as_str)
         .ok_or_else(|| err.clone())?;
     let t = v.trim();
-    if t.len() < min || t.len() > max || t.chars().any(char::is_control) {
+    if t.chars().count() < min || t.chars().count() > max || t.chars().any(char::is_control) {
         return Err(err.clone());
     }
     Ok(t.to_owned())
@@ -78,7 +78,7 @@ pub fn decimal_to_minor(raw: &str, err: &BusinessError) -> Result<i64, BusinessE
     };
     if whole.is_empty()
         || !whole.bytes().all(|b| b.is_ascii_digit())
-        || frac.len() > 2
+        || frac.chars().count() > 2
         || (dotted && frac.is_empty())
         || !frac.bytes().all(|b| b.is_ascii_digit())
     {
@@ -182,7 +182,7 @@ pub fn parse_product(raw: &Value) -> Result<ProductInput, BusinessError> {
 
 fn valid_email(v: &str) -> bool {
     // TS: empty or zod email. Local successor: one @, dotted domain, no spaces/controls.
-    if v.is_empty() || v.len() > 320 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if v.is_empty() || v.chars().count() > 320 || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return v.is_empty();
     }
     let mut parts = v.split('@');

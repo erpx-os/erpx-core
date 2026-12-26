@@ -284,9 +284,9 @@ const exact = (value: unknown, keys: readonly string[]): value is Row =>
   Object.keys(value).length === keys.length &&
   keys.every((key) => Object.hasOwn(value, key));
 const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 const identifier = (value: unknown): value is string =>
-  text(value, 200) && value.length > 0 && !/[\u0000-\u001f\u007f]/.test(value);
+  text(value, 200) && [...value].length > 0 && !/[\u0000-\u001f\u007f]/.test(value);
 const optionalIdentifier = (value: unknown) =>
   value === null || (identifier(value) && !/[\u0000-\u001f\u007f]/.test(value));
 const integer = (value: unknown, min = 0): value is number =>
@@ -294,11 +294,11 @@ const integer = (value: unknown, min = 0): value is number =>
 const boolean = (value: unknown): value is boolean => typeof value === 'boolean';
 const trimmed = (value: unknown, minimum: number, maximum: number): value is string =>
   typeof value === 'string' &&
-  value.length >= minimum && value.length <= maximum &&
+  [...value].length >= minimum && [...value].length <= maximum &&
   value.trim() === value &&
   !/[\u0000-\u001f\u007f]/.test(value);
 const content = (value: unknown, minimum: number, maximum: number): value is string =>
-  typeof value === 'string' && value.length >= minimum && value.length <= maximum &&
+  typeof value === 'string' && [...value].length >= minimum && [...value].length <= maximum &&
   value.trim() === value && !value.includes('\u0000');
 const date = (value: unknown): value is string => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -965,7 +965,7 @@ function transportCall(
   });
   const cookie = incoming.get('cookie');
   if (cookie) {
-    if (new TextEncoder().encode(cookie).length > 8192)
+    if ([...cookie].length > 8192)
       return Promise.reject(new NativeLearningError('NATIVE_LEARNING_COOKIE_LIMIT'));
     headers.set('cookie', cookie);
   }
@@ -993,7 +993,7 @@ function transportCall(
     headers.set('x-erpx-context-assignment-version', String(input.expected.assignmentVersion));
   }
   if (method === 'POST') {
-    if (path !== executiveMetricPath && (!key || !text(key, 180) || key.length < 8 || !/^[A-Za-z0-9:_.-]+$/.test(key)))
+    if (path !== executiveMetricPath && (!key || !text(key, 180) || [...key].length < 8 || !/^[A-Za-z0-9:_.-]+$/.test(key)))
       return Promise.reject(new NativeLearningError('NATIVE_LEARNING_REQUEST_INVALID'));
     if (body === undefined)
       return Promise.reject(new NativeLearningError('NATIVE_LEARNING_REQUEST_INVALID'));

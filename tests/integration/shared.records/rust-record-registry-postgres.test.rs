@@ -82,6 +82,11 @@ fn actor(assignment: &str, user: &str, role: &str) -> RecordContextActor {
         modules: vec!["operations".into(), "crm".into()],
         permissions: vec!["records.read".into()],
         expires_at: 1_000_000,
+        session_id: None,
+        identity_version: None,
+        role_revision: None,
+        hr_appointment_version: None,
+        emergency_until: None,
     }
 }
 

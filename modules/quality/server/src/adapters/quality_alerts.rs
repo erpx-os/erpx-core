@@ -18,6 +18,8 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+type SavedAlertRow = (String, i64, Option<String>, Option<i64>, Option<String>);
+
 fn invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -191,8 +193,7 @@ impl PreparedQualityAlertAcknowledge {
     /// The actual hold branch retained by the alert, used for the outbox event
     /// scope exactly as the retained acknowledgement did.
     pub fn branch_id(&self) -> &RecordId {
-        &self
-            .branch
+        self.branch
             .as_ref()
             .expect("acknowledged alert has a scoped hold branch")
     }
@@ -226,18 +227,17 @@ impl PreparedQualityAlertAcknowledge {
         if unit(c).await? != self.unit {
             return Err(assertion_failed().into());
         }
-        let saved: Option<(String, i64, Option<String>, Option<i64>, Option<String>)> =
-            sqlx::query_as(
-                "SELECT a.id,a.version,a.acknowledged_by,a.acknowledged_at,a.reason \
+        let saved: Option<SavedAlertRow> = sqlx::query_as(
+            "SELECT a.id,a.version,a.acknowledged_by,a.acknowledged_at,a.reason \
                  FROM inventory_quality_alerts a \
                  JOIN inventory_quality_holds h ON h.id=a.hold_id \
                  WHERE a.id=$1 AND h.company_id=$2 AND ($3::text IS NULL OR h.branch_id=$3)",
-            )
-            .bind(self.command.alert_id.as_str())
-            .bind(self.company.as_str())
-            .bind(self.branch.as_ref().map(RecordId::as_str))
-            .fetch_optional(&mut *c)
-            .await?;
+        )
+        .bind(self.command.alert_id.as_str())
+        .bind(self.company.as_str())
+        .bind(self.branch.as_ref().map(RecordId::as_str))
+        .fetch_optional(&mut *c)
+        .await?;
         let expected = Some((
             self.receipt.id.clone(),
             self.receipt.version,
@@ -507,15 +507,13 @@ pub async fn route_quality_alert_notifications(
         return Err(PersistenceError::new("QUALITY_ALERT_NOTICE_UNIT_REQUIRED").into());
     }
     let feature = if production { "FALSE" } else { "TRUE" };
-    let recipient = format!(
-        "m.company_id=h.company_id \
+    let recipient = "m.company_id=h.company_id \
  AND iam_assignment_active(m.id,$2::bigint) \
  AND iam_role_allows(m.role,m.company_id,CASE WHEN h.status IN ('awaiting_release','cancel_pending') THEN 'quality.release' ELSE 'quality.inspect' END) \
  AND (m.scope_kind='holding' OR (m.scope_kind='branch' AND m.scope_node_id=h.branch_id)) \
  AND NOT iam_same_person(m.user_id,h.created_by,h.company_id) \
  AND (h.status<>'cancel_pending' OR NOT iam_same_person(m.user_id,h.cancel_requested_by,h.company_id)) \
- AND (h.status<>'awaiting_release' OR NOT iam_same_person(m.user_id,h.last_inspector,h.company_id))"
-    );
+ AND (h.status<>'awaiting_release' OR NOT iam_same_person(m.user_id,h.last_inspector,h.company_id))";
     // The retained TS predicate uses `iam_assignment_active(m.id, <ms>)`; the
     // native sweep passes the same bounded now value as a double-precision ms.
     let sql = format!(

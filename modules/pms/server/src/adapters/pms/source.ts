@@ -11,7 +11,7 @@ import { PMS_PURCHASE_CLOCK_CTE_SQL } from "../pms-read-tail-r27-sql";
 import { createPmsSourceApplication } from "@erpx/pms-server/application/source";
 import type { PmsSource } from "@erpx/pms-server/domain/source";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativeCommercialCapabilityPredicate } from "@erpx/commercial-server/public/purchased-capability-sql";
 import { nativePmsReadFirst } from "../native-pms-read";
 import contract from "../read-tail-fragments.json" with { type: "json" };

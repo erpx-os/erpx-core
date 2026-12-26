@@ -24,8 +24,8 @@ describe("Enterprise UI coverage and routing", () => {
   });
   it("covers all module capabilities without ambiguous section routes", () => {
     const companyModules = moduleRegistry.filter((module) => module.id !== "manage_erpx");
-    expect(companyModules).toHaveLength(32);
-    expect(moduleRegistry).toHaveLength(33);
+    expect(companyModules).toHaveLength(33);
+    expect(moduleRegistry).toHaveLength(34);
     expect(
       moduleRegistry
         .flatMap((module) => module.sections)

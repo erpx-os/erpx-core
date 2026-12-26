@@ -102,6 +102,14 @@ pub fn native_unit_required() -> BusinessError {
     )
 }
 
+pub fn record_purchases_plan_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "FIELD_RECORD_PURCHASES_PLAN_INVALID",
+        "Review the Field record plan request.",
+    )
+}
+
 /// Adapter-boundary failure for an unexecutable probe (the talent-work
 /// `source_invalid` precedent): persistence failures never leak SQL or
 /// storage detail across the port, and never read as "not native".
@@ -231,5 +239,13 @@ mod tests {
         let error = record_probe_unavailable();
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, "FIELD_RECORD_PURCHASES_UNAVAILABLE");
+    }
+
+    #[test]
+    fn plan_invalid_is_the_closed_execution_rejection() {
+        let error = record_purchases_plan_invalid();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "FIELD_RECORD_PURCHASES_PLAN_INVALID");
+        assert_eq!(error.message, "Review the Field record plan request.");
     }
 }

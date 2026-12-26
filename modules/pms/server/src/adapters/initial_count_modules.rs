@@ -1,4 +1,5 @@
 //! PMS-owned exact Service initial-Count module conjunction.
+use crate::application::initial_count_modules::InitialCountModulesPort;
 use crate::domain::initial_count_modules::{InitialCountModuleMode, initial_count_modules_allowed};
 use erpx_platform_administration_server::public::legal_release::{
     BoundedEngineeringAttestation, EngineeringReadConfiguration,
@@ -145,6 +146,10 @@ impl CurrentInitialCountModules {
         Ok(())
     }
 }
+fn artifact_too_long(mode: InitialCountModuleMode, artifact: &str) -> bool {
+    mode == InitialCountModuleMode::Production && artifact.chars().count() > 200
+}
+
 /// Artifact and optional engineering configuration come from trusted runtime
 /// configuration, never request data. Only a sealed attestation and matching
 /// enrolled browser database can make production available.
@@ -155,7 +160,7 @@ pub async fn read_initial_count_modules(
     artifact: &str,
     config: Option<&EngineeringReadConfiguration>,
 ) -> Result<CurrentInitialCountModules, Error> {
-    if mode == InitialCountModuleMode::Production && artifact.len() > 200 {
+    if artifact_too_long(mode, artifact) {
         return Err(limit());
     }
     let transaction = unit(c).await?;
@@ -168,4 +173,106 @@ pub async fn read_initial_count_modules(
         unit: transaction,
         image,
     })
+}
+
+pub struct PgInitialCountModules<'c> {
+    connection: &'c mut PgConnection,
+    mode: InitialCountModuleMode,
+    artifact: &'c str,
+    config: Option<&'c EngineeringReadConfiguration>,
+}
+
+impl<'c> PgInitialCountModules<'c> {
+    pub fn new(
+        connection: &'c mut PgConnection,
+        mode: InitialCountModuleMode,
+        artifact: &'c str,
+        config: Option<&'c EngineeringReadConfiguration>,
+    ) -> Self {
+        Self {
+            connection,
+            mode,
+            artifact,
+            config,
+        }
+    }
+}
+
+impl InitialCountModulesPort for PgInitialCountModules<'_> {
+    type Error = Error;
+    type Witness = CurrentInitialCountModules;
+
+    async fn inspect(
+        &mut self,
+        company: &CompanyId,
+    ) -> Result<Self::Witness, Self::Error> {
+        lock_initial_count_module_sources(self.connection, self.mode).await?;
+        read_initial_count_modules(
+            self.connection,
+            company,
+            self.mode,
+            self.artifact,
+            self.config,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_guard_bounds_production_only() {
+        let at_limit = "a".repeat(200);
+        let over_limit = "a".repeat(201);
+        assert!(!artifact_too_long(
+            InitialCountModuleMode::Production,
+            &at_limit
+        ));
+        assert!(artifact_too_long(
+            InitialCountModuleMode::Production,
+            &over_limit
+        ));
+        assert!(!artifact_too_long(
+            InitialCountModuleMode::Development,
+            &over_limit
+        ));
+        assert!(!artifact_too_long(InitialCountModuleMode::Production, ""));
+        assert!(!artifact_too_long(InitialCountModuleMode::Development, ""));
+    }
+
+    #[test]
+    fn artifact_guard_counts_chars_not_bytes() {
+        let wide_at_limit = "é".repeat(200);
+        let wide_over_limit = "é".repeat(201);
+        assert!(!artifact_too_long(
+            InitialCountModuleMode::Production,
+            &wide_at_limit
+        ));
+        assert!(artifact_too_long(
+            InitialCountModuleMode::Production,
+            &wide_over_limit
+        ));
+    }
+
+    #[test]
+    fn policy_conjunction() {
+        assert!(initial_count_modules_allowed(
+            InitialCountModuleMode::Development,
+            false
+        ));
+        assert!(initial_count_modules_allowed(
+            InitialCountModuleMode::Development,
+            true
+        ));
+        assert!(!initial_count_modules_allowed(
+            InitialCountModuleMode::Production,
+            false
+        ));
+        assert!(initial_count_modules_allowed(
+            InitialCountModuleMode::Production,
+            true
+        ));
+    }
 }

@@ -41,10 +41,10 @@ async function runGuardEffects(database: SqlDatabase, effects: SqlStatement[], a
   for (const item of effects) {
     const effect = (item && typeof (item as { then?: unknown }).then === 'function' ? await item : item) as SqlStatement;
     if (!effect) continue;
-    const candidate = effect as SqlStatement & { sql?: unknown; __nativeWrite?: boolean; __nativeGuard?: boolean; withContext?: (context: { companyId: string; db: SqlDatabase; key: string; now: number }) => SqlStatement };
+    const candidate = effect as SqlStatement & { sql?: unknown; __nativeWrite?: boolean; __nativeGuard?: boolean; withContext?: (context: { companyId: string; userId?: string; assignmentId?: string; db: SqlDatabase; key: string; now: number }) => SqlStatement };
     if ((candidate.__nativeWrite === true || candidate.__nativeGuard === true) && typeof candidate.withContext === 'function') {
       await flush();
-      await candidate.withContext({ companyId: actor.companyId, db: database, key, now: Date.now() }).run();
+      await candidate.withContext({ companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId, db: database, key, now: Date.now() }).run();
     } else if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string') {
       await flush();
       await candidate.run();

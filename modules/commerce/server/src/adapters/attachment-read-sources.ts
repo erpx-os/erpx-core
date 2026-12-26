@@ -1,4 +1,5 @@
 import 'server-only';
+import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {commerceAttachmentFinanceSourceLocks,commerceAttachmentFinanceSourceImage} from '@erpx/finance-server/public/commerce-attachment-sources';
 import {commerceAttachmentStockSourceLocks,commerceAttachmentStockSourceImage} from '@erpx/inventory-server/public/commerce-attachment-sources';
@@ -13,13 +14,14 @@ export function commerceAttachmentReadSourceLocks(database:SqlDatabase){return [
 type Native={image:string;order_id:string;party_id:string;invoice_ids:string[];journal_ids:(string|null)[];order_line_ids:string[];fulfillment_line_ids:string[];lot_ids:string[]};
 /** Aliases select their actual original physical owner, not a claimed source
  * label. Every original kind/Company/record decision remains in the full policy. */
-export async function commerceAttachmentReadSourceImage(database:SqlDatabase,companyId:string,target:CommerceAttachmentReadTarget,id:string):Promise<string|null>{
+export async function commerceAttachmentReadSourceImage(database:SqlDatabase,actor:WorkContext,target:CommerceAttachmentReadTarget,id:string):Promise<string|null>{
+ const companyId=actor.companyId,readActor={userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId};
  if(target==='product'){
-  const product=await nativeCommerceReadFirst<string>('commerce_rd_attachment_product_image',[id,companyId],database);
+  const product=await nativeCommerceReadFirst<string>('commerce_rd_attachment_product_image',[id,companyId],database,readActor);
   return product?JSON.stringify([product,await commerceAttachmentPosSourceImage(database,companyId,id)]):null;
  }
  const kind=target==='purchase_order'||target==='purchase_receipt'?'commerce_rd_attachment_source_image_purchase':target==='commerce_order'?'commerce_rd_attachment_source_image_order':target==='commerce_order_delivery'?'commerce_rd_attachment_source_image_delivery':target==='commerce_fulfillment'?'commerce_rd_attachment_source_image_fulfillment':'commerce_rd_attachment_source_image_return';
- const source=await nativeCommerceReadFirst<Native>(kind,[id,companyId],database);
+ const source=await nativeCommerceReadFirst<Native>(kind,[id,companyId],database,readActor);
  if(!source)return null;
  return JSON.stringify([source.image,await commerceAttachmentFinanceSourceImage(database,{companyId,partyIds:[source.party_id],invoiceIds:source.invoice_ids,journalIds:source.journal_ids.filter((value):value is string=>!!value)}),await commerceAttachmentStockSourceImage(database,{companyId,orderLineIds:source.order_line_ids,fulfillmentLineIds:source.fulfillment_line_ids,lotIds:source.lot_ids})]);
 }

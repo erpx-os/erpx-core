@@ -29,9 +29,9 @@ pub const SQL_ENGAGEMENT: &str = "SELECT e.*,p.user_id FROM hr_engagements e JOI
 /// `people_payroll_rd_payroll_time_entry_scoped`
 /// (binds `[entryId, companyId, userId, branchId, branchId, departmentId, departmentId]`).
 pub const SQL_ENTRY: &str = "SELECT t.*,e.start_date,e.end_date FROM hr_time_entries t JOIN hr_engagements e ON e.id=t.engagement_id WHERE t.id=$1 AND t.company_id=$2 AND t.submitted_by=$3 AND e.status='active' AND ($4::text IS NULL OR e.branch_id=$5) AND ($6::text IS NULL OR e.department_id=$7)";
-/// Workflow replay read (binds `[key]`).
-pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+pub const SQL_REPLAY: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND record_id=$4 AND authority_json::jsonb->>'companyId'=$5 AND authority_json::jsonb->>'assignmentId'=$6 AND authority_json::jsonb->>'userId'=$7";
+const SQL_REPLAY_POOL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND ($3::text IS NULL OR record_id=$3)";
+const SQL_REPLAY_EXISTS: &str = "SELECT 1 FROM command_receipts WHERE command_id=$1";
 /// Guard `pp_guard_active_engagement`.
 pub const GUARD_ACTIVE: &str =
     "EXISTS(SELECT 1 FROM hr_engagements WHERE id=$1 AND version=$2 AND status='active')";
@@ -220,11 +220,20 @@ fn key_gate(key: &str) -> Result<(), BusinessError> {
 
 async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
+    actor: &TimeActor,
+    operation: &str,
+    record_id: &str,
     key: &str,
     hash: &str,
 ) -> Result<Option<T>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
+        .bind(operation)
+        .bind(&actor.user_id)
+        .bind(record_id)
+        .bind(&actor.company_id)
+        .bind(&actor.assignment_id)
+        .bind(&actor.user_id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|_| biz(unavailable()))?;
@@ -236,7 +245,17 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
             Ok(Some(prior_result(&stored, raw, hash).map_err(biz)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(|_| biz(unavailable()))?;
+            if recalled.is_some() {
+                return Err(biz(conflict()));
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -289,9 +308,13 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
     pool: &DatabasePool,
     key: &str,
     hash: &str,
+    operation: &str,
+    record_id: Option<&str>,
 ) -> Result<Option<T>, BusinessError> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
+    let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY_POOL))
         .bind(key)
+        .bind(operation)
+        .bind(record_id)
         .fetch_optional(pool.raw())
         .await
         .map_err(|_| unavailable())?;
@@ -301,7 +324,17 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             Ok(Some(prior_result(&stored, raw, hash)?))
         }
-        None => Ok(None),
+        None => {
+            let recalled: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(SQL_REPLAY_EXISTS))
+                .bind(key)
+                .fetch_optional(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            if recalled.is_some() {
+                return Err(conflict());
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -309,13 +342,22 @@ impl TimeUnit for PgTimeEntries {
     fn replay_create<'a>(&'a self, key: &'a str, hash: &str) -> TimeFuture<'a, Option<TimeResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(
+                &self.pool,
+                &key,
+                &hash,
+                OP_CREATE,
+                Some(&format!("time-{key}")),
+            )
+            .await
+        })
     }
 
     fn replay_update<'a>(&'a self, key: &'a str, hash: &str) -> TimeFuture<'a, Option<TimeResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, &hash, OP_UPDATE, None).await })
     }
 
     fn commit_create<'a>(
@@ -347,8 +389,15 @@ impl TimeUnit for PgTimeEntries {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<TimeResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<TimeResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_CREATE,
+                        &result.id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -381,16 +430,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_CREATE,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "submitted",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_CREATE,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "submitted",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -433,8 +484,15 @@ impl TimeUnit for PgTimeEntries {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<TimeResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<TimeResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_UPDATE,
+                        &entry_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -471,16 +529,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_UPDATE,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "submitted",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_UPDATE,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "submitted",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -520,8 +580,15 @@ impl TimeUnit for PgTimeEntries {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<TimeResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<TimeResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_REJECT,
+                        &entry_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -550,16 +617,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_REJECT,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "rejected",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_REJECT,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "rejected",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -597,8 +666,15 @@ impl TimeUnit for PgTimeEntries {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<TimeResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<TimeResult>(
+                        &mut *connection,
+                        &actor,
+                        OP_APPROVE,
+                        &entry_id,
+                        &key,
+                        &hash,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -626,16 +702,18 @@ impl TimeUnit for PgTimeEntries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_APPROVE,
-                        "hr_time_entries",
-                        "people-time-entry",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "approved",
-                        &hash,
-                        now_ms,
+                        Ledger {
+                            key: &key,
+                            operation: OP_APPROVE,
+                            record_type: "hr_time_entries",
+                            audit_stem: "people-time-entry",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "approved",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -674,20 +752,36 @@ async fn reviewable_guard(
     Ok(())
 }
 
+struct Ledger<'a, T> {
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
     actor: &TimeActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    ledger: Ledger<'_, T>,
 ) -> Result<(), TxError> {
+    let Ledger {
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = ledger;
     let authority = serde_json::json!({
         "role": "",
         "assignmentId": actor.assignment_id,
@@ -770,5 +864,31 @@ mod tests {
             crate::adapters::native_r3_people_time_entries::domain::invalid("X", "Y").message,
             "Y"
         );
+    }
+
+    #[test]
+    fn receipt_replay_is_scoped_to_persisted_actor_company_and_operation() {
+        assert!(SQL_REPLAY.contains("command_receipts"));
+        assert!(SQL_REPLAY.contains("command_id=$1"));
+        assert!(SQL_REPLAY.contains("operation=$2"));
+        assert!(SQL_REPLAY.contains("actor_id=$3"));
+        assert!(SQL_REPLAY.contains("record_id=$4"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'companyId'=$5"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'assignmentId'=$6"));
+        assert!(SQL_REPLAY.contains("authority_json::jsonb->>'userId'=$7"));
+        assert!(!SQL_REPLAY.contains('?'));
+        assert!(SQL_REPLAY_POOL.contains("operation=$2"));
+        assert!(SQL_REPLAY_POOL.contains("record_id=$3"));
+    }
+
+    #[test]
+    fn mismatched_digest_conflicts_before_decoding_prior_result() {
+        let err = prior_result::<TimeResult>("stored", Some("not json".to_owned()), "expected")
+            .unwrap_err();
+        assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        let prior: TimeResult =
+            prior_result("stored", Some("{\"id\":\"time-k\",\"status\":\"submitted\",\"version\":1}".to_owned()), "stored")
+                .unwrap();
+        assert_eq!(prior.id, "time-k");
     }
 }

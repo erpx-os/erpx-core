@@ -10,8 +10,8 @@ use crate::application::native_talent_detail::{
 };
 use crate::domain::native_talent_detail::{
     DETAIL_APPLICATION_SQL, DETAIL_HANDOFF_SQL, DETAIL_HISTORY_SQL, DETAIL_OFFER_RECEIPT_SQL,
-    DETAIL_OFFER_SQL, DETAIL_OWNERS_SQL, DETAIL_PROPOSAL_SQL, TalentDetail,
-    application_not_found, unavailable,
+    DETAIL_OFFER_SQL, DETAIL_OWNERS_SQL, DETAIL_PROPOSAL_SQL, TalentDetail, application_not_found,
+    redact_erased_application, unavailable,
 };
 use crate::domain::talent_purchase::{TalentCapability, TalentPurchaseControl};
 use erpx_platform_runtime_server::public::postgres::{
@@ -80,10 +80,7 @@ impl PgTalentDetailRead {
         }
     }
 
-    pub fn with_purchases(
-        pool: DatabasePool,
-        purchases: Arc<dyn TalentDetailPurchases>,
-    ) -> Self {
+    pub fn with_purchases(pool: DatabasePool, purchases: Arc<dyn TalentDetailPurchases>) -> Self {
         Self {
             pool,
             purchases: Some(purchases),
@@ -119,45 +116,43 @@ impl TalentDetailRead for PgTalentDetailRead {
                     let actor_id = actor_id.clone();
                     let purchases = purchases.clone();
                     Box::pin(async move {
-                        let application_text = sqlx::query_scalar::<_, Option<String>>(
-                            DETAIL_APPLICATION_SQL,
-                        )
-                        .bind(id.as_str())
-                        .bind(company_id.as_str())
-                        .bind(branch_id.as_deref())
-                        .bind(department_id.as_deref())
-                        .fetch_one(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable_error())?;
-                        let application = parse_row(application_text)?;
+                        let application_text =
+                            sqlx::query_scalar::<_, Option<String>>(DETAIL_APPLICATION_SQL)
+                                .bind(id.as_str())
+                                .bind(company_id.as_str())
+                                .bind(branch_id.as_deref())
+                                .bind(department_id.as_deref())
+                                .fetch_one(&mut *connection)
+                                .await
+                                .map_err(|_| unavailable_error())?;
+                        let mut application = parse_row(application_text)?;
                         if application.is_null() {
                             return Err(application_not_found().into());
                         }
+                        redact_erased_application(&mut application)
+                            .map_err(|_| unavailable_error())?;
 
-                        let history_text = sqlx::query_scalar::<_, Option<String>>(
-                            DETAIL_HISTORY_SQL,
-                        )
-                        .bind(id.as_str())
-                        .fetch_one(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable_error())?;
-                        let history = parse_rows(history_text)?;
-
-                        let proposal_text = sqlx::query_scalar::<_, Option<String>>(
-                            DETAIL_PROPOSAL_SQL,
-                        )
-                        .bind(id.as_str())
-                        .fetch_one(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable_error())?;
-                        let proposal = parse_row(proposal_text)?;
-
-                        let offer_text =
-                            sqlx::query_scalar::<_, Option<String>>(DETAIL_OFFER_SQL)
+                        let history_text =
+                            sqlx::query_scalar::<_, Option<String>>(DETAIL_HISTORY_SQL)
                                 .bind(id.as_str())
                                 .fetch_one(&mut *connection)
                                 .await
                                 .map_err(|_| unavailable_error())?;
+                        let history = parse_rows(history_text)?;
+
+                        let proposal_text =
+                            sqlx::query_scalar::<_, Option<String>>(DETAIL_PROPOSAL_SQL)
+                                .bind(id.as_str())
+                                .fetch_one(&mut *connection)
+                                .await
+                                .map_err(|_| unavailable_error())?;
+                        let proposal = parse_row(proposal_text)?;
+
+                        let offer_text = sqlx::query_scalar::<_, Option<String>>(DETAIL_OFFER_SQL)
+                            .bind(id.as_str())
+                            .fetch_one(&mut *connection)
+                            .await
+                            .map_err(|_| unavailable_error())?;
                         let offer = parse_row(offer_text)?;
 
                         let handoff = if offer.is_null() {
@@ -167,25 +162,23 @@ impl TalentDetailRead for PgTalentDetailRead {
                                 .get("id")
                                 .and_then(Value::as_str)
                                 .ok_or_else(unavailable_error)?;
-                            let handoff_text = sqlx::query_scalar::<_, Option<String>>(
-                                DETAIL_HANDOFF_SQL,
-                            )
-                            .bind(offer_id)
-                            .fetch_one(&mut *connection)
-                            .await
-                            .map_err(|_| unavailable_error())?;
+                            let handoff_text =
+                                sqlx::query_scalar::<_, Option<String>>(DETAIL_HANDOFF_SQL)
+                                    .bind(offer_id)
+                                    .fetch_one(&mut *connection)
+                                    .await
+                                    .map_err(|_| unavailable_error())?;
                             parse_row(handoff_text)?
                         };
 
-                        let owners_text = sqlx::query_scalar::<_, Option<String>>(
-                            DETAIL_OWNERS_SQL,
-                        )
-                        .bind(company_id.as_str())
-                        .bind(now_ms)
-                        .bind(now_ms)
-                        .fetch_one(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable_error())?;
+                        let owners_text =
+                            sqlx::query_scalar::<_, Option<String>>(DETAIL_OWNERS_SQL)
+                                .bind(company_id.as_str())
+                                .bind(now_ms)
+                                .bind(now_ms)
+                                .fetch_one(&mut *connection)
+                                .await
+                                .map_err(|_| unavailable_error())?;
                         let owners = parse_rows(owners_text)?;
 
                         let purchases = match &purchases {

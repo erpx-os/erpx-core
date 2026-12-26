@@ -302,21 +302,36 @@ async fn guard_not_before_movement(
     Ok(())
 }
 
-async fn insert_event(
-    c: &mut PgConnection,
-    id: &str,
-    transit_id: &str,
-    line_id: Option<&str>,
-    kind: &str,
+struct EventInsert<'a> {
+    id: &'a str,
+    transit_id: &'a str,
+    line_id: Option<&'a str>,
+    kind: &'a str,
     quantity_milli: i64,
     value_minor: i64,
-    date: &str,
-    evidence: &str,
-    actor: &str,
+    date: &'a str,
+    evidence: &'a str,
+    actor: &'a str,
     reviewed_version: i64,
-    proposal_id: Option<&str>,
+    proposal_id: Option<&'a str>,
     now: i64,
-) -> Result<(), Error> {
+}
+
+async fn insert_event(c: &mut PgConnection, event: EventInsert<'_>) -> Result<(), Error> {
+    let EventInsert {
+        id,
+        transit_id,
+        line_id,
+        kind,
+        quantity_milli,
+        value_minor,
+        date,
+        evidence,
+        actor,
+        reviewed_version,
+        proposal_id,
+        now,
+    } = event;
     sqlx::query(
         "INSERT INTO inventory_transit_events(id,transit_id,line_id,kind,quantity_milli,value_minor,\
          movement_date,evidence,actor_id,reviewed_version,proposal_id,created_at) \
@@ -413,18 +428,20 @@ pub async fn apply_transit_dispatch(
         let event_id = format!("{command_key}-{index}");
         insert_event(
             c,
-            &event_id,
-            transit_id,
-            Some(&line.line_id),
-            "dispatch",
-            line.quantity_milli,
-            line.value_minor,
-            &plan.date,
-            &plan.evidence,
-            actor,
-            plan.version - 1,
-            None,
-            now,
+            EventInsert {
+                id: &event_id,
+                transit_id,
+                line_id: Some(&line.line_id),
+                kind: "dispatch",
+                quantity_milli: line.quantity_milli,
+                value_minor: line.value_minor,
+                date: &plan.date,
+                evidence: &plan.evidence,
+                actor,
+                reviewed_version: plan.version - 1,
+                proposal_id: None,
+                now,
+            },
         )
         .await?;
         for (lot_index, lot) in line.lots.iter().enumerate() {
@@ -518,20 +535,24 @@ pub async fn apply_transit_cancel(
     if updated.rows_affected() != 1 {
         return Err(changed());
     }
+    let event_id = format!("cancel-{command_key}");
+    let date = chrono_date(now);
     insert_event(
         c,
-        &format!("cancel-{command_key}"),
-        transit_id,
-        None,
-        "cancel",
-        0,
-        0,
-        &chrono_date(now),
-        &plan.reason,
-        actor,
-        plan.version - 1,
-        None,
-        now,
+        EventInsert {
+            id: &event_id,
+            transit_id,
+            line_id: None,
+            kind: "cancel",
+            quantity_milli: 0,
+            value_minor: 0,
+            date: &date,
+            evidence: &plan.reason,
+            actor,
+            reviewed_version: plan.version - 1,
+            proposal_id: None,
+            now,
+        },
     )
     .await
 }
@@ -689,18 +710,20 @@ pub async fn apply_transit_receive(
         }
         insert_event(
             c,
-            &event_id,
-            transit_id,
-            Some(&line.line_id),
-            "receipt",
-            line.quantity_milli,
-            line.value_minor,
-            &plan.date,
-            &plan.evidence,
-            actor,
-            plan.version - 1,
-            None,
-            now,
+            EventInsert {
+                id: &event_id,
+                transit_id,
+                line_id: Some(&line.line_id),
+                kind: "receipt",
+                quantity_milli: line.quantity_milli,
+                value_minor: line.value_minor,
+                date: &plan.date,
+                evidence: &plan.evidence,
+                actor,
+                reviewed_version: plan.version - 1,
+                proposal_id: None,
+                now,
+            },
         )
         .await?;
         for (lot_index, lot) in line.lots.iter().enumerate() {
@@ -817,18 +840,20 @@ pub async fn apply_transit_loss_request(
     let proposal_id = format!("loss-{command_key}");
     insert_event(
         c,
-        &proposal_id,
-        transit_id,
-        Some(&plan.line_id),
-        "loss_requested",
-        plan.quantity_milli,
-        0,
-        &plan.date,
-        &plan.evidence,
-        actor,
-        plan.version - 1,
-        None,
-        now,
+        EventInsert {
+            id: &proposal_id,
+            transit_id,
+            line_id: Some(&plan.line_id),
+            kind: "loss_requested",
+            quantity_milli: plan.quantity_milli,
+            value_minor: 0,
+            date: &plan.date,
+            evidence: &plan.evidence,
+            actor,
+            reviewed_version: plan.version - 1,
+            proposal_id: None,
+            now,
+        },
     )
     .await?;
     for (index, lot) in plan.lots.iter().enumerate() {

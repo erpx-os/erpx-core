@@ -10,8 +10,8 @@ pub use crate::adapters::activities_native::{
     RetainedCrmActivityReassign,
 };
 pub use crate::application::activities_native::{
-    ActivitiesFuture, ActivityFacts, ActivityRepository, LeadFacts, change_activity,
-    create_activity,
+    ActivitiesFuture, ActivityFacts, ActivityRepository, InsertActivityArgs, LeadFacts,
+    UpdateActivityArgs, change_activity, create_activity,
 };
 pub use crate::domain::activities_native::{
     ActivityActor, ActivityChangeInput, ActivityChangePlan, ActivityCreateInput,

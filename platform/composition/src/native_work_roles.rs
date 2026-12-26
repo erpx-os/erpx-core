@@ -138,12 +138,51 @@ pub struct NativeIamPresentation {
 #[derive(Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
+pub struct NativeSection {
+    pub id: String,
+    pub label: String,
+}
+#[derive(Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
 pub struct NativeWorkPresentation {
     pub iam: NativeIamPresentation,
     pub modules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<NativeSection>,
     pub beta: bool,
     #[cfg_attr(feature = "contracts", ts(type = "number"))]
     pub expires_at: i64,
+}
+const MODULE_REGISTRY_JSON: &str = include_str!("../../catalogue/src/module-registry.json");
+fn registry_sections(modules: &[String]) -> Vec<NativeSection> {
+    static LABELS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let labels = LABELS.get_or_init(|| {
+        serde_json::from_str::<serde_json::Value>(MODULE_REGISTRY_JSON)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|module| {
+                Some((
+                    module.get("id")?.as_str()?.to_owned(),
+                    module.get("name")?.as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    });
+    modules
+        .iter()
+        .filter_map(|id| {
+            labels
+                .iter()
+                .find(|(entry, _)| entry == id)
+                .map(|(entry, label)| NativeSection {
+                    id: entry.clone(),
+                    label: label.clone(),
+                })
+        })
+        .collect()
 }
 async fn render_view(
     c: &mut PgConnection,
@@ -179,6 +218,7 @@ async fn render_view(
         }
         result.context = Some(NativeWorkPresentation {
             modules: p.context.modules().to_vec(),
+            sections: registry_sections(p.context.modules()),
             beta: p.beta,
             expires_at: p.context.expires_at(),
             iam: NativeIamPresentation {
@@ -319,6 +359,33 @@ pub async fn execute<C: Clock + Send + Sync + 'static>(
         )
         .await
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    Eligible,
+    Saved,
+}
+fn gate(restoring: bool) -> Gate {
+    if restoring {
+        Gate::Saved
+    } else {
+        Gate::Eligible
+    }
+}
+fn restore_plan(
+    purpose: WorkRoleInitialization,
+    has_current: bool,
+    saved: Option<&WorkRoleReference>,
+    refs: &[WorkRoleReference],
+    eligible: &[WorkRoleReference],
+) -> Option<(WorkRoleReference, bool, bool)> {
+    match initial_work_role(purpose, has_current, saved, refs, eligible) {
+        InitialWorkRole::Select {
+            assignment,
+            restoring,
+        } => Some((assignment, restoring, true)),
+        _ => None,
+    }
+}
 async fn execute_in<C: Clock + Send + Sync + 'static>(
     c: &mut PgConnection,
     scope: &HoldingAccountWorkScope,
@@ -379,7 +446,7 @@ async fn execute_in<C: Clock + Send + Sync + 'static>(
                 })
                 .collect::<Vec<_>>();
             let saved = preference.preference();
-            match initial_work_role(
+            restore_plan(
                 if matches!(&*action, WorkRoleAction::Restore) {
                     WorkRoleInitialization::RestoreSaved
                 } else {
@@ -389,13 +456,8 @@ async fn execute_in<C: Clock + Send + Sync + 'static>(
                 saved.as_ref(),
                 &refs,
                 &eligible,
-            ) {
-                InitialWorkRole::Select {
-                    assignment,
-                    restoring,
-                } => Some((assignment, 0, restoring, true)),
-                _ => None,
-            }
+            )
+            .map(|(assignment, restoring, remember)| (assignment, 0, restoring, remember))
         }
     };
     let Some((assignment, revision, restoring, remember)) = plan else {
@@ -415,9 +477,18 @@ async fn execute_in<C: Clock + Send + Sync + 'static>(
         bounded(&result)?;
         return Ok(result);
     };
-    let selected = before
-        .select(c, scope, &assignment.id, assignment.version, revision, now)
-        .await?;
+    let selected = match gate(restoring) {
+        Gate::Saved => {
+            before
+                .select_restoring(c, scope, &assignment.id, assignment.version, revision, now)
+                .await?
+        }
+        Gate::Eligible => {
+            before
+                .select(c, scope, &assignment.id, assignment.version, revision, now)
+                .await?
+        }
+    };
     let saved = if selected.changed() && !restoring && remember {
         preference.remember(c, &assignment, now).await?
     } else {
@@ -637,4 +708,97 @@ pub async fn execute_workspace<C: Clock + Send + Sync + 'static>(
             })
         })
         .await
+}
+#[cfg(test)]
+mod tests {
+    use super::{Gate, WorkRoleInitialization, WorkRoleReference, gate, registry_sections, restore_plan};
+    use erpx_platform_shared_server::public::AssignmentId;
+    #[test]
+    fn granted_modules_become_sections_with_registry_labels() {
+        let sections = registry_sections(&[
+            "finance".to_owned(),
+            "people_payroll".to_owned(),
+            "unknown_module".to_owned(),
+        ]);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|s| (s.id.as_str(), s.label.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("finance", "Finance"), ("people_payroll", "People & Payroll")]
+        );
+    }
+    #[test]
+    fn no_granted_modules_means_no_sections() {
+        assert!(registry_sections(&[]).is_empty());
+    }
+    fn reference(id: &str, version: i64) -> WorkRoleReference {
+        WorkRoleReference {
+            id: AssignmentId::new(id).unwrap(),
+            version,
+        }
+    }
+    #[test]
+    fn restore_plan_routes_saved_cross_workspace_pick_to_saved_gate() {
+        let refs = vec![reference("a-br1", 1), reference("a-br2", 1)];
+        let eligible = vec![reference("a-br1", 1)];
+        let saved = reference("a-br2", 1);
+        let plan = restore_plan(
+            WorkRoleInitialization::RestoreSaved,
+            false,
+            Some(&saved),
+            &refs,
+            &eligible,
+        )
+        .unwrap();
+        assert_eq!(plan.0, saved);
+        assert!(plan.1);
+        assert_eq!(gate(plan.1), Gate::Saved);
+    }
+    #[test]
+    fn restore_plan_rejects_saved_pick_missing_from_current_choices() {
+        let refs = vec![reference("a-br1", 1), reference("a-br3", 1)];
+        let eligible = vec![reference("a-br1", 1)];
+        let revoked = reference("a-br2", 1);
+        let stale = reference("a-br1", 2);
+        for purpose in [
+            WorkRoleInitialization::RestoreSaved,
+            WorkRoleInitialization::InitializeWorkspace,
+        ] {
+            assert_eq!(
+                restore_plan(purpose, false, Some(&revoked), &refs, &eligible),
+                None
+            );
+            assert_eq!(
+                restore_plan(purpose, false, Some(&stale), &refs, &eligible),
+                None
+            );
+        }
+    }
+    #[test]
+    fn restore_plan_preserves_current_and_gates_single_eligible_as_eligible() {
+        let refs = vec![reference("a-br1", 1)];
+        let eligible = refs.clone();
+        assert_eq!(
+            restore_plan(
+                WorkRoleInitialization::InitializeWorkspace,
+                true,
+                None,
+                &refs,
+                &eligible,
+            ),
+            None
+        );
+        let plan = restore_plan(
+            WorkRoleInitialization::InitializeWorkspace,
+            false,
+            None,
+            &refs,
+            &eligible,
+        )
+        .unwrap();
+        assert!(!plan.1);
+        assert_eq!(gate(plan.1), Gate::Eligible);
+        assert_eq!(gate(false), Gate::Eligible);
+    }
 }

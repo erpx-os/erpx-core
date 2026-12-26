@@ -77,7 +77,7 @@ pub fn plan(
     }
     let predicate = if has_pred {
         let raw = values.last().and_then(|v| v.as_str()).ok_or_else(invalid)?;
-        if raw.is_empty() || raw.len() > 8192 || raw.contains(';') || raw.contains("--") {
+        if raw.is_empty() || raw.chars().count() > 8192 || raw.contains(';') || raw.contains("--") {
             return Err(invalid());
         }
         Some(raw.to_owned())
@@ -114,5 +114,27 @@ mod tests {
     fn planner_rejects_mismatch_and_unknown_kinds() {
         assert!(plan(EVIDENCE_BINDING_VERSION, vec![json!(1)]).is_err());
         assert!(plan("unknown", vec![json!(1)]).is_ok() == false);
+    }
+
+    #[test]
+    fn predicate_bound_counts_unicode_scalars() {
+        let binds = || {
+            vec![
+                json!("u"),
+                json!("e@x"),
+                json!("e@x"),
+                json!(1),
+                json!("i"),
+                json!(2),
+                json!("u"),
+                json!("u2"),
+            ]
+        };
+        let mut ok = binds();
+        ok.push(json!("ก".repeat(8192)));
+        assert!(plan(PORTAL_ACCESS_AUDIT, ok).is_ok());
+        let mut too_long = binds();
+        too_long.push(json!("ก".repeat(8193)));
+        assert!(plan(PORTAL_ACCESS_AUDIT, too_long).is_err());
     }
 }

@@ -643,42 +643,42 @@ impl<G: Clock + Sync> PgCommandAuthority for Authority<'_, G> {
 }
 
 enum Prepared {
-    HoldCreate(PreparedQualityHold),
+    HoldCreate(Box<PreparedQualityHold>),
     Save {
-        prepared: PreparedQualitySpecSave,
-        master: CurrentQualityMasters,
+        prepared: Box<PreparedQualitySpecSave>,
+        master: Box<CurrentQualityMasters>,
     },
-    Transition(PreparedQualitySpecTransition),
-    Inspection(PreparedQualityInspection),
-    Cancel(PreparedQualityCancellation),
-    Acknowledge(PreparedQualityAlertAcknowledge),
-    Release(PreparedQualityRelease),
+    Transition(Box<PreparedQualitySpecTransition>),
+    Inspection(Box<PreparedQualityInspection>),
+    Cancel(Box<PreparedQualityCancellation>),
+    Acknowledge(Box<PreparedQualityAlertAcknowledge>),
+    Release(Box<PreparedQualityRelease>),
     Scrap(Box<PreparedScrap>),
 }
 
 enum Written<'a> {
-    HoldCreate(PreparedQualityHold),
+    HoldCreate(Box<PreparedQualityHold>),
     Save {
-        prepared: PreparedQualitySpecSave,
-        master: CurrentQualityMasters,
+        prepared: Box<PreparedQualitySpecSave>,
+        master: Box<CurrentQualityMasters>,
     },
-    Transition(PreparedQualitySpecTransition),
+    Transition(Box<PreparedQualitySpecTransition>),
     Inspection {
-        prepared: PreparedQualityInspection,
-        recipients: CurrentQualityRecipients,
-        retained: RetainedQualityNotifications,
+        prepared: Box<PreparedQualityInspection>,
+        recipients: Box<CurrentQualityRecipients>,
+        retained: Box<RetainedQualityNotifications>,
     },
     Cancel {
-        prepared: RetainedQualityCancellation,
-        recipients: SelectedQualityRecipients<'a>,
-        retained: RetainedQualityNotifications,
+        prepared: Box<RetainedQualityCancellation>,
+        recipients: Box<SelectedQualityRecipients<'a>>,
+        retained: Box<RetainedQualityNotifications>,
     },
-    Acknowledge(PreparedQualityAlertAcknowledge),
+    Acknowledge(Box<PreparedQualityAlertAcknowledge>),
     Release {
-        prepared: PreparedQualityRelease,
-        recipients: SelectedQualityRecipients<'a>,
+        prepared: Box<PreparedQualityRelease>,
+        recipients: Box<SelectedQualityRecipients<'a>>,
         now: i64,
-        retained: RetainedQualityNotifications,
+        retained: Box<RetainedQualityNotifications>,
     },
     Scrap {
         prepared: Box<PreparedScrap>,
@@ -880,11 +880,10 @@ impl PreparedScrap {
         self.stock.require_current(c).await?;
         self.lots.require_current(c).await?;
         self.approvers.require_current(c).await?;
-        if draft_evidence {
-            if let Some(evidence) = &self.evidence {
+        if draft_evidence
+            && let Some(evidence) = &self.evidence {
                 evidence.require_current(c).await?;
             }
-        }
         Ok(())
     }
 
@@ -1347,7 +1346,7 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     status,
                     version,
                 })?;
-                self.prepared = Some(Prepared::HoldCreate(prepared));
+                self.prepared = Some(Prepared::HoldCreate(Box::new(prepared)));
                 Ok(WorkflowOutput {
                     version,
                     result,
@@ -1376,7 +1375,10 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     status,
                     version,
                 })?;
-                self.prepared = Some(Prepared::Save { prepared, master });
+                self.prepared = Some(Prepared::Save {
+                    prepared: Box::new(prepared),
+                    master: Box::new(master),
+                });
                 Ok(WorkflowOutput {
                     version,
                     result,
@@ -1395,7 +1397,7 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     status,
                     version,
                 })?;
-                self.prepared = Some(Prepared::Transition(prepared));
+                self.prepared = Some(Prepared::Transition(Box::new(prepared)));
                 Ok(WorkflowOutput {
                     version,
                     result,
@@ -1430,7 +1432,7 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     status,
                     version,
                 })?;
-                self.prepared = Some(Prepared::Cancel(prepared));
+                self.prepared = Some(Prepared::Cancel(Box::new(prepared)));
                 Ok(WorkflowOutput {
                     version,
                     result,
@@ -1460,7 +1462,7 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     branch_id: CommandField::Value(prepared.branch_id().as_str().to_owned()),
                     department_id: CommandField::Null,
                 };
-                self.prepared = Some(Prepared::Acknowledge(prepared));
+                self.prepared = Some(Prepared::Acknowledge(Box::new(prepared)));
                 Ok(WorkflowOutput {
                     version,
                     result,
@@ -1487,7 +1489,7 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     result: result_value,
                     version,
                 })?;
-                self.prepared = Some(Prepared::Inspection(prepared));
+                self.prepared = Some(Prepared::Inspection(Box::new(prepared)));
                 Ok(WorkflowOutput {
                     version,
                     result,
@@ -1508,7 +1510,7 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                     status,
                     version,
                 })?;
-                self.prepared = Some(Prepared::Release(prepared));
+                self.prepared = Some(Prepared::Release(Box::new(prepared)));
                 Ok(WorkflowOutput {
                     version,
                     result,
@@ -1574,9 +1576,9 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                 };
                 let retained = stage_quality_notifications(c, &source).await?;
                 self.written = Some(Written::Cancel {
-                    prepared,
-                    recipients,
-                    retained,
+                    prepared: Box::new(prepared),
+                    recipients: Box::new(recipients),
+                    retained: Box::new(retained),
                 });
             }
             Prepared::Acknowledge(prepared) => {
@@ -1619,8 +1621,8 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                 let retained = stage_quality_notifications(c, &source).await?;
                 self.written = Some(Written::Inspection {
                     prepared,
-                    recipients,
-                    retained,
+                    recipients: Box::new(recipients),
+                    retained: Box::new(retained),
                 });
             }
             Prepared::Release(prepared) => {
@@ -1642,9 +1644,9 @@ impl<W: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W> {
                 let retained = stage_quality_notifications(c, &source).await?;
                 self.written = Some(Written::Release {
                     prepared,
-                    recipients,
+                    recipients: Box::new(recipients),
                     now,
-                    retained,
+                    retained: Box::new(retained),
                 });
             }
             Prepared::Scrap(prepared) => {

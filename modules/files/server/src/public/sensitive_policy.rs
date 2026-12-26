@@ -13,7 +13,7 @@
 //! internal policy, exactly as in TypeScript.
 pub use crate::application::sensitive_policy::{
     BenefitsSensitiveFactsPort, EvaluationSensitiveFactsPort, LearningSensitiveFactsPort,
-    PeoplePayrollSensitiveFactsPort, SensitiveOwnerQuery, SensitiveVersionPort,
+    PeoplePayrollSensitiveFactsPort, SensitiveOwnerQuery, SensitiveVersionPort, VersionGuard,
     TalentSensitiveFactsPort, authorize_sensitive_attachment_target,
     sensitive_attachment_record_version_step, sensitive_attachment_target_version_guard,
     sensitive_owner_query,

@@ -31,7 +31,7 @@ import {peoplePackageObligations,lockPeoplePackageObligationSources} from "@erpx
 import {peopleBenefitsPackageObligations,lockPeopleBenefitsPackageObligationSources} from "@erpx/benefits-server/public/people-package-obligations";
 import {peopleFinancePackageObligations,lockPeopleFinancePackageObligationSources} from "@erpx/finance-server/public/people-package-obligations";
 import {assetPackageObligations,lockAssetPackageObligationSources} from "@erpx/assets-server/public/package-obligations";
-import {maintenancePackageObligations,lockMaintenancePackageObligationSources} from "@erpx/maintenance-server/adapters/package-obligations";
+import {maintenancePackageObligations,lockMaintenancePackageObligationSources} from "@erpx/maintenance-server/public/package-obligations";
 import {assetsFinancePackageObligations,lockAssetsFinancePackageObligationSources} from "@erpx/finance-server/public/assets-package-obligations";
 import {projectPackageObligations,lockProjectPackageObligationSources} from "@erpx/projects-server/public/package-obligations";
 import {projectPeoplePackageObligations,lockProjectPeoplePackageObligationSources} from "@erpx/people-payroll-server/public/project-package-obligations";

@@ -5,8 +5,7 @@
 //! on the caller's Holding database handle.
 
 use crate::adapters::native_release_acceptance_read::domain::{
-    unavailable, FinanceOwnerRow, ReleaseEvidenceRow, ReleaseInputFacts, ReleaseReviewRow,
-    ReleaseRow,
+    FinanceOwnerRow, ReleaseEvidenceRow, ReleaseInputFacts, ReleaseReviewRow, ReleaseRow,
 };
 use crate::adapters::release_predicate::ReleaseScopeVersion;
 use erpx_platform_shared_server::public::BusinessError;
@@ -63,6 +62,7 @@ pub type SharedReleaseAcceptanceRead = Arc<dyn ReleaseAcceptanceRead>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_release_acceptance_read::domain::unavailable;
     use erpx_platform_shared_server::public::FailureKind;
 
     struct Down;

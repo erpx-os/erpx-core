@@ -13,7 +13,10 @@ mod postgres;
 
 pub use application::{FinanceReferenceRead, ReferenceReadFuture};
 pub use domain::{ReferenceKind, ReferenceRow};
-pub use http::{LaneTarget, router, router_for_holdings, router_with_reader};
+pub use http::{
+    LaneTarget, router, router_for_holdings, router_for_holdings_with_actor, router_with_actor,
+    router_with_reader, router_with_reader_and_actor,
+};
 pub use postgres::{
     PgFinanceReferenceRead, TS_ACCOUNTS_SQL, TS_CHARTS_SQL, TS_PARTIES_SQL, executed_sql,
     rendered_sql,

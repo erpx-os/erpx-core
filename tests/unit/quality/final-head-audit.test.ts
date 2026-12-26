@@ -49,7 +49,7 @@ describe('quality final-head audit: no TS SQL head remains (fam3)', () => {
   });
 
   test('the TS statement KPI is exactly 0 tree-wide', () => {
-    expect(tsFiles.length).toBeGreaterThanOrEqual(48);
+    expect(tsFiles.length).toBeGreaterThanOrEqual(47);
     const selectOwners = tsFiles
       .map((f) => [f, count(read(f), /SELECT /g)] as const)
       .filter(([, n]) => n > 0);
@@ -93,7 +93,7 @@ describe('quality final-head audit: Rust owns the purchase-source rows', () => {
     expect(registry).not.toContain('SELECT ${projection}');
     expect(registry).not.toContain('caller_sql');
     const http = read('adapters/quality_http.rs');
-    expect(http).toContain('native_quality_read_sql::plan_statement(kind)');
+    expect(http).toContain('native_quality_read_sql::read_plan_statement(&kind)');
     expect(http).toContain('values.len() != plan.bind_count');
   });
 

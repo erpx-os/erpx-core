@@ -42,9 +42,9 @@
 //! substituted for this parent-lock/delegation policy.
 use super::control_read_plan::{
     SQL_ASSIGNMENT_ACTIVE_QUERY, SQL_GRANT_MODULE_PERMISSIONS, SQL_GRANT_PARENT_GRANTABLE,
-    SQL_GRANT_PARENT_LOCK_COMPANY, SQL_GRANT_PARENT_LOCK_PLATFORM,
-    SQL_GRANT_REVIEWER_EXPIRY_COMPANY, SQL_GRANT_REVIEWER_EXPIRY_PLATFORM, SQL_GRANT_SCOPE_NODE,
+    SQL_GRANT_PARENT_LOCK_COMPANY, SQL_GRANT_PARENT_LOCK_PLATFORM, SQL_GRANT_SCOPE_NODE,
     SQL_GRANT_TARGET_MEMBER, SQL_PUBLISHED_ROLE_GRANT, SQL_SAME_PERSON_QUERY,
+    SQL_TRANSACTION_ASSIGNMENT_COMPANY, SQL_TRANSACTION_ASSIGNMENT_PLATFORM,
 };
 use super::identity_write_generated::generated_sql;
 use super::permission_catalog::permission_catalog;
@@ -317,16 +317,50 @@ pub async fn validate_iam_grant(
         .into());
     }
 
-    let reviewer_sql = if actor.platform {
-        SQL_GRANT_REVIEWER_EXPIRY_PLATFORM
+    let delegator_sql = if actor.platform {
+        SQL_TRANSACTION_ASSIGNMENT_PLATFORM
     } else {
-        SQL_GRANT_REVIEWER_EXPIRY_COMPANY
+        SQL_TRANSACTION_ASSIGNMENT_COMPANY
     };
-    let reviewer_valid_until: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(reviewer_sql)
+    let mut delegator_query = sqlx::query(delegator_sql)
         .bind(&actor.assignment_id)
+        .bind(&actor.user_id);
+    if !actor.platform {
+        delegator_query = delegator_query.bind(&actor.company_id);
+    }
+    let delegator_row = delegator_query
         .fetch_optional(&mut *connection)
-        .await?
-        .flatten();
+        .await?;
+    let Some(delegator_row) = delegator_row else {
+        return Err(conflict(
+            "PARENT_EXPIRED",
+            "The authorizing assignment is no longer active.",
+        )
+        .into());
+    };
+    let delegator_active: bool = sqlx::query_scalar::<_, bool>(SQL_ASSIGNMENT_ACTIVE_QUERY)
+        .bind(&actor.assignment_id)
+        .bind(now_ms)
+        .fetch_one(&mut *connection)
+        .await?;
+    if !delegator_active {
+        return Err(conflict(
+            "PARENT_EXPIRED",
+            "The authorizing assignment is no longer active.",
+        )
+        .into());
+    }
+    let delegator = ParentFact {
+        role: text_of(&delegator_row, "role"),
+        company_id: text_of(&delegator_row, "company_id"),
+        scope_kind: text_of(&delegator_row, "scope_kind"),
+        scope_node_id: delegator_row
+            .try_get::<Option<String>, _>("scope_node_id")
+            .ok()
+            .flatten(),
+        valid_until: delegator_row.try_get::<i64, _>("valid_until")?,
+    };
+    let reviewer_valid_until: Option<i64> = Some(delegator.valid_until);
     if input.valid_until == 0 {
         input.valid_until = (now_ms + 90 * 86_400_000)
             .min(parent.valid_until)
@@ -358,6 +392,20 @@ pub async fn validate_iam_grant(
     };
     let parent_grantable = json_string_array(&parent_role_row, "grantable_json")?;
 
+    let delegator_role_row = sqlx::query(SQL_GRANT_PARENT_GRANTABLE)
+        .bind(&delegator.role)
+        .bind(&actor.company_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(delegator_role_row) = delegator_role_row else {
+        return Err(conflict(
+            "PARENT_ROLE_UNAVAILABLE",
+            "The authorizing role is unavailable.",
+        )
+        .into());
+    };
+    let delegator_grantable = json_string_array(&delegator_role_row, "grantable_json")?;
+
     let member_row = sqlx::query(SQL_GRANT_TARGET_MEMBER)
         .bind(&actor.company_id)
         .bind(&input.user_id)
@@ -377,15 +425,14 @@ pub async fn validate_iam_grant(
         )
         .into());
     }
-    if let Some((status, _)) = &member {
-        if status != "active" {
+    if let Some((status, _)) = &member
+        && status != "active" {
             return Err(forbidden(
                 "IDENTITY_INACTIVE",
                 "Suspended or superseded identities cannot receive new access.",
             )
             .into());
         }
-    }
 
     let role_row = sqlx::query(SQL_PUBLISHED_ROLE_GRANT)
         .bind(&actor.company_id)
@@ -416,15 +463,14 @@ pub async fn validate_iam_grant(
         )
         .into());
     }
-    if let Some(expected) = input.expected_role_revision {
-        if expected != role.published_revision {
+    if let Some(expected) = input.expected_role_revision
+        && expected != role.published_revision {
             return Err(conflict(
                 "ROLE_CHANGED",
                 "The role changed. Review its current permissions before granting access.",
             )
             .into());
         }
-    }
     input.expected_role_revision = Some(role.published_revision);
 
     let delegated = role
@@ -432,8 +478,7 @@ pub async fn validate_iam_grant(
         .iter()
         .chain(role.grantable_json.iter())
         .any(|permission| {
-            !actor.grantable_permissions.contains(permission)
-                || !parent_grantable.contains(permission)
+            !delegator_grantable.contains(permission) || !parent_grantable.contains(permission)
         });
     if delegated {
         return Err(forbidden(
@@ -479,16 +524,16 @@ pub async fn validate_iam_grant(
                 && parent.scope_node_id.as_deref() != Some(node_id.as_str()))
                 || (parent.scope_kind == "branch"
                     && parent.scope_node_id.as_deref() != node_branch_ref)
-                || (actor.scope_kind == "department"
-                    && actor.scope_node_id.as_deref() != Some(node_id.as_str()))
-                || (actor.scope_kind == "branch"
-                    && actor.scope_node_id.as_deref() != node_branch_ref);
+                || (delegator.scope_kind == "department"
+                    && delegator.scope_node_id.as_deref() != Some(node_id.as_str()))
+                || (delegator.scope_kind == "branch"
+                    && delegator.scope_node_id.as_deref() != node_branch_ref);
             if exceeds {
                 return Err(
                     forbidden("SCOPE_FORBIDDEN", "The grant exceeds its parent scope.").into(),
                 );
             }
-        } else if parent.scope_kind != "holding" || actor.scope_kind != "holding" {
+        } else if parent.scope_kind != "holding" || delegator.scope_kind != "holding" {
             return Err(forbidden("SCOPE_FORBIDDEN", "The grant exceeds its parent scope.").into());
         }
     }
@@ -505,6 +550,14 @@ fn dedup_preserving(values: Vec<String>) -> Vec<String> {
     out
 }
 
+pub struct IamGrantInsert<'a> {
+    pub parent_id: &'a str,
+    pub source: &'a str,
+    pub source_id: Option<&'a str>,
+    pub now: TimestampMillis,
+    pub new_id: &'a str,
+}
+
 /// Retained `insertIamGrant(tx, actor, input, parentId, source,
 /// sourceId)`: derives modules (holding_owner catalog modules,
 /// else the role's `module.*` permissions) and writes the
@@ -516,12 +569,15 @@ pub async fn insert_iam_grant(
     connection: &mut PgConnection,
     actor: &IamGrantActor,
     input: &IamGrantInput,
-    parent_id: &str,
-    source: &str,
-    source_id: Option<&str>,
-    now: TimestampMillis,
-    new_id: &str,
+    insert: IamGrantInsert<'_>,
 ) -> TxResult<String> {
+    let IamGrantInsert {
+        parent_id,
+        source,
+        source_id,
+        now,
+        new_id,
+    } = insert;
     let id = format!("iam-{new_id}");
     let modules: Vec<String> = if input.role_id == "holding_owner" {
         let catalog = permission_catalog()?;
@@ -752,11 +808,13 @@ mod tests {
                 &mut transaction,
                 &actor,
                 &input,
-                "a-actor",
-                "lifecycle",
-                Some("g-1"),
-                now(),
-                "fixed-uuid-1",
+                IamGrantInsert {
+                    parent_id: "a-actor",
+                    source: "lifecycle",
+                    source_id: Some("g-1"),
+                    now: now(),
+                    new_id: "fixed-uuid-1",
+                },
             )
             .await
             .unwrap();
@@ -924,6 +982,45 @@ mod tests {
             )
             .await
             .unwrap();
+
+            let stale_actor = IamGrantActor {
+                assignment_id: "a-actor-branch".into(),
+                scope_kind: "holding".into(),
+                scope_node_id: None,
+                ..actor.clone()
+            };
+            let mut stale_holding = parse_iam_grant_input(&grant_definition()).unwrap();
+            let error = validate_iam_grant(
+                &mut transaction,
+                &stale_actor,
+                &mut stale_holding,
+                "a-actor",
+                now(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err_parts(&error),
+                (FailureKind::Forbidden, "SCOPE_FORBIDDEN")
+            );
+            let ghost_actor = IamGrantActor {
+                assignment_id: "a-ghost".into(),
+                ..actor.clone()
+            };
+            let mut ghost = parse_iam_grant_input(&grant_definition()).unwrap();
+            let error = validate_iam_grant(
+                &mut transaction,
+                &ghost_actor,
+                &mut ghost,
+                "a-actor",
+                now(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err_parts(&error),
+                (FailureKind::Conflict, "PARENT_EXPIRED")
+            );
 
             // Foreign-company parent.
             let mut input = parse_iam_grant_input(&grant_definition()).unwrap();

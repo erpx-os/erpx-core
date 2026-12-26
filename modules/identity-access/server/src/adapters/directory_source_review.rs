@@ -345,7 +345,7 @@ impl DirectorySourceReviewStore {
         now: i64,
     ) -> Result<DirectorySourceReviewResult, Error> {
         require_admin(c, current, "iam.directory.manage", now).await?;
-        if reason.trim().is_empty() || reason.len() > 4096 {
+        if reason.trim().is_empty() || reason.chars().count() > 4096 {
             return Err(review_error("DIRECTORY_SOURCE_REASON_REQUIRED").into());
         }
         let selected = binding(change)?;
@@ -726,7 +726,7 @@ impl PgDirectorySourceHoldingPolicy for CurrentDirectorySourceApproval<'_> {
                 .await?;
             let after =
                 DirectorySourceReviewStore::read(c, self.current, &self.review.id, now).await?;
-            let approved:Option<(String,i64)>=sqlx::query_as("SELECT reviewed_by,reviewed_at FROM iam_reviews WHERE id=$1 AND company_id=$2 FOR SHARE").bind(self.review.id.as_str()).bind(&self.review.payload.binding.company_id).fetch_optional(&mut*c).await?;
+            let approved:Option<(Option<String>,Option<i64>)>=sqlx::query_as("SELECT reviewed_by,reviewed_at FROM iam_reviews WHERE id=$1 AND company_id=$2 FOR SHARE").bind(self.review.id.as_str()).bind(&self.review.payload.binding.company_id).fetch_optional(&mut*c).await?;
             if after.status != "approved"
                 || after.version != self.review.version + 1
                 || after.row_reason
@@ -735,7 +735,7 @@ impl PgDirectorySourceHoldingPolicy for CurrentDirectorySourceApproval<'_> {
                         self.review.payload.reason, self.decision_reason
                     )
                 || digest(&after.payload)? != digest(&self.review.payload)?
-                || approved != Some((self.current.user_id().as_str().into(), now))
+                || approved != Some((Some(self.current.user_id().as_str().into()), Some(now)))
                 || existing_receipt(c, self.current, &self.key, &self.hash).await?
                     != Some(result.clone())
             {

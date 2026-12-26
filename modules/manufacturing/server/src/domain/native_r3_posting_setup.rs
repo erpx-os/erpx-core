@@ -25,9 +25,18 @@ impl PostingSetupActor {
         self.permissions.iter().any(|value| value == permission)
     }
 
-    fn require(&self, permissions: &[&str], message: &'static str, now: TimestampMillis) -> Result<(), BusinessError> {
+    fn require(
+        &self,
+        permissions: &[&str],
+        message: &'static str,
+        now: TimestampMillis,
+    ) -> Result<(), BusinessError> {
         if !permissions.iter().all(|permission| self.has(permission)) {
-            return Err(BusinessError::new(FailureKind::Forbidden, "PERMISSION_REQUIRED", message));
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "PERMISSION_REQUIRED",
+                message,
+            ));
         }
         if self.expires_at <= now.get() {
             return Err(BusinessError::new(
@@ -51,7 +60,8 @@ impl PostingSetupActor {
     /// Prerequisites gate: `finance.read` plus `finance.write` or
     /// `finance.approve` (mirrors the retained TS view permission).
     pub fn require_prerequisites_read(&self, now: TimestampMillis) -> Result<(), BusinessError> {
-        if !self.has("finance.read") || !(self.has("finance.write") || self.has("finance.approve")) {
+        if !self.has("finance.read") || !(self.has("finance.write") || self.has("finance.approve"))
+        {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
                 "PERMISSION_REQUIRED",
@@ -94,7 +104,9 @@ pub fn validate_rows(data: &Value) -> Result<(), BusinessError> {
     if !object.contains_key("configuration") {
         return Err(data_invalid());
     }
-    if !object.get("charts").is_some_and(Value::is_array) || !object.get("accounts").is_some_and(Value::is_array) {
+    if !object.get("charts").is_some_and(Value::is_array)
+        || !object.get("accounts").is_some_and(Value::is_array)
+    {
         return Err(data_invalid());
     }
     Ok(())
@@ -111,7 +123,10 @@ mod tests {
         PostingSetupActor {
             user_id: "owner".into(),
             company_id: CompanyId::new("company").unwrap(),
-            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
             expires_at: NOW.get() + 60_000,
         }
     }
@@ -120,19 +135,42 @@ mod tests {
     fn read_requires_finance_read_and_write() {
         assert!(actor(&[]).require_read(NOW).is_err());
         assert!(actor(&["finance.read"]).require_read(NOW).is_err());
-        assert!(actor(&["finance.read", "finance.write"]).require_read(NOW).is_ok());
+        assert!(
+            actor(&["finance.read", "finance.write"])
+                .require_read(NOW)
+                .is_ok()
+        );
     }
 
     #[test]
     fn prerequisites_read_requires_read_and_write_or_approve() {
         assert!(actor(&[]).require_prerequisites_read(NOW).is_err());
-        assert!(actor(&["finance.read"]).require_prerequisites_read(NOW).is_err());
-        assert!(actor(&["finance.approve"]).require_prerequisites_read(NOW).is_err());
-        assert!(actor(&["finance.read", "finance.write"]).require_prerequisites_read(NOW).is_ok());
-        assert!(actor(&["finance.read", "finance.approve"]).require_prerequisites_read(NOW).is_ok());
+        assert!(
+            actor(&["finance.read"])
+                .require_prerequisites_read(NOW)
+                .is_err()
+        );
+        assert!(
+            actor(&["finance.approve"])
+                .require_prerequisites_read(NOW)
+                .is_err()
+        );
+        assert!(
+            actor(&["finance.read", "finance.write"])
+                .require_prerequisites_read(NOW)
+                .is_ok()
+        );
+        assert!(
+            actor(&["finance.read", "finance.approve"])
+                .require_prerequisites_read(NOW)
+                .is_ok()
+        );
         let mut expired = actor(&["finance.read", "finance.approve"]);
         expired.expires_at = NOW.get();
-        assert_eq!(expired.require_prerequisites_read(NOW).unwrap_err().code, "WORK_CONTEXT_EXPIRED");
+        assert_eq!(
+            expired.require_prerequisites_read(NOW).unwrap_err().code,
+            "WORK_CONTEXT_EXPIRED"
+        );
     }
 
     #[test]
@@ -147,6 +185,8 @@ mod tests {
         let rows = json!({"configuration": null, "charts": [], "accounts": []});
         assert!(validate_rows(&rows).is_ok());
         assert!(validate_rows(&json!({"charts": []})).is_err());
-        assert!(validate_rows(&json!({"configuration": null, "charts": {}, "accounts": []})).is_err());
+        assert!(
+            validate_rows(&json!({"configuration": null, "charts": {}, "accounts": []})).is_err()
+        );
     }
 }

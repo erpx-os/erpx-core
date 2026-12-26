@@ -7,7 +7,7 @@ import { attachmentRuntimeReadiness } from "@erpx/files-server/public/attachment
 import { drainAttachmentScans } from "@erpx/files-server/public/attachments/service";
 import { billingEvidenceReadiness,billingEvidenceReconciliationReady,billingEvidenceStore } from "@erpx/billing-server/public/billing-attachments";
 import { nativeDrainBillingEvidenceScans } from "@erpx/billing-server/adapters/billing-attachments";
-import { holdingHostForSlug } from "@erpx/platform-runtime-ui/lib/holding-hosts";
+import { activeHoldingHosts, holdingHostForSlug } from "@erpx/platform-runtime-ui/lib/holding-hosts";
 import { holdingBindingsSql } from "../../platform/runtime/server/src/adapters/read-tail-sql";
 import { createBillingEvidence, type BillingEvidencePorts, type BillingEvidenceRepository, type ReconciliationInput } from "@erpx/billing-server/application/evidence";
 import { nativeBillingOwnerBind, nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
@@ -20,6 +20,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runtimeSourceFingerprint } from "./source-fingerprint";
+import { selectedHoldingIds } from "./reconcile-holdings-selector";
 
 type ReconciliationResult={holdingId:string;scanned:number;backfill:Awaited<ReturnType<typeof backfillLegacyAttachments>>;specialized:Awaited<ReturnType<typeof backfillSpecializedAttachments>>;reconciliation:Awaited<ReturnType<typeof reconcileAttachmentStorage>>};
 const apply=process.argv.includes("--apply"),verifyChecksums=process.argv.includes("--checksum"),final=process.argv.includes("--final"),scan=process.argv.includes("--scan"),env=getRuntime(),results:ReconciliationResult[]=[];
@@ -50,6 +51,15 @@ function billingEvidencePorts(runtimeEnv: Parameters<typeof billingEvidenceStore
 }
 function recordBillingEvidenceReconciliation(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],input:ReconciliationInput){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).recordBillingEvidenceReconciliation(input);}
 function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],options:{verifyChecksums?:boolean}={}){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).reconcileBillingEvidenceStorage(options);}
+function holdingSlugFor(holdingId:string,filesConfig:string|undefined,registeredSlug:string|undefined){
+  let slugs:string[]=[];
+  try{
+    const parsed=JSON.parse(filesConfig??"") as {holdings?:unknown};
+    if(parsed&&typeof parsed==="object"&&Array.isArray(parsed.holdings))slugs=[...new Set(parsed.holdings.flatMap(entry=>entry&&typeof entry==="object"&&"holdingId" in entry&&entry.holdingId===holdingId&&"holdingSlug" in entry&&typeof entry.holdingSlug==="string"&&entry.holdingSlug?entry.holdingSlug:[]))];
+  }catch{slugs=[];}
+  if(slugs.length>1)throw new Error(`HOLDING_SLUG_AMBIGUOUS:${holdingId}`);
+  return slugs[0]??registeredSlug;
+}
 try{
   const releasePath=join(process.cwd(),'release.json');
   const sourceFingerprint=existsSync(releasePath)
@@ -59,14 +69,17 @@ try{
   if(final&&attachmentsV2Enabled())throw new Error("FINAL_RECONCILIATION_REQUIRES_GATE_DISABLED");
   if(final&&(!apply||!verifyChecksums||!attachmentUploadsFrozen()))throw new Error("FINAL_RECONCILIATION_REQUIRES_APPLY_CHECKSUM_AND_UPLOAD_FREEZE");
   if(scan&&(!apply||!attachmentUploadsFrozen()))throw new Error("OFFLINE_SCAN_REQUIRES_APPLY_AND_UPLOAD_FREEZE");
-  for(const slot of resourceSlots(env)){
-    const {write,files}=registeredResources(env,slot.id),backfill=await backfillLegacyAttachments(write,{apply}),specialized=await backfillSpecializedAttachments(write,{apply,files});let scanned=0;
-    if(scan)while(await drainAttachmentScans(write,files,undefined,{offlineMigration:true}))scanned++;
-    const reconciliation=await reconcileAttachmentStorage(write,files,{verifyChecksums});results.push({holdingId:slot.id,scanned,backfill,specialized,reconciliation});
+  const slots=resourceSlots(env),selectedIds=selectedHoldingIds(slots,process.argv.slice(2)),selectedSlots=slots.filter(slot=>selectedIds.includes(slot.id));
+  for(const slot of selectedSlots){
+    const {write,files}=registeredResources(env,slot.id),slug=holdingSlugFor(slot.id,process.env.ERPX_NATIVE_FILES_CONFIG,activeHoldingHosts().find(host=>host.holdingId===slot.id)?.holdingSlug);
+    if(!slug)throw new Error(`HOLDING_SLUG_UNRESOLVED:${slot.id}`);
+    const context={holdingId:slot.id,holdingSlug:slug},scanOptions={offlineMigration:true,holdingId:slot.id,holdingSlug:slug},backfill=await backfillLegacyAttachments(write,{apply},context),specialized=await backfillSpecializedAttachments(write,{apply,files},context);let scanned=0;
+    if(scan)while(await drainAttachmentScans(write,files,undefined,scanOptions))scanned++;
+    const reconciliation=await reconcileAttachmentStorage(write,files,{verifyChecksums},context);results.push({holdingId:slot.id,scanned,backfill,specialized,reconciliation});
   }
   let billingScanned=0;
   if(scan){
-    const bindings=(await env.CONTROL_DB.prepare(holdingBindingsSql('holding_id id,slug'," WHERE status='active' ORDER BY holding_id")).all<{id:string;slug:string}>()).results.filter(binding=>resourceSlots(env).some(slot=>slot.id===binding.id));
+    const bindings=(await env.CONTROL_DB.prepare(holdingBindingsSql('holding_id id,slug'," WHERE status='active' ORDER BY holding_id")).all<{id:string;slug:string}>()).results.filter(binding=>selectedSlots.some(slot=>slot.id===binding.id));
     for(const binding of bindings){
       const registered=holdingHostForSlug(binding.slug); if(!registered) continue;
       let batch=0; do{batch=(await nativeDrainBillingEvidenceScans(new Headers(),registered.holdingSlug,registered.hostname,{limit:250,offlineMigration:true})).processed;billingScanned+=batch;}while(batch>0);

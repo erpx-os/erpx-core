@@ -27,8 +27,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_tax_identity_command::{
-    TaxIdentityCommandActor, TaxIdentityCommandFacts, TaxSignaturePort, decide_tax_identity,
-    lock_finance_tax_identity_command_sources, prepare_tax_identity,
+    DecideTaxIdentity, TaxIdentityCommandActor, TaxIdentityCommandFacts, TaxSignaturePort,
+    decide_tax_identity, lock_finance_tax_identity_command_sources, prepare_tax_identity,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -38,7 +38,7 @@ use erpx_identity_access_server::public::{
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -103,13 +103,14 @@ impl HoldingWorkSourcePreparation for TaxIdentityCommandSources {
 }
 
 /// Organization-id actor for the owner fingerprint. The TS
-/// authority/iam facts stay unset: no synchronous composition
-/// accessor exposes the TS WorkContext projections, so Rust-written
-/// receipts are self-consistent while a TS-minted key replayed here
-/// fails closed as an idempotency conflict (instrument precedent;
-/// lead probe decides whether byte parity is required before
-/// pinning). Linked person user ids come from the command IAM
-/// metadata where the owner actor carries them.
+/// authority facts stay unset: no synchronous composition accessor
+/// exposes the TS WorkContext projections, so Rust-written receipts
+/// are self-consistent while a TS-minted key replayed here fails
+/// closed as an idempotency conflict (instrument precedent; lead
+/// probe decides whether byte parity is required before pinning).
+/// The iam facts carry only the linked person user ids from the
+/// command IAM metadata, so the owner self-review check stays
+/// alias-aware.
 fn tax_identity_actor(current: &AuthorizedWorkContext) -> TaxIdentityCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
@@ -119,7 +120,14 @@ fn tax_identity_actor(current: &AuthorizedWorkContext) -> TaxIdentityCommandActo
         assignment_id: assignment.id.as_str().to_owned(),
         role: assignment.role.clone(),
         authority: None,
-        iam: None,
+        iam: Some(serde_json::json!({
+            "personUserIds": current
+                .command_iam_metadata()
+                .person_user_ids
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<_>>()
+        })),
         company_id: workspace.company_id.as_str().to_owned(),
         branch_id: workspace
             .branch_id
@@ -130,35 +138,6 @@ fn tax_identity_actor(current: &AuthorizedWorkContext) -> TaxIdentityCommandActo
             .as_ref()
             .map(|id| id.as_str().to_owned()),
     }
-}
-
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    now: TimestampMillis,
-) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
-        return Ok((false, None));
-    }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
-    let witness = inspection.require_allowed()?.clone();
-    let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
-    Ok((purchased, Some(witness)))
 }
 
 async fn revalidate_allowed(
@@ -176,17 +155,11 @@ async fn revalidate_allowed(
     Ok(())
 }
 
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
-    Ok(())
+struct PurchaseScope<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
+    mode: PackageEnforcementMode,
 }
 
 /// Shared-configuration / alternative-capability selection,
@@ -198,34 +171,35 @@ async fn revalidate_witnesses(
 /// witness (dimension precedent for Shadow).
 async fn inspect_candidates(
     c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
+    scope: &PurchaseScope<'_>,
     candidates: &[String],
     purpose: CapabilityPurpose,
     now: TimestampMillis,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if scope.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    if mode != PackageEnforcementMode::Enforced {
+    if scope.mode != PackageEnforcementMode::Enforced {
         return Ok((true, None));
     }
     let mut selected: Option<String> = None;
     for check_purpose in [purpose, CapabilityPurpose::History] {
         for capability in candidates {
-            let inspection =
-                PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-                    .inspect(
-                        &PurchaseRequest {
-                            capabilities: vec![capability.clone()],
-                            purpose: check_purpose,
-                            mode: PackageEnforcementMode::Enforced,
-                        },
-                        now,
-                    )
-                    .await?;
+            let inspection = PgCompanyPurchaseReader::new(
+                scope.holding.clone(),
+                scope.company.clone(),
+                &mut *c,
+                scope.catalogue,
+            )
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec![capability.clone()],
+                    purpose: check_purpose,
+                    mode: PackageEnforcementMode::Enforced,
+                },
+                now,
+            )
+            .await?;
             if inspection
                 .access
                 .iter()
@@ -240,17 +214,21 @@ async fn inspect_candidates(
         }
     }
     let capability = selected.unwrap_or_else(|| candidates[0].clone());
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability],
-                    purpose,
-                    mode: PackageEnforcementMode::Enforced,
-                },
-                now,
-            )
-            .await?;
+    let inspection = PgCompanyPurchaseReader::new(
+        scope.holding.clone(),
+        scope.company.clone(),
+        &mut *c,
+        scope.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![capability],
+            purpose,
+            mode: PackageEnforcementMode::Enforced,
+        },
+        now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -266,17 +244,13 @@ async fn inspect_reference(
     now: TimestampMillis,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
     let candidates = finance_reference_capabilities(catalogue);
-    inspect_candidates(
-        c,
+    let scope = PurchaseScope {
         holding,
         company,
         catalogue,
         mode,
-        &candidates,
-        purpose,
-        now,
-    )
-    .await
+    };
+    inspect_candidates(c, &scope, &candidates, purpose, now).await
 }
 
 pub struct FinanceTaxIdentityCommandBackend {
@@ -379,11 +353,11 @@ impl erpx_finance_server::public::finance_tax_identity_command_http::FinanceTaxI
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let (purchased, witness) = inspect_reference(c, &holding, &company, &catalogue, mode, purpose, clock.now()).await?;
                             lock_finance_tax_identity_command_sources(c).await?;
-                            let actor = tax_identity_actor(&current);
+                            let actor = tax_identity_actor(current);
                             let facts = TaxIdentityCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -466,18 +440,30 @@ impl erpx_finance_server::public::finance_tax_identity_command_http::FinanceTaxI
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
                             let (purchased, witness) = inspect_reference(c, &holding, &company, &catalogue, mode, CapabilityPurpose::SettleExisting, clock.now()).await?;
                             lock_finance_tax_identity_command_sources(c).await?;
-                            let actor = tax_identity_actor(&current);
+                            let actor = tax_identity_actor(current);
                             let facts = TaxIdentityCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
-                            let result = decide_tax_identity(c, &actor, &facts, signature.as_deref(), &command_key, &identity_id, &input, clock.now().get()).await?;
+                            let result = decide_tax_identity(
+                                c,
+                                DecideTaxIdentity {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    signature: signature.as_deref(),
+                                    command: &command_key,
+                                    identity_id: &identity_id,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
+                            )
+                            .await?;
                             if let Some(witness) = &witness {
                                 revalidate_allowed(c, &holding, &company, &catalogue, witness, clock.now()).await?;
                             }

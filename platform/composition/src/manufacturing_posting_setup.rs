@@ -52,7 +52,9 @@ use erpx_finance_server::public::finance_setup::lock_finance_setup_sources;
 use erpx_finance_server::public::native_r3_posting_prereq::{
     PostingPrereqPurchasePort, PostingPrereqSession, PostingPrereqSessionPort, PurchaseVerdict,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::AccountPolicy;
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
 use erpx_manufacturing_server::public::native_r3_posting_setup::{
     PostingSetupHttpBackend, PostingSetupHttpFuture, PostingSetupHttpRequest,
@@ -61,7 +63,7 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use erpx_pms_server::public::feature_availability::assert_production_module_enabled_pg;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -660,7 +662,6 @@ async fn read_document_state(
 #[derive(Clone, Debug)]
 struct ProductionState {
     economics: bool,
-    economic_image: String,
     image: String,
 }
 
@@ -673,11 +674,11 @@ async fn read_production_state(
         .fetch_one(&mut *connection)
         .await
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    text(&row, "economic_image")?;
     Ok(ProductionState {
         economics: row
             .try_get::<bool, _>("economics")
             .map_err(|_| PgTransactionError::Business(unavailable()))?,
-        economic_image: text(&row, "economic_image")?,
         image: text(&row, "image")?,
     })
 }
@@ -1152,10 +1153,9 @@ async fn view_unit(
     }))
 }
 
-async fn init_unit(
-    connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
-    sessions: &Arc<dyn PostingPrereqSessionPort>,
+struct InitUnit<'a> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
+    sessions: &'a Arc<dyn PostingPrereqSessionPort>,
     host: String,
     holding_slug: String,
     headers: HeaderMap,
@@ -1164,7 +1164,21 @@ async fn init_unit(
     input: SalesGoodsPostingSetupInput,
     key: String,
     now: i64,
-) -> PgResult<Value> {
+}
+
+async fn init_unit(connection: &mut PgConnection, unit: InitUnit<'_>) -> PgResult<Value> {
+    let InitUnit {
+        purchases,
+        sessions,
+        host,
+        holding_slug,
+        headers,
+        session,
+        raw,
+        input,
+        key,
+        now,
+    } = unit;
     lock_finance_setup_sources(connection).await?;
     let company_id = session.actor.company_id.clone();
     let user_id = session.actor.user_id.clone();
@@ -1403,16 +1417,18 @@ impl PostingSetupHttpBackend for ManufacturingPostingSetupBackend {
                     Box::pin(async move {
                         init_unit(
                             connection,
-                            &purchases,
-                            &sessions,
-                            host,
-                            holding_slug,
-                            headers,
-                            session,
-                            raw,
-                            parsed,
-                            key,
-                            now,
+                            InitUnit {
+                                purchases: &purchases,
+                                sessions: &sessions,
+                                host,
+                                holding_slug,
+                                headers,
+                                session,
+                                raw,
+                                input: parsed,
+                                key,
+                                now,
+                            },
                         )
                         .await
                     })
@@ -1423,12 +1439,13 @@ impl PostingSetupHttpBackend for ManufacturingPostingSetupBackend {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) fn manufacturing_posting_setup_backend(
     pool: DatabasePool,
     clock: Arc<dyn Clock + Send + Sync>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     policy: Arc<AccountPolicy>,
-    holding: HoldingId,
+    holding: erpx_platform_shared_server::public::HoldingId,
 ) -> Arc<ManufacturingPostingSetupBackend> {
     Arc::new(ManufacturingPostingSetupBackend::new(
         pool,
@@ -1551,7 +1568,7 @@ mod tests {
     #[test]
     fn reason_precedence_matches_ts_refusal() {
         let documents = DocumentState { history: false, goods: false, image: "doc".into() };
-        let production = ProductionState { economics: false, economic_image: "pe".into(), image: "prod".into() };
+        let production = ProductionState { economics: false, image: "prod".into() };
         let stock = StockState { economics: false, image: "stock".into() };
         let finance = finance();
         assert_eq!(manufacturing_reason(&documents, &production, &stock, &finance), None);
@@ -1807,8 +1824,7 @@ mod tests {
             use erpx_platform_runtime_server::public::postgres::{
                 MigrationTrack, load_migrations, migrate_database,
             };
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../migrations/postgres");
+            let root = std::path::Path::new("/nonexistent/erpx-migration-root-absent");
             let files = load_migrations(root, MigrationTrack::HoldingWrite)
                 .await
                 .unwrap();

@@ -85,7 +85,7 @@ pub async fn lock_finance_report_sources(c: &mut PgConnection) -> Result<(), Err
 }
 
 fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -149,7 +149,7 @@ async fn trial_query(
          'balance',(COALESCE(SUM(l.base_debit_minor),0)-COALESCE(SUM(l.base_credit_minor),0))::text))::text \
          FROM finance_journal_lines l \
          JOIN finance_journals j ON j.id=l.journal_id \
-         JOIN finance_accounts a ON a.id=l.account_id \
+         JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id \
          WHERE j.company_id=$1 AND j.status IN ('posted','reversed') \
            AND ($2::text IS NULL OR j.chart_id=$2) \
            AND ($3::text IS NULL OR j.entry_date>=$3) \
@@ -199,11 +199,11 @@ pub async fn read_financial_report(
     end_date: Option<&str>,
 ) -> Result<FinancialReport, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
-    if chart_id.is_some_and(|value| value.is_empty() || value.len() > 200)
-        || period_id.is_some_and(|value| value.is_empty() || value.len() > 200)
+    if chart_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200)
+        || period_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200)
         || start_date.is_some_and(|value| !valid_date(value))
         || end_date.is_some_and(|value| !valid_date(value))
     {

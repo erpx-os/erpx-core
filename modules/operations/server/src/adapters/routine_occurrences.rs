@@ -385,8 +385,8 @@ pub async fn require_current_authority(
             return Err(authority_changed().into());
         }
     }
-    if let Some(authority) = actor.authority.as_ref() {
-        if let (Some(session), Some(revision), Some(version)) = (
+    if let Some(authority) = actor.authority.as_ref()
+        && let (Some(session), Some(revision), Some(version)) = (
             authority.session_id.as_deref(),
             authority.revision,
             authority.assignment_version,
@@ -410,7 +410,6 @@ pub async fn require_current_authority(
                 return Err(authority_changed().into());
             }
         }
-    }
     if let Some(iam) = actor.iam.as_ref() {
         if let Some(version) = iam.identity_version {
             let current: bool = sqlx::query_scalar(

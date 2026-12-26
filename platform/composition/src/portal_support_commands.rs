@@ -378,43 +378,47 @@ fn cookie_token(headers: &HeaderMap) -> Result<String, BusinessError> {
         .ok_or_else(portal_session_required)
 }
 
-async fn prove_customer(
-    control: &DatabasePool,
-    holding: &DatabasePool,
-    audience: Option<&str>,
-    token: &str,
-    environment: &str,
-    holding_id: &str,
-    holding_slug: &str,
+struct Prove<'a> {
+    control: &'a DatabasePool,
+    holding: &'a DatabasePool,
+    audience: Option<&'a str>,
+    token: &'a str,
+    environment: &'a str,
+    holding_id: &'a str,
+    holding_slug: &'a str,
     now: i64,
-) -> Result<(PortalCustomerProof, PortalSessionProof), Error> {
-    let mut control = control
+}
+
+async fn prove_customer(a: Prove<'_>) -> Result<(PortalCustomerProof, PortalSessionProof), Error> {
+    let mut control = a
+        .control
         .raw()
         .acquire()
         .await
         .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
-    let mut holding = holding
+    let mut holding = a
+        .holding
         .raw()
         .acquire()
         .await
         .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
     let request = PortalCustomerRequest {
-        token,
-        audience,
-        environment,
-        holding_id,
-        holding_slug,
+        token: a.token,
+        audience: a.audience,
+        environment: a.environment,
+        holding_id: a.holding_id,
+        holding_slug: a.holding_slug,
     };
     let mut verifier = AckSessionVerifier {
         connection: &mut control,
         proof: None,
     };
     let mut enrollment = PgPortalEnrollment::new(&mut holding);
-    let proof = resolve_portal_customer(&mut verifier, &mut enrollment, &request, now).await?;
+    let proof = resolve_portal_customer(&mut verifier, &mut enrollment, &request, a.now).await?;
     let session = verifier
         .proof
         .ok_or_else(|| PgTransactionError::Business(portal_session_required()))?;
-    if session.expires_at <= now || proof.holding_id.as_deref() != Some(holding_id) {
+    if session.expires_at <= a.now || proof.holding_id.as_deref() != Some(a.holding_id) {
         return Err(PgTransactionError::Business(portal_session_required()));
     }
     Ok((proof, session))
@@ -477,16 +481,16 @@ impl<C: Clock + Send + Sync + 'static> PortalSupportAcknowledgementService<C> {
     ) -> Result<(AcknowledgementReceipt, Value), Error> {
         let now = self.clock.now().get();
         let token = cookie_token(headers)?;
-        let (proof, session) = prove_customer(
-            &self.control,
-            &self.holding,
-            Some(self.configuration.audience.as_str()),
-            &token,
-            &self.environment,
-            self.configuration.holding_id.as_str(),
-            &self.configuration.holding_slug,
+        let (proof, session) = prove_customer(Prove {
+            control: &self.control,
+            holding: &self.holding,
+            audience: Some(self.configuration.audience.as_str()),
+            token: &token,
+            environment: &self.environment,
+            holding_id: self.configuration.holding_id.as_str(),
+            holding_slug: &self.configuration.holding_slug,
             now,
-        )
+        })
         .await?;
         let actor = CustomerActor {
             user_id: proof.user_id,
@@ -517,7 +521,6 @@ impl<C: Clock + Send + Sync + 'static> PortalSupportAcknowledgementService<C> {
                 Box::pin(async move {
                     let mut repo = PgPortalSupportCommands::new(connection, mode, production);
                     let receipt = repo.acknowledge(&actor, &request, input, &key, now).await?;
-                    drop(repo);
                     let mut control = control.raw().acquire().await.map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
                     let read = PortalSessionReadRequest { token: &token, audience: Some(audience.as_str()), environment: &environment };
                     require_current_portal_session(&mut control, &read, &session, now).await.map_err(|error| match error { PgTransactionError::Business(_) => PgTransactionError::Business(portal_session_changed()), PgTransactionError::Persistence(_) => PgTransactionError::Business(portal_unavailable()) })?;
@@ -540,16 +543,16 @@ impl<C: Clock + Send + Sync + 'static> PortalSupportAcknowledgementService<C> {
     ) -> Result<Vec<Thread>, Error> {
         let now = self.clock.now().get();
         let token = cookie_token(headers)?;
-        let (proof, session) = prove_customer(
-            &self.control,
-            &self.holding,
-            Some(self.configuration.audience.as_str()),
-            &token,
-            &self.environment,
-            self.configuration.holding_id.as_str(),
-            &self.configuration.holding_slug,
+        let (proof, session) = prove_customer(Prove {
+            control: &self.control,
+            holding: &self.holding,
+            audience: Some(self.configuration.audience.as_str()),
+            token: &token,
+            environment: &self.environment,
+            holding_id: self.configuration.holding_id.as_str(),
+            holding_slug: &self.configuration.holding_slug,
             now,
-        )
+        })
         .await?;
         let query = ThreadsQuery {
             binding_id,

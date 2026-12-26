@@ -126,8 +126,6 @@ fn selector_invalid() -> BusinessError {
     )
 }
 
-/// Parse only `id` / `orderId`, each at most once, bounded like the other
-/// owner-local read routers. Unknown or duplicated keys hide the route.
 fn parse_selectors(raw: Option<&str>) -> Result<ReadSelectors, BusinessError> {
     let mut selectors = ReadSelectors::default();
     let Some(raw) = raw.filter(|value| !value.is_empty()) else {
@@ -137,12 +135,12 @@ fn parse_selectors(raw: Option<&str>) -> Result<ReadSelectors, BusinessError> {
         let (key, value) = pair.split_once('=').ok_or_else(missing)?;
         let slot = match key {
             "id" => &mut selectors.id,
-            "orderId" => &mut selectors.order_id,
+            "orderId" | "order_id" => &mut selectors.order_id,
             _ => return Err(missing()),
         };
         if slot.is_some()
             || value.is_empty()
-            || value.len() > 180
+            || value.chars().count() > 180
             || value
                 .bytes()
                 .any(|byte| byte.is_ascii_control() || matches!(byte, b'%' | b'+' | b' '))
@@ -363,6 +361,7 @@ mod tests {
             "/support",
             "/support?id=ticket-1",
             "/support?orderId=order-9",
+            "/support?order_id=order-9",
             "/support?id=ticket-1&orderId=order-9",
         ] {
             let response = block_on(ticket(
@@ -377,6 +376,7 @@ mod tests {
             [
                 "ticket-workspace",
                 "ticket-detail:ticket-1",
+                "ticket-recipients:order-9",
                 "ticket-recipients:order-9",
                 "ticket-detail:ticket-1",
             ]
@@ -438,6 +438,8 @@ mod tests {
         for (uri, status) in [
             ("/support?id=", 422),
             ("/support?id=a&id=b", 422),
+            ("/support?orderId=a&order_id=b", 422),
+            ("/support?order_id=a&order_id=b", 422),
             ("/support?expand=all", 404),
             ("/support?id=a%20b", 422),
         ] {
@@ -472,5 +474,14 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "SUPPORT_READ_HTTP_CONFIGURATION_INVALID");
+    }
+
+    #[test]
+    fn selector_bounds_count_unicode_scalars() {
+        assert!(parse_selectors(Some(&format!("id={}", "ก".repeat(180))))
+            .unwrap()
+            .id
+            .is_some());
+        assert!(parse_selectors(Some(&format!("id={}", "😀".repeat(181)))).is_err());
     }
 }

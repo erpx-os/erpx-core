@@ -33,6 +33,9 @@ impl LearningHttpBackend for Probe {
                 LearningHttpCommand::Detail { assignment_id } => {
                     format!("detail|{assignment_id}")
                 }
+                LearningHttpCommand::CourseDetail { course_id } => {
+                    format!("course-detail|{course_id}")
+                }
                 LearningHttpCommand::CreateCourse {
                     input,
                     idempotency_key,
@@ -192,6 +195,50 @@ async fn exact_get_dispatches_workspace_and_detail_by_id() {
 }
 
 #[tokio::test]
+async fn course_detail_get_dispatches_by_id_and_rejects_bad_id() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (addr, _server) = serve_probe(seen.clone()).await;
+
+    let (status, body, _) = http(
+        addr,
+        get(&format!("{BASE}/courses/learning-course-9"), HOST),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["id"], "learning-assignment-1");
+
+    let (status, body, _) = http(
+        addr,
+        get(
+            &format!(
+                "{BASE}/courses/learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5"
+            ),
+            HOST,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, _, _) = http(addr, get(&format!("{BASE}/courses/bad/id"), HOST)).await;
+    assert_eq!(status, 404);
+
+    let (status, _, _) = http(
+        addr,
+        get(&format!("{BASE}/courses/learning-course-9?view=all"), HOST),
+    )
+    .await;
+    assert_eq!(status, 422);
+
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [
+            "course-detail|learning-course-9",
+            "course-detail|learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn exact_get_rejects_unknown_duplicate_and_invalid_selectors() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (addr, _server) = serve_probe(seen.clone()).await;
@@ -324,8 +371,15 @@ async fn exact_post_fails_closed_without_key_origin_or_valid_shape() {
     .await;
     assert_eq!(status, 422, "{body}");
 
-    // Completion still refuses private attachment binding at this ingress,
-    // mirroring the retained Next bridge; nothing reaches the backend.
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn exact_post_carries_attachment_ids_on_complete_and_waive() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (addr, _server) = serve_probe(seen.clone()).await;
+    let origin = format!("https://{HOST}");
+
     let (status, body, _) = http(
         addr,
         post(
@@ -337,10 +391,28 @@ async fn exact_post_fails_closed_without_key_origin_or_valid_shape() {
         ),
     )
     .await;
-    assert_eq!(status, 422, "{body}");
-    assert_eq!(body["error"]["code"], "LEARNING_ATTACHMENTS_UNAVAILABLE");
+    assert_eq!(status, 200, "{body}");
 
-    assert!(seen.lock().unwrap().is_empty());
+    let (status, body, _) = http(
+        addr,
+        post(
+            BASE,
+            HOST,
+            Some(KEY),
+            Some(&origin),
+            r#"{"id":"learning-assignment-1","action":"waive","expectedVersion":2,"reason":"Equivalent external certification verified","attachmentSetIds":["learning-file-set-1","learning-file-set-2"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [
+            "assignment-change|learning-assignment-1|learning-exact-command-1|complete|2|Some(Attended)|Some(9500)|Some(\"Provider result and practical check\")|-|1",
+            "assignment-change|learning-assignment-1|learning-exact-command-1|waive|2|None|None|None|-|2"
+        ]
+    );
 }
 
 #[tokio::test]

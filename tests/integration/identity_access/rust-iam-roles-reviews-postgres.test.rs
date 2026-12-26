@@ -715,3 +715,139 @@ async fn transaction_and_serializable_guards_fail_closed() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn memberless_manager_passes_current_authority_while_suspended_stale_and_version_mismatch_fail()
+{
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::query("DELETE FROM iam_members WHERE company_id='company' AND user_id='actor'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let principal_active: bool =
+            sqlx::query_scalar("SELECT iam_principal_active('actor','company',$1)")
+                .bind(NOW)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        let role_allows: bool = sqlx::query_scalar(
+            "SELECT iam_role_allows('it_admin','company','iam.roles.manage')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let session_row: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM active_work_contexts WHERE session_id='session-actor' \
+             AND company_id='company' AND assignment_id='assignment-actor' \
+             AND assignment_version=1 AND revision=9)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let member_status_active: bool = sqlx::query_scalar(
+            "SELECT COALESCE(m.status,'active')='active' FROM assignments a \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             WHERE a.id='assignment-actor'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let identity_version_matches: bool = sqlx::query_scalar(
+            "SELECT (m.version=0) IS TRUE FROM assignments a \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             WHERE a.id='assignment-actor'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(
+            principal_active && role_allows && session_row && member_status_active,
+            "memberless fixture must pass every non-member-link conjunct"
+        );
+        assert!(!identity_version_matches);
+        let memberless = IamRoleActor {
+            identity_version: Some(0),
+            ..manager()
+        };
+        let saved = save(
+            &pool,
+            &memberless,
+            "iam-role-key-memberless",
+            &role_input("Memberless role", vec!["iam.read"], vec!["iam.read"]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["status"], "pending");
+        sqlx::query(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+             VALUES('company','actor','local:actor','suspended','local',0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            business(
+                save(
+                    &pool,
+                    &memberless,
+                    "iam-role-key-suspended",
+                    &role_input("Denied role", vec!["iam.read"], vec!["iam.read"]),
+                )
+                .await
+                .unwrap_err()
+            )
+            .code,
+            "IAM_ACCESS_CHANGED"
+        );
+        sqlx::query("DELETE FROM iam_members WHERE company_id='company' AND user_id='actor'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let stale_session = IamRoleActor {
+            authority_revision: Some(8),
+            identity_version: Some(0),
+            ..manager()
+        };
+        assert_eq!(
+            business(
+                save(
+                    &pool,
+                    &stale_session,
+                    "iam-role-key-stale",
+                    &role_input("Denied role", vec!["iam.read"], vec!["iam.read"]),
+                )
+                .await
+                .unwrap_err()
+            )
+            .code,
+            "IAM_ACCESS_CHANGED"
+        );
+        sqlx::query(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+             VALUES('company','actor','local:actor','active','local',1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let version_mismatch = IamRoleActor {
+            identity_version: Some(9),
+            ..manager()
+        };
+        assert_eq!(
+            business(
+                save(
+                    &pool,
+                    &version_mismatch,
+                    "iam-role-key-version",
+                    &role_input("Denied role", vec!["iam.read"], vec!["iam.read"]),
+                )
+                .await
+                .unwrap_err()
+            )
+            .code,
+            "IAM_ACCESS_CHANGED"
+        );
+    })
+    .await;
+}

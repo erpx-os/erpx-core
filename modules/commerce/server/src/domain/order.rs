@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 pub const LINES_LIMIT: usize = 200;
 pub const NOTE_LIMIT: usize = 2_000;
 pub const REASON_LIMIT: usize = 1_000;
+pub const PARTY_NAME_LIMIT: usize = 2_000;
 pub const DISCOUNT_REASON_MIN: usize = 5;
 pub const RECEIPT_LIMIT: usize = 4 * 1024;
 
@@ -410,6 +411,7 @@ pub struct SalesOrderRow {
     pub kind: String,
     pub number: String,
     pub party_id: String,
+    pub party_name: String,
     pub warehouse_id: Option<String>,
     pub currency: String,
     pub order_date: String,
@@ -722,12 +724,6 @@ pub(crate) fn js_trim(value: &str) -> &str {
     })
 }
 
-/// Plain JavaScript `String.prototype.length` counts UTF-16 code units,
-/// retained only for the integer discount-minimum check.
-pub(crate) fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
-}
-
 /// Zod string limits count Unicode scalar values (code points), not UTF-8
 /// bytes or UTF-16 code units. Thai text (3 bytes, 1 code point) and astral
 /// text (1 code point) must be measured the way the retained TypeScript
@@ -748,7 +744,7 @@ fn valid_note(value: &str, limit: usize) -> bool {
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 pub(crate) fn valid_date(value: &str) -> bool {
@@ -827,6 +823,8 @@ impl SalesOrderRow {
         if !valid_identifier(&self.id)
             || !valid_text(&self.number, 64)
             || !valid_identifier(&self.party_id)
+            || !valid_text(&self.party_name, PARTY_NAME_LIMIT)
+            || js_trim(&self.party_name).is_empty()
             || self
                 .warehouse_id
                 .as_deref()
@@ -882,6 +880,7 @@ impl SalesOrderRow {
             "kind": self.kind,
             "number": self.number,
             "party_id": self.party_id,
+            "party_name": self.party_name,
             "warehouse_id": self.warehouse_id,
             "currency": self.currency,
             "order_date": self.order_date,
@@ -1127,7 +1126,7 @@ pub(crate) fn validate_transition_approval_reason(
             .reason
             .as_deref()
             .map(js_trim)
-            .is_some_and(|r| utf16_len(r) >= DISCOUNT_REASON_MIN && cp_len(r) <= REASON_LIMIT)
+            .is_some_and(|r| cp_len(r) >= DISCOUNT_REASON_MIN && cp_len(r) <= REASON_LIMIT)
     {
         return Err(discount_reason_required());
     }
@@ -1207,7 +1206,7 @@ pub fn authorize_transition_with_guard_mode(
             }
             if order.discount_approval_required == 1 {
                 let reason = reason.filter(|value| {
-                    utf16_len(value) >= DISCOUNT_REASON_MIN && cp_len(value) <= REASON_LIMIT
+                    cp_len(value) >= DISCOUNT_REASON_MIN && cp_len(value) <= REASON_LIMIT
                 });
                 if reason.is_none() {
                     return Err(discount_reason_required());
@@ -1256,6 +1255,7 @@ pub fn authorize_transition_with_guard_mode(
                 "SO-{}",
                 request_hash
                     .get(..24)
+                    .filter(|value| value.chars().count() == 24)
                     .ok_or_else(source_invalid)?
                     .to_ascii_uppercase()
             ));
@@ -1295,7 +1295,7 @@ pub fn authorize_transition_with_guard_mode(
 }
 
 fn parse_receipt_result(value: &str) -> Result<CommerceOrderReceipt, BusinessError> {
-    if value.len() > RECEIPT_LIMIT {
+    if value.chars().count() > RECEIPT_LIMIT {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -1377,7 +1377,7 @@ pub fn replay(
 }
 
 pub fn validate_hash(value: &str) -> Result<(), BusinessError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if value.chars().count() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(source_invalid());
     }
     Ok(())
@@ -1608,7 +1608,7 @@ pub fn parse_stock_reservation(raw: &Value) -> Result<ReservationInput, Business
         .ok_or_else(|| err.clone())?
         .trim()
         .to_owned();
-    if !(3..=500).contains(&reason.len()) {
+    if !(3..=500).contains(&reason.chars().count()) {
         return Err(err);
     }
     Ok(ReservationInput {
@@ -1981,7 +1981,7 @@ pub(crate) fn parse_decimal_units(value: &str, scale: u32) -> Result<Option<i64>
     if whole.is_empty() || (dot.is_some() && fraction.is_empty()) {
         return Ok(None);
     }
-    if fraction.len() > scale as usize
+    if fraction.chars().count() > scale as usize
         && fraction[scale as usize..].bytes().any(|byte| byte != b'0')
     {
         return Ok(None);
@@ -1998,11 +1998,11 @@ pub(crate) fn parse_decimal_units(value: &str, scale: u32) -> Result<Option<i64>
     if units > MAX_SAFE_INTEGER {
         return Ok(None);
     }
-    let digits = &fraction[..fraction.len().min(scale as usize)];
+    let digits = &fraction[..fraction.chars().count().min(scale as usize)];
     let fractional_units = digits
         .bytes()
         .fold(0_i128, |amount, digit| amount * 10 + i128::from(digit - b'0'));
-    units += fractional_units * 10_i128.pow(scale - digits.len() as u32);
+    units += fractional_units * 10_i128.pow(scale - digits.chars().count() as u32);
     if units > MAX_SAFE_INTEGER {
         return Ok(None);
     }
@@ -2086,16 +2086,16 @@ pub fn save_identity(actor: &CommerceOrderActor, command: &SaveOrderCommand) -> 
     // link-less saves (every save before the handoff contract) are
     // unchanged and stored receipts still replay. A linked save hashes
     // like the TS replay input, which includes the four link fields.
-    if command.input.has_purchase_link() {
-        if let Some(input) = identity.get_mut("input").and_then(Value::as_object_mut) {
-            input.insert("requestId".into(), json!(command.input.request_id));
-            input.insert(
-                "requestVersion".into(),
-                json!(command.input.request_version),
-            );
-            input.insert("rfqId".into(), json!(command.input.rfq_id));
-            input.insert("rfqVersion".into(), json!(command.input.rfq_version));
-        }
+    if command.input.has_purchase_link()
+        && let Some(input) = identity.get_mut("input").and_then(Value::as_object_mut)
+    {
+        input.insert("requestId".into(), json!(command.input.request_id));
+        input.insert(
+            "requestVersion".into(),
+            json!(command.input.request_version),
+        );
+        input.insert("rfqId".into(), json!(command.input.rfq_id));
+        input.insert("rfqVersion".into(), json!(command.input.rfq_version));
     }
     identity.to_string()
 }
@@ -2155,7 +2155,7 @@ pub(crate) fn validate_save_pricing(
         .as_deref()
         .map(js_trim)
         .filter(|value| !value.is_empty());
-    if requires_approval && reason.is_none_or(|value| utf16_len(value) < DISCOUNT_REASON_MIN) {
+    if requires_approval && reason.is_none_or(|value| cp_len(value) < DISCOUNT_REASON_MIN) {
         return Err(pricing_discount_reason_required());
     }
     Ok((amounts, requires_approval))
@@ -2226,7 +2226,7 @@ pub(crate) fn prepare_save_values(
         .as_deref()
         .map(js_trim)
         .filter(|value| !value.is_empty());
-    if requires_approval && reason.is_none_or(|value| utf16_len(value) < DISCOUNT_REASON_MIN) {
+    if requires_approval && reason.is_none_or(|value| cp_len(value) < DISCOUNT_REASON_MIN) {
         return Err(pricing_discount_reason_required());
     }
     let total = subtotal + tax_total;
@@ -2419,7 +2419,7 @@ fn build_save_plan_inner(
 }
 
 fn parse_save_receipt_result(value: &str) -> Result<SaveOrderReceipt, BusinessError> {
-    if value.len() > RECEIPT_LIMIT {
+    if value.chars().count() > RECEIPT_LIMIT {
         return Err(source_invalid());
     }
     let parsed: Value = serde_json::from_str(value).map_err(|_| source_invalid())?;
@@ -2668,6 +2668,28 @@ mod tests {
                 .code,
             "PRODUCT_INVALID"
         );
+        let short_astral = command(Some("😀😀a"));
+        assert_eq!(
+            prepare_save_values(
+                &short_astral,
+                &None,
+                &[Some(product.clone())],
+                &Some(price_list.clone())
+            )
+            .unwrap_err()
+            .code,
+            "DISCOUNT_REASON_REQUIRED"
+        );
+        let astral = command(Some(&"😀".repeat(DISCOUNT_REASON_MIN)));
+        assert!(
+            prepare_save_values(
+                &astral,
+                &None,
+                &[Some(product.clone())],
+                &Some(price_list.clone())
+            )
+            .is_ok()
+        );
         // The original save path validates the party through a command
         // assertion, so it is a generic conflict rather than a field error.
         assert_eq!(
@@ -2747,6 +2769,7 @@ mod tests {
             kind: "purchase".into(),
             number: "PO-1".into(),
             party_id: "party-1".into(),
+            party_name: "Acme Customer".into(),
             warehouse_id: Some("warehouse-1".into()),
             currency: "THB".into(),
             order_date: "2026-11-01".into(),
@@ -2816,6 +2839,7 @@ mod tests {
             kind: "quote".into(),
             number: "QT-1".into(),
             party_id: "party-1".into(),
+            party_name: "Acme Customer".into(),
             warehouse_id: None,
             currency: "THB".into(),
             order_date: "2026-11-01".into(),
@@ -2882,6 +2906,108 @@ mod tests {
                 .code,
             "COMMERCE_ORDER_SOURCE_INVALID"
         );
+    }
+
+    fn read_actor() -> CommerceOrderActor {
+        CommerceOrderActor {
+            user_id: UserId::new("user").unwrap(),
+            person_user_ids: vec![],
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            role: None,
+            authority_revision: None,
+            assignment_version: None,
+            permissions: vec!["commerce.read".into()],
+            modules: vec!["sales".into()],
+            expires_at: i64::MAX,
+        }
+    }
+
+    fn detail_order() -> SalesOrderRow {
+        SalesOrderRow {
+            id: "order-1".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            kind: "quote".into(),
+            number: "QT-1".into(),
+            party_id: "party-1".into(),
+            party_name: "Acme Customer".into(),
+            warehouse_id: None,
+            currency: "THB".into(),
+            order_date: "2026-11-01".into(),
+            due_date: "2026-11-02".into(),
+            note: String::new(),
+            state: "draft".into(),
+            subtotal_minor: 10_000,
+            tax_minor: 700,
+            source_id: None,
+            version: 1,
+            created_by: "user".into(),
+            approved_by: None,
+            created_at: 1,
+            updated_at: 1,
+            price_list_id: None,
+            price_list_version: None,
+            discount_reason: None,
+            discount_approval_required: 0,
+            discount_approved_by: None,
+            discount_approved_at: None,
+        }
+    }
+
+    #[test]
+    fn detail_wire_carries_party_name() {
+        let order = detail_order();
+        let wire = order.to_wire();
+        assert_eq!(wire["party_id"].as_str(), Some("party-1"));
+        assert_eq!(wire["party_name"].as_str(), Some("Acme Customer"));
+        let line = SalesOrderLineRow {
+            id: "line-1".into(),
+            order_id: "order-1".into(),
+            product_id: "product-1".into(),
+            description: "Service".into(),
+            quantity_milli: 1_000,
+            fulfilled_milli: 0,
+            price_minor: 10_000,
+            tax_bps: 700,
+            subtotal_minor: 10_000,
+            tax_minor: 700,
+            ordinal: 0,
+            list_price_minor: None,
+            discount_bps: 0,
+            item_type: "service".into(),
+            sku: "SVC-1".into(),
+            unit: "each".into(),
+            tracking_mode: "none".into(),
+        };
+        let document =
+            validate_document(&read_actor(), order, vec![line], TimestampMillis::new(1)).unwrap();
+        let wired = document.to_wire();
+        assert_eq!(wired["order"]["party_id"].as_str(), Some("party-1"));
+        assert_eq!(wired["order"]["party_name"].as_str(), Some("Acme Customer"));
+    }
+
+    #[test]
+    fn blank_party_name_is_source_invalid() {
+        let mut order = detail_order();
+        for name in ["", "   ", "Acme\u{0007}Customer"] {
+            order.party_name = name.into();
+            assert_eq!(
+                order.validate_shape().unwrap_err().code,
+                "COMMERCE_ORDER_SOURCE_INVALID"
+            );
+        }
+        order.party_name = "x".repeat(PARTY_NAME_LIMIT + 1);
+        assert_eq!(
+            order.validate_shape().unwrap_err().code,
+            "COMMERCE_ORDER_SOURCE_INVALID"
+        );
+        order.party_name = "Acme Customer".into();
+        assert!(order.validate_shape().is_ok());
     }
 
     fn link_command(
@@ -3033,5 +3159,31 @@ mod tests {
             Some(3),
         );
         assert_ne!(linked_identity, save_identity(&actor, &other));
+    }
+
+    #[test]
+    fn reservation_reason_counts_unicode_scalars() {
+        let reason = "é".repeat(500);
+        let input = parse_stock_reservation(&json!({
+            "expectedVersion": 1,
+            "action": "reserve",
+            "lineId": "line-1",
+            "quantity": "1",
+            "reason": reason
+        }))
+        .expect("500 scalars");
+        assert_eq!(input.reason.chars().count(), 500);
+        assert!(input.reason.len() > 500);
+        let too_long = "é".repeat(501);
+        assert!(
+            parse_stock_reservation(&json!({
+                "expectedVersion": 1,
+                "action": "reserve",
+                "lineId": "line-1",
+                "quantity": "1",
+                "reason": too_long
+            }))
+            .is_err()
+        );
     }
 }

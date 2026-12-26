@@ -22,13 +22,6 @@
 //! Nothing here opens a pool, commits, or retries. It runs serializable-safe
 //! SELECTs on the caller's connection.
 //!
-//! Faithful-mirror gaps (documented, not silent): the quote/sale/reservation
-//! validity inside the retained opportunity-availability proof belongs to
-//! the Commerce/Hotel owners, so this delegate enforces the CRM-owned
-//! necessary conditions (the finance-customer source match, plus an
-//! opportunity row implying reviewed Finance linkage on the lead's account
-//! through the opportunity's own customer) and leaves the quote/sale/
-//! reservation row matches to CRM-owner composition. The
 //! command-side guards (`workContextGuards`, `iamMutationGuards`,
 //! `nativeClearCommandAssertions`) authorize commands, not reads, and are not
 //! part of this read-only port.
@@ -75,6 +68,16 @@ pub fn require_purchase_history(access: &PurchasedAccess) -> Result<(), Business
         ));
     }
     Ok(())
+}
+
+fn require_history_for_mode(
+    mode: PackageEnforcementMode,
+    access: &PurchasedAccess,
+) -> Result<(), BusinessError> {
+    if mode != PackageEnforcementMode::Enforced {
+        return Ok(());
+    }
+    require_purchase_history(access)
 }
 
 fn source_not_found() -> BusinessError {
@@ -151,6 +154,7 @@ pub struct CrmInboxTargets {
     branch_id: Option<String>,
     department_id: Option<String>,
     assignment_id: Option<String>,
+    role: Option<String>,
     enforcement: Option<PackageEnforcementMode>,
 }
 
@@ -160,6 +164,7 @@ impl CrmInboxTargets {
             branch_id: branch_id.map(str::to_owned),
             department_id: department_id.map(str::to_owned),
             assignment_id: None,
+            role: None,
             enforcement: None,
         }
     }
@@ -168,6 +173,13 @@ impl CrmInboxTargets {
     /// highest active assignment for the current user and Company.
     pub fn assignment(mut self, assignment_id: Option<&str>) -> Self {
         self.assignment_id = assignment_id
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        self
+    }
+
+    pub fn role(mut self, role: Option<&str>) -> Self {
+        self.role = role
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
         self
@@ -283,10 +295,34 @@ async fn scoped_lead(
     .ok_or_else(source_not_found)
 }
 
-/// Retained opportunity-availability rule, CRM-owned necessary conditions: a
-/// lead carrying an opportunity must keep reviewed Finance linkage on its
-/// account through the opportunity's own customer. The quote/sale/reservation
-/// validity belongs to its owners and stays unproven here (see module docs).
+const OPPORTUNITY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM crm_leads l \
+          JOIN crm_accounts a ON a.id=l.account_id AND a.company_id=l.company_id \
+          JOIN crm_opportunities o ON o.lead_id=l.id \
+          JOIN finance_parties customer ON customer.id=o.customer_id \
+          AND customer.company_id=l.company_id AND customer.kind='customer' \
+          AND a.finance_party_id=customer.id \
+          LEFT JOIN commerce_orders quote ON quote.id=o.quote_id \
+          AND quote.company_id=l.company_id AND quote.branch_id=l.branch_id \
+          AND quote.department_id IS NOT DISTINCT FROM l.department_id \
+          AND quote.party_id=customer.id AND quote.currency=o.currency \
+          AND quote.kind='quote' \
+          LEFT JOIN commerce_orders sale ON sale.id=o.sales_id \
+          AND sale.company_id=l.company_id AND sale.branch_id=l.branch_id \
+          AND sale.department_id IS NOT DISTINCT FROM l.department_id \
+          AND sale.party_id=customer.id AND sale.currency=o.currency \
+          AND sale.kind='sales' AND sale.source_id=quote.id \
+          LEFT JOIN (SELECT r.id,p.company_id,p.branch_id,p.id property_id, \
+          r.data_json::jsonb->>'guestId' guest_id FROM pms_records r \
+          JOIN pms_properties p ON p.id=r.property_id \
+          WHERE r.kind='reservation') reservation ON reservation.id=o.reservation_id \
+          AND reservation.company_id=l.company_id AND reservation.branch_id=l.branch_id \
+          AND EXISTS(SELECT 1 FROM crm_guest_links gl \
+          WHERE gl.contact_id=l.contact_id AND gl.company_id=l.company_id \
+          AND gl.guest_id=reservation.guest_id AND gl.property_id=reservation.property_id) \
+          WHERE l.id=$1 AND l.company_id=$2 AND a.reviewed_by IS NOT NULL \
+          AND (o.quote_id IS NULL OR quote.id IS NOT NULL) \
+          AND (o.sales_id IS NULL OR sale.id IS NOT NULL) \
+          AND (o.reservation_id IS NULL OR reservation.id IS NOT NULL))";
 async fn opportunity_available(
     c: &mut PgConnection,
     company_id: &str,
@@ -302,16 +338,7 @@ async fn opportunity_available(
     if !has_opportunity {
         return Ok(());
     }
-    let linked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM crm_leads l \
-          JOIN crm_accounts a ON a.id=l.account_id AND a.company_id=l.company_id \
-          JOIN crm_opportunities o ON o.lead_id=l.id \
-          JOIN finance_parties customer ON customer.id=o.customer_id \
-          AND customer.company_id=l.company_id AND customer.kind='customer' \
-          AND a.finance_party_id=customer.id \
-          WHERE l.id=$1 AND l.company_id=$2 \
-          AND a.reviewed_by IS NOT NULL)",
-    )
+    let linked: bool = sqlx::query_scalar(OPPORTUNITY_SQL)
     .bind(lead_id)
     .bind(company_id)
     .fetch_one(&mut *c)
@@ -324,20 +351,7 @@ async fn opportunity_available(
 }
 
 /// Retained `requireCRMCurrentAuthority` for `commerce.read`: the reader's
-/// current assignment must allow the permission over the lead's own scope.
-/// This is the database-current half of the oracle; the static JWT
-/// `hasPermission` check is subsumed by `iam_role_allows` on that assignment.
-async fn current_authority(
-    c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    now: i64,
-    record_branch_id: &str,
-    record_department_id: Option<&str>,
-) -> Result<(), BusinessError> {
-    let authorized: Option<String> = sqlx::query_scalar(
-        "SELECT g.id FROM assignments g \
+const CURRENT_AUTHORITY_SQL: &str = "SELECT g.id FROM assignments g \
           WHERE g.company_id=$1 AND g.user_id=$2 AND ($3::text IS NULL OR g.id=$3) \
           AND g.revoked_at IS NULL \
           AND g.valid_from<=$4 AND g.valid_until>$4 \
@@ -347,14 +361,34 @@ async fn current_authority(
           AND (g.scope_kind='holding' \
             OR (g.scope_kind='branch' AND g.scope_node_id=$5) \
             OR (g.scope_kind='department' AND g.scope_node_id=$6)) \
-          ORDER BY g.version DESC LIMIT 1",
-    )
+          AND ($7::text IS NULL OR g.role=$7) \
+          ORDER BY g.version DESC LIMIT 1";
+
+fn role_missing(assignment_id: Option<&str>, signed_role: Option<&str>) -> bool {
+    assignment_id.is_some() && signed_role.is_none()
+}
+
+async fn current_authority(
+    c: &mut PgConnection,
+    company_id: &str,
+    user_id: &str,
+    assignment_id: Option<&str>,
+    signed_role: Option<&str>,
+    now: i64,
+    record_branch_id: &str,
+    record_department_id: Option<&str>,
+) -> Result<(), BusinessError> {
+    if role_missing(assignment_id, signed_role) {
+        return Err(access_changed());
+    }
+    let authorized: Option<String> = sqlx::query_scalar(CURRENT_AUTHORITY_SQL)
     .bind(company_id)
     .bind(user_id)
     .bind(assignment_id)
     .bind(now)
     .bind(record_branch_id)
     .bind(record_department_id)
+    .bind(signed_role)
     .fetch_optional(&mut *c)
     .await
     .map_err(|_| storage())?;
@@ -381,22 +415,38 @@ async fn purchase_history(
         .access("sales.crm", mode, TimestampMillis::new(now))
         .await
         .map_err(pivot)?;
-    require_purchase_history(&access)
+    require_history_for_mode(mode, &access)
 }
 
 /// Full retained `getCRMLead` proof for one lead: scoped source, opportunity
 /// rule, current authority, purchase history, then the final identity read.
-async fn prove_lead(
-    c: &mut PgConnection,
-    company: &CompanyId,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
+struct LeadProof<'a> {
+    company: &'a CompanyId,
+    user_id: &'a str,
+    assignment_id: Option<&'a str>,
+    role: Option<&'a str>,
+    branch_id: Option<&'a str>,
+    department_id: Option<&'a str>,
     mode: PackageEnforcementMode,
     now: i64,
-    lead_id: &str,
+    lead_id: &'a str,
+}
+
+async fn prove_lead(
+    c: &mut PgConnection,
+    proof: LeadProof<'_>,
 ) -> Result<(), BusinessError> {
+    let LeadProof {
+        company,
+        user_id,
+        assignment_id,
+        role,
+        branch_id,
+        department_id,
+        mode,
+        now,
+        lead_id,
+    } = proof;
     let (_, record_branch, record_department) = scoped_lead(
         c,
         company.as_str(),
@@ -411,6 +461,7 @@ async fn prove_lead(
         company.as_str(),
         user_id,
         assignment_id,
+        role,
         now,
         &record_branch,
         record_department.as_deref(),
@@ -443,6 +494,9 @@ impl InboxTargetPort for CrmInboxTargets {
         _source_version: i64,
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
+            if let Some(error) = deferral(source_type, source_id) {
+                return Err(error);
+            }
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
             let mode = match self.enforcement {
                 Some(mode) => mode,
@@ -458,14 +512,17 @@ impl InboxTargetPort for CrmInboxTargets {
                 "crm_lead" => {
                     prove_lead(
                         connection,
-                        &company,
-                        user_id,
-                        self.assignment_id.as_deref(),
-                        self.branch_id.as_deref(),
-                        self.department_id.as_deref(),
-                        mode,
-                        now,
-                        source_id,
+                        LeadProof {
+                            company: &company,
+                            user_id,
+                            assignment_id: self.assignment_id.as_deref(),
+                            role: self.role.as_deref(),
+                            branch_id: self.branch_id.as_deref(),
+                            department_id: self.department_id.as_deref(),
+                            mode,
+                            now,
+                            lead_id: source_id,
+                        },
                     )
                     .await?;
                     // The retained projection sets no version on CRM sources.
@@ -488,14 +545,17 @@ impl InboxTargetPort for CrmInboxTargets {
                     };
                     prove_lead(
                         connection,
-                        &company,
-                        user_id,
-                        self.assignment_id.as_deref(),
-                        self.branch_id.as_deref(),
-                        self.department_id.as_deref(),
-                        mode,
-                        now,
-                        &lead_id,
+                        LeadProof {
+                            company: &company,
+                            user_id,
+                            assignment_id: self.assignment_id.as_deref(),
+                            role: self.role.as_deref(),
+                            branch_id: self.branch_id.as_deref(),
+                            department_id: self.department_id.as_deref(),
+                            mode,
+                            now,
+                            lead_id: &lead_id,
+                        },
                     )
                     .await?;
                     let href = crm_activity_href(&lead_id);
@@ -509,12 +569,20 @@ impl InboxTargetPort for CrmInboxTargets {
                         })),
                     }))
                 }
-                _ if retained_inbox_destination(source_type, source_id).is_some() => {
-                    Err(owner_unavailable())
-                }
                 _ => Err(unsupported()),
             }
         })
+    }
+}
+
+fn deferral(source_type: &str, source_id: &str) -> Option<BusinessError> {
+    if is_crm_inbox_target(source_type) {
+        return None;
+    }
+    if retained_inbox_destination(source_type, source_id).is_some() {
+        Some(owner_unavailable())
+    } else {
+        Some(unsupported())
     }
 }
 
@@ -584,6 +652,55 @@ mod tests {
             "Sales CRM or retained history is required."
         );
         assert!(require_purchase_history(&history_access(true)).is_ok());
+    }
+
+    #[test]
+    fn shadow_admits_unpurchased_history_and_enforced_denies_it() {
+        use erpx_commercial_server::public::capability_decision::purchased_access;
+        use erpx_commercial_server::public::purchases::CompanyPurchaseFacts;
+        use erpx_platform_shared_server::public::TimestampMillis;
+        let catalogue = current_package_catalogue().unwrap();
+        let facts = CompanyPurchaseFacts {
+            grants: Vec::new(),
+            history: Vec::new(),
+        };
+        let shadow = purchased_access(
+            &catalogue,
+            &facts,
+            "company",
+            "sales.crm",
+            PackageEnforcementMode::Shadow,
+            TimestampMillis::new(1000),
+        )
+        .unwrap();
+        assert!(shadow.history);
+        assert!(
+            require_history_for_mode(PackageEnforcementMode::Shadow, &history_access(false))
+                .is_ok()
+        );
+        assert!(require_history_for_mode(PackageEnforcementMode::Shadow, &shadow).is_ok());
+        assert!(
+            require_history_for_mode(PackageEnforcementMode::Disabled, &history_access(false))
+                .is_ok()
+        );
+        let enforced = purchased_access(
+            &catalogue,
+            &facts,
+            "company",
+            "sales.crm",
+            PackageEnforcementMode::Enforced,
+            TimestampMillis::new(1000),
+        )
+        .unwrap();
+        assert!(!enforced.history);
+        let denied =
+            require_history_for_mode(PackageEnforcementMode::Enforced, &enforced).unwrap_err();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "PACKAGE_REQUIRED");
+        assert!(
+            require_history_for_mode(PackageEnforcementMode::Enforced, &history_access(true))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -677,5 +794,69 @@ mod tests {
             misconfigured.message,
             "Package enforcement is unavailable."
         );
+    }
+
+    #[test]
+    fn role_builder_binds_the_signed_role_and_clears_on_empty() {
+        assert_eq!(CrmInboxTargets::default().role, None);
+        let bound = CrmInboxTargets::new(None, None).role(Some("crm_reader"));
+        assert_eq!(bound.role.as_deref(), Some("crm_reader"));
+        let cleared =
+            CrmInboxTargets::new(None, None).role(Some("crm_reader")).role(Some(""));
+        assert_eq!(cleared.role, None);
+        assert_eq!(CrmInboxTargets::new(None, None).role(None).role, None);
+    }
+
+    #[test]
+    fn authority_sql_pins_the_signed_role_like_the_owner_read() {
+        assert!(
+            CURRENT_AUTHORITY_SQL.contains("($7::text IS NULL OR g.role=$7)"),
+            "authority SQL must pin g.role to the signed role: {CURRENT_AUTHORITY_SQL}"
+        );
+        for placeholder in ["$1", "$2", "$3", "$4", "$5", "$6", "$7"] {
+            assert!(
+                CURRENT_AUTHORITY_SQL.contains(placeholder),
+                "authority SQL must bind {placeholder}: {CURRENT_AUTHORITY_SQL}"
+            );
+        }
+        assert!(CURRENT_AUTHORITY_SQL
+            .contains("iam_role_allows(g.role,g.company_id,'commerce.read')"));
+    }
+
+    #[test]
+    fn pinned_assignment_without_signed_role_fails_closed() {
+        assert!(role_missing(Some("grant-1"), None));
+        assert!(!role_missing(Some("grant-1"), Some("crm_reader")));
+        assert!(!role_missing(None, None));
+        assert!(!role_missing(None, Some("crm_reader")));
+        let denied = access_changed();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "CRM_ACCESS_CHANGED");
+    }
+
+    #[test]
+    fn non_crm_sources_defer_before_crm_resolution() {
+        let deferred = deferral("commerce_order", "o-1").expect("retained owner source");
+        assert_eq!(deferred.code, "INBOX_TARGET_PORT_UNAVAILABLE");
+        let unknown = deferral("future_source", "x").expect("unknown source");
+        assert_eq!(unknown.code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
+        assert!(deferral("crm_lead", "lead-1").is_none());
+        assert!(deferral("crm_activity", "act-1").is_none());
+    }
+
+    #[test]
+    fn opportunity_sql_requires_every_linked_owner_row() {
+        for required in [
+            "(o.quote_id IS NULL OR quote.id IS NOT NULL)",
+            "(o.sales_id IS NULL OR sale.id IS NOT NULL)",
+            "(o.reservation_id IS NULL OR reservation.id IS NOT NULL)",
+            "sale.source_id=quote.id",
+            "quote.department_id IS NOT DISTINCT FROM l.department_id",
+            "crm_guest_links gl",
+            "gl.contact_id=l.contact_id",
+            "a.reviewed_by IS NOT NULL",
+        ] {
+            assert!(OPPORTUNITY_SQL.contains(required), "{required}");
+        }
     }
 }

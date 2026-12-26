@@ -9,10 +9,11 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
+    permission_catalog::PermissionEdition,
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_administration_server::public::agent_evidence::{
-    AgentEvidenceActor, AgentEvidenceKind, AgentEvidenceRecord, AgentEvidenceWorkspace,
+    AgentEvidenceActor, AgentEvidenceKind,
     PgAgentEvidenceRead, agent_evidence_record, agent_evidence_workspace,
     lock_agent_evidence_sources,
 };
@@ -260,6 +261,17 @@ impl HoldingWorkSourcePreparation for PlatformAdministrationSources {
     }
 }
 
+pub struct PlatformAdministrationConfigurationInput {
+    pub holding: HoldingId,
+    pub holding_slug: String,
+    pub company: CompanyId,
+    pub store: Arc<PgPlatformAdministration>,
+    pub slots: Vec<PlatformResourceSlot>,
+    pub holdings: Vec<PlatformHoldingIdentity>,
+    pub control: DatabasePool,
+    pub executive: Option<Arc<PgPlatformExecutive>>,
+}
+
 #[derive(Clone)]
 pub struct PlatformAdministrationConfiguration {
     holding: HoldingId,
@@ -274,16 +286,17 @@ pub struct PlatformAdministrationConfiguration {
 }
 
 impl PlatformAdministrationConfiguration {
-    pub fn new(
-        holding: HoldingId,
-        holding_slug: String,
-        company: CompanyId,
-        store: Arc<PgPlatformAdministration>,
-        slots: Vec<PlatformResourceSlot>,
-        holdings: Vec<PlatformHoldingIdentity>,
-        control: DatabasePool,
-        executive: Option<Arc<PgPlatformExecutive>>,
-    ) -> Self {
+    pub fn new(input: PlatformAdministrationConfigurationInput) -> Self {
+        let PlatformAdministrationConfigurationInput {
+            holding,
+            holding_slug,
+            company,
+            store,
+            slots,
+            holdings,
+            control,
+            executive,
+        } = input;
         Self {
             holding,
             holding_slug,
@@ -297,6 +310,7 @@ impl PlatformAdministrationConfiguration {
         }
     }
 
+    #[cfg(feature = "private-field-api")]
     pub(crate) fn with_billing_forecast_holdings(
         mut self,
         forecast_holdings: Option<Vec<HoldingId>>,
@@ -363,6 +377,10 @@ fn context_value(current: &AuthorizedWorkContext) -> Value {
         },
         "modules": current.modules(),
         "permissions": current.command_iam_metadata().permissions,
+        "edition": match current.edition() {
+            PermissionEdition::Community => "community",
+            PermissionEdition::Enterprise => "enterprise",
+        },
         "expiresAt": current.expires_at(),
     })
 }
@@ -408,7 +426,7 @@ impl<C: Clock + Send + Sync + 'static> PlatformAdministrationService<C> {
     {
         let company = self.configuration.company.clone();
         move || {
-            let mut request = input()?;
+            let request = input()?;
             if request.company_id != company {
                 return Err(scope());
             }

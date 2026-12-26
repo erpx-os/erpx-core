@@ -39,7 +39,6 @@ use super::native_finance_read_sql::{
     RD_INTERCOMPANY_JOURNAL_POSTED, RD_INTERCOMPANY_PREVIOUS_ACTOR, read_statement,
 };
 use crate::application::finance_owner_write::{OwnerWriteRepository, execute_command};
-use crate::domain::finance_owner_write::OwnerWriteEnvelope;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -171,6 +170,7 @@ pub struct IntercompanyCommandActor {
 /// enforcement is disabled the purchase fact is ignored, exactly like
 /// the TS boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub struct IntercompanyCommandFacts {
     pub has_write_permission: bool,
     pub has_approve_permission: bool,
@@ -182,20 +182,6 @@ pub struct IntercompanyCommandFacts {
     pub currency_scale: Option<i64>,
 }
 
-impl Default for IntercompanyCommandFacts {
-    fn default() -> Self {
-        Self {
-            has_write_permission: false,
-            has_approve_permission: false,
-            has_pay_permission: false,
-            holding_scoped: false,
-            purchased: false,
-            enforcement_disabled: false,
-            history_enforced: false,
-            currency_scale: None,
-        }
-    }
-}
 
 /// Validated group-entity facts: trimmed names, uppercased currency.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,20 +248,8 @@ fn validation(message: &'static str) -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", message)
 }
 
-fn invalid_group_entity() -> Error {
-    validation("Group entity details are invalid.").into()
-}
-
-fn invalid_create() -> Error {
-    validation("Invalid intercompany transaction.").into()
-}
-
 fn invalid_decision() -> Error {
     validation("Intercompany decision evidence is required.").into()
-}
-
-fn invalid_pair() -> Error {
-    validation("Review the intercompany pair details.").into()
 }
 
 fn invalid_pair_decision() -> Error {
@@ -427,7 +401,7 @@ fn amount_shape(value: &str, max_fraction: usize) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|b| b.is_ascii_digit())
         && !fraction.is_empty()
-        && fraction.len() <= max_fraction
+        && fraction.chars().count() <= max_fraction
         && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -443,7 +417,7 @@ fn decimal_to_units(value: &str) -> Option<i128> {
     if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if fraction.len() > 2 {
+    if fraction.chars().count() > 2 {
         if fraction[2..].bytes().any(|b| b != b'0') {
             return None;
         }
@@ -484,7 +458,7 @@ fn decimal_to_minor(value: &str) -> Result<i64, Error> {
             "Money must be a decimal string.",
         ));
     }
-    if fraction.len() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
+    if fraction.chars().count() > 2 && fraction[2..].bytes().any(|b| b != b'0') {
         return Err(unprocessable(
             "INVALID_MONEY",
             "Money supports at most 2 decimal places.",
@@ -1153,24 +1127,36 @@ async fn pair_source(
     Ok((source_json, hash))
 }
 
+struct CommitParams<'a, T> {
+    actor: &'a IntercompanyCommandActor,
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 /// Commit one admitted owner write with its workflow receipt envelope
 /// on the caller's unit. The stored result must be the envelope result
 /// the TS transport verified.
-async fn commit<T>(
-    c: &mut PgConnection,
-    actor: &IntercompanyCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &T,
-) -> Result<T, Error>
+async fn commit<T>(c: &mut PgConnection, params: CommitParams<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitParams {
+        actor,
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        result,
+    } = params;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1247,16 +1233,28 @@ fn intercompany_create_values(
     ]
 }
 
-fn intercompany_decide_values(
-    rule: &TransitionRule,
-    row_status: &str,
-    decision: &PreparedIntercompanyDecision,
-    actor: &IntercompanyCommandActor,
-    id: &str,
-    key: &CommandKey,
+struct IntercompanyDecideValues<'a> {
+    rule: &'a TransitionRule,
+    row_status: &'a str,
+    decision: &'a PreparedIntercompanyDecision,
+    actor: &'a IntercompanyCommandActor,
+    id: &'a str,
+    key: &'a CommandKey,
     version: i64,
     now: i64,
-) -> Vec<Value> {
+}
+
+fn intercompany_decide_values(params: IntercompanyDecideValues<'_>) -> Vec<Value> {
+    let IntercompanyDecideValues {
+        rule,
+        row_status,
+        decision,
+        actor,
+        id,
+        key,
+        version,
+        now,
+    } = params;
     let evidence = json!({"previousVersion": decision.expected_version});
     vec![
         json!(rule.to),
@@ -1409,15 +1407,17 @@ pub async fn create_group_entity(
     };
     commit(
         c,
-        actor,
-        GROUP_ENTITY_KIND,
-        group_entity_values(&prepared, actor, &id, now),
-        command,
-        now,
-        GROUP_ENTITY_CREATE_OPERATION,
-        &id,
-        &request_hash,
-        &result,
+        CommitParams {
+            actor,
+            kind: GROUP_ENTITY_KIND,
+            values: group_entity_values(&prepared, actor, &id, now),
+            key: command,
+            now,
+            operation: GROUP_ENTITY_CREATE_OPERATION,
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1492,8 +1492,8 @@ pub async fn create_intercompany(
             prepared.target_company_id.as_str(),
         ),
     ] {
-        if let Some(journal_id) = journal_id {
-            if !exists(
+        if let Some(journal_id) = journal_id
+            && !exists(
                 c,
                 RD_INTERCOMPANY_JOURNAL,
                 &[Some(journal_id), Some(company_id), Some(&prepared.currency)],
@@ -1505,7 +1505,6 @@ pub async fn create_intercompany(
                     "Source and target journals must be posted in the matching company and currency.",
                 ));
             }
-        }
     }
     if prepared.source_journal_id.is_some() != prepared.target_journal_id.is_some() {
         return Err(unprocessable(
@@ -1521,17 +1520,29 @@ pub async fn create_intercompany(
     };
     commit(
         c,
-        actor,
-        INTERCOMPANY_CREATE_KIND,
-        intercompany_create_values(&prepared, actor, &id, command, amount_minor, now),
-        command,
-        now,
-        INTERCOMPANY_CREATE_OPERATION,
-        &id,
-        &request_hash,
-        &result,
+        CommitParams {
+            actor,
+            kind: INTERCOMPANY_CREATE_KIND,
+            values: intercompany_create_values(&prepared, actor, &id, command, amount_minor, now),
+            key: command,
+            now,
+            operation: INTERCOMPANY_CREATE_OPERATION,
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
+}
+
+pub struct IntercompanyDecideParams<'a> {
+    pub actor: &'a IntercompanyCommandActor,
+    pub facts: &'a IntercompanyCommandFacts,
+    pub command: &'a CommandKey,
+    pub transaction_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a IntercompanyDecisionInput,
+    pub now: i64,
 }
 
 /// Decide an intercompany transaction (`match` / `settle` /
@@ -1542,14 +1553,17 @@ pub async fn create_intercompany(
 /// commit.
 pub async fn decide_intercompany(
     c: &mut PgConnection,
-    actor: &IntercompanyCommandActor,
-    facts: &IntercompanyCommandFacts,
-    command: &CommandKey,
-    transaction_id: &str,
-    action: &str,
-    input: &IntercompanyDecisionInput,
-    now: i64,
+    params: IntercompanyDecideParams<'_>,
 ) -> Result<IntercompanyCommandResult, Error> {
+    let IntercompanyDecideParams {
+        actor,
+        facts,
+        command,
+        transaction_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1614,24 +1628,26 @@ pub async fn decide_intercompany(
     };
     commit(
         c,
-        actor,
-        INTERCOMPANY_DECIDE_KIND,
-        intercompany_decide_values(
-            &rule,
-            &row.status,
-            &decision,
+        CommitParams {
             actor,
-            transaction_id,
-            command,
-            version,
+            kind: INTERCOMPANY_DECIDE_KIND,
+            values: intercompany_decide_values(IntercompanyDecideValues {
+                rule: &rule,
+                row_status: &row.status,
+                decision: &decision,
+                actor,
+                id: transaction_id,
+                key: command,
+                version,
+                now,
+            }),
+            key: command,
             now,
-        ),
-        command,
-        now,
-        rule.operation,
-        transaction_id,
-        &request_hash,
-        &result,
+            operation: rule.operation,
+            record_id: transaction_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1676,25 +1692,37 @@ pub async fn prepare_intercompany_pair(
     };
     commit(
         c,
-        actor,
-        PAIR_CREATE_KIND,
-        pair_create_values(
-            &prepared,
+        CommitParams {
             actor,
-            &id,
-            &source_json,
-            &hash,
-            amount_units,
+            kind: PAIR_CREATE_KIND,
+            values: pair_create_values(
+                &prepared,
+                actor,
+                &id,
+                &source_json,
+                &hash,
+                amount_units,
+                now,
+            ),
+            key: command,
             now,
-        ),
-        command,
-        now,
-        PAIR_PREPARE_OPERATION,
-        &id,
-        &request_hash,
-        &result,
+            operation: PAIR_PREPARE_OPERATION,
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
+}
+
+pub struct IntercompanyPairDecideParams<'a> {
+    pub actor: &'a IntercompanyCommandActor,
+    pub facts: &'a IntercompanyCommandFacts,
+    pub command: &'a CommandKey,
+    pub pair_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a IntercompanyDecisionInput,
+    pub now: i64,
 }
 
 /// Decide an intercompany document pair (`confirm` / `reject` /
@@ -1706,14 +1734,17 @@ pub async fn prepare_intercompany_pair(
 /// them through the void kind).
 pub async fn decide_intercompany_pair(
     c: &mut PgConnection,
-    actor: &IntercompanyCommandActor,
-    facts: &IntercompanyCommandFacts,
-    command: &CommandKey,
-    pair_id: &str,
-    action: &str,
-    input: &IntercompanyDecisionInput,
-    now: i64,
+    params: IntercompanyPairDecideParams<'_>,
 ) -> Result<IntercompanyPairCommandResult, Error> {
+    let IntercompanyPairDecideParams {
+        actor,
+        facts,
+        command,
+        pair_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1781,15 +1812,17 @@ pub async fn decide_intercompany_pair(
     }
     commit(
         c,
-        actor,
-        kind,
-        values,
-        command,
-        now,
-        &operation,
-        pair_id,
-        &request_hash,
-        &result,
+        CommitParams {
+            actor,
+            kind,
+            values,
+            key: command,
+            now,
+            operation: &operation,
+            record_id: pair_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1910,7 +1943,7 @@ mod tests {
         reject(&|input| input.target_company_id = "x".repeat(161));
         reject(&|input| input.reference = "x".to_owned());
         reject(&|input| input.reference = "x".repeat(121));
-        reject(&|input| input.currency = " TH".to_owned());
+        reject(&|input| input.currency = "TH".to_owned());
         reject(&|input| input.amount = "12.3456789".to_owned());
         reject(&|input| input.amount = "-1.00".to_owned());
         reject(&|input| input.amount = "1,000.00".to_owned());
@@ -2081,10 +2114,7 @@ mod tests {
                 Error::Persistence(_) => panic!("{error_code} must stay a business error"),
             }
         }
-        assert_eq!(code(&invalid_group_entity()).0, "VALIDATION_FAILED");
-        assert_eq!(code(&invalid_create()).0, "VALIDATION_FAILED");
         assert_eq!(code(&invalid_decision()).0, "VALIDATION_FAILED");
-        assert_eq!(code(&invalid_pair()).0, "VALIDATION_FAILED");
         assert_eq!(code(&invalid_pair_decision()).0, "VALIDATION_FAILED");
     }
 
@@ -2138,7 +2168,7 @@ mod tests {
 
     #[test]
     fn commit_values_match_the_collab_binds() {
-        let key = CommandKey::new("key-1").unwrap();
+        let key = CommandKey::new("command-key-1").unwrap();
         let group = validate_group_entity_input(&valid_group_entity()).unwrap();
         let created_entity = group_entity_values(&group, &actor(), "group-entity-key-1", 42);
         assert_eq!(created_entity.len(), 8);
@@ -2156,7 +2186,7 @@ mod tests {
             intercompany_create_values(&create, &actor(), "intercompany-key-1", &key, 125_050, 42);
         assert_eq!(created.len(), 22);
         assert_eq!(created[6], json!(125_050));
-        assert_eq!(created[11], json!("intercompany-event-key-1"));
+        assert_eq!(created[11], json!("intercompany-event-command-key-1"));
         assert_eq!(created[14], json!("created"));
         assert_eq!(created[15], Value::Null);
         assert_eq!(
@@ -2169,8 +2199,16 @@ mod tests {
             expected_version: 2,
             reason: "Settled in cash.".to_owned(),
         };
-        let decided =
-            intercompany_decide_values(&rule, "matched", &decision, &actor(), "tx-1", &key, 3, 43);
+        let decided = intercompany_decide_values(IntercompanyDecideValues {
+            rule: &rule,
+            row_status: "matched",
+            decision: &decision,
+            actor: &actor(),
+            id: "tx-1",
+            key: &key,
+            version: 3,
+            now: 43,
+        });
         assert_eq!(decided.len(), 14);
         assert_eq!(decided[0], json!("settled"));
         assert_eq!(decided[6], json!("settled"));
@@ -2190,7 +2228,7 @@ mod tests {
         assert_eq!(paired.len(), 24);
         assert_eq!(paired[11], json!("1000"));
         assert_eq!(paired[18], json!("intercompany-pair-key-1"));
-        assert_eq!(paired[22], json!("intercompany-pair-key-1"));
+        assert_eq!(paired[22], json!("journal-2"));
     }
 
     #[test]

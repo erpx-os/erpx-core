@@ -22,10 +22,6 @@
 //!   `PACKAGE_REQUIRED` without history. No source override.
 //!
 //! Gate order matches each oracle exactly. Holds run authority, image,
-//! purchase, read with enforcement on and the readable check with it off;
-//! alerts run the readable check and the scoped alert read first and then
-//! authority, image, purchase on the hold; legal runs permission, the
-//! scoped read, authority, purchase.
 //!
 //! Nothing here opens a pool, commits, or retries. It runs serializable-safe
 //! SELECTs on the caller's connection.
@@ -58,11 +54,11 @@
 //!   enforced-mode `FEATURE_COMING-soon` refusal for non-rolled-out
 //!   companies is not mirrored.
 //! - Disabled-mode reads skip the purchase path exactly like the oracles;
-//!   the legal assignment proof still runs database-current, so a stale
-//!   legal assignment denies where the oracle would resolve.
 use crate::adapters::inbox_pg::{InboxTarget, InboxTargetFuture, InboxTargetPort};
 use crate::adapters::inbox_targets::{encode_uri_component, retained_inbox_destination};
-use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
+use erpx_commercial_server::public::capability_decision::{
+    CapabilityCheck, PgCapabilityDecisionReader,
+};
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
 };
@@ -156,6 +152,38 @@ fn quality_access_changed(message: &'static str) -> BusinessError {
     )
 }
 
+fn quality_scope_changed() -> BusinessError {
+    quality_access_changed("The original Quality assignment is no longer current.")
+}
+
+async fn quality_scope_proof(
+    c: &mut PgConnection,
+    gate: &QualityGate,
+    assignment: &Option<(String, String)>,
+) -> Result<(), BusinessError> {
+    let Some((assignment_id, role)) = assignment else {
+        return Err(permission_required());
+    };
+    if !scope_authority(
+        c,
+        ScopeAuthority {
+            company_id: gate.company.as_str(),
+            user_id: &gate.user_id,
+            assignment_id,
+            role,
+            permission: "quality.read",
+            scope_branch_id: gate.branch_id.as_deref(),
+            scope_department_id: None,
+            now: gate.now,
+        },
+    )
+    .await?
+    {
+        return Err(quality_scope_changed());
+    }
+    Ok(())
+}
+
 fn hold_workspace_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -164,6 +192,7 @@ fn hold_workspace_not_found() -> BusinessError {
     )
 }
 
+#[cfg(test)]
 fn hold_source_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -374,6 +403,9 @@ async fn resolve_assignment(
     .map_err(|_| storage())
 }
 
+const ROLE_SQL: &str =
+    "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)";
+
 /// Database-current half of the retained JWT-static permission checks.
 async fn role_allows(
     c: &mut PgConnection,
@@ -381,9 +413,7 @@ async fn role_allows(
     assignment_id: &str,
     permission: &str,
 ) -> Result<bool, BusinessError> {
-    sqlx::query_scalar(
-        "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1), $2, $3)",
-    )
+    sqlx::query_scalar(ROLE_SQL)
     .bind(assignment_id)
     .bind(company_id)
     .bind(permission)
@@ -395,17 +425,31 @@ async fn role_allows(
 /// Retained `assignmentReadSql` proof: the exact assignment is current with
 /// the caller, allows the retained permission, and covers the given scope.
 /// Static permission names only; this never interpolates caller input.
+struct ScopeAuthority<'a> {
+    company_id: &'a str,
+    user_id: &'a str,
+    assignment_id: &'a str,
+    role: &'a str,
+    permission: &'a str,
+    scope_branch_id: Option<&'a str>,
+    scope_department_id: Option<&'a str>,
+    now: i64,
+}
+
 async fn scope_authority(
     c: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    assignment_id: &str,
-    role: &str,
-    permission: &str,
-    scope_branch_id: Option<&str>,
-    scope_department_id: Option<&str>,
-    now: i64,
+    scope: ScopeAuthority<'_>,
 ) -> Result<bool, BusinessError> {
+    let ScopeAuthority {
+        company_id,
+        user_id,
+        assignment_id,
+        role,
+        permission,
+        scope_branch_id,
+        scope_department_id,
+        now,
+    } = scope;
     let permission_check = match permission {
         "quality.read" => "AND iam_role_allows(g.role,g.company_id,'quality.read')",
         "legal.read" => "AND iam_role_allows(g.role,g.company_id,'legal.read')",
@@ -434,6 +478,10 @@ async fn scope_authority(
     Ok(hit.is_some())
 }
 
+fn history_allows(check: &CapabilityCheck) -> bool {
+    check.allowed_by_mode()
+}
+
 /// Retained history proof for the given capabilities through the native
 /// Commercial capability port. Every capability must allow history;
 /// callers map the refusal to the exact oracle code.
@@ -456,7 +504,7 @@ async fn history_allowed(
             )
             .await
             .map_err(pivot)?;
-        if !check.decision().is_some_and(|decision| decision.allowed) {
+        if !history_allows(&check) {
             return Ok(false);
         }
     }
@@ -695,14 +743,16 @@ async fn quality_authority(
     };
     if !scope_authority(
         c,
-        gate.company.as_str(),
-        &gate.user_id,
-        &assignment_id,
-        &role,
-        "quality.read",
-        gate.branch_id.as_deref(),
-        None,
-        gate.now,
+        ScopeAuthority {
+            company_id: gate.company.as_str(),
+            user_id: &gate.user_id,
+            assignment_id: &assignment_id,
+            role: &role,
+            permission: "quality.read",
+            scope_branch_id: gate.branch_id.as_deref(),
+            scope_department_id: None,
+            now: gate.now,
+        },
     )
     .await?
     {
@@ -755,6 +805,7 @@ async fn hold_target(
         if gate.department_id.is_some() {
             return Err(quality_scope_required());
         }
+        quality_scope_proof(c, gate, &assignment).await?;
     }
     let visible: Option<String> = sqlx::query_scalar(
         "SELECT h.id FROM inventory_quality_holds h \
@@ -817,6 +868,8 @@ async fn alert_target(
         if !history_allowed(c, &gate.company, &capabilities, gate.mode, gate.now).await? {
             return Err(quality_package_required());
         }
+    } else {
+        quality_scope_proof(c, gate, &assignment).await?;
     }
     let href = quality_alert_href(&alert.hold_id);
     Ok(Some(InboxTarget {
@@ -906,14 +959,16 @@ async fn legal_target(
     };
     if !scope_authority(
         c,
-        gate.company.as_str(),
-        &gate.user_id,
-        &assignment_id,
-        &role,
-        "legal.read",
-        gate.branch_id.as_deref(),
-        gate.department_id.as_deref(),
-        gate.now,
+        ScopeAuthority {
+            company_id: gate.company.as_str(),
+            user_id: &gate.user_id,
+            assignment_id: &assignment_id,
+            role: &role,
+            permission: "legal.read",
+            scope_branch_id: gate.branch_id.as_deref(),
+            scope_department_id: gate.department_id.as_deref(),
+            now: gate.now,
+        },
     )
     .await?
     {
@@ -942,6 +997,13 @@ impl InboxTargetPort for QualityInboxTargets {
         _source_version: i64,
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
+            if !is_quality_inbox_target(source_type) {
+                return if retained_inbox_destination(source_type, source_id).is_some() {
+                    Err(owner_unavailable())
+                } else {
+                    Err(unsupported())
+                };
+            }
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
             let mode = match self.enforcement {
                 Some(mode) => mode,
@@ -979,6 +1041,8 @@ impl InboxTargetPort for QualityInboxTargets {
 mod tests {
     use super::*;
     use crate::adapters::inbox_targets::source_record_label;
+    use erpx_commercial_server::public::capability_decision::CapabilityCheck;
+    use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
 
     #[test]
     fn routing_covers_only_the_quality_slice() {
@@ -1111,5 +1175,79 @@ mod tests {
         let package = legal_package_required();
         assert_eq!(package.kind, FailureKind::Forbidden);
         assert_eq!(package.code, "PACKAGE_REQUIRED");
+    }
+
+    #[test]
+    fn deferred_kinds_keep_chain_deferral_codes() {
+        let deferred = owner_unavailable();
+        assert_eq!(deferred.kind, FailureKind::Unavailable);
+        assert_eq!(deferred.code, "INBOX_TARGET_PORT_UNAVAILABLE");
+        let unknown = unsupported();
+        assert_eq!(unknown.kind, FailureKind::Unavailable);
+        assert_eq!(unknown.code, "INBOX_TARGET_SOURCE_UNSUPPORTED");
+        assert_ne!(deferred.code, permission_required().code);
+        assert_ne!(unknown.code, permission_required().code);
+    }
+
+    #[test]
+    fn role_lookup_stays_scoped_to_the_company() {
+        assert_eq!(
+            ROLE_SQL,
+            "SELECT iam_role_allows((SELECT role FROM assignments WHERE id=$1 AND company_id=$2), $2, $3)"
+        );
+    }
+
+    #[test]
+    fn disabled_scope_denial_keeps_access_changed_code() {
+        let denied = quality_scope_changed();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "QUALITY_ACCESS_CHANGED");
+        assert_eq!(
+            denied.message,
+            "The original Quality assignment is no longer current."
+        );
+        assert_ne!(denied.code, permission_required().code);
+    }
+
+    fn package_check(mode: PackageEnforcementMode, allowed: Option<bool>) -> CapabilityCheck {
+        let decision = allowed.map(|allowed| PackageDecision {
+            allowed,
+            code: if allowed {
+                PackageDecisionCode::Granted
+            } else {
+                PackageDecisionCode::PackageRequired
+            },
+        });
+        let allowed_by_mode = decision.as_ref().map_or(true, |decision| mode.permits(*decision));
+        CapabilityCheck {
+            mode,
+            decision,
+            allowed_by_mode,
+            revision: None,
+        }
+    }
+
+    #[test]
+    fn shadow_never_blocks_history_but_enforced_denies_without_it() {
+        assert!(history_allows(&package_check(
+            PackageEnforcementMode::Disabled,
+            None
+        )));
+        assert!(history_allows(&package_check(
+            PackageEnforcementMode::Shadow,
+            Some(false)
+        )));
+        assert!(history_allows(&package_check(
+            PackageEnforcementMode::Shadow,
+            Some(true)
+        )));
+        assert!(!history_allows(&package_check(
+            PackageEnforcementMode::Enforced,
+            Some(false)
+        )));
+        assert!(history_allows(&package_check(
+            PackageEnforcementMode::Enforced,
+            Some(true)
+        )));
     }
 }

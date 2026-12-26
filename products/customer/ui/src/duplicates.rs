@@ -1,0 +1,1488 @@
+use std::sync::Arc;
+
+use dioxus::prelude::*;
+use serde_json::Value;
+
+use crate::port::{CustomerError, CustomerPort, stale_org_error};
+use crate::screens::{
+    View, entropy_error, error_line, fail_block, mint_key, org_changed, retryable, scoped_stamp,
+    view,
+};
+
+pub const DUP_ACTIONS: [&str; 4] = ["distinct", "duplicate", "merge", "reopen"];
+const DUP_STATUSES: [&str; 4] = ["pending", "distinct", "duplicate", "merged"];
+const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const MAX_ROWS: usize = 200;
+const MAX_CUSTOMERS: usize = 500;
+const MAX_HISTORY: usize = 500;
+const MAX_TEXT: usize = 2_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupCustomer {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+    pub tax_registration: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupRow {
+    pub id: String,
+    pub company_id: String,
+    pub left_customer_id: String,
+    pub right_customer_id: String,
+    pub left_name: String,
+    pub right_name: String,
+    pub left_code: String,
+    pub right_code: String,
+    pub left_tax_registration: Option<String>,
+    pub right_tax_registration: Option<String>,
+    pub left_status: String,
+    pub right_status: String,
+    pub left_merged_into_id: Option<String>,
+    pub right_merged_into_id: Option<String>,
+    pub status: String,
+    pub canonical_customer_id: Option<String>,
+    pub evidence: String,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub actor_eligible: bool,
+    pub can_review: bool,
+    pub can_reopen: bool,
+    pub can_merge: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupEvent {
+    pub id: String,
+    pub version: i64,
+    pub action: String,
+    pub actor_id: String,
+    pub reason: String,
+    pub canonical_customer_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupWorkspace {
+    pub rows: Vec<DupRow>,
+    pub customers: Vec<DupCustomer>,
+    pub can_create: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupDetail {
+    pub row: DupRow,
+    pub history: Vec<DupEvent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub canonical_customer_id: Option<String>,
+    pub merged_customer_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupRequestInput {
+    pub left_customer_id: String,
+    pub right_customer_id: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupChangeInput {
+    pub id: String,
+    pub expected_version: i64,
+    pub action: String,
+    pub canonical_customer_id: Option<String>,
+    pub reason: String,
+}
+
+impl DupRow {
+    pub fn pair_active(&self) -> bool {
+        self.left_status == "active"
+            && self.right_status == "active"
+            && self.left_merged_into_id.is_none()
+            && self.right_merged_into_id.is_none()
+    }
+
+    pub fn merge_target(&self) -> Option<(String, String)> {
+        let canonical = self.canonical_customer_id.as_ref()?;
+        if canonical == &self.left_customer_id {
+            Some((canonical.clone(), self.right_customer_id.clone()))
+        } else if canonical == &self.right_customer_id {
+            Some((canonical.clone(), self.left_customer_id.clone()))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn dup_allowed_actions(row: &DupRow) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if row.actor_eligible && row.can_review && row.status == "pending" {
+        out.push("distinct");
+        out.push("duplicate");
+    }
+    if row.actor_eligible && row.can_merge && row.status == "duplicate" && row.merge_target().is_some() {
+        out.push("merge");
+    }
+    if row.actor_eligible && row.can_reopen {
+        out.push("reopen");
+    }
+    out
+}
+
+pub fn dup_shows_tax_registration(row: &DupRow) -> bool {
+    row.can_review || row.can_reopen || row.can_merge || row.actor_eligible
+}
+
+pub fn dup_action_status(action: &str) -> Option<&'static str> {
+    match action {
+        "distinct" => Some("distinct"),
+        "duplicate" => Some("duplicate"),
+        "reopen" => Some("pending"),
+        "merge" => Some("merged"),
+        _ => None,
+    }
+}
+
+pub(crate) fn bad_dup() -> CustomerError {
+    CustomerError::Unavailable("invalid customer duplicate review".into())
+}
+
+pub(crate) fn bad_receipt() -> CustomerError {
+    CustomerError::Unavailable("invalid customer duplicate result".into())
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn bounded_text(value: &str, min: usize, max: usize) -> bool {
+    let count = value.chars().count();
+    (min..=max).contains(&count) && !value.chars().any(char::is_control)
+}
+
+fn reason_text(value: &str) -> Option<String> {
+    let reason = value.trim();
+    bounded_text(reason, 3, MAX_TEXT).then(|| reason.to_owned())
+}
+
+pub fn dup_evidence_error(evidence: &str) -> Option<String> {
+    (reason_text(evidence).is_none())
+        .then(|| "Record evidence between 3 and 2000 characters.".to_owned())
+}
+
+pub fn dup_reason_error(reason: &str) -> Option<String> {
+    (reason_text(reason).is_none())
+        .then(|| "Record a reason between 3 and 2000 characters.".to_owned())
+}
+
+pub fn dup_pair_error(left: &str, right: &str) -> Option<String> {
+    if !valid_id(left) || !valid_id(right) {
+        Some("Choose two customers to compare.".to_owned())
+    } else if left == right {
+        Some("Choose two different customers to compare.".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn dup_request_body(input: &DupRequestInput) -> Result<String, CustomerError> {
+    let invalid = |message: &str| CustomerError::Invalid(message.to_owned());
+    if let Some(message) = dup_pair_error(&input.left_customer_id, &input.right_customer_id) {
+        return Err(invalid(&message));
+    }
+    let evidence = reason_text(&input.evidence).ok_or_else(|| {
+        invalid("Record evidence between 3 and 2000 characters.")
+    })?;
+    Ok(serde_json::json!({
+        "leftCustomerId": input.left_customer_id,
+        "rightCustomerId": input.right_customer_id,
+        "evidence": evidence,
+    })
+    .to_string())
+}
+
+pub fn dup_change_input_for(
+    row: &DupRow,
+    action: &str,
+    canonical_customer_id: Option<&str>,
+    reason: &str,
+) -> Result<DupChangeInput, CustomerError> {
+    let invalid = |message: &str| CustomerError::Invalid(message.to_owned());
+    if !dup_allowed_actions(row).contains(&action) {
+        return Err(invalid(
+            "Refresh the duplicate review before recording a decision.",
+        ));
+    }
+    if row.version < 1 {
+        return Err(invalid(
+            "Refresh the duplicate review before recording a decision.",
+        ));
+    }
+    let canonical = if action == "duplicate" {
+        let canonical = canonical_customer_id.unwrap_or_default();
+        if canonical != row.left_customer_id && canonical != row.right_customer_id {
+            return Err(invalid("Choose the customer record to keep."));
+        }
+        Some(canonical.to_owned())
+    } else {
+        None
+    };
+    let reason = reason_text(reason)
+        .ok_or_else(|| invalid("Record a reason between 3 and 2000 characters."))?;
+    Ok(DupChangeInput {
+        id: row.id.clone(),
+        expected_version: row.version,
+        action: action.to_owned(),
+        canonical_customer_id: canonical,
+        reason,
+    })
+}
+
+pub fn dup_change_body(input: &DupChangeInput) -> Result<String, CustomerError> {
+    let invalid = |message: &str| CustomerError::Invalid(message.to_owned());
+    if !valid_id(&input.id) {
+        return Err(invalid("Choose an available duplicate review."));
+    }
+    if !(1..=MAX_SAFE).contains(&input.expected_version) {
+        return Err(invalid(
+            "Refresh the duplicate review before recording a decision.",
+        ));
+    }
+    if !DUP_ACTIONS.contains(&input.action.as_str()) {
+        return Err(invalid("Choose an available duplicate decision."));
+    }
+    let reason = reason_text(&input.reason)
+        .ok_or_else(|| invalid("Record a reason between 3 and 2000 characters."))?;
+    let mut body = serde_json::json!({
+        "id": input.id,
+        "action": input.action,
+        "expectedVersion": input.expected_version,
+        "reason": reason,
+    });
+    if input.action == "duplicate" {
+        let canonical = input
+            .canonical_customer_id
+            .as_deref()
+            .filter(|value| valid_id(value))
+            .ok_or_else(|| invalid("Choose the customer record to keep."))?;
+        body["canonicalCustomerId"] = Value::String(canonical.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+pub fn dup_request_key() -> Option<String> {
+    mint_key("dupreq")
+}
+
+pub fn dup_change_key() -> Option<String> {
+    mint_key("dupchg")
+}
+
+fn text_req(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn int_req(row: &Value, key: &str) -> Option<i64> {
+    row.get(key).and_then(Value::as_i64)
+}
+
+fn bool_req(row: &Value, key: &str) -> Option<bool> {
+    row.get(key).and_then(Value::as_bool)
+}
+
+fn opt_text(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => Some(Some(value.clone())),
+        _ => None,
+    }
+}
+
+fn opt_id(row: &Value, key: &str) -> Option<Option<String>> {
+    opt_text(row, key).and_then(|value| match &value {
+        None => Some(None),
+        Some(id) if valid_id(id) => Some(Some(id.clone())),
+        Some(_) => None,
+    })
+}
+
+fn name_ok(value: &str) -> bool {
+    bounded_text(value, 1, 300)
+}
+
+fn code_ok(value: &str) -> bool {
+    bounded_text(value, 0, 200)
+}
+
+fn tax_ok(value: &Option<String>) -> bool {
+    value.as_deref().is_none_or(|text| code_ok(text))
+}
+
+fn row_of(row: &Value) -> Option<DupRow> {
+    let parsed = DupRow {
+        id: text_req(row, "id")?,
+        company_id: text_req(row, "company_id")?,
+        left_customer_id: text_req(row, "left_customer_id")?,
+        right_customer_id: text_req(row, "right_customer_id")?,
+        left_name: text_req(row, "left_name")?,
+        right_name: text_req(row, "right_name")?,
+        left_code: text_req(row, "left_code")?,
+        right_code: text_req(row, "right_code")?,
+        left_tax_registration: opt_text(row, "left_tax_registration")?,
+        right_tax_registration: opt_text(row, "right_tax_registration")?,
+        left_status: text_req(row, "left_status")?,
+        right_status: text_req(row, "right_status")?,
+        left_merged_into_id: opt_id(row, "left_merged_into_id")?,
+        right_merged_into_id: opt_id(row, "right_merged_into_id")?,
+        status: text_req(row, "status")?,
+        canonical_customer_id: opt_id(row, "canonical_customer_id")?,
+        evidence: text_req(row, "evidence")?,
+        created_by: text_req(row, "created_by")?,
+        reviewed_by: opt_id(row, "reviewed_by")?,
+        version: int_req(row, "version")?,
+        created_at: int_req(row, "created_at")?,
+        updated_at: int_req(row, "updated_at")?,
+        actor_eligible: bool_req(row, "actor_eligible")?,
+        can_review: bool_req(row, "canReview")?,
+        can_reopen: bool_req(row, "canReopen")?,
+        can_merge: bool_req(row, "canMerge")?,
+    };
+    if !valid_id(&parsed.id)
+        || !valid_id(&parsed.company_id)
+        || !valid_id(&parsed.left_customer_id)
+        || !valid_id(&parsed.right_customer_id)
+        || parsed.left_customer_id == parsed.right_customer_id
+        || !name_ok(&parsed.left_name)
+        || !name_ok(&parsed.right_name)
+        || !code_ok(&parsed.left_code)
+        || !code_ok(&parsed.right_code)
+        || !tax_ok(&parsed.left_tax_registration)
+        || !tax_ok(&parsed.right_tax_registration)
+        || !matches!(parsed.left_status.as_str(), "active" | "blocked")
+        || !matches!(parsed.right_status.as_str(), "active" | "blocked")
+        || !DUP_STATUSES.contains(&parsed.status.as_str())
+        || !bounded_text(&parsed.evidence, 3, MAX_TEXT)
+        || !valid_id(&parsed.created_by)
+        || parsed.version < 1
+        || parsed.version > MAX_SAFE
+        || !(0..=MAX_SAFE).contains(&parsed.created_at)
+        || !(0..=MAX_SAFE).contains(&parsed.updated_at)
+        || (parsed.can_review && parsed.status != "pending")
+        || (parsed.can_merge && parsed.status != "duplicate")
+        || (parsed.can_reopen && (parsed.status == "pending" || parsed.status == "merged"))
+        || (parsed.can_review && !parsed.actor_eligible)
+        || (parsed.can_merge && !parsed.actor_eligible)
+        || (parsed.can_reopen && !parsed.actor_eligible)
+    {
+        return None;
+    }
+    match parsed.status.as_str() {
+        "pending" | "distinct" => {
+            if parsed.canonical_customer_id.is_some() {
+                return None;
+            }
+        }
+        _ => {
+            let canonical = parsed.canonical_customer_id.as_deref()?;
+            if canonical != parsed.left_customer_id && canonical != parsed.right_customer_id {
+                return None;
+            }
+        }
+    }
+    Some(parsed)
+}
+
+fn customer_of(row: &Value) -> Option<DupCustomer> {
+    let customer = DupCustomer {
+        id: text_req(row, "id")?,
+        name: text_req(row, "name")?,
+        code: text_req(row, "code")?,
+        tax_registration: opt_text(row, "tax_registration")?,
+        version: int_req(row, "version")?,
+    };
+    (valid_id(&customer.id)
+        && name_ok(&customer.name)
+        && code_ok(&customer.code)
+        && tax_ok(&customer.tax_registration)
+        && customer.version >= 1)
+        .then_some(customer)
+}
+
+fn event_of(row: &Value) -> Option<DupEvent> {
+    let event = DupEvent {
+        id: text_req(row, "id")?,
+        version: int_req(row, "version")?,
+        action: text_req(row, "action")?,
+        actor_id: text_req(row, "actor_id")?,
+        reason: text_req(row, "reason")?,
+        canonical_customer_id: opt_id(row, "canonical_customer_id")?,
+        created_at: int_req(row, "created_at")?,
+    };
+    (valid_id(&event.id)
+        && (1..=1_000_000).contains(&event.version)
+        && bounded_text(&event.action, 1, 200)
+        && valid_id(&event.actor_id)
+        && bounded_text(&event.reason, 3, MAX_TEXT)
+        && (0..=MAX_SAFE).contains(&event.created_at))
+        .then_some(event)
+}
+
+pub(crate) fn dup_workspace_of(data: &Value) -> Result<DupWorkspace, CustomerError> {
+    let row_rows = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= MAX_ROWS)
+        .ok_or_else(bad_dup)?;
+    let mut rows = Vec::new();
+    for row in row_rows {
+        let parsed = row_of(row).ok_or_else(bad_dup)?;
+        if rows.iter().any(|seen: &DupRow| seen.id == parsed.id) {
+            return Err(bad_dup());
+        }
+        rows.push(parsed);
+    }
+    let customer_rows = data
+        .get("customers")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= MAX_CUSTOMERS)
+        .ok_or_else(bad_dup)?;
+    let mut customers = Vec::new();
+    for row in customer_rows {
+        let parsed = customer_of(row).ok_or_else(bad_dup)?;
+        if customers
+            .iter()
+            .any(|seen: &DupCustomer| seen.id == parsed.id)
+        {
+            return Err(bad_dup());
+        }
+        customers.push(parsed);
+    }
+    let can_create = bool_req(data, "canCreate").ok_or_else(bad_dup)?;
+    Ok(DupWorkspace {
+        rows,
+        customers,
+        can_create,
+    })
+}
+
+pub(crate) fn dup_detail_of(data: &Value, review_id: &str) -> Result<DupDetail, CustomerError> {
+    let row = data
+        .get("row")
+        .and_then(row_of)
+        .filter(|parsed| parsed.id == review_id)
+        .ok_or_else(bad_dup)?;
+    let history_rows = data
+        .get("history")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= MAX_HISTORY)
+        .ok_or_else(bad_dup)?;
+    let mut history = Vec::new();
+    let mut previous = 0i64;
+    for entry in history_rows {
+        let parsed = event_of(entry).ok_or_else(bad_dup)?;
+        if parsed.version <= previous
+            || history.iter().any(|seen: &DupEvent| seen.id == parsed.id)
+        {
+            return Err(bad_dup());
+        }
+        previous = parsed.version;
+        history.push(parsed);
+    }
+    Ok(DupDetail { row, history })
+}
+
+pub(crate) fn dup_receipt_of(data: &Value) -> Result<DupReceipt, CustomerError> {
+    let object = data.as_object().ok_or_else(bad_receipt)?;
+    if object
+        .keys()
+        .any(|key| !["id", "status", "version", "canonicalCustomerId", "mergedCustomerId"].contains(&key.as_str()))
+    {
+        return Err(bad_receipt());
+    }
+    let receipt_opt = |key: &str| -> Result<Option<String>, CustomerError> {
+        match data.get(key) {
+            None => Ok(None),
+            Some(Value::String(value)) if valid_id(value) => Ok(Some(value.clone())),
+            _ => Err(bad_receipt()),
+        }
+    };
+    let receipt = DupReceipt {
+        id: text_req(data, "id").ok_or_else(bad_receipt)?,
+        status: text_req(data, "status").ok_or_else(bad_receipt)?,
+        version: int_req(data, "version").ok_or_else(bad_receipt)?,
+        canonical_customer_id: receipt_opt("canonicalCustomerId")?,
+        merged_customer_id: receipt_opt("mergedCustomerId")?,
+    };
+    if !valid_id(&receipt.id)
+        || !DUP_STATUSES.contains(&receipt.status.as_str())
+        || receipt.version < 1
+        || receipt.version > MAX_SAFE
+        || receipt
+            .canonical_customer_id
+            .as_deref()
+            .zip(receipt.merged_customer_id.as_deref())
+            .is_some_and(|(canonical, merged)| canonical == merged)
+    {
+        return Err(bad_receipt());
+    }
+    Ok(receipt)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupRequestIntent {
+    pub input: DupRequestInput,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DupRequestView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(DupReceipt),
+    Failed(CustomerError),
+}
+
+pub fn dup_request_view_for(
+    can_create: bool,
+    intent: Option<&DupRequestIntent>,
+    result: Option<&Result<Option<DupReceipt>, CustomerError>>,
+) -> DupRequestView {
+    if let Some(intent) = intent {
+        return match result {
+            None => DupRequestView::Sending,
+            Some(Ok(Some(outcome))) => {
+                if outcome.status == "pending"
+                    && outcome.id == format!("customer-duplicate-{}", intent.key)
+                {
+                    DupRequestView::Recorded(outcome.clone())
+                } else {
+                    DupRequestView::Failed(bad_receipt())
+                }
+            }
+            Some(Ok(None)) => DupRequestView::Sending,
+            Some(Err(error)) => DupRequestView::Failed(error.clone()),
+        };
+    }
+    if can_create {
+        DupRequestView::Ready
+    } else {
+        DupRequestView::Hidden
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DupChangeIntent {
+    pub input: DupChangeInput,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DupChangeView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(DupReceipt),
+    Failed(CustomerError),
+}
+
+pub fn dup_change_view_for(
+    row: &DupRow,
+    intent: Option<&DupChangeIntent>,
+    result: Option<&Result<Option<DupReceipt>, CustomerError>>,
+) -> DupChangeView {
+    if let Some(intent) = intent {
+        if intent.input.id == row.id
+            && intent.input.expected_version == row.version
+            && dup_allowed_actions(row).contains(&intent.input.action.as_str())
+        {
+            return match result {
+                None => DupChangeView::Sending,
+                Some(Ok(Some(outcome))) => {
+                    let status_ok = dup_action_status(&intent.input.action)
+                        == Some(outcome.status.as_str());
+                    let merge_ok = if intent.input.action == "merge" {
+                        row.merge_target().as_ref().is_some_and(|(canonical, merged)| {
+                            outcome.canonical_customer_id.as_deref() == Some(canonical.as_str())
+                                && outcome.merged_customer_id.as_deref() == Some(merged.as_str())
+                        })
+                    } else {
+                        true
+                    };
+                    if outcome.id == row.id && status_ok && merge_ok {
+                        DupChangeView::Recorded(outcome.clone())
+                    } else {
+                        DupChangeView::Failed(bad_receipt())
+                    }
+                }
+                Some(Ok(None)) => DupChangeView::Sending,
+                Some(Err(error)) => DupChangeView::Failed(error.clone()),
+            };
+        }
+        return DupChangeView::Hidden;
+    }
+    if dup_allowed_actions(row).is_empty() {
+        DupChangeView::Hidden
+    } else {
+        DupChangeView::Ready
+    }
+}
+
+pub fn dup_action_label(action: &str) -> &'static str {
+    match action {
+        "distinct" => "Distinct customers",
+        "duplicate" => "Duplicates — keep one record",
+        "merge" => "Merge duplicate records",
+        "reopen" => "Reopen review",
+        _ => "Decision",
+    }
+}
+
+fn customer_options(
+    customers: &[DupCustomer],
+    current: &str,
+    on_pick: Callback<String>,
+    disabled: bool,
+) -> Element {
+    rsx! {
+        select {
+            class: "cus-input",
+            disabled,
+            onchange: move |event| on_pick.call(event.value()),
+            option { value: "", selected: current.is_empty(), "Choose a customer" }
+            for customer in customers {
+                option {
+                    key: "{customer.id}",
+                    value: "{customer.id}",
+                    selected: current == customer.id,
+                    "{customer.name} · {customer.code}"
+                }
+            }
+        }
+    }
+}
+
+fn request_section(
+    state: &DupRequestView,
+    customers: &[DupCustomer],
+    left: &str,
+    right: &str,
+    lock_left: bool,
+    evidence: &str,
+    on_left: Callback<String>,
+    on_right: Callback<String>,
+    on_text: Callback<String>,
+    on_submit: Callback<()>,
+    on_retry: Callback<()>,
+    on_refresh: Callback<()>,
+) -> Element {
+    let pair_error = dup_pair_error(left, right);
+    let blocked = pair_error.is_some() || dup_evidence_error(evidence).is_some();
+    match state {
+        DupRequestView::Hidden => rsx! {
+            span {}
+        },
+        DupRequestView::Ready => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "Ask an independent sales manager to review two customer records. Your permission is checked again when the review is requested." }
+                label { class: "cus-support-label", "First customer" }
+                {customer_options(customers, left, on_left, lock_left)}
+                label { class: "cus-support-label", "Second customer" }
+                {customer_options(customers, right, on_right, false)}
+                label { class: "cus-support-label", "Evidence" }
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{evidence}",
+                    placeholder: "Why might these records be the same customer",
+                    oninput: move |event| on_text.call(event.value()),
+                }
+                if let Some(message) = &pair_error {
+                    if !left.is_empty() || !right.is_empty() {
+                        p { class: "cus-error", role: "alert", "{message}" }
+                    }
+                }
+                if dup_evidence_error(evidence).is_some() && !evidence.is_empty() {
+                    p { class: "cus-error", role: "alert", "{dup_evidence_error(evidence).unwrap_or_default()}" }
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: blocked,
+                        onclick: move |_| on_submit.call(()),
+                        "Request duplicate review"
+                    }
+                }
+            }
+        },
+        DupRequestView::Sending => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", role: "status", "Requesting duplicate review…" }
+                {customer_options(customers, left, on_left.clone(), true)}
+                {customer_options(customers, right, on_right.clone(), true)}
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{evidence}",
+                    disabled: true,
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: true,
+                        "Requesting…"
+                    }
+                }
+            }
+        },
+        DupRequestView::Recorded(outcome) => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Duplicate review requested" }
+                p { class: "cus-muted", "Review recorded {outcome.id} ({outcome.status}). Reload the reviews to see the new request." }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn cus-btn-ghost",
+                        type: "button",
+                        onclick: move |_| on_refresh.call(()),
+                        "Reload reviews"
+                    }
+                }
+            }
+        },
+        DupRequestView::Failed(error) => rsx! {
+            div { class: "cus-ack",
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{evidence}",
+                    disabled: true,
+                }
+                div { class: "cus-load-error",
+                    p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                    div { class: "cus-ack-actions",
+                        if retryable(error) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_retry.call(()),
+                                "Try again"
+                            }
+                        }
+                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_refresh.call(()),
+                                "Reload reviews"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn side_name(row: &DupRow, customer_id: &str) -> String {
+    if customer_id == row.left_customer_id {
+        format!("{} · {}", row.left_name, row.left_code)
+    } else {
+        format!("{} · {}", row.right_name, row.right_code)
+    }
+}
+
+fn change_section(
+    row: &DupRow,
+    state: &DupChangeView,
+    action: &str,
+    canonical: &str,
+    reason: &str,
+    submit_ok: bool,
+    on_action: Callback<String>,
+    on_canonical: Callback<String>,
+    on_text: Callback<String>,
+    on_submit: Callback<()>,
+    on_retry: Callback<()>,
+    on_refresh: Callback<()>,
+) -> Element {
+    let allowed = dup_allowed_actions(row);
+    let hidden_text = match row.status.as_str() {
+        "merged" => "This review is merged and complete.",
+        "duplicate" => "Decision recorded. An eligible independent sales manager can merge the records or reopen the review.",
+        "distinct" => "Decision recorded. An eligible independent sales manager can reopen the review.",
+        _ => "Only an eligible independent sales manager can decide this review. Your permission is checked again when the decision is saved.",
+    };
+    match state {
+        DupChangeView::Hidden => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "{hidden_text}" }
+            }
+        },
+        DupChangeView::Ready => rsx! {
+            div { class: "cus-ack",
+                label { class: "cus-support-label", "Decision" }
+                select {
+                    class: "cus-input",
+                    onchange: move |event| on_action.call(event.value()),
+                    for choice in allowed.iter() {
+                        option {
+                            key: "{choice}",
+                            value: "{choice}",
+                            selected: action == *choice,
+                            "{dup_action_label(choice)}"
+                        }
+                    }
+                }
+                if action == "duplicate" {
+                    label { class: "cus-support-label", "Customer record to keep" }
+                    select {
+                        class: "cus-input",
+                        onchange: move |event| on_canonical.call(event.value()),
+                        option {
+                            value: "{row.left_customer_id}",
+                            selected: canonical == row.left_customer_id,
+                            "{row.left_name} · {row.left_code}"
+                        }
+                        option {
+                            value: "{row.right_customer_id}",
+                            selected: canonical == row.right_customer_id,
+                            "{row.right_name} · {row.right_code}"
+                        }
+                    }
+                }
+                if action == "merge" {
+                    if let Some((keep, remove)) = row.merge_target() {
+                        p { class: "cus-muted", "Keep {side_name(row, &keep)} and merge {side_name(row, &remove)} into it." }
+                    }
+                }
+                label { class: "cus-support-label", "Reason" }
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{reason}",
+                    placeholder: "Why is this decision being recorded",
+                    oninput: move |event| on_text.call(event.value()),
+                }
+                if dup_reason_error(reason).is_some() && !reason.is_empty() {
+                    p { class: "cus-error", role: "alert", "{dup_reason_error(reason).unwrap_or_default()}" }
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: !submit_ok,
+                        onclick: move |_| on_submit.call(()),
+                        "Save decision"
+                    }
+                }
+            }
+        },
+        DupChangeView::Sending => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", role: "status", "Saving decision…" }
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{reason}",
+                    disabled: true,
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: true,
+                        "Saving…"
+                    }
+                }
+            }
+        },
+        DupChangeView::Recorded(outcome) => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Decision recorded" }
+                p { class: "cus-muted", "Review recorded {outcome.id} ({outcome.status}). Reload the reviews to see the updated record." }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn cus-btn-ghost",
+                        type: "button",
+                        onclick: move |_| on_refresh.call(()),
+                        "Reload reviews"
+                    }
+                }
+            }
+        },
+        DupChangeView::Failed(error) => rsx! {
+            div { class: "cus-ack",
+                textarea {
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{reason}",
+                    disabled: true,
+                }
+                div { class: "cus-load-error",
+                    p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                    div { class: "cus-ack-actions",
+                        if retryable(error) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_retry.call(()),
+                                "Try again"
+                            }
+                        }
+                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_refresh.call(()),
+                                "Reload reviews"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn local_change_state(
+    row: &DupRow,
+    intent: Option<&DupChangeIntent>,
+    local: Option<&CustomerError>,
+    result: Option<&Result<Option<DupReceipt>, CustomerError>>,
+) -> DupChangeView {
+    if intent.is_none() {
+        if let Some(error) = local {
+            if !dup_allowed_actions(row).is_empty() {
+                return DupChangeView::Failed(error.clone());
+            }
+        }
+    }
+    dup_change_view_for(row, intent, result)
+}
+
+#[allow(non_snake_case)]
+pub fn DupReview(
+    port: Arc<dyn CustomerPort>,
+    review_id: String,
+    on_refresh: Callback<()>,
+) -> Element {
+    let want = review_id.clone();
+    let load_port = port.clone();
+    let load = use_resource(move || {
+        let p = load_port.clone();
+        let want = want.clone();
+        async move {
+            let org = p.active_organization();
+            let outcome = p.get_duplicate(&want).await;
+            if org_changed(&org, &p.active_organization()) {
+                Err(stale_org_error())
+            } else {
+                outcome
+            }
+        }
+    });
+    let mut change_intent = use_signal(|| None::<DupChangeIntent>);
+    let mut change_local = use_signal(|| None::<CustomerError>);
+    let mut ch_action = use_signal(String::new);
+    let mut ch_canonical = use_signal(String::new);
+    let mut ch_reason = use_signal(String::new);
+    let change_port = port.clone();
+    let change_submit = use_resource(move || {
+        let p = change_port.clone();
+        async move {
+            match change_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p.change_duplicate(&intent.input, &intent.key).await.map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got = load.read();
+    let got_change = change_submit.read();
+    let retry_load = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let retry_change = Callback::new(move |_: ()| {
+        let mut c = change_submit;
+        c.restart();
+    });
+    match view((*got).as_ref()) {
+        View::Wait => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "Loading duplicate review…" }
+            }
+        },
+        View::Fail(error) => rsx! {
+            div { class: "cus-ack",
+                { fail_block(error, retry_load) }
+            }
+        },
+        View::Ready(None) => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "That duplicate review was not found." }
+            }
+        },
+        View::Ready(Some(detail)) => {
+            let detail = detail.clone();
+            let row = detail.row.clone();
+            let allowed = dup_allowed_actions(&row);
+            let picked_action = ch_action.read().clone();
+            let action_now = if allowed.contains(&picked_action.as_str()) {
+                picked_action.clone()
+            } else {
+                allowed.first().copied().unwrap_or_default().to_owned()
+            };
+            let picked_canonical = ch_canonical.read().clone();
+            let canonical_now = if picked_canonical == row.left_customer_id
+                || picked_canonical == row.right_customer_id
+            {
+                picked_canonical.clone()
+            } else {
+                row.left_customer_id.clone()
+            };
+            let reason_now = ch_reason.read().clone();
+            let state = local_change_state(
+                &row,
+                change_intent.read().as_ref(),
+                change_local.read().as_ref(),
+                (*got_change).as_ref(),
+            );
+            let submit_ok = dup_change_input_for(
+                &row,
+                &action_now,
+                Some(&canonical_now),
+                &reason_now,
+            )
+            .is_ok();
+            let row_now = row.clone();
+            let history_now = detail.history.clone();
+            let on_action = Callback::new(move |text: String| {
+                ch_action.set(text);
+                change_local.set(None);
+            });
+            let on_canonical = Callback::new(move |text: String| {
+                ch_canonical.set(text);
+                change_local.set(None);
+            });
+            let on_text = Callback::new(move |text: String| {
+                ch_reason.set(text);
+                change_local.set(None);
+            });
+            let on_submit = Callback::new(move |_: ()| {
+                let action = ch_action.read().clone();
+                let allowed_now = dup_allowed_actions(&row_now);
+                let action = if allowed_now.contains(&action.as_str()) {
+                    action
+                } else {
+                    allowed_now.first().copied().unwrap_or_default().to_owned()
+                };
+                let canonical = ch_canonical.read().clone();
+                let canonical = if canonical == row_now.left_customer_id
+                    || canonical == row_now.right_customer_id
+                {
+                    canonical
+                } else {
+                    row_now.left_customer_id.clone()
+                };
+                match dup_change_input_for(
+                    &row_now,
+                    &action,
+                    Some(&canonical),
+                    &ch_reason.read(),
+                ) {
+                    Err(error) => change_local.set(Some(error)),
+                    Ok(input) => {
+                        let key = match change_intent.read().as_ref() {
+                            Some(old) if old.input == input => Some(old.key.clone()),
+                            _ => dup_change_key(),
+                        };
+                        match key {
+                            Some(key) => {
+                                change_local.set(None);
+                                change_intent.set(Some(DupChangeIntent { input, key }));
+                                let mut c = change_submit;
+                                c.restart();
+                            }
+                            None => change_local.set(Some(entropy_error())),
+                        }
+                    }
+                }
+            });
+            rsx! {
+                div { class: "cus-ack",
+                    p { class: "cus-note-meta", "{row.left_name} · {row.left_code} · {row.left_status}" }
+                    if dup_shows_tax_registration(&row) {
+                        if let Some(tax) = &row.left_tax_registration {
+                            p { class: "cus-note-meta", "Tax registration {tax}" }
+                        }
+                    }
+                    p { class: "cus-note-meta", "{row.right_name} · {row.right_code} · {row.right_status}" }
+                    if dup_shows_tax_registration(&row) {
+                        if let Some(tax) = &row.right_tax_registration {
+                            p { class: "cus-note-meta", "Tax registration {tax}" }
+                        }
+                    }
+                    p { class: "cus-note-body", "{row.evidence}" }
+                    p { class: "cus-muted", "Status {row.status} · version {row.version} · requested by {row.created_by}" }
+                    if let Some(keep) = &row.canonical_customer_id {
+                        p { class: "cus-muted", "Record to keep {side_name(&row, keep)}" }
+                    }
+                    if let Some(reviewer) = &row.reviewed_by {
+                        p { class: "cus-muted", "Decided by {reviewer}" }
+                    }
+                    if !history_now.is_empty() {
+                        div {
+                            for entry in history_now.iter() {
+                                div { key: "{entry.id}", class: "cus-note-history",
+                                    p { class: "cus-note-meta",
+                                        "Version {entry.version} · {entry.action} · {entry.actor_id} · {entry.reason}"
+                                    }
+                                    if let Some(keep) = &entry.canonical_customer_id {
+                                        p { class: "cus-note-meta", "Record to keep {side_name(&row, keep)}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    { change_section(&row, &state, &action_now, &canonical_now, &reason_now, submit_ok, on_action, on_canonical, on_text, on_submit, retry_change, on_refresh) }
+                }
+            }
+        }
+    }
+}
+
+fn local_request_state(
+    can_create: bool,
+    intent: Option<&DupRequestIntent>,
+    local: Option<&CustomerError>,
+    result: Option<&Result<Option<DupReceipt>, CustomerError>>,
+) -> DupRequestView {
+    if intent.is_none() {
+        if let Some(error) = local {
+            return DupRequestView::Failed(error.clone());
+        }
+    }
+    dup_request_view_for(can_create, intent, result)
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerDuplicates(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
+    dup_body(port, Some(holding_slug), None)
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerDuplicatesFor(port: Arc<dyn CustomerPort>, customer_id: String) -> Element {
+    dup_body(port, None, Some(customer_id))
+}
+
+fn dup_body(
+    port: Arc<dyn CustomerPort>,
+    holding_slug: Option<String>,
+    only_customer: Option<String>,
+) -> Element {
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
+    let load = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.list_duplicates().await;
+        let outcome = if org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (stamp, outcome)
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut request_intent = use_signal(|| None::<DupRequestIntent>);
+    let mut request_local = use_signal(|| None::<CustomerError>);
+    let left_seed = only_customer.clone();
+    let mut left_pick = use_signal(move || left_seed.clone().unwrap_or_default());
+    let mut right_pick = use_signal(String::new);
+    let mut evidence = use_signal(String::new);
+    let request_port = port.clone();
+    let request_submit = use_resource(move || {
+        let p = request_port.clone();
+        async move {
+            match request_intent.read().clone() {
+                Some(intent) => {
+                    let org = p.active_organization();
+                    let outcome = p.request_duplicate(&intent.input, &intent.key).await.map(Some);
+                    if org_changed(&org, &p.active_organization()) {
+                        Err(stale_org_error())
+                    } else {
+                        outcome
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got = load.read();
+    let got_request = request_submit.read();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_picked = picked;
+            next_picked.set(None);
+            let mut next_request_intent = request_intent;
+            next_request_intent.set(None);
+            let mut next_request_local = request_local;
+            next_request_local.set(None);
+        }
+    }
+    let fresh_load = match (*got).as_ref() {
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
+        _ => None,
+    };
+    let retry_load = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        picked.set(None);
+        request_intent.set(None);
+        request_local.set(None);
+        let mut s = request_submit;
+        s.restart();
+        let mut r = load;
+        r.restart();
+    });
+    let retry_request = Callback::new(move |_: ()| {
+        let mut s = request_submit;
+        s.restart();
+    });
+    match view(fresh_load) {
+        View::Wait => rsx! {
+            div { class: "cus-notes",
+                p { class: "cus-muted", "Loading duplicate reviews…" }
+            }
+        },
+        View::Fail(error) => rsx! {
+            div { class: "cus-notes",
+                { fail_block(error, retry_load) }
+            }
+        },
+        View::Ready(loaded) => {
+            let loaded = loaded.clone();
+            let fixed = only_customer.clone();
+            let state = local_request_state(
+                dup_can_create(loaded.can_create, &loaded.customers, fixed.as_deref()),
+                request_intent.read().as_ref(),
+                request_local.read().as_ref(),
+                (*got_request).as_ref(),
+            );
+            let customers_now = loaded.customers.clone();
+            let rows_now = dup_rows_for(&loaded.rows, fixed.as_deref());
+            let picked_now = picked.read().clone();
+            let left_now = left_pick.read().clone();
+            let right_now = right_pick.read().clone();
+            let evidence_now = evidence.read().clone();
+            let on_left = Callback::new(move |text: String| {
+                left_pick.set(text);
+                request_local.set(None);
+            });
+            let on_right = Callback::new(move |text: String| {
+                right_pick.set(text);
+                request_local.set(None);
+            });
+            let on_text = Callback::new(move |text: String| {
+                evidence.set(text);
+                request_local.set(None);
+            });
+            let lock_left = fixed.is_some();
+            let fixed_left = fixed.clone().unwrap_or_default();
+            let on_submit = Callback::new(move |_: ()| {
+                let input = DupRequestInput {
+                    left_customer_id: if fixed_left.is_empty() {
+                        left_pick.read().clone()
+                    } else {
+                        fixed_left.clone()
+                    },
+                    right_customer_id: right_pick.read().clone(),
+                    evidence: evidence.read().clone(),
+                };
+                let key = match request_intent.read().as_ref() {
+                    Some(old) if old.input == input => Some(old.key.clone()),
+                    _ => dup_request_key(),
+                };
+                match key {
+                    Some(key) => {
+                        request_local.set(None);
+                        request_intent.set(Some(DupRequestIntent { input, key }));
+                        let mut s = request_submit;
+                        s.restart();
+                    }
+                    None => request_local.set(Some(entropy_error())),
+                }
+            });
+            let on_pick = Callback::new(move |id: String| {
+                picked.set(Some(id));
+            });
+            let detail_port = port.clone();
+            let empty_text = if fixed.is_some() {
+                "No duplicate reviews for this customer yet."
+            } else {
+                "No duplicate reviews yet"
+            };
+            rsx! {
+                div { class: "cus-notes",
+                    if let Some(slug) = &holding_slug {
+                        div { class: "cus-head",
+                            p { class: "cus-eyebrow", "Customer duplicates" }
+                            p { class: "cus-muted", "{slug}" }
+                        }
+                    }
+                    if rows_now.is_empty() {
+                        div { class: "cus-empty",
+                            p { class: "cus-empty-title", "{empty_text}" }
+                            p { class: "cus-muted", "Reviews requested for this company will appear here." }
+                        }
+                    }
+                    div { class: "cus-rows",
+                        for row in rows_now.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if picked_now.as_deref() == Some(row.id.as_str()) { "cus-row cus-row-active" } else { "cus-row" },
+                                aria_pressed: if picked_now.as_deref() == Some(row.id.as_str()) { "true" } else { "false" },
+                                onclick: move |_| on_pick.call(row.id.clone()),
+                                span {
+                                    span { class: "cus-row-title", "{row.left_name} / {row.right_name}" }
+                                    span { class: "cus-row-sub", "{row.status} · {row.left_code} / {row.right_code}" }
+                                }
+                                span { class: "cus-row-amount", "v{row.version}" }
+                            }
+                        }
+                    }
+                    if let Some(review_id) = &picked_now {
+                        if rows_now.iter().any(|row| &row.id == review_id) {
+                            div { key: "dup-{review_id}",
+                                { DupReview(detail_port.clone(), review_id.clone(), refresh) }
+                            }
+                        }
+                    }
+                    { request_section(&state, &customers_now, &left_now, &right_now, lock_left, &evidence_now, on_left, on_right, on_text, on_submit, retry_request, refresh) }
+                }
+            }
+        }
+    }
+}
+
+fn dup_rows_for(rows: &[DupRow], only_customer: Option<&str>) -> Vec<DupRow> {
+    rows.iter()
+        .filter(|row| {
+            only_customer
+                .is_none_or(|id| row.left_customer_id == id || row.right_customer_id == id)
+        })
+        .cloned()
+        .collect()
+}
+
+fn dup_can_create(
+    can_create: bool,
+    customers: &[DupCustomer],
+    only_customer: Option<&str>,
+) -> bool {
+    can_create
+        && only_customer.is_none_or(|id| customers.iter().any(|customer| customer.id == id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn customer(id: &str) -> DupCustomer {
+        DupCustomer {
+            id: id.to_owned(),
+            name: format!("Name {id}"),
+            code: format!("CODE-{id}"),
+            tax_registration: None,
+            version: 1,
+        }
+    }
+
+    fn row(left: &str, right: &str) -> DupRow {
+        DupRow {
+            id: format!("rev-{left}-{right}"),
+            company_id: "co-1".to_owned(),
+            left_customer_id: left.to_owned(),
+            right_customer_id: right.to_owned(),
+            left_name: format!("Name {left}"),
+            right_name: format!("Name {right}"),
+            left_code: format!("CODE-{left}"),
+            right_code: format!("CODE-{right}"),
+            left_tax_registration: None,
+            right_tax_registration: None,
+            left_status: "active".to_owned(),
+            right_status: "active".to_owned(),
+            left_merged_into_id: None,
+            right_merged_into_id: None,
+            status: "pending".to_owned(),
+            canonical_customer_id: None,
+            evidence: "Possible duplicate registration".to_owned(),
+            created_by: "u1".to_owned(),
+            reviewed_by: None,
+            version: 1,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            actor_eligible: true,
+            can_review: true,
+            can_reopen: false,
+            can_merge: false,
+        }
+    }
+
+    #[test]
+    fn rows_for_none_keeps_all() {
+        let rows = vec![row("c1", "c2"), row("c2", "c3")];
+        assert_eq!(dup_rows_for(&rows, None).len(), 2);
+    }
+
+    #[test]
+    fn rows_for_matches_left_and_right_sides() {
+        let rows = vec![row("c1", "c2"), row("c3", "c2"), row("c3", "c4")];
+        let found = dup_rows_for(&rows, Some("c2"));
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|seen| seen.left_customer_id == "c2" || seen.right_customer_id == "c2"));
+    }
+
+    #[test]
+    fn can_create_workspace_follows_server_flag() {
+        let customers = vec![customer("c1")];
+        assert!(dup_can_create(true, &customers, None));
+        assert!(!dup_can_create(false, &customers, None));
+    }
+
+    #[test]
+    fn can_create_fixed_requires_listed_customer() {
+        let customers = vec![customer("c1")];
+        assert!(dup_can_create(true, &customers, Some("c1")));
+        assert!(!dup_can_create(true, &customers, Some("c9")));
+        assert!(!dup_can_create(false, &customers, Some("c1")));
+    }
+}

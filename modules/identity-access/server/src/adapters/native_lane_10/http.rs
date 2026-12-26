@@ -15,11 +15,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::application::{AccountAccessRead, AccountAccessReadRequest, execute};
-use super::domain::invalid;
+use super::domain::{forbidden, invalid, valid_id as domain_valid_id};
 use super::postgres::PgAccountAccessRead;
 
 const BODY_LIMIT: usize = 8 * 1024;
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 pub const READ_PATH: &str = "/api/v1/holdings/{holding_slug}/identity-access/account-access-read";
 
@@ -48,7 +49,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -57,7 +58,7 @@ fn valid_slug(value: &str) -> bool {
 fn valid_company(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -190,6 +191,9 @@ async fn read(
             .filter(|value| valid_company(value))
             .ok_or_else(invalid)?
             .to_owned();
+        let actor = unique_header(request.headers(), CONTEXT_USER)?
+            .filter(|value| domain_valid_id(value))
+            .map(str::to_owned);
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -198,6 +202,17 @@ async fn read(
             .map_err(|_| invalid())?;
         let request: AccountAccessReadRequest =
             serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if let AccountAccessReadRequest::RecoveryAccountEmail { user_id }
+        | AccountAccessReadRequest::RecoveryLatestJob { user_id } = &request
+        {
+            let actor = actor.as_deref().ok_or_else(invalid)?;
+            if !reader.actor_exists(actor).await? {
+                return Err(forbidden());
+            }
+            if user_id != actor {
+                return Err(forbidden());
+            }
+        }
         let kind = request.kind().as_str();
         let value = execute(reader.as_ref(), &company, request).await?;
         Ok::<_, BusinessError>(serde_json::json!({"kind":kind,"value":value.into_json()}))
@@ -271,6 +286,13 @@ mod tests {
             assert_eq!(user_id, "u1");
             Box::pin(async move { Ok(Some("job_1".into())) })
         }
+        fn actor_exists<'a>(&'a self, user_id: &'a str) -> AccountAccessReadFuture<'a, bool> {
+            if self.fail {
+                return Box::pin(async { Err(unavailable()) });
+            }
+            let known = user_id == "u1";
+            Box::pin(async move { Ok(known) })
+        }
     }
 
     fn probe(fail: bool) -> Arc<Probe> {
@@ -301,7 +323,30 @@ mod tests {
             .header("host", host)
             .header("content-type", "application/json");
         if let Some(company) = company {
-            builder = builder.header("x-erpx-context-company", company);
+            builder = builder
+                .header("x-erpx-context-company", company)
+                .header("x-erpx-context-user", "u1");
+        }
+        builder.body(Body::from(body.to_owned())).expect("request")
+    }
+
+    fn request_with_actor(
+        host: &str,
+        slug: &str,
+        company: &str,
+        user: Option<&str>,
+        body: &str,
+    ) -> Request {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(format!(
+                "http://127.0.0.1:3100/api/v1/holdings/{slug}/identity-access/account-access-read"
+            ))
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header("x-erpx-context-company", company);
+        if let Some(user) = user {
+            builder = builder.header("x-erpx-context-user", user);
         }
         builder.body(Body::from(body.to_owned())).expect("request")
     }
@@ -459,6 +504,71 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn pre_auth_kinds_do_not_require_an_actor() {
+        let app = build_app(probe(false));
+        let response = app
+            .clone()
+            .oneshot(request_with_actor(
+                "acme.example.test",
+                "acme",
+                "c1",
+                None,
+                EMAIL_BODY,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let token_body = r#"{"kind":"invitation_by_token","token_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","now":1700000000000}"#;
+        let response = app
+            .clone()
+            .oneshot(request_with_actor(
+                "acme.example.test",
+                "acme",
+                "c1",
+                None,
+                token_body,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .clone()
+            .oneshot(request_with_actor(
+                "acme.example.test",
+                "acme",
+                "platform",
+                None,
+                r#"{"kind":"recovery_account_email","user_id":"u1"}"#,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let response = app
+            .clone()
+            .oneshot(request_with_actor(
+                "acme.example.test",
+                "acme",
+                "platform",
+                Some("u2"),
+                r#"{"kind":"recovery_account_email","user_id":"u2"}"#,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = app
+            .oneshot(request_with_actor(
+                "acme.example.test",
+                "acme",
+                "platform",
+                Some("u1"),
+                r#"{"kind":"recovery_account_email","user_id":"u2"}"#,
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

@@ -6,11 +6,11 @@
 //! `leave.policy.manage` is checked from the context permissions
 //! header, as the route's `requireCompanyAuthority` did server-side.
 
-use super::application::{LeaveAdminCommandPort, LeaveAdminFuture, LeaveAdminRead};
+use super::application::{LeaveAdminCommandPort, LeaveAdminRead};
 use super::domain::{
     LeaveAdminActor, LeaveAdminTarget, MAX_BODY, company_authority_required, configuration_invalid,
-    forbidden, invalid, not_found, origin_forbidden, parse_admin_input, unavailable, valid_id,
-    valid_origin, valid_slug,
+    forbidden, invalid, not_found, origin_forbidden, parse_admin_input, valid_id, valid_origin,
+    valid_slug,
 };
 use super::postgres::PgLeaveAdminRead;
 use erpx_platform_runtime_server::public::http_support::{
@@ -45,8 +45,10 @@ impl LeaveAdminPorts {
     }
 }
 
+type Targets = BTreeMap<(String, String), (LeaveAdminTarget, Arc<LeaveAdminPorts>)>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (LeaveAdminTarget, Arc<LeaveAdminPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -109,7 +111,7 @@ fn actor(headers: &HeaderMap) -> Result<LeaveAdminActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (LeaveAdminTarget, Arc<LeaveAdminPorts>)>,
-) -> Result<BTreeMap<(String, String), (LeaveAdminTarget, Arc<LeaveAdminPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -132,7 +134,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(targets: BTreeMap<(String, String), (LeaveAdminTarget, Arc<LeaveAdminPorts>)>) -> Router {
+fn finish(targets: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/leave/admin",
@@ -219,10 +221,10 @@ async fn command(
     let headers = request.headers().clone();
     let result = async {
         let (target, ports) = ports_for(&state, &headers, &slug)?;
-        if let Some(origin) = unique(&headers, ORIGIN_HEADER)? {
-            if origin != target.origin {
-                return Err(origin_forbidden());
-            }
+        if let Some(origin) = unique(&headers, ORIGIN_HEADER)?
+            && origin != target.origin
+        {
+            return Err(origin_forbidden());
         }
         // Retained route order: Origin, key presence, schema parse, then
         // work-context/permission. Key format (8..180) stays with the
@@ -252,6 +254,8 @@ async fn command(
 
 #[cfg(test)]
 mod tests {
+    use super::super::application::LeaveAdminFuture;
+    use super::super::domain::unavailable;
     use super::*;
 
     struct FakeRead;

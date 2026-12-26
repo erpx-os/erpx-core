@@ -2,6 +2,7 @@
 //! subtree: delegates to the inventory initial-physical read/command
 //! backends (identical owner units and wire shapes) and maps their
 //! Values onto the POS domain view/receipt types.
+#![cfg(feature = "private-field-api")]
 use erpx_inventory_server::public::native_initial_physical_commands::{
     CountActionInput, FlowAssignInput,
 };

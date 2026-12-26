@@ -165,10 +165,10 @@ pub fn derive_parts_draft(
         || !(1..=SAFE).contains(&facts.quantity_milli)
         || !(1..=SAFE).contains(&facts.value_minor)
         || !(0..=SAFE).contains(&facts.consumption_at.get())
-        || facts.reason.len() > reason_scalars * 4
+        || facts.reason.chars().count() > reason_scalars * 4
         || facts.reason.chars().count() > reason_scalars
         || config.currency != config.base_currency
-        || config.entry_date.len() != 10
+        || config.entry_date.chars().count() != 10
         || !time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
             .is_ok_and(|format| time::Date::parse(&config.entry_date, &format).is_ok())
     {

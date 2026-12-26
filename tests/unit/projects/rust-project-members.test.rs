@@ -4,7 +4,8 @@
 //! which is outside the worker allowed paths and is lead-owned. The in-crate
 //! `#[cfg(test)]` modules cover the same facts without registration.
 use erpx_projects_server::public::project_members::{
-    ProjectMemberFuture, ProjectMemberRepository, ProjectMemberScope, read_project_members,
+    ProjectMemberFuture, ProjectMemberRepository, ProjectMemberRoster, ProjectMemberScope,
+    read_project_members,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::json;
@@ -12,31 +13,54 @@ use serde_json::json;
 struct Repo(Vec<String>);
 
 impl ProjectMemberRepository for Repo {
-    fn user_ids<'a>(
+    fn roster<'a>(
         &'a self,
         _: &'a ProjectMemberScope,
-    ) -> ProjectMemberFuture<'a, Vec<String>> {
-        Box::pin(async move { Ok(self.0.clone()) })
+    ) -> ProjectMemberFuture<'a, ProjectMemberRoster> {
+        let roster = ProjectMemberRoster {
+            user_ids: self.0.clone(),
+            owner_user_id: Some("owner".into()),
+        };
+        Box::pin(async move { Ok(roster) })
     }
 }
 
 #[tokio::test]
 async fn member_roster_matches_retained_wire_payload() {
     let scope = ProjectMemberScope::new("company", "project").unwrap();
-    let members = read_project_members(
+    let reply = read_project_members(
         &scope,
         &Repo(vec!["owner".into(), "member".into(), "reviewer".into()]),
     )
     .await
     .unwrap();
     assert_eq!(
-        serde_json::to_value(members).unwrap(),
+        serde_json::to_value(reply.members).unwrap(),
         json!([
             {"user_id": "owner"},
             {"user_id": "member"},
             {"user_id": "reviewer"}
         ])
     );
+    assert!(!reply.is_owner);
+    assert!(!reply.can_write);
+}
+
+#[tokio::test]
+async fn member_viewer_proof_follows_owner_and_write_fact() {
+    let repo = Repo(vec!["owner".into(), "member".into()]);
+    let owner_scope = ProjectMemberScope::new("company", "project")
+        .unwrap()
+        .with_viewer("owner", true);
+    let reply = read_project_members(&owner_scope, &repo).await.unwrap();
+    assert!(reply.is_owner);
+    assert!(reply.can_write);
+    let member_scope = ProjectMemberScope::new("company", "project")
+        .unwrap()
+        .with_viewer("member", true);
+    let reply = read_project_members(&member_scope, &repo).await.unwrap();
+    assert!(!reply.is_owner);
+    assert!(!reply.can_write);
 }
 
 #[tokio::test]
@@ -52,10 +76,10 @@ async fn invalid_stored_identity_fails_closed() {
 async fn repository_failure_propagates_without_fallback() {
     struct Broken;
     impl ProjectMemberRepository for Broken {
-        fn user_ids<'a>(
+        fn roster<'a>(
             &'a self,
             _: &'a ProjectMemberScope,
-        ) -> ProjectMemberFuture<'a, Vec<String>> {
+        ) -> ProjectMemberFuture<'a, ProjectMemberRoster> {
             Box::pin(async { Err(BusinessError::invalid("BROKEN", "broken")) })
         }
     }

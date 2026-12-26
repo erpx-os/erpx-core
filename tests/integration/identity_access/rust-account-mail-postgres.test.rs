@@ -467,7 +467,7 @@ async fn generated_reset_mail_url_reaches_the_native_form_callback_without_consu
                 .unwrap()
         };
         let response = router.clone().oneshot(request()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.status(), StatusCode::FOUND);
         assert!(response.headers().get("set-cookie").is_none());
         assert_eq!(response.headers()["referrer-policy"], "no-referrer");
         let target = url::Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();

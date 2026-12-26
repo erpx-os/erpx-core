@@ -13,9 +13,6 @@
 //! consumption receipt writer/read model, and Files/Records evidence binding
 //! for completion/waiver certificates.
 //!
-//! Package purchase command enforcement, worker startup, work projection,
-//! executive evidence and every other Learning workflow remain in the retained
-//! TypeScript owner until their native slices are implemented.
 mod adapters;
 mod application;
 mod domain;

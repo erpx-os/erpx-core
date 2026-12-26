@@ -49,6 +49,15 @@ use sqlx::PgConnection;
 
 type Error = PgTransactionError<BusinessError>;
 
+pub struct SupportTicketStaffTaskInput<'a> {
+    pub catalogue: &'a CommercialCatalogue,
+    pub project_mode: PackageEnforcementMode,
+    pub work_mode: PackageEnforcementMode,
+    pub scheduled_release: bool,
+    pub task: &'a RecordId,
+    pub now: TimestampMillis,
+}
+
 /// TS `taskGrant` (`records_rd_source_policy_assignment_grant`):
 /// assignment active, principal active, role allows `records.read`.
 /// Binds `[assignment, company, user, role, now, now]`, matching the
@@ -86,13 +95,16 @@ async fn assignment_granted(
 pub async fn support_ticket_staff_task_purchase_access(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
-    catalogue: &CommercialCatalogue,
-    project_mode: PackageEnforcementMode,
-    work_mode: PackageEnforcementMode,
-    scheduled_release: bool,
-    task: &RecordId,
-    now: TimestampMillis,
+    input: SupportTicketStaffTaskInput<'_>,
 ) -> Result<(), Error> {
+    let SupportTicketStaffTaskInput {
+        catalogue,
+        project_mode,
+        work_mode,
+        scheduled_release,
+        task,
+        now,
+    } = input;
     current.require_permission("records.read")?;
     let company = &current.selection().workspace().company_id;
     if !assignment_granted(connection, current, company, now).await? {
@@ -136,13 +148,16 @@ pub async fn support_ticket_staff_task_purchase_access(
 pub async fn support_ticket_staff_task_origin_visible(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
-    catalogue: &CommercialCatalogue,
-    project_mode: PackageEnforcementMode,
-    work_mode: PackageEnforcementMode,
-    scheduled_release: bool,
-    task: &RecordId,
-    now: TimestampMillis,
+    input: SupportTicketStaffTaskInput<'_>,
 ) -> Result<bool, Error> {
+    let SupportTicketStaffTaskInput {
+        catalogue,
+        project_mode,
+        work_mode,
+        scheduled_release,
+        task,
+        now,
+    } = input;
     current.require_permission("records.read")?;
     let company = &current.selection().workspace().company_id;
     if !assignment_granted(connection, current, company, now).await? {

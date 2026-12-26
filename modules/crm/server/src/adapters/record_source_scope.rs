@@ -40,7 +40,6 @@ fn has(actor: &CrmRecordSourceActor, permission: &str) -> bool {
 
 /// Owner-planned clock CTE head retired from `purchases.ts` (family-18).
 macro_rules! crm_clock_cte { () => { r#" AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"# }; }
-pub const CLOCK_CTE: &str = crm_clock_cte!();
 
 macro_rules! crm_assign_crm_authority { () => { r#"EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=crm_authority.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
@@ -75,12 +74,9 @@ macro_rules! crm_history_projection_sales { () => { r#"((EXISTS(SELECT 1 FROM (S
 /// Assignment-scoped EXISTS guard over the `crm_authority` projection,
 /// retired from `purchases.ts` (family-18). Binds stay with the caller.
 macro_rules! crm_assignment_scope_exists { () => { concat!("EXISTS(SELECT 1 FROM (SELECT crm_source.company_id,COALESCE(crm_source.branch_id,?::text) branch_id,COALESCE(crm_source.department_id,?::text) department_id) crm_authority WHERE ", crm_assign_crm_authority!(), ")") }; }
-pub const ASSIGNMENT_SCOPE_EXISTS: &str = crm_assignment_scope_exists!();
 
 /// Six-table native identity union retired from `record-purchases.ts`.
 macro_rules! crm_native_ids { () => { r#"SELECT id FROM crm_leads UNION ALL SELECT id FROM crm_lead_activities UNION ALL SELECT id FROM crm_opportunities UNION ALL SELECT id FROM crm_accounts UNION ALL SELECT id FROM crm_contacts UNION ALL SELECT id FROM crm_guest_links"# }; }
-pub const NATIVE_IDS: &str = crm_native_ids!();
-
 /// Valid-lead projection retired from `record-purchases.ts` (family-18).
 macro_rules! crm_valid_leads {
     () => {
@@ -95,12 +91,8 @@ macro_rules! crm_valid_leads {
         )
     };
 }
-pub const VALID_LEADS: &str = crm_valid_leads!();
-
 /// Six-arm record-row union retired from `record-purchases.ts` (family-18).
 macro_rules! crm_record_rows { () => { concat!("SELECT lead.id,'lead' kind,lead.id target_id,lead.company_id,lead.branch_id,lead.department_id,NULL::text created_by,NULL::text account_id,NULL::text contact_id FROM (", crm_valid_leads!(), ") lead\n UNION ALL SELECT activity.id,'activity',activity.id,activity.company_id,activity.branch_id,activity.department_id,NULL,NULL,NULL FROM (", crm_activity_rows!(), ") activity JOIN (", crm_valid_leads!(), ") lead ON lead.id=(SELECT lead_id FROM crm_lead_activities WHERE id=activity.id) AND lead.company_id=activity.company_id\n UNION ALL SELECT opportunity.id,'lead',lead.id,lead.company_id,lead.branch_id,lead.department_id,NULL,NULL,NULL FROM crm_opportunities opportunity JOIN (", crm_valid_leads!(), ") lead ON lead.id=opportunity.lead_id\n UNION ALL SELECT account.id,'account',account.id,account.company_id,NULL,NULL,account.created_by,account.id,NULL FROM (", crm_account_rows!(), ") account\n UNION ALL SELECT contact.id,'contact',contact.id,contact.company_id,NULL,NULL,contact.created_by,NULL,contact.id FROM (", crm_contact_rows!(), ") contact\n UNION ALL SELECT link.id,'guest-link',link.id,link.company_id,link.branch_id,NULL,link.created_by,NULL,native.contact_id FROM (", crm_guest_link_rows!(), ") link JOIN crm_guest_links native ON native.id=link.id") }; }
-pub const RECORD_ROWS: &str = crm_record_rows!();
-
 macro_rules! crm_case_tail { () => { concat!("\n AND CASE WHEN crm_source.kind IN ('lead','activity') THEN (?::text IS NULL OR crm_source.branch_id=?) AND (?::text IS NULL OR crm_source.department_id=?) ELSE (?::text IS NULL OR crm_source.created_by=? OR EXISTS(SELECT 1 FROM (", crm_valid_leads!(), ") scoped_lead JOIN crm_leads native ON native.id=scoped_lead.id WHERE scoped_lead.company_id=crm_source.company_id AND (native.account_id=crm_source.account_id OR native.contact_id=crm_source.contact_id) AND scoped_lead.branch_id=? AND (?::text IS NULL OR scoped_lead.department_id=?))) END\n AND ", crm_assignment_scope_exists!(), "\n AND (crm_source.kind<>'guest-link' OR (") }; }
 
 macro_rules! crm_guest_link_pms {
@@ -425,13 +417,13 @@ mod tests {
         );
         assert!(balanced(LEAD_PROJECTION_SCOPE));
         assert_eq!(
-            CLOCK_CTE,
+            crm_clock_cte!(),
             " AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)"
         );
-        assert!(VALID_LEADS.starts_with(
+        assert!(crm_valid_leads!().starts_with(
             "SELECT lead.* FROM (SELECT lead.id,lead.company_id,lead.branch_id,lead.department_id,"
         ));
-        assert!(RECORD_ROWS.contains("UNION ALL SELECT activity.id,'activity'"));
+        assert!(crm_record_rows!().contains("UNION ALL SELECT activity.id,'activity'"));
         assert_eq!(
             read_statement("crm_rd_source_scope_records")
                 .expect("registered")

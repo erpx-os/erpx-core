@@ -242,8 +242,8 @@ pub fn validate_expense_mapping_input(
     let trimmed = |value: &str| value.trim().to_owned();
     let reason = trimmed(&input.reason);
     let currency_ok =
-        input.currency.len() == 3 && input.currency.bytes().all(|byte| byte.is_ascii_uppercase());
-    let context_ok = input.context_key.len() == 64
+        input.currency.chars().count() == 3 && input.currency.bytes().all(|byte| byte.is_ascii_uppercase());
+    let context_ok = input.context_key.chars().count() == 64
         && input
             .context_key
             .bytes()

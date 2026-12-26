@@ -16,7 +16,9 @@ use erpx_identity_access_server::public::{
     },
     work_context::HoldingWorkspaceRequest,
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource,
     RecordId, TimestampMillis,
@@ -158,95 +160,72 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketCommand<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let expected_company = self.company.clone();
-        let holding = self.holding.clone();
-        let company = self.company.clone();
-        let catalogue = self.catalogue.clone();
-        let clock = self.clock.clone();
         let permission = match &input {
             SupportTicketCreate::Order { .. } => {
                 WorkPermissionRequirement::Exact("support.create".into())
             }
             _ => WorkPermissionRequirement::Exact("records.write".into()),
         };
-        let expected = key.clone();
-        self.authorizer
+        let workspace_request = workspace()?;
+        let access = || WorkAuthorizationRequest {
+            permission: permission.clone(),
+            module: Some("support".into()),
+            destination: "support.ticket.create".into(),
+            api: true,
+        };
+        let args = (
+            self.company.clone(),
+            self.holding.clone(),
+            self.catalogue.clone(),
+            self.clock.clone(),
+            key.clone(),
+            input.clone(),
+            wire.clone(),
+        );
+        let executed = self
+            .authorizer
             .execute_with_sources(
                 host,
-                proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission,
-                    module: Some("support".into()),
-                    destination: "support.ticket.create".into(),
-                    api: true,
-                },
+                proof.clone(),
+                workspace_request.clone(),
+                access(),
                 SupportTicketSources,
-                move |c, current| {
-                    let expected_company = expected_company.clone();
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let catalogue = catalogue.clone();
-                    let clock = clock.clone();
-                    let expected = expected.clone();
-                    let input = input.clone();
-                    let wire = wire.clone();
-                    Box::pin(async move {
-                        if current.selection().workspace().company_id != expected_company {
-                            return Err(BusinessError::new(
-                                FailureKind::Forbidden,
-                                "SUPPORT_SCOPE_REQUIRED",
-                                "Use the current Company.",
-                            )
-                            .into());
-                        }
-                        let clock_ref = clock.as_ref();
-                        let now = clock_ref.now();
-                        let actor = support_actor(current, now)?;
-                        if matches!(input, SupportTicketCreate::Order { .. }) {
-                            current.require_permission("support.read")?;
-                            current.require_permission("commerce.read")?;
-                        }
-                        let id = format!("ticket-{}", expected.as_str());
-                        let request = WorkflowRequest {
-                            key: expected.as_str().to_owned(),
-                            operation: "support.create".into(),
-                            record_id: id.clone(),
-                            input: wire.clone(),
-                        };
-                        let mut authority = Authority {
-                            current,
-                            request: &request,
-                            clock: clock_ref,
-                            purchases: None,
-                        };
-                        let mut effects = Effects {
-                            current,
-                            holding: &holding,
-                            company: &company,
-                            catalogue: &catalogue,
-                            clock: clock_ref,
-                            request: &request,
-                            create: Some(&input),
-                            change: None,
-                            actor,
-                            prepared: None,
-                        };
-                        let mut ids = Ids;
-                        let outcome = PgCommandLedger::new(
-                            company.clone(),
-                            c,
-                            &mut authority,
-                            clock_ref,
-                            &mut ids,
-                        )
-                        .execute(&request, &mut effects)
-                        .await?;
-                        Ok(outcome.result)
-                    })
-                },
+                create_action(
+                    args.0.clone(),
+                    args.1.clone(),
+                    args.2.clone(),
+                    args.3.clone(),
+                    args.4.clone(),
+                    args.5.clone(),
+                    args.6.clone(),
+                    false,
+                ),
             )
-            .await
+            .await;
+        match executed {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => Err(PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS").into()),
+            Err(error) if ambiguous_commit(&error) => {
+                let replayed = self
+                    .authorizer
+                    .execute_with_sources(
+                        host,
+                        proof,
+                        workspace_request,
+                        access(),
+                        SupportTicketSources,
+                        create_action(
+                            args.0, args.1, args.2, args.3, args.4, args.5, args.6, true,
+                        ),
+                    )
+                    .await;
+                match replayed {
+                    Ok(Some(result)) => Ok(result),
+                    _ => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -263,88 +242,239 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketCommand<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let expected_company = self.company.clone();
-        let holding = self.holding.clone();
-        let company = self.company.clone();
-        let catalogue = self.catalogue.clone();
-        let clock = self.clock.clone();
-        let expected = key.clone();
-        self.authorizer
+        let workspace_request = workspace()?;
+        let access = || WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec![
+                "support.read".into(),
+                "records.read".into(),
+            ]),
+            module: Some("support".into()),
+            destination: "support.ticket.change".into(),
+            api: true,
+        };
+        let args = (
+            self.company.clone(),
+            self.holding.clone(),
+            self.catalogue.clone(),
+            self.clock.clone(),
+            key.clone(),
+            id.clone(),
+            input.clone(),
+            wire.clone(),
+        );
+        let executed = self
+            .authorizer
             .execute_with_sources(
                 host,
-                proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::AnyOf(vec![
-                        "support.read".into(),
-                        "records.read".into(),
-                    ]),
-                    module: Some("support".into()),
-                    destination: "support.ticket.change".into(),
-                    api: true,
-                },
+                proof.clone(),
+                workspace_request.clone(),
+                access(),
                 SupportTicketSources,
-                move |c, current| {
-                    let expected_company = expected_company.clone();
-                    let holding = holding.clone();
-                    let company = company.clone();
-                    let catalogue = catalogue.clone();
-                    let clock = clock.clone();
-                    let expected = expected.clone();
-                    let id = id.clone();
-                    let input = input.clone();
-                    let wire = wire.clone();
-                    Box::pin(async move {
-                        if current.selection().workspace().company_id != expected_company {
-                            return Err(BusinessError::new(
-                                FailureKind::Forbidden,
-                                "SUPPORT_SCOPE_REQUIRED",
-                                "Use the current Company.",
-                            )
-                            .into());
-                        }
-                        let clock_ref = clock.as_ref();
-                        let now = clock_ref.now();
-                        let actor = support_actor(current, now)?;
-                        let request = WorkflowRequest {
-                            key: expected.as_str().to_owned(),
-                            operation: format!("support.{}", input.action()),
-                            record_id: id.clone(),
-                            input: wire.clone(),
-                        };
-                        let mut authority = Authority {
-                            current,
-                            request: &request,
-                            clock: clock_ref,
-                            purchases: None,
-                        };
-                        let mut effects = Effects {
-                            current,
-                            holding: &holding,
-                            company: &company,
-                            catalogue: &catalogue,
-                            clock: clock_ref,
-                            request: &request,
-                            create: None,
-                            change: Some((&id, &input)),
-                            actor,
-                            prepared: None,
-                        };
-                        let mut ids = Ids;
-                        let outcome = PgCommandLedger::new(
-                            company.clone(),
-                            c,
-                            &mut authority,
-                            clock_ref,
-                            &mut ids,
-                        )
-                        .execute(&request, &mut effects)
-                        .await?;
-                        Ok(outcome.result)
-                    })
-                },
+                change_action(
+                    args.0.clone(),
+                    args.1.clone(),
+                    args.2.clone(),
+                    args.3.clone(),
+                    args.4.clone(),
+                    args.5.clone(),
+                    args.6.clone(),
+                    args.7.clone(),
+                    false,
+                ),
             )
-            .await
+            .await;
+        match executed {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => Err(PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS").into()),
+            Err(error) if ambiguous_commit(&error) => {
+                let replayed = self
+                    .authorizer
+                    .execute_with_sources(
+                        host,
+                        proof,
+                        workspace_request,
+                        access(),
+                        SupportTicketSources,
+                        change_action(
+                            args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7, true,
+                        ),
+                    )
+                    .await;
+                match replayed {
+                    Ok(Some(result)) => Ok(result),
+                    _ => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn create_action<C>(
+    company: CompanyId,
+    holding: HoldingId,
+    catalogue: Arc<CommercialCatalogue>,
+    clock: Arc<C>,
+    expected: CommandKey,
+    input: SupportTicketCreate,
+    wire: CommandJson,
+    replay_only: bool,
+) -> impl for<'c> Fn(&'c mut PgConnection, &'c AuthorizedWorkContext) -> PgWorkFuture<
+    'c,
+    Option<CommandJson>,
+    BusinessError,
+> + Clone
+       + Send
+       + Sync
+       + 'static
+where
+    C: Clock + Send + Sync + 'static,
+{
+    move |c, current| {
+        let company = company.clone();
+        let holding = holding.clone();
+        let catalogue = catalogue.clone();
+        let clock = clock.clone();
+        let expected = expected.clone();
+        let input = input.clone();
+        let wire = wire.clone();
+        Box::pin(async move {
+            if current.selection().workspace().company_id != company {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "SUPPORT_SCOPE_REQUIRED",
+                    "Use the current Company.",
+                )
+                .into());
+            }
+            let clock_ref = clock.as_ref();
+            let now = clock_ref.now();
+            let actor = support_actor(current, now)?;
+            if matches!(input, SupportTicketCreate::Order { .. }) {
+                current.require_permission("support.read")?;
+                current.require_permission("commerce.read")?;
+            }
+            let id = format!("ticket-{}", expected.as_str());
+            let request = WorkflowRequest {
+                key: expected.as_str().to_owned(),
+                operation: "support.create".into(),
+                record_id: id.clone(),
+                input: wire.clone(),
+            };
+            let mut authority = Authority {
+                current,
+                request: &request,
+                clock: clock_ref,
+                purchases: None,
+            };
+            let mut effects = Effects {
+                current,
+                holding: &holding,
+                company: &company,
+                catalogue: &catalogue,
+                clock: clock_ref,
+                request: &request,
+                create: Some(&input),
+                change: None,
+                actor,
+                prepared: None,
+            };
+            let mut ids = Ids;
+            let mut ledger = PgCommandLedger::new(company.clone(), c, &mut authority, clock_ref, &mut ids);
+            if replay_only {
+                Ok(ledger.replay(&request, &mut effects).await?.map(|o| o.result))
+            } else {
+                Ok(Some(ledger.execute(&request, &mut effects).await?.result))
+            }
+        })
+    }
+}
+
+fn change_action<C>(
+    company: CompanyId,
+    holding: HoldingId,
+    catalogue: Arc<CommercialCatalogue>,
+    clock: Arc<C>,
+    expected: CommandKey,
+    id: String,
+    input: TicketChange,
+    wire: CommandJson,
+    replay_only: bool,
+) -> impl for<'c> Fn(&'c mut PgConnection, &'c AuthorizedWorkContext) -> PgWorkFuture<
+    'c,
+    Option<CommandJson>,
+    BusinessError,
+> + Clone
+       + Send
+       + Sync
+       + 'static
+where
+    C: Clock + Send + Sync + 'static,
+{
+    move |c, current| {
+        let company = company.clone();
+        let holding = holding.clone();
+        let catalogue = catalogue.clone();
+        let clock = clock.clone();
+        let expected = expected.clone();
+        let id = id.clone();
+        let input = input.clone();
+        let wire = wire.clone();
+        Box::pin(async move {
+            if current.selection().workspace().company_id != company {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "SUPPORT_SCOPE_REQUIRED",
+                    "Use the current Company.",
+                )
+                .into());
+            }
+            let clock_ref = clock.as_ref();
+            let now = clock_ref.now();
+            let actor = support_actor(current, now)?;
+            let request = WorkflowRequest {
+                key: expected.as_str().to_owned(),
+                operation: format!("support.{}", input.action()),
+                record_id: id.clone(),
+                input: wire.clone(),
+            };
+            let mut authority = Authority {
+                current,
+                request: &request,
+                clock: clock_ref,
+                purchases: None,
+            };
+            let mut effects = Effects {
+                current,
+                holding: &holding,
+                company: &company,
+                catalogue: &catalogue,
+                clock: clock_ref,
+                request: &request,
+                create: None,
+                change: Some((&id, &input)),
+                actor,
+                prepared: None,
+            };
+            let mut ids = Ids;
+            let mut ledger = PgCommandLedger::new(company.clone(), c, &mut authority, clock_ref, &mut ids);
+            if replay_only {
+                Ok(ledger.replay(&request, &mut effects).await?.map(|o| o.result))
+            } else {
+                Ok(Some(ledger.execute(&request, &mut effects).await?.result))
+            }
+        })
+    }
+}
+
+fn ambiguous_commit(error: &Error) -> bool {
+    match error {
+        PgTransactionError::Persistence(persistence) if !persistence.retryable() => {
+            persistence.code == "TRANSACTION_COMMIT_AMBIGUOUS"
+                || (persistence.code == "POSTGRES_OPERATION_FAILED"
+                    && persistence.sql_state().is_none())
+        }
+        _ => false,
     }
 }
 
@@ -647,7 +777,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     source_version,
                     ..
                 } => {
-                    let row:Option<(String,Option<String>,String)>=sqlx::query_as(
+                    let row:Option<(Option<String>,Option<String>,String)>=sqlx::query_as(
                         "SELECT o.branch_id,o.department_id,o.party_id FROM commerce_orders o JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id WHERE o.id=$1 AND o.version=$2 AND o.company_id=$3 AND o.kind IN ('sales','quote') AND p.kind='customer' AND ($4::text IS NULL OR o.branch_id=$4) AND ($5::text IS NULL OR o.department_id=$5)",
                     )
                     .bind(order_id)
@@ -657,7 +787,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     .bind(self.current.selection().workspace().department_id.as_ref().map(|v| v.as_str()))
                     .fetch_optional(&mut *c)
                     .await?;
-                    let Some((branch_id, department_id, customer_id)) = row else {
+                    let Some((Some(branch_id), department_id, customer_id)) = row else {
                         return Err(BusinessError::new(
                             FailureKind::NotFound,
                             "SUPPORT_ORDER_SOURCE_UNAVAILABLE",
@@ -1011,7 +1141,7 @@ async fn apply_create(
                 .bind(source_json)
                 .execute(&mut *c)
                 .await?;
-            sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'report',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
+            sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'create',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
                 .bind(&event_id)
                 .bind(&plan.created_by)
                 .bind(&plan.issue)
@@ -1345,5 +1475,32 @@ struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn persistence(code: &'static str) -> Error {
+        PgTransactionError::Persistence(PersistenceError::new(code))
+    }
+
+    #[test]
+    fn ambiguous_commit_lookup_covers_unknown_outcomes_only() {
+        assert!(ambiguous_commit(&persistence(
+            "TRANSACTION_COMMIT_AMBIGUOUS",
+        )));
+        assert!(ambiguous_commit(&persistence("POSTGRES_OPERATION_FAILED")));
+        assert!(!ambiguous_commit(&persistence("OTHER")));
+        assert!(!ambiguous_commit(&PgTransactionError::Persistence(
+            PersistenceError::serialization_failure("TEST_SER"),
+        )));
+        assert!(!ambiguous_commit(&PgTransactionError::Business(
+            BusinessError::invalid(
+                "SUPPORT_INPUT_INVALID",
+                "Provide a valid ticket.",
+            ),
+        )));
     }
 }

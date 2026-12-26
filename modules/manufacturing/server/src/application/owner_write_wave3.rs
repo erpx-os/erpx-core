@@ -5,11 +5,13 @@
 //! committed in the same unit as the owner write (CQRS command side). No other
 //! owner's rows and no TypeScript writer are involved.
 use crate::domain::owner_write_wave3::{
-    CALLER_RECEIPT_KIND, CallerReceipt, OWNER_WRITE_OPERATION, OwnerWrite,
-    parse_caller_receipt, parse_owner_write,
+    CALLER_RECEIPT_KIND, CallerReceipt, OWNER_WRITE_OPERATION, OwnerWrite, parse_caller_receipt,
+    parse_owner_write,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
@@ -39,12 +41,18 @@ pub trait OwnerWriteRepository: Send {
     type Error: From<BusinessError> + Send;
     fn connection(&mut self) -> Option<&mut PgConnection>;
     fn lock_command<'a>(&'a mut self, key: &'a str) -> OwnerWriteFuture<'a, (), Self::Error>;
-    fn request_hash<'a>(&'a mut self, identity: &'a str) -> OwnerWriteFuture<'a, String, Self::Error>;
+    fn request_hash<'a>(
+        &'a mut self,
+        identity: &'a str,
+    ) -> OwnerWriteFuture<'a, String, Self::Error>;
     fn receipt<'a>(
         &'a mut self,
         key: &'a str,
     ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error>;
-    fn ledger<'a>(&'a mut self, entry: &'a LedgerEntry<'a>) -> OwnerWriteFuture<'a, (), Self::Error>;
+    fn ledger<'a>(
+        &'a mut self,
+        entry: &'a LedgerEntry<'a>,
+    ) -> OwnerWriteFuture<'a, (), Self::Error>;
     fn caller_ledger<'a>(
         &'a mut self,
         key: &'a str,

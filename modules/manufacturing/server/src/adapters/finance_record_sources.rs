@@ -135,6 +135,14 @@ pub fn journal_owner_exists_sql(root_sql: &str) -> String {
     )
 }
 
+fn posting_owner_sql() -> String {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM ({}) actual \
+         WHERE actual.posting_id=$2 AND actual.company_id=$1 AND actual.id=$3)",
+        manufacturing_journal_select("posting.id posting_id,posting.company_id,posting.journal_id id")
+    )
+}
+
 /// Executes the owner-existence predicate on the caller-owned connection.
 pub async fn journal_owner_exists(
     connection: &mut PgConnection,
@@ -142,6 +150,22 @@ pub async fn journal_owner_exists(
 ) -> Result<bool, Error> {
     let sql = journal_owner_exists_sql(root_sql);
     let exists: bool = sqlx::query_scalar(AssertSqlSafe(sql))
+        .fetch_one(&mut *connection)
+        .await?;
+    Ok(exists)
+}
+
+pub async fn journal_posting_owner_exists(
+    connection: &mut PgConnection,
+    company_id: &str,
+    posting_id: &str,
+    journal_id: &str,
+) -> Result<bool, Error> {
+    let sql = posting_owner_sql();
+    let exists: bool = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(company_id)
+        .bind(posting_id)
+        .bind(journal_id)
         .fetch_one(&mut *connection)
         .await?;
     Ok(exists)
@@ -198,7 +222,9 @@ mod tests {
         for oracle in [DEBIT, CREDIT, COST] {
             assert!(JOURNAL_SQL.contains(oracle), "missing {oracle}");
         }
-        assert!(JOURNAL_SQL.contains("JOIN finance_journals journal ON journal.id=posting.journal_id"));
+        assert!(
+            JOURNAL_SQL.contains("JOIN finance_journals journal ON journal.id=posting.journal_id")
+        );
         assert_eq!(JOURNAL_SQL.matches("(SELECT sum(").count(), 3);
         assert_eq!(JOURNAL_SQL.matches("SELECT").count(), 4);
     }
@@ -207,13 +233,34 @@ mod tests {
     fn owner_exists_sql_wraps_journal_as_owner_source() {
         let sql = journal_owner_exists_sql("SELECT id,company_id FROM finance_journals");
         assert!(sql.starts_with("EXISTS(SELECT 1 FROM (SELECT id,company_id FROM finance_journals) root JOIN (SELECT posting.company_id,posting.journal_id id FROM manufacturing_order_postings posting"));
-        assert!(sql.ends_with(") owner_source ON owner_source.id=root.id AND owner_source.company_id=root.company_id)"));
+        assert!(sql.ends_with(
+            ") owner_source ON owner_source.id=root.id AND owner_source.company_id=root.company_id)"
+        ));
+    }
+
+    #[test]
+    fn posting_owner_sql_binds_company_posting_and_journal() {
+        let sql = posting_owner_sql();
+        assert!(sql.starts_with("SELECT EXISTS(SELECT 1 FROM (SELECT posting.id posting_id,posting.company_id,posting.journal_id id FROM manufacturing_order_postings posting"));
+        assert!(sql.ends_with(
+            ") actual WHERE actual.posting_id=$2 AND actual.company_id=$1 AND actual.id=$3)"
+        ));
+        for frozen in ["INSERT", "UPDATE ", "DELETE", "FOR UPDATE"] {
+            assert!(!sql.to_uppercase().contains(frozen), "found {frozen}");
+        }
     }
 
     #[test]
     fn statements_are_read_only() {
         let upper = JOURNAL_SQL.to_uppercase();
-        for forbidden in ["INSERT", "DELETE", "UPDATE ", "FOR UPDATE", "FOR SHARE", "LOCK TABLE"] {
+        for forbidden in [
+            "INSERT",
+            "DELETE",
+            "UPDATE ",
+            "FOR UPDATE",
+            "FOR SHARE",
+            "LOCK TABLE",
+        ] {
             assert!(!upper.contains(forbidden), "found {forbidden}");
         }
     }

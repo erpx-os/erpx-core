@@ -37,7 +37,6 @@ export const workplaceStartActions = [
   { id: "plan", label: "Plan my day", path: "/home#plan", owner: "operations", objective: "Arrange your day around commitments and priorities." },
 ] as const;
 
-/** All 33 catalogue modules have a home; this never enables a feature. */
 export const workplaceModuleDestinations: Record<string, WorkplaceModuleDestination> = {
   brand: { categoryId: "administration", objective: "Draft, protect and publish the company's approved identity.", path: "settings?section=brand&tab=identity", aiSupport: "guide" },
   commercial: { categoryId: "administration", objective: "Review this company's usage and subscription.", path: "settings?section=usage", aiSupport: "guide" },
@@ -72,6 +71,7 @@ export const workplaceModuleDestinations: Record<string, WorkplaceModuleDestinat
   collaboration: { categoryId: "daily", objective: "Share updates, discuss blockers and hand over linked work.", path: "home", aiSupport: "read" },
   pms: { categoryId: "pms", objective: "Coordinate reservations, room readiness, stays, guest accounts and the daily close.", path: "pms/dashboard", aiSupport: "guide" },
   manage_erpx: { categoryId: "erpx-management", objective: "Manage ERPX customers, billing, provisioning and platform authority.", path: "manage-erpx", aiSupport: "guide" },
+  catalogue: { categoryId: "administration", objective: "See which modules, sections and permissions are available in this workspace.", path: "catalogue", aiSupport: "guide" },
 };
 
 /** Stable destination IDs supported by the existing ordered shortcut preferences. */

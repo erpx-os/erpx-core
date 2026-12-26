@@ -99,7 +99,7 @@ fn unique_header(
 
 fn valid_origin(value: &str) -> bool {
     value.starts_with("https://")
-        && value.len() <= 512
+        && value.chars().count() <= 512
         && !value
             .bytes()
             .any(|byte| matches!(byte, b' ' | b'<' | b'>' | b'\r' | b'\n'))
@@ -190,7 +190,7 @@ async fn browser_write(
     let result = async {
         let target = browser_target(&state, &headers, &slug)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = body(request).await?;
         target
@@ -222,7 +222,7 @@ async fn holding_write(
     let result = async {
         let backend = state.holding_targets.get(&holding_id).ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = body(request).await?;
         backend
@@ -253,7 +253,7 @@ async fn company_write(
     let result = async {
         let backend = state.company_targets.get(&company_id).ok_or_else(missing)?;
         let key = unique_header(&headers, KEY_HEADER.clone())?
-            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
             .ok_or_else(invalid)?;
         let command = body(request).await?;
         backend
@@ -465,5 +465,13 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn origin_bound_counts_unicode_scalars() {
+        let at_limit = format!("https://{}", "\u{00e9}".repeat(504));
+        assert!(valid_origin(&at_limit));
+        let over_limit = format!("https://{}", "\u{00e9}".repeat(505));
+        assert!(!valid_origin(&over_limit));
     }
 }

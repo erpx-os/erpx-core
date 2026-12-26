@@ -38,6 +38,7 @@ pub mod work_review_detail;
 
 pub mod native_command;
 pub mod native_command_http;
+pub mod plan_execute;
 
 pub mod finance_journal_names;
 pub mod finance_record_sources;
@@ -97,6 +98,7 @@ pub mod overtime_approval;
 pub mod overtime_flow_facts;
 pub mod overtime_work;
 pub mod people_lifecycle_work;
+pub mod people_lifecycle_drain;
 pub mod expense_ports;
 pub mod people_work_source;
 pub mod retirement_work;

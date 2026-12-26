@@ -52,6 +52,23 @@ describe('calendar native cutover', () => {
     }
   });
 
+  it('admits the social page milestones read the apps Calendar consumes', () => {
+    expect(checkedIn.holdingPaths, 'GET page').toContainEqual({ method: 'GET', path: 'page' });
+    for (const { hostname, holdingSlug } of holdingHosts) {
+      const base = `/api/v1/holdings/${holdingSlug}/page`;
+      expect(nativeApiPath(environment, base, hostname, 'GET'), `${hostname} GET ${base}`).toBe(true);
+      expect(nativeApiPath(environment, `${base}?skipDay=1`, hostname, 'GET'), `${hostname} GET ${base}?skipDay=1`).toBe(true);
+      expect(nativeApiPath(environment, base, hostname, 'POST')).toBe(false);
+      expect(nativeApiPath(environment, base, 'unregistered.example.test', 'GET')).toBe(false);
+      expect(nativeApiPath(environment, `${base}-x`, hostname, 'GET')).toBe(false);
+    }
+    const http = read('modules/collaboration/server/src/adapters/social_http.rs');
+    expect(http).toContain('"/api/v1/holdings/{holding_slug}/page"');
+    expect(http).toContain('get(read_page_http)');
+    expect(read('products/apps/ui-dioxus/src/calendar.rs')).toContain('"/page?skipDay=1"');
+    expect(read('modules/collaboration/server/src/public/native-social-page.ts')).toContain('/page${search ? `?${search}` : \'\'}');
+  });
+
   it('keeps every read dispatch kind behind the templates', () => {
     const src = read('modules/collaboration/server/src/adapters/calendar_backend.rs');
     expect(src).toContain('calendar_read_dispatch');

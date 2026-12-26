@@ -12,9 +12,13 @@
 //! `ATTACHMENT_BINDING_COMPOSITION_REQUIRED` and never advances.
 
 use crate::adapters::native_system_evidence::application::SystemEvidenceFuture;
+use crate::adapters::native_system_evidence::postgres::persistence;
 use crate::adapters::native_system_evidence::domain::{
     SystemEvidenceActor, SystemEvidenceInput, SystemEvidenceTarget, SystemEvidenceWorkFacts,
     attachment_binding_required,
+};
+use erpx_files_server::public::provisioning_evidence::{
+    ProvisioningEvidenceBindingRequest, prepare_attachment_binding,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -42,6 +46,7 @@ pub struct FilesPrepareRequest {
     pub version: i64,
     pub command_id: String,
     pub binding_id: String,
+    pub now: i64,
 }
 
 impl FilesPrepareRequest {
@@ -52,6 +57,7 @@ impl FilesPrepareRequest {
         input: &SystemEvidenceInput,
         version: i64,
         key: &str,
+        now: i64,
     ) -> Self {
         Self {
             actor: actor.clone(),
@@ -66,6 +72,7 @@ impl FilesPrepareRequest {
             version,
             command_id: key.to_owned(),
             binding_id: format!("{id}:evidence:{version}"),
+            now,
         }
     }
 }
@@ -96,6 +103,53 @@ impl SystemEvidenceFilesPrepare for UnavailableFilesPrepare {
         _request: &'a FilesPrepareRequest,
     ) -> SystemEvidenceFuture<'a, Value> {
         Box::pin(async move { Err(attachment_binding_required()) })
+    }
+
+    fn commit_prepared<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _binding_id: &'a str,
+    ) -> SystemEvidenceFuture<'a, ()> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+pub fn evidence_binding_request(
+    request: &FilesPrepareRequest,
+) -> ProvisioningEvidenceBindingRequest {
+    ProvisioningEvidenceBindingRequest {
+        attachment_set_ids: request.attachment_set_ids.clone(),
+        target_type: request.target_type.clone(),
+        binding_type: request.binding_type.clone(),
+        purpose: request.purpose.clone(),
+        component_kind: "action".to_owned(),
+        component_ref: Some(request.component_ref.clone()),
+        target_id: request.target_id.clone(),
+        expected_version: request.expected_target_version,
+        command_id: request.command_id.clone(),
+        binding_id: request.binding_id.clone(),
+        company_id: request.actor.company_id.clone(),
+        actor_id: request.actor.user_id.clone(),
+        now: request.now,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PgSystemEvidenceFilesPrepare;
+
+impl SystemEvidenceFilesPrepare for PgSystemEvidenceFilesPrepare {
+    fn prepare<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        request: &'a FilesPrepareRequest,
+    ) -> SystemEvidenceFuture<'a, Value> {
+        Box::pin(async move {
+            let binding = evidence_binding_request(request);
+            Ok(prepare_attachment_binding(connection, &binding)
+                .await
+                .map_err(persistence)?
+                .manifest_value())
+        })
     }
 
     fn commit_prepared<'a>(
@@ -148,6 +202,7 @@ mod tests {
             &input,
             4,
             "evidence-bind-key-1",
+            1_700_000_000_123,
         );
         assert_eq!(request.target_type, "people_provision_operation");
         assert_eq!(request.binding_type, "people_provision_operation_evidence");
@@ -158,6 +213,7 @@ mod tests {
         assert_eq!(request.version, 4);
         assert_eq!(request.command_id, "evidence-bind-key-1");
         assert_eq!(request.binding_id, "operation-1:evidence:4");
+        assert_eq!(request.now, 1_700_000_000_123);
         assert_eq!(request.actor.user_id, "user-1");
         assert_eq!(request.actor.assignment_id, "assignment-1");
         // D2: widened facts ride the request for the dispatcher actor.
@@ -167,5 +223,55 @@ mod tests {
         assert_eq!(request.work.session_id, "session-1");
         assert_eq!(request.work.person_user_ids.len(), 2);
         assert_eq!(request.work, request.actor.work);
+    }
+
+    #[test]
+    fn binding_request_maps_company_scoped_files_prepare() {
+        let actor = SystemEvidenceActor {
+            company_id: "company-9".into(),
+            user_id: "user-9".into(),
+            assignment_id: "assignment-9".into(),
+            permissions: vec!["iam.manage".into()],
+            fresh_until: Some(10),
+            work: SystemEvidenceWorkFacts {
+                holding_id: "holding-1".into(),
+                branch_id: None,
+                department_id: None,
+                role: "holding_admin".into(),
+                modules: vec!["admin".into()],
+                assignment_scope: "company".into(),
+                scope_kind: "company".into(),
+                person_user_ids: vec!["user-9".into()],
+                session_id: "session-9".into(),
+            },
+        };
+        let input = SystemEvidenceInput {
+            expected_version: 2,
+            attachment_set_ids: vec!["set-9".into()],
+            reason: "Sanitized evidence attached.".into(),
+        };
+        let request = FilesPrepareRequest::new(
+            &actor,
+            SystemEvidenceTarget::IamReview,
+            "review-9",
+            &input,
+            3,
+            "evidence-bind-key-9",
+            1_700_000_000_456,
+        );
+        let binding = evidence_binding_request(&request);
+        assert_eq!(binding.attachment_set_ids, vec!["set-9".to_owned()]);
+        assert_eq!(binding.target_type, "iam_review");
+        assert_eq!(binding.binding_type, "iam_review_evidence");
+        assert_eq!(binding.purpose, "sanitized_review_evidence");
+        assert_eq!(binding.component_kind, "action");
+        assert_eq!(binding.component_ref.as_deref(), Some("iam_review:evidence"));
+        assert_eq!(binding.target_id, "review-9");
+        assert_eq!(binding.expected_version, 2);
+        assert_eq!(binding.command_id, "evidence-bind-key-9");
+        assert_eq!(binding.binding_id, "review-9:evidence:3");
+        assert_eq!(binding.company_id, "company-9");
+        assert_eq!(binding.actor_id, "user-9");
+        assert_eq!(binding.now, 1_700_000_000_456);
     }
 }

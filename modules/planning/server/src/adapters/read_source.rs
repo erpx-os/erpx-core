@@ -241,6 +241,7 @@ mod tests {
             vec![
                 Some("now-1".to_owned()),
                 Some("record-1".to_owned()),
+                Some("company-1".to_owned()),
                 Some("3".to_owned())
             ]
         );
@@ -338,12 +339,28 @@ mod tests {
         assert_eq!(
             bind(kinds::WR_ATTACHMENT_SCENARIO_VERSION_STEP, &ReadScope {
                 record_id: Some("record-1"),
+                company_id: Some("company-1"),
                 version: Some(9),
                 ..ReadScope::default()
             })
             .unwrap()
-            .binds[0],
-            Some("9".to_owned())
+            .binds,
+            vec![
+                Some("9".to_owned()),
+                Some("record-1".to_owned()),
+                Some("company-1".to_owned()),
+                Some("9".to_owned())
+            ]
+        );
+        assert_eq!(
+            bind(kinds::WR_ATTACHMENT_SCENARIO_VERSION_STEP, &ReadScope {
+                record_id: Some("record-1"),
+                version: Some(9),
+                ..ReadScope::default()
+            })
+            .unwrap_err()
+            .code,
+            "PLANNING_READ_SCOPE_REQUIRED"
         );
     }
 }

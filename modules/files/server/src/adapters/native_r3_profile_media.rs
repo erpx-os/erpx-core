@@ -14,6 +14,7 @@
 
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
+use erpx_identity_access_server::public::control_read_plan::plan as identity_read_plan;
 use erpx_organization_server::public::organization_owner_write::{
     COMMAND_RECEIPT, OwnerWriteActor, PROFILE_MEDIA_IMAGE_AVATAR, PROFILE_MEDIA_IMAGE_COVER,
     PROFILE_MEDIA_REMOVE_AVATAR, PROFILE_MEDIA_REMOVE_COVER, PROFILE_MEDIA_UPDATE_AVATAR,
@@ -34,6 +35,13 @@ use sha2::{Digest, Sha256};
 use sqlx::{Arguments, PgConnection, Row};
 
 // domain: pure types and invariants -----------------------------------------
+
+pub type ProfileMediaStores = (Arc<dyn ProfileMediaRowStore>, Arc<dyn ProfileMediaFileStore>);
+pub type ProfileMediaTargetEntry = (
+    ProfileMediaTarget,
+    Arc<dyn ProfileMediaRowStore>,
+    Arc<dyn ProfileMediaFileStore>,
+);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaKind {
@@ -72,7 +80,7 @@ pub struct MediaBytes {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -345,24 +353,32 @@ pub async fn handle(
 
 // adapters: SQLx execution and axum transport -------------------------------
 
-/// The retained statement with `?` replaced by `$1`. `kind` is restricted to
-/// two owner constants above, never interpolated from caller input.
-pub const AVATAR_SQL: &str = "SELECT avatar_key AS key, avatar_media_type AS media_type FROM member_profiles WHERE user_id=$1";
-pub const COVER_SQL: &str =
-    "SELECT cover_key AS key, cover_media_type AS media_type FROM member_profiles WHERE user_id=$1";
-
-/// TS `pc_active_holding_profile_member` (`profile-membership.ts:5`, binds
-/// `[userId, now, now, now, now]`) with `?` replaced by `$1..$5` in order;
-/// the organization-nodes projection is expanded verbatim as pinned there.
-pub const ACTIVE_MEMBER_SQL: &str = "SELECT 1 FROM assignments a JOIN (SELECT \"id\", \"kind\", \"slug\", \"display_name\", \"parent_id\", \"company_id\", \"branch_id\", \"status\", \"hierarchy_revision\" FROM organization_nodes) c ON c.id=a.company_id AND c.kind='company' AND c.status='active' WHERE a.user_id=$1 AND a.revoked_at IS NULL AND a.valid_from<=$2 AND a.valid_until>$3 AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,a.company_id,$5) LIMIT 1";
+const ACTIVE_MEMBER_KIND: &str = "pc_active_holding_profile_member";
+const AVATAR_KIND: &str = "member_profile_media_avatar";
+const COVER_KIND: &str = "member_profile_media_cover";
 
 pub struct PgProfileMediaRowStore {
     pool: DatabasePool,
+    owner_pool: Option<DatabasePool>,
 }
 
 impl PgProfileMediaRowStore {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            owner_pool: None,
+        }
+    }
+
+    pub fn new_independent(pool: DatabasePool, owner_pool: DatabasePool) -> Self {
+        Self {
+            pool,
+            owner_pool: Some(owner_pool),
+        }
+    }
+
+    fn unit_pool(&self) -> DatabasePool {
+        self.owner_pool.as_ref().unwrap_or(&self.pool).clone()
     }
 }
 
@@ -497,12 +513,19 @@ async fn require_active(
     user_id: &str,
     now: i64,
 ) -> Result<(), TxError> {
-    let active = sqlx::query(ACTIVE_MEMBER_SQL)
-        .bind(user_id)
-        .bind(now)
-        .bind(now)
-        .bind(now)
-        .bind(now)
+    let plan = identity_read_plan(
+        ACTIVE_MEMBER_KIND,
+        &[
+            Value::String(user_id.to_owned()),
+            Value::from(now),
+            Value::from(now),
+            Value::from(now),
+            Value::from(now),
+        ],
+    )
+    .map_err(PgTransactionError::Business)?;
+    let sql = positional(plan.sql);
+    let active = sqlx::query_with(sqlx::AssertSqlSafe(sql), bind_values(&plan.values)?)
         .fetch_optional(&mut *connection)
         .await?;
     if active.is_none() {
@@ -511,15 +534,33 @@ async fn require_active(
     Ok(())
 }
 
+fn receipt_owner_matches(
+    actor_id: Option<&str>,
+    authority_json: Option<&str>,
+    actor: &ProfileMediaWriteActor,
+) -> bool {
+    if actor_id != Some(actor.user_id.as_str()) {
+        return false;
+    }
+    let Some(authority_json) = authority_json else {
+        return false;
+    };
+    let Ok(authority) = serde_json::from_str::<Value>(authority_json) else {
+        return false;
+    };
+    authority.get("companyId").and_then(Value::as_str) == Some(actor.company.as_str())
+        && authority.get("holdingId").and_then(Value::as_str) == Some(actor.holding_id.as_str())
+}
+
 async fn read_receipt(
     connection: &mut PgConnection,
+    actor: &ProfileMediaWriteActor,
     key: &str,
     operation: &str,
-    record_id: &str,
     request_hash: &str,
 ) -> Result<Option<i64>, TxError> {
     let row = sqlx::query(
-        "SELECT request_hash,result_json,operation,record_id \
+        "SELECT request_hash,result_json,operation,record_id,actor_id,authority_json::text AS authority_json \
          FROM command_receipts WHERE command_id=$1",
     )
     .bind(key)
@@ -531,10 +572,21 @@ async fn read_receipt(
     let stored_hash: String = row.try_get("request_hash")?;
     let stored_operation: String = row.try_get("operation")?;
     let stored_record: String = row.try_get("record_id")?;
-    if stored_hash != request_hash || stored_operation != operation || stored_record != record_id {
+    if stored_hash != request_hash
+        || stored_operation != operation
+        || stored_record != actor.user_id
+    {
         return Err(PgTransactionError::Business(idempotency_conflict()));
     }
-    let result_json: String = row.try_get("result_json")?;
+    let stored_actor: Option<String> = row.try_get("actor_id")?;
+    let stored_authority: Option<String> = row.try_get("authority_json")?;
+    if !receipt_owner_matches(stored_actor.as_deref(), stored_authority.as_deref(), actor) {
+        return Err(PgTransactionError::Business(idempotency_conflict()));
+    }
+    let result_json: Option<String> = row.try_get("result_json")?;
+    let Some(result_json) = result_json else {
+        return Err(PgTransactionError::Business(unavailable()));
+    };
     let parsed: Value = serde_json::from_str(&result_json)
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
     let version = parsed
@@ -589,40 +641,26 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
         user_id: &'a str,
         kind: MediaKind,
     ) -> MediaFuture<'a, Option<MediaRow>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        let unit = PgUnitOfWork::new(self.unit_pool());
         let user = user_id.to_owned();
-        let sql = match kind {
-            MediaKind::Avatar => AVATAR_SQL,
-            MediaKind::Cover => COVER_SQL,
+        let media_kind = match kind {
+            MediaKind::Avatar => AVATAR_KIND,
+            MediaKind::Cover => COVER_KIND,
         };
         Box::pin(async move {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let user = user.clone();
                 Box::pin(async move {
-                    let now = i64::try_from(
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis(),
-                    )
-                    .unwrap_or(0);
-                    let active = sqlx::query(ACTIVE_MEMBER_SQL)
-                        .bind(user.as_str())
-                        .bind(now)
-                        .bind(now)
-                        .bind(now)
-                        .bind(now)
-                        .fetch_optional(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable())?;
-                    if active.is_none() {
-                        return Err(PgTransactionError::Business(profile_not_found()));
-                    }
-                    let found = sqlx::query(sql)
-                        .bind(user)
-                        .fetch_optional(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable())?;
+                    require_active(connection, &user, now_millis()).await?;
+                    let (statement, bound) = owner_statement(
+                        media_kind,
+                        &[Value::String(user.clone())],
+                    )?;
+                    let sql = positional(&statement);
+                    let found =
+                        sqlx::query_with(sqlx::AssertSqlSafe(sql), bind_values(&bound)?)
+                            .fetch_optional(&mut *connection)
+                            .await?;
                     Ok(found.map(|row| MediaRow {
                         key: row.try_get::<Option<String>, _>("key").ok().flatten(),
                         media_type: row
@@ -641,7 +679,7 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
     }
 
     fn ready_write<'a>(&'a self, actor: &'a ProfileMediaWriteActor) -> MediaFuture<'a, ()> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        let unit = PgUnitOfWork::new(self.unit_pool());
         let user = actor.user_id.clone();
         Box::pin(async move {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -664,7 +702,7 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
         expected_version: i64,
         digest: &'a str,
     ) -> MediaFuture<'a, Option<i64>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        let unit = PgUnitOfWork::new(self.unit_pool());
         let actor = actor.clone();
         let key = key.to_owned();
         let digest = digest.to_owned();
@@ -672,12 +710,13 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
             let hash = upload_request_hash(&actor.user_id, kind, expected_version, &digest);
             let user = actor.user_id.clone();
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
                 let hash = hash.clone();
                 let key = key.clone();
                 let user = user.clone();
                 Box::pin(async move {
                     require_active(connection, &user, now_millis()).await?;
-                    read_receipt(connection, &key, "member.profile.media", &user, &hash).await
+                    read_receipt(connection, &actor, &key, "member.profile.media", &hash).await
                 })
             })
             .await
@@ -692,26 +731,21 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
         kind: MediaKind,
         version: i64,
     ) -> MediaFuture<'a, Option<i64>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        let unit = PgUnitOfWork::new(self.unit_pool());
         let actor = actor.clone();
         let key = key.to_owned();
         Box::pin(async move {
             let hash = removal_request_hash(&actor.user_id, kind, version);
             let user = actor.user_id.clone();
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
                 let hash = hash.clone();
                 let key = key.clone();
                 let user = user.clone();
                 Box::pin(async move {
                     require_active(connection, &user, now_millis()).await?;
-                    read_receipt(
-                        connection,
-                        &key,
-                        "member.profile.media.remove",
-                        &user,
-                        &hash,
-                    )
-                    .await
+                    read_receipt(connection, &actor, &key, "member.profile.media.remove", &hash)
+                        .await
                 })
             })
             .await
@@ -725,7 +759,7 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
         kind: MediaKind,
         version: i64,
     ) -> MediaFuture<'a, Option<String>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        let unit = PgUnitOfWork::new(self.unit_pool());
         let actor = actor.clone();
         Box::pin(async move {
             let user = actor.user_id.clone();
@@ -767,7 +801,7 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
         next_version: i64,
         now: i64,
     ) -> MediaFuture<'a, i64> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        let unit = PgUnitOfWork::new(self.unit_pool());
         let actor = actor.clone();
         let key = key.to_owned();
         let digest = digest.to_owned();
@@ -786,7 +820,7 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
                 Box::pin(async move {
                     require_active(connection, &user, now).await?;
                     if let Some(version) =
-                        read_receipt(connection, &key, "member.profile.media", &user, &hash).await?
+                        read_receipt(connection, &actor, &key, "member.profile.media", &hash).await?
                     {
                         return Ok(version);
                     }
@@ -879,7 +913,7 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
         next_version: i64,
         now: i64,
     ) -> MediaFuture<'a, i64> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        let unit = PgUnitOfWork::new(self.unit_pool());
         let actor = actor.clone();
         let key = key.to_owned();
         let object_key = object_key.to_owned();
@@ -896,9 +930,9 @@ impl ProfileMediaRowStore for PgProfileMediaRowStore {
                     require_active(connection, &user, now).await?;
                     if let Some(prior) = read_receipt(
                         connection,
+                        &actor,
                         &key,
                         "member.profile.media.remove",
-                        &user,
                         &hash,
                     )
                     .await?
@@ -956,13 +990,7 @@ pub struct ProfileMediaTarget {
 }
 
 struct ProfileMediaState {
-    targets: BTreeMap<
-        (String, String),
-        (
-            Arc<dyn ProfileMediaRowStore>,
-            Arc<dyn ProfileMediaFileStore>,
-        ),
-    >,
+    targets: BTreeMap<(String, String), ProfileMediaStores>,
     authority: Arc<dyn ProfileMediaAuthority>,
 }
 
@@ -1041,11 +1069,7 @@ pub fn router(
 /// (never merge per-Holding `router()` copies: identical method+path
 /// registrations panic in Axum).
 pub fn router_per_target(
-    targets: Vec<(
-        ProfileMediaTarget,
-        Arc<dyn ProfileMediaRowStore>,
-        Arc<dyn ProfileMediaFileStore>,
-    )>,
+    targets: Vec<ProfileMediaTargetEntry>,
     authority: Arc<dyn ProfileMediaAuthority>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
@@ -1238,10 +1262,30 @@ mod tests {
         assert!(MediaKind::parse("avatar").is_some());
         assert!(MediaKind::parse("cover").is_some());
         assert!(MediaKind::parse("people-directory").is_none());
-        assert_eq!(AVATAR_SQL.matches('$').count(), 1);
-        assert_eq!(COVER_SQL.matches('$').count(), 1);
-        assert!(AVATAR_SQL.contains("avatar_key AS key"));
-        assert!(COVER_SQL.contains("cover_media_type AS media_type"));
+        let (statement, bound) =
+            owner_statement(AVATAR_KIND, &[Value::String("user-1".into())]).expect("avatar");
+        assert_eq!(bound.len(), 1);
+        assert_eq!(positional(&statement).matches('$').count(), 1);
+        assert!(positional(&statement).contains("avatar_key AS key"));
+        let (statement, bound) =
+            owner_statement(COVER_KIND, &[Value::String("user-1".into())]).expect("cover");
+        assert_eq!(bound.len(), 1);
+        assert_eq!(positional(&statement).matches('$').count(), 1);
+        assert!(positional(&statement).contains("cover_media_type AS media_type"));
+        let active = identity_read_plan(
+            ACTIVE_MEMBER_KIND,
+            &[
+                Value::String("user-1".into()),
+                Value::from(1),
+                Value::from(1),
+                Value::from(1),
+                Value::from(1),
+            ],
+        )
+        .expect("active member");
+        assert_eq!(active.values.len(), 5);
+        assert_eq!(positional(active.sql).matches('$').count(), 5);
+        assert!(positional(active.sql).starts_with("SELECT 1 FROM"));
     }
 
     #[tokio::test]
@@ -1285,6 +1329,95 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn receipt_replay_never_matches_foreign_company_or_principal() {
+        let actor = ProfileMediaWriteActor {
+            company: "acme-co".into(),
+            holding_id: "holding-1".into(),
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            authority_json: "{}".into(),
+        };
+        let own = serde_json::json!({
+            "companyId": "acme-co",
+            "holdingId": "holding-1",
+            "userId": "user-1",
+            "assignmentId": "assignment-1"
+        })
+        .to_string();
+        let other_company = serde_json::json!({
+            "companyId": "other-co",
+            "holdingId": "holding-1",
+            "userId": "user-1",
+            "assignmentId": "assignment-1"
+        })
+        .to_string();
+        let other_holding = serde_json::json!({
+            "companyId": "acme-co",
+            "holdingId": "holding-2",
+            "userId": "user-1",
+            "assignmentId": "assignment-1"
+        })
+        .to_string();
+        assert!(receipt_owner_matches(Some("user-1"), Some(own.as_str()), &actor));
+        assert!(!receipt_owner_matches(
+            Some("user-1"),
+            Some(other_company.as_str()),
+            &actor
+        ));
+        assert!(!receipt_owner_matches(
+            Some("user-1"),
+            Some(other_holding.as_str()),
+            &actor
+        ));
+        assert!(!receipt_owner_matches(
+            Some("user-2"),
+            Some(own.as_str()),
+            &actor
+        ));
+        assert!(!receipt_owner_matches(Some("user-1"), None, &actor));
+        assert!(!receipt_owner_matches(None, Some(own.as_str()), &actor));
+        assert!(!receipt_owner_matches(
+            Some("user-1"),
+            Some("not-json"),
+            &actor
+        ));
+        let missing_holding = serde_json::json!({
+            "companyId": "acme-co",
+            "userId": "user-1",
+            "assignmentId": "assignment-1"
+        })
+        .to_string();
+        assert!(!receipt_owner_matches(
+            Some("user-1"),
+            Some(missing_holding.as_str()),
+            &actor
+        ));
+        let numeric_holding = serde_json::json!({
+            "companyId": "acme-co",
+            "holdingId": 1,
+            "userId": "user-1",
+            "assignmentId": "assignment-1"
+        })
+        .to_string();
+        assert!(!receipt_owner_matches(
+            Some("user-1"),
+            Some(numeric_holding.as_str()),
+            &actor
+        ));
+        let missing_company = serde_json::json!({
+            "holdingId": "holding-1",
+            "userId": "user-1",
+            "assignmentId": "assignment-1"
+        })
+        .to_string();
+        assert!(!receipt_owner_matches(
+            Some("user-1"),
+            Some(missing_company.as_str()),
+            &actor
+        ));
     }
 
     #[tokio::test]
@@ -1407,5 +1540,58 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: std::time::Duration::from_millis(50),
+            },
+        )
+        .unwrap()
+    }
+
+    fn same_pool(left: &DatabasePool, right: &DatabasePool) -> bool {
+        Arc::ptr_eq(
+            &left.raw().connect_options(),
+            &right.raw().connect_options(),
+        )
+    }
+
+    #[test]
+    fn shared_store_runs_on_own_pool() {
+        let pool = lazy_pool();
+        let store = PgProfileMediaRowStore::new(pool.clone());
+        assert!(same_pool(&store.unit_pool(), &pool));
+    }
+
+    #[test]
+    fn independent_store_runs_on_owner_pool_never_files_pool() {
+        let files = lazy_pool();
+        let owner = lazy_pool();
+        let store = PgProfileMediaRowStore::new_independent(files.clone(), owner.clone());
+        assert!(same_pool(&store.unit_pool(), &owner));
+        assert!(!same_pool(&store.unit_pool(), &files));
+    }
+
+    #[tokio::test]
+    async fn independent_store_fails_closed_without_files_fallback() {
+        let store = PgProfileMediaRowStore::new_independent(lazy_pool(), lazy_pool());
+        let actor = ProfileMediaWriteActor {
+            company: "acme-co".into(),
+            holding_id: "holding-1".into(),
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            authority_json: "{}".into(),
+        };
+        let error = store.ready_write(&actor).await.unwrap_err();
+        assert_eq!(error.code, "PROFILE_MEDIA_UNAVAILABLE");
     }
 }

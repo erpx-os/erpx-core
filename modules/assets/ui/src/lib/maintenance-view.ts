@@ -171,11 +171,11 @@ export type NativeMaintenanceContext = {
 import type {
   maintenanceDetail,
   maintenanceWorkspace,
-} from '@erpx/maintenance-server/adapters/work';
+} from '@erpx/maintenance-server/public/work';
 import type {
   preventivePlanDetail,
   preventivePlans,
-} from '@erpx/maintenance-server/adapters/native-preventive-read';
+} from '@erpx/maintenance-server/public/native-preventive-read';
 
 /** Owner options are supplied by the mounted native owner-options read, never
  * by the retired TypeScript `people` repository branch. */

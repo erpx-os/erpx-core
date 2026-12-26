@@ -7,5 +7,6 @@
 
 pub use crate::adapters::native_org_nodes::{
     NodeScope, ORG_NODES_SQL, OrgNode, OrgNodeRead, OrgNodeReadFuture, OrgNodeTarget,
-    PgOrgNodeRead, handle, router, router_for_holdings, router_with_reader,
+    PgOrgNodeRead, handle, router, router_for_holdings, router_for_holdings_with_actor, router_with_reader,
+    router_with_reader_and_actor,
 };

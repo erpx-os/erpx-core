@@ -1,5 +1,5 @@
 import { nativeCrmReadAll } from './native-crm-read';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import 'server-only';
 import { headers } from 'next/headers';
 import { nativeConfiguration, nativeRequest } from '@erpx/platform-runtime-server/public/native-http';

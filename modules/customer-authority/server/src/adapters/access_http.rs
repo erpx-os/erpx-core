@@ -80,6 +80,14 @@ impl CustomerAccessHttpResponse {
     }
 }
 
+pub struct CustomerAccessReadRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+}
+
 /// Composition-owned Account session, scope and owner-unit adapter. The router
 /// never mints a session, actor, Company, permission or purchase.
 pub trait CustomerAccessHttpBackend: Send + Sync {
@@ -87,6 +95,13 @@ pub trait CustomerAccessHttpBackend: Send + Sync {
         &'a self,
         request: CustomerAccessHttpRequest<'a>,
     ) -> CustomerAccessHttpFuture<'a, CustomerAccessHttpResponse>;
+
+    fn execute_read<'a>(
+        &'a self,
+        _request: CustomerAccessReadRequest<'a>,
+    ) -> CustomerAccessHttpFuture<'a, Option<Value>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct CustomerAccessHttpTarget {
@@ -149,7 +164,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -157,7 +172,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -214,7 +229,7 @@ fn target<'a>(
 fn ensure_no_query(request: &Request) -> Result<(), BusinessError> {
     match request.uri().query() {
         None | Some("") => Ok(()),
-        Some(value) if value.len() <= QUERY_LIMIT => Err(malformed()),
+        Some(value) if value.chars().count() <= QUERY_LIMIT => Err(malformed()),
         Some(_) => Err(malformed()),
     }
 }
@@ -260,10 +275,6 @@ fn strict_key(headers: &HeaderMap) -> Result<String, BusinessError> {
 
 /// Plan an owner-owned caller-unit read. The mounted customer-access router
 /// resolves the exact Holding target; the allow-listed read kind selects the
-/// exact statement in the owner read registry, which the TypeScript caller
-/// prepares and executes on its own open unit. Reads carry no write ledger and
-/// never execute here.
-
 /// Resolve every owner read the mounted command-plan route may plan: the
 /// general customer-access reads and the registered portal support/binding
 /// read plans. Both registries are closed and carry only fixed SELECT text;
@@ -329,6 +340,245 @@ mod read_plan_tests {
         }
         assert!(resolve_read_plan("bogus.read").is_none());
     }
+
+    struct ExecutingBackend {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl CustomerAccessHttpBackend for ExecutingBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: CustomerAccessHttpRequest<'a>,
+        ) -> CustomerAccessHttpFuture<'a, CustomerAccessHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+
+        fn execute_read<'a>(
+            &'a self,
+            request: CustomerAccessReadRequest<'a>,
+        ) -> CustomerAccessHttpFuture<'a, Option<Value>> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                let proof = request
+                    .headers
+                    .get("x-test-proof")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap(),
+                    proof
+                ));
+                Ok(Some(serde_json::json!([{"kind": request.kind, "values": request.values}])))
+            })
+        }
+    }
+
+    struct DenyingBackend {
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl CustomerAccessHttpBackend for DenyingBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: CustomerAccessHttpRequest<'a>,
+        ) -> CustomerAccessHttpFuture<'a, CustomerAccessHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+
+        fn execute_read<'a>(
+            &'a self,
+            _request: CustomerAccessReadRequest<'a>,
+        ) -> CustomerAccessHttpFuture<'a, Option<Value>> {
+            let seen = self.seen.clone();
+            Box::pin(async move {
+                seen.lock().unwrap().push("read".to_owned());
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "READ_DENIED",
+                    "Denied.",
+                ))
+            })
+        }
+    }
+
+    struct PlanningBackend;
+
+    impl CustomerAccessHttpBackend for PlanningBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: CustomerAccessHttpRequest<'a>,
+        ) -> CustomerAccessHttpFuture<'a, CustomerAccessHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+    }
+
+    fn plan_router(backend: Arc<dyn CustomerAccessHttpBackend>) -> Router {
+        customer_access_http_router(vec![CustomerAccessHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        }])
+        .unwrap()
+    }
+
+    async fn post_plan(router: Router, host: &str, body: &str) -> (u16, String) {
+        post_plan_proof(router, host, body, "").await
+    }
+
+    async fn post_plan_proof(router: Router, host: &str, body: &str, proof: &str) -> (u16, String) {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let proof_header = if proof.is_empty() {
+            String::new()
+        } else {
+            format!("x-test-proof: {proof}\r\n")
+        };
+        socket
+            .write_all(
+                format!(
+                    "POST /api/v1/holdings/acme/customer-access/command-plan HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n{proof_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).await.unwrap();
+        server.abort();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        (status, text)
+    }
+
+    #[tokio::test]
+    async fn command_plan_executes_full_rows_when_backend_executes() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = plan_router(Arc::new(ExecutingBackend {
+            seen: seen.clone(),
+        }));
+        let (status, text) = post_plan_proof(
+            router.clone(),
+            "acme.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+            "proof-1",
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            value["data"]["rows"],
+            serde_json::json!([{"kind":"customer_authority_rd_access_events","values":["binding-1"]}])
+        );
+        assert!(
+            value["data"]["statements"][0]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.starts_with("SELECT version,action")),
+            "{value}"
+        );
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!(["binding-1"])
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme|customer_authority_rd_access_events|[\"binding-1\"]|proof-1"]
+        );
+        let (status, _) = post_plan(
+            router.clone(),
+            "unknown.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = post_plan(
+            router,
+            "acme.example.test",
+            "{\"kind\":\"bogus.read\",\"values\":[]}",
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn command_plan_denied_read_fails_closed_without_plan() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = plan_router(Arc::new(DenyingBackend {
+            seen: seen.clone(),
+        }));
+        let (status, text) = post_plan(
+            router,
+            "acme.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+        )
+        .await;
+        assert_eq!(status, 403, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["error"]["code"], serde_json::json!("READ_DENIED"));
+        assert!(value["data"].is_null(), "{value}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn valid_origin_port_bounds_count_unicode_scalars() {
+        assert!(valid_origin("https://acme.example.test:65535"));
+        assert!(valid_origin("https://acme.example.test"));
+        assert!(!valid_origin("https://acme.example.test:😀😀"));
+        assert!(!valid_origin("https://acme.example.test:123456"));
+    }
+
+    #[tokio::test]
+    async fn command_plan_keeps_plan_reply_and_not_found_semantics() {
+        let router = plan_router(Arc::new(PlanningBackend));
+        let (status, text) = post_plan(
+            router.clone(),
+            "acme.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert!(
+            value["data"]["statements"][0]["sql"]
+                .as_str()
+                .is_some_and(|sql| sql.starts_with("SELECT version,action"))
+        );
+        let (status, _) = post_plan(
+            router.clone(),
+            "unknown.example.test",
+            "{\"kind\":\"customer_authority_rd_access_events\",\"values\":[\"binding-1\"]}",
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = post_plan(
+            router,
+            "acme.example.test",
+            "{\"kind\":\"bogus.read\",\"values\":[]}",
+        )
+        .await;
+        assert_eq!(status, 422);
+    }
 }
 
 async fn plan_read(
@@ -338,7 +588,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -346,9 +596,26 @@ async fn plan_read(
             .await
             .map_err(|_| malformed())?;
         let body: OwnerReadPlanBody = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+        let _ = body.now;
         let (sql, bind_count) = resolve_read_plan(&body.kind).ok_or_else(malformed)?;
         if body.values.len() != bind_count {
             return Err(malformed());
+        }
+        let read = CustomerAccessReadRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers: &headers,
+            kind: &body.kind,
+            values: &body.values,
+        };
+        if let Some(rows) = target.backend.execute_read(read).await? {
+            let (sql, values) =
+                crate::adapters::owner_read_sql::question_placeholders(sql, &body.values)
+                    .ok_or_else(malformed)?;
+            return Ok(serde_json::json!({
+                "rows": rows,
+                "statements": [{ "sql": sql, "values": values }]
+            }));
         }
         // The owner registry stores fixed `$n` statements. The caller dialect
         // is `?`, so convert here without accepting any caller-supplied SQL.

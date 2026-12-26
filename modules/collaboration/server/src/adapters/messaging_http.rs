@@ -13,7 +13,7 @@ use crate::adapters::http_ingress::{
 use crate::adapters::messaging_http_wire::{
     DecodedMessagingCommand, decode_room_command, decode_team_command,
 };
-use crate::adapters::messaging_native::{MessageRow, RoomView};
+use crate::adapters::messaging_native::RoomView;
 use crate::adapters::messaging_teams::ChannelView;
 use crate::domain::messaging_native::{Change, HistoryCursor, Receipt as RoomReceipt};
 use crate::domain::messaging_people::Person;
@@ -1280,7 +1280,7 @@ mod tests {
                         MessagingHttpReadReply::History(Box::new(MessagingHistoryData {
                             room: room_view(),
                             messages: vec![
-                                serde_json::to_value(&MessageRow {
+                                serde_json::to_value(&crate::adapters::messaging_native::MessageRow {
                                     id: "message-1".into(),
                                     room_id: "room-1".into(),
                                     seq: 1,

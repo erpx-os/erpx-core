@@ -175,7 +175,7 @@ impl SalesCancellationRepository for Fake {
             self.events.receipt += 1;
             self.receipt = Some(CancellationReceiptRecord {
                 request_hash: entry.request_hash.into(),
-                result_json: entry.result_json.into(),
+                result_json: Some(entry.result_json.into()),
                 record_id: Some(entry.record_id.into()),
             });
             Ok(true)
@@ -461,11 +461,13 @@ async fn replay_mismatch_and_authority_loss_fail_closed() {
     let mut repository = ready();
     repository.receipt = Some(CancellationReceiptRecord {
         request_hash: "b".repeat(64),
-        result_json: serde_json::to_string(&SalesCancellationReceipt::cancelled(
-            "sales-confirmed",
-            3,
-        ))
-        .unwrap(),
+        result_json: Some(
+            serde_json::to_string(&SalesCancellationReceipt::cancelled(
+                "sales-confirmed",
+                3,
+            ))
+            .unwrap(),
+        ),
         record_id: Some("sales-confirmed".into()),
     });
     assert_eq!(

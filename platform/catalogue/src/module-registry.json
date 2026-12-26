@@ -2845,5 +2845,63 @@
         "capability": true
       }
     ]
+  },
+  {
+    "id": "catalogue",
+    "name": "Catalogue",
+    "group": "Platform & IT",
+    "icon": "boxes",
+    "description": "Modules, sections and permissions available in this workspace",
+    "recordType": "Catalogue entry",
+    "action": "Open catalogue",
+    "primary": [
+      "modules",
+      "sections",
+      "permissions"
+    ],
+    "sections": [
+      {
+        "id": "modules",
+        "label": "Modules",
+        "description": "Modules available in this workspace",
+        "kind": "directory",
+        "capability": false
+      },
+      {
+        "id": "sections",
+        "label": "Sections",
+        "description": "Sections available in this workspace",
+        "kind": "directory",
+        "capability": false
+      },
+      {
+        "id": "permissions",
+        "label": "Permissions",
+        "description": "Permissions granted to this role",
+        "kind": "directory",
+        "capability": false
+      },
+      {
+        "id": "overview",
+        "label": "Overview",
+        "description": "Modules, sections and permissions available in this workspace",
+        "kind": "analytics",
+        "capability": false
+      },
+      {
+        "id": "records",
+        "label": "All records",
+        "description": "Catalogue entries available in this workspace",
+        "kind": "workflow",
+        "capability": false
+      },
+      {
+        "id": "activity",
+        "label": "Activity",
+        "description": "Catalogue activity in this workspace",
+        "kind": "timeline",
+        "capability": false
+      }
+    ]
   }
 ]

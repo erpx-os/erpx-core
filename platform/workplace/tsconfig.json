@@ -2,7 +2,13 @@
   "extends": "../../tests/config/tsconfig.frontend.json",
   "compilerOptions": {
     "incremental": true,
-    "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo"
+    "tsBuildInfoFile": ".cache/typecheck.tsbuildinfo",
+    "types": [
+      "node",
+      "bun",
+      "next",
+      "next/image-types/global"
+    ]
   },
   "include": [
     "src/**/*.ts",

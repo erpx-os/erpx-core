@@ -144,14 +144,14 @@ fn scope_hash(
 }
 
 fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
-    if raw.is_empty() || raw.len() > 4096 {
+    if raw.is_empty() || raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
         .map_err(|_| invalid_cursor())?;
     let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
-    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.len() > 200 {
+    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.chars().count() > 200 {
         return Err(invalid_cursor());
     }
     Ok(cursor)
@@ -174,7 +174,7 @@ fn parse(value: String) -> Result<Value, Error> {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -192,7 +192,7 @@ fn validate(query: &SalesInvoiceListQuery) -> Result<(), Error> {
             "The native sales invoice list serves the invoices tab.",
         ));
     }
-    if query.q.len() > 200 || query.status.len() > 40 {
+    if query.q.chars().count() > 200 || query.status.chars().count() > 40 {
         return Err(invalid(
             "FINANCE_SALES_QUERY_INVALID",
             "Use the sales invoice list filters.",
@@ -213,7 +213,7 @@ fn validate(query: &SalesInvoiceListQuery) -> Result<(), Error> {
         ));
     }
     if query.currency.as_deref().is_some_and(|value| {
-        value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase())
+        value.chars().count() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase())
     }) {
         return Err(invalid(
             "FINANCE_SALES_QUERY_INVALID",
@@ -280,7 +280,7 @@ pub async fn read_sales_invoice_list(
 ) -> Result<SalesInvoiceList, Error> {
     serializable(c).await?;
     validate(query)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let scope = scope_hash(company, branch, department, query)?;

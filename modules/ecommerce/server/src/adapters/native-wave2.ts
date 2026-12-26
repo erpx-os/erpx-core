@@ -166,16 +166,16 @@ export async function nativeEcommerceOwnerWrite(
       typeof error.message === 'string' ? error.message : 'The E-commerce write could not be completed.',
     );
   }
+  const data = isRecord(value) && isRecord(value.data) ? value.data : value;
   if (
-    !isRecord(value) ||
-    !isRecord(value.data) ||
-    typeof value.data.id !== 'string' ||
-    typeof value.data.kind !== 'string'
+    !isRecord(data) ||
+    typeof data.id !== 'string' ||
+    typeof data.kind !== 'string'
   )
     throw new NativeEcommerceWave2Error(
       'ECOMMERCE_WAVE2_RESPONSE_INVALID',
       503,
       'The native E-commerce acknowledgement was invalid.',
     );
-  return { id: value.data.id, kind: value.data.kind };
+  return { id: data.id, kind: data.kind };
 }

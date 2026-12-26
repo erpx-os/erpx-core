@@ -26,7 +26,9 @@ impl AttachmentAction {
             return Ok(None);
         }
         if ids.len() > MAX_ATTACHMENT_SETS
-            || ids.iter().any(|id| id.is_empty() || id.len() > MAX_SET_ID_BYTES)
+            || ids
+                .iter()
+                .any(|id| id.is_empty() || id.chars().count() > MAX_SET_ID_BYTES)
         {
             return Err(invalid());
         }
@@ -295,6 +297,19 @@ mod tests {
         assert!(AttachmentAction::parse("submit", &vec!["".to_owned()]).is_err());
         let many: Vec<_> = (0..MAX_ATTACHMENT_SETS + 1).map(|i| format!("set-{i}")).collect();
         assert!(AttachmentAction::parse("submit", &many).is_err());
+    }
+
+    #[test]
+    fn set_id_bound_counts_unicode_scalars() {
+        let at_bound = vec!["\u{00e9}".repeat(MAX_SET_ID_BYTES)];
+        assert_eq!(
+            AttachmentAction::parse("submit", &at_bound).unwrap(),
+            Some(AttachmentAction::Submit)
+        );
+        let wide = vec!["\u{1f600}".repeat(MAX_SET_ID_BYTES)];
+        assert!(AttachmentAction::parse("submit", &wide).is_ok());
+        let over_bound = vec!["\u{00e9}".repeat(MAX_SET_ID_BYTES + 1)];
+        assert!(AttachmentAction::parse("submit", &over_bound).is_err());
     }
 
     #[test]

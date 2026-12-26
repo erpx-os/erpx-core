@@ -93,11 +93,10 @@ pub async fn verify_portal_session(
     if now <= 0 || !valid_session_token(request.token) {
         return Ok(None);
     }
-    if let Some(audience) = request.audience {
-        if !valid_audience(audience) {
+    if let Some(audience) = request.audience
+        && !valid_audience(audience) {
             return Ok(None);
         }
-    }
     // Interconversion: this owner's contract historically took the stored
     // `session.token` verbatim (callers pre-digest native wires). Existing
     // rows hold three live forms, so also try the deterministic stored
@@ -196,18 +195,30 @@ async fn verify_direct_session(
 ) -> Result<Option<PortalSessionProof>, PgTransactionError<BusinessError>> {
     let row = sqlx::query(
         r#"SELECT s.id session_id,s."userId" user_id,u.email,u."emailVerified" email_verified,
-          (EXTRACT(EPOCH FROM s."createdAt"::timestamptz)*1000)::bigint authenticated_at,
-          (EXTRACT(EPOCH FROM s."expiresAt"::timestamptz)*1000)::bigint expires_at
+          CASE WHEN b.session_id IS NOT NULL THEN b.authenticated_at
+            ELSE (EXTRACT(EPOCH FROM s."createdAt"::timestamptz)*1000)::bigint END authenticated_at,
+          CASE WHEN b.session_id IS NOT NULL THEN LEAST(b.absolute_expires_at,
+            (EXTRACT(EPOCH FROM s."expiresAt"::timestamptz)*1000)::bigint)
+            ELSE (EXTRACT(EPOCH FROM s."expiresAt"::timestamptz)*1000)::bigint END expires_at
           FROM session s
           JOIN "user" u ON u.id=s."userId"
           LEFT JOIN principals p ON p.user_id=u.id
+          LEFT JOIN sso_session_bindings b ON b.session_id=s.id AND b.audience='account'
+            AND b.environment=$3 AND b.parent_session_id IS NULL
           WHERE s.token=$1
             AND s."expiresAt"::timestamptz>to_timestamp($2::double precision/1000)
             AND COALESCE(p.status,'active')='active'
-            AND NOT EXISTS(SELECT 1 FROM sso_session_bindings b WHERE b.session_id=s.id)"#,
+            AND ((b.session_id IS NOT NULL AND b.authenticated_at<=$2 AND b.absolute_expires_at>$2
+                  AND b.absolute_expires_at<=b.authenticated_at+$4
+                  AND EXISTS(SELECT 1 FROM account_device_accounts d
+                    JOIN account_device_browsers br ON br.id=d.browser_id AND br.active_session_id=s.id
+                    WHERE d.session_id=s.id))
+                 OR NOT EXISTS(SELECT 1 FROM sso_session_bindings x WHERE x.session_id=s.id))"#,
     )
     .bind(stored)
     .bind(now)
+    .bind(request.environment)
+    .bind(SESSION_LIFETIME_MS)
     .fetch_optional(&mut *connection)
     .await?;
     row.map(|row| {
@@ -423,6 +434,20 @@ mod tests {
                 .is_none(),
                 "an SSO child session is not a direct Account session"
             );
+            let parent = verify_portal_session(
+                &mut pool.raw().acquire().await.unwrap(),
+                &PortalSessionReadRequest {
+                    audience: None,
+                    ..read("parent-valid-token")
+                },
+                NOW,
+            )
+            .await
+            .unwrap()
+            .expect("the bound Account parent session resolves in direct mode");
+            assert_eq!(parent.user_id, "user-valid");
+            assert_eq!(parent.authenticated_at, 1799999999000);
+            assert!(parent.expires_at > NOW);
         })
         .await;
     }

@@ -84,7 +84,7 @@ pub fn statement_sql(kind: &str, value_count: usize) -> Option<String> {
     }
     if kind == MONEY_SNAPSHOT_BATCH_KIND {
         if value_count == 0
-            || value_count % MONEY_SNAPSHOT_BATCH_COLUMNS != 0
+            || !value_count.is_multiple_of(MONEY_SNAPSHOT_BATCH_COLUMNS)
             || value_count / MONEY_SNAPSHOT_BATCH_COLUMNS > MONEY_SNAPSHOT_BATCH_MAX_ROWS
         {
             return None;

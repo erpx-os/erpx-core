@@ -2,7 +2,8 @@
 
 use crate::business_http::BusinessScopeSlugs;
 use erpx_agent_server::public::guided_intake_ports::{
-    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatus, ai_usage_matches,
+    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatement, AiUsageStatus,
+    ai_usage_matches,
     ai_usage_statement, executive_generation_budget_available, lock_ai_provider_snapshot_sources,
     lock_ai_request_budget, resolve_ai_provider,
 };
@@ -408,7 +409,7 @@ impl ExecutiveGenerationFailure {
 
 pub enum ExecutiveProviderOutcome {
     Ready {
-        proposal: ExecutiveGenerationProposal,
+        proposal: Box<ExecutiveGenerationProposal>,
         input_tokens: i64,
         output_tokens: i64,
     },
@@ -720,14 +721,16 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for SettlementEffects<'_, C> {
         };
         ai_usage_statement(
             connection,
-            self.dispatch.job_id.as_str(),
-            &self.dispatch.provider,
-            "executive-canvas",
-            self.plan.usage,
-            self.plan.input_tokens,
-            self.plan.output_tokens,
-            branch,
-            now,
+            AiUsageStatement {
+                id: self.dispatch.job_id.as_str(),
+                snapshot: &self.dispatch.provider,
+                feature: "executive-canvas",
+                status: self.plan.usage,
+                input_tokens: self.plan.input_tokens,
+                output_tokens: self.plan.output_tokens,
+                branch_id: branch,
+                now,
+            },
         )
         .await?;
         Ok(())
@@ -1129,8 +1132,8 @@ async fn enqueue<C: Clock + Send + Sync + 'static>(
                     // Older jobs already own their queue key. Preserve exact
                     // replay in the current scope without treating their saved
                     // WorkContext projection as a native authority witness.
-                    if let Some(prior) = PgExecutiveGeneration::new(connection).job(&key).await? {
-                        if QueuedWorkBinding::parse(&prior.actor_json).is_err() {
+                    if let Some(prior) = PgExecutiveGeneration::new(connection).job(&key).await?
+                        && QueuedWorkBinding::parse(&prior.actor_json).is_err() {
                             editable_report(
                                 connection,
                                 current,
@@ -1155,7 +1158,6 @@ async fn enqueue<C: Clock + Send + Sync + 'static>(
                             }
                             return Ok(json!({"id": key}));
                         }
-                    }
                     let mut authority = QueueAuthority {
                         current,
                         clock: clock.as_ref(),
@@ -1449,7 +1451,7 @@ fn resolve_target<'a, C>(
     } else {
         let mut candidates = targets
             .iter()
-            .filter(|((h, s, _), _)| h == &host && s == holding_slug);
+            .filter(|((h, s, _), _)| h == host && s == holding_slug);
         let (_, target) = candidates.next().ok_or_else(missing)?;
         if candidates.next().is_some() {
             return Err(BusinessError::new(

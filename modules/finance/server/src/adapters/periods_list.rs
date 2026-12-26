@@ -47,7 +47,7 @@ fn parse(value: String) -> Result<Value, Error> {
 }
 
 fn validate_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
@@ -96,6 +96,15 @@ mod tests {
         let overlong = "x".repeat(201);
         assert_eq!(
             code(&validate_company(&overlong).unwrap_err()),
+            "FINANCE_PERIODS_LIST_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn validate_company_counts_unicode_scalars() {
+        assert!(validate_company(&"\u{1F600}".repeat(200)).is_ok());
+        assert_eq!(
+            code(&validate_company(&"\u{1F600}".repeat(201)).unwrap_err()),
             "FINANCE_PERIODS_LIST_UNAVAILABLE"
         );
     }

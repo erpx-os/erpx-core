@@ -56,7 +56,7 @@ fn wire_money(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|b| b.is_ascii_digit())
         && fraction
-            .is_none_or(|f| !f.is_empty() && f.len() <= 6 && f.bytes().all(|b| b.is_ascii_digit()))
+            .is_none_or(|f| !f.is_empty() && f.chars().count() <= 6 && f.bytes().all(|b| b.is_ascii_digit()))
 }
 impl ServiceCustomerInput {
     /// Preserve the original string fields/defaults and uppercase transform;
@@ -66,7 +66,7 @@ impl ServiceCustomerInput {
             .map_err(|_| FinancePolicyError("Invalid Service customer input.".into()))?;
         let party = &mut value.input;
         if value.expected_version != 0
-            || value.context_key.len() != 64
+            || value.context_key.chars().count() != 64
             || !value
                 .context_key
                 .bytes()

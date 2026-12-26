@@ -32,6 +32,19 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
+fn receipt_matches(
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    request_hash: &str,
+    plan: &OnboardingBootstrapPlan,
+) -> bool {
+    operation == "manage_erpx.onboarding.bootstrap"
+        && actor_id == plan.owner_user_id.as_str()
+        && record_id == plan.company_id
+        && request_hash == plan.request_hash()
+}
+
 fn unique_violation(error: &sqlx::Error) -> bool {
     error
         .as_database_error()
@@ -353,6 +366,16 @@ ON CONFLICT DO NOTHING",
         .bind(plan.assignment_valid_until())
         .execute(&mut *user)
         .await?;
+        sqlx::query(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,person_id) \
+VALUES($1,$2,$3,$4) ON CONFLICT(company_id,user_id) DO NOTHING",
+        )
+        .bind(company)
+        .bind(owner)
+        .bind(&plan.principal_id)
+        .bind(&plan.person_id)
+        .execute(&mut *user)
+        .await?;
 
         sqlx::query(
             "UPDATE company_provisioning SET status='active',version=2,completed_at=$1,\
@@ -489,14 +512,18 @@ impl OnboardingBootstrapPort for PgOnboardingBootstrap<'_> {
         )
         .await?;
         let stored = sqlx::query(
-            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+            "SELECT operation,actor_id,record_id,request_hash,result_json \
+FROM command_receipts WHERE command_id=$1 FOR UPDATE",
         )
         .bind(&plan.command_id)
         .fetch_optional(&mut *self.holding)
         .await?;
         if let Some(row) = stored {
+            let operation: String = row.try_get("operation")?;
+            let actor_id: String = row.try_get("actor_id")?;
+            let record_id: String = row.try_get("record_id")?;
             let request_hash: String = row.try_get("request_hash")?;
-            if request_hash != plan.request_hash() {
+            if !receipt_matches(&operation, &actor_id, &record_id, &request_hash, plan) {
                 return Err(conflict(
                     "ONBOARDING_REPLAY_CONFLICT",
                     "This company setup receipt belongs to different details. Refresh and review again.",
@@ -784,5 +811,64 @@ impl OnboardingBootstrapPort for PgOnboardingCommand<'_> {
         plan: &OnboardingBootstrapPlan,
     ) -> Result<OnboardingBootstrapOutcome, Self::Error> {
         self.holding.bootstrap(plan).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::onboarding_command::{
+        OnboardingCommandActor, OnboardingCommandLimits,
+    };
+
+    #[test]
+    fn replay_requires_stored_operation_actor_record_and_hash() {
+        let slot = OnboardingSlotFacts::from_row(
+            "h001".into(),
+            "acme".into(),
+            "Acme Company".into(),
+            "Main".into(),
+            "provisioning",
+        )
+        .unwrap();
+        let actor = OnboardingCommandActor {
+            user_id: UserId::new("owner").unwrap(),
+            display_name: "Owner".into(),
+            email: "owner@example.test".into(),
+            email_verified: true,
+        };
+        let plan = OnboardingBootstrapPlan::new(
+            &slot,
+            &actor,
+            OnboardingCommandLimits {
+                members: 20,
+                branches: 5,
+                ai: 100,
+                storage: 1 << 30,
+            },
+            1_700_000_000_000,
+        );
+        let hash = plan.request_hash();
+        assert!(receipt_matches(
+            "manage_erpx.onboarding.bootstrap",
+            "owner",
+            "company-h001",
+            &hash,
+            &plan
+        ));
+        for (operation, actor_id, record_id) in [
+            ("other.operation", "owner", "company-h001"),
+            ("manage_erpx.onboarding.bootstrap", "other", "company-h001"),
+            ("manage_erpx.onboarding.bootstrap", "owner", "company-h002"),
+        ] {
+            assert!(!receipt_matches(operation, actor_id, record_id, &hash, &plan));
+        }
+        assert!(!receipt_matches(
+            "manage_erpx.onboarding.bootstrap",
+            "owner",
+            "company-h001",
+            "different",
+            &plan
+        ));
     }
 }

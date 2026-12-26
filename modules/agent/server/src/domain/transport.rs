@@ -4,7 +4,7 @@
 //! No IO lives here: DNS, the pinned HTTPS request and gateway reserve/finish
 //! are application ports. The API key is held only to build the outbound
 //! header; it is never serialized, logged or placed in an error.
-use super::providers::{AiProtocol, ai_base_url};
+use super::providers::{AiProtocol, ai_base_url, local_base_url};
 use super::quota::FundingSource;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
@@ -65,11 +65,59 @@ pub fn base_url(value: &str) -> Result<String, BusinessError> {
 
 /// Hostname of a validated base URL, for DNS pinning and gateway `provider`.
 pub fn host_of(base: &str) -> &str {
-    base.strip_prefix("https://")
+    base.split_once("://")
+        .map(|(_, rest)| rest)
         .unwrap_or(base)
         .split('/')
         .next()
         .unwrap_or_default()
+}
+
+pub fn loopback_base_url(value: &str) -> Result<String, BusinessError> {
+    local_base_url(value)
+}
+
+pub fn loopback_literal_of(base: &str) -> Option<&'static str> {
+    fn valid_port(port: &str) -> bool {
+        !port.is_empty()
+            && port.chars().count() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && !(port.chars().count() > 1 && port.starts_with('0'))
+            && port
+                .parse::<u32>()
+                .is_ok_and(|value| (1..=65535).contains(&value))
+    }
+    let host = host_of(base);
+    if host.is_empty()
+        || host.contains('@')
+        || host.bytes().any(|byte| matches!(byte, b'?' | b'#' | b'\\' | b' '))
+        || host.chars().any(char::is_control)
+    {
+        return None;
+    }
+    if let Some(rest) = host.strip_prefix('[') {
+        let (inner, tail) = rest.split_once(']')?;
+        if !tail.is_empty() && !tail.strip_prefix(':').is_some_and(valid_port) {
+            return None;
+        }
+        return if inner.eq_ignore_ascii_case("::1") {
+            Some("::1")
+        } else {
+            None
+        };
+    }
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    if port.is_some_and(|value| !valid_port(value)) {
+        return None;
+    }
+    if name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost") {
+        Some("127.0.0.1")
+    } else {
+        None
+    }
 }
 
 /// Mirrors the retained public-unicast predicate, including its special-purpose
@@ -138,7 +186,7 @@ pub fn billable_units(value: &Value) -> BTreeMap<String, i64> {
                 return;
             }
             let valid = !key.is_empty()
-                && key.len() <= 61
+                && key.chars().count() <= 61
                 && key.as_bytes()[0].is_ascii_alphabetic()
                 && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
             if !valid {
@@ -620,6 +668,52 @@ pub fn parse_result(raw_text: &str) -> Result<Value, BusinessError> {
     match serde_json::from_str::<Value>(raw_text) {
         Ok(value @ Value::Object(_)) => Ok(value),
         _ => Err(invalid_output()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_literal_aligns_with_local_validator() {
+        for (input, expected) in [
+            ("http://127.0.0.1:11434/v1", Some("127.0.0.1")),
+            ("http://localhost:11434/v1", Some("127.0.0.1")),
+            ("http://LOCALHOST:11434/v1", Some("127.0.0.1")),
+            ("http://LocalHost:11434/v1", Some("127.0.0.1")),
+            ("LOCALHOST:11434", Some("127.0.0.1")),
+            ("http://[::1]:11434/v1", Some("::1")),
+        ] {
+            assert_eq!(loopback_literal_of(input), expected, "{input}");
+        }
+        for input in [
+            "http://LOCALHOST.evil.example:11434/v1",
+            "http://localhost.:11434/v1",
+            "http://sub.localhost:11434/v1",
+            "http://127.0.0.2:11434/v1",
+            "http://[::ffff:127.0.0.1]:11434/v1",
+            "http://user:pass@127.0.0.1:11434/v1",
+            "http://127.0.0.1:11434@evil.example.com/v1",
+            "http://[::1]@evil.example.com:11434/v1",
+            "http://[::1]:11434@evil.example.com/v1",
+            "http://localhost:0/v1",
+            "http://localhost:65536/v1",
+            "http://localhost:abc/v1",
+            "https://api.example.com/v1",
+        ] {
+            assert_eq!(loopback_literal_of(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn loopback_recognition_keeps_https_enforcement_external() {
+        assert_eq!(
+            loopback_literal_of("https://localhost:11434/v1"),
+            Some("127.0.0.1")
+        );
+        assert!(base_url("https://localhost:11434/v1").is_err());
+        assert!(loopback_base_url("http://LOCALHOST:11434/v1").is_ok());
     }
 }
 

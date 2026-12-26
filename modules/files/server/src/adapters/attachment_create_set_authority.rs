@@ -500,8 +500,9 @@ mod tests {
         PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE,
     };
     use crate::application::portal_collaboration_policy::{
-        PortalBindingFacts, PortalBindingFactsPort, PortalBindingQuery,
+        PortalBindingFactsPort, PortalBindingQuery,
     };
+    use crate::domain::portal_collaboration_policy::PortalBindingFacts;
     use crate::domain::current_attachment_actor::{
         AttachmentActorView, CurrentAssignmentFacts,
     };
@@ -893,15 +894,24 @@ mod tests {
                 purpose_key: PORTAL_PURPOSE_KEY,
                 component_kind: PORTAL_COMPONENT_KIND,
             };
-            let scope = auth
-                .authorize_read(&mut connection, &customer_reader, &portal_target)
-                .await
-                .unwrap();
+            let scope = <_ as AttachmentCreateSetAuthority>::authorize_read(
+                &auth,
+                &mut connection,
+                &customer_reader,
+                &portal_target,
+            )
+            .await
+            .unwrap();
             assert_eq!(scope.version, 4);
             assert_eq!(scope.branch_id.as_deref(), Some("branch-1"));
-            auth.authorize_write(&mut connection, &customer_reader, &portal_target)
-                .await
-                .unwrap();
+            <_ as AttachmentCreateSetAuthority>::authorize_write(
+                &auth,
+                &mut connection,
+                &customer_reader,
+                &portal_target,
+            )
+            .await
+            .unwrap();
             assert_eq!(*current_calls.lock().unwrap(), 0);
 
             // Leave: row lock first, then dispatcher reauthorize at
@@ -942,17 +952,27 @@ mod tests {
                     calls: lock_calls.clone(),
                 },
             );
-            let locked = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &leave_target, 7)
-                .await
-                .unwrap();
+            let locked = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &leave_target,
+                7,
+            )
+            .await
+            .unwrap();
             assert_eq!(locked.unwrap().version, 7);
             assert_eq!(*lock_calls.lock().unwrap(), 1);
 
-            let error = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &leave_target, 3)
-                .await
-                .unwrap_err();
+            let error = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &leave_target,
+                3,
+            )
+            .await
+            .unwrap_err();
             assert_eq!(business_code(error), "ATTACHMENT_TARGET_CHANGED");
 
             // Missing Leave row: retained 404, dispatcher unreached.
@@ -964,10 +984,15 @@ mod tests {
                     calls: Arc::new(Mutex::new(0)),
                 },
             );
-            let error = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &leave_target, 7)
-                .await
-                .unwrap_err();
+            let error = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &leave_target,
+                7,
+            )
+            .await
+            .unwrap_err();
             match error {
                 PgTransactionError::Business(error) => {
                     assert_eq!(error.code, "NOT_FOUND");
@@ -990,10 +1015,15 @@ mod tests {
                 target_type: "supplier_bill",
                 ..leave_target
             };
-            let none = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &other, 7)
-                .await
-                .unwrap();
+            let none = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &other,
+                7,
+            )
+            .await
+            .unwrap();
             assert!(none.is_none());
             assert_eq!(*lock_calls.lock().unwrap(), 0);
         })

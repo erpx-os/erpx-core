@@ -180,47 +180,47 @@ fn people_enforcement() -> Result<PeopleEnforcement, BusinessError> {
 }
 
 /// Pinned per-owner document-page SQL (`$1`=company, `$2`=after),
-/// byte-equal to the owner native successors: people-payroll
+/// C-collation pinned for byte-wise cursor continuation: people-payroll
 /// `native_read_sql`, operations `native_operations_read_sql`,
 /// records `native_records_read_sql`, inventory `native_command_sql`,
 /// finance `native_finance_read_sql`, commerce lane-14 `postgres`.
 fn page_sql(kind: FlowKind, expense_enforced: bool) -> &'static str {
     match kind {
         FlowKind::Expense if expense_enforced => {
-            "SELECT * FROM finance_expenses WHERE company_id=$1 AND id>$2 AND EXISTS(WITH expense_company_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM expense_company_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=finance_expenses.company_id AND starts_at<=expense_company_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=finance_expenses.company_id AND retained_at<=expense_company_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='people-expenses' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=finance_expenses.company_id AND starts_at<=expense_company_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=finance_expenses.company_id AND retained_at<=expense_company_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='people' AND parent.package_version IN (1))))) ORDER BY id LIMIT 100"
+            "SELECT * FROM finance_expenses WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" AND EXISTS(WITH expense_company_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM expense_company_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=finance_expenses.company_id AND starts_at<=expense_company_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=finance_expenses.company_id AND retained_at<=expense_company_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='people-expenses' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=finance_expenses.company_id AND starts_at<=expense_company_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=finance_expenses.company_id AND retained_at<=expense_company_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='people' AND parent.package_version IN (1))))) ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Expense => {
-            "SELECT * FROM finance_expenses WHERE company_id=$1 AND id>$2 AND TRUE ORDER BY id LIMIT 100"
+            "SELECT * FROM finance_expenses WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" AND TRUE ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Leave => {
-            "SELECT * FROM leave_requests WHERE company_id=$1 AND id>$2 AND TRUE ORDER BY id LIMIT 100"
+            "SELECT * FROM leave_requests WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" AND TRUE ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Payroll => {
-            "SELECT * FROM hr_payroll_runs WHERE company_id=$1 AND id>$2 AND TRUE ORDER BY id LIMIT 100"
+            "SELECT * FROM hr_payroll_runs WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" AND TRUE ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::StaffTask => {
-            "SELECT * FROM staff_tasks WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM staff_tasks WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Request => {
-            "SELECT * FROM employee_requests WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM employee_requests WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Record => {
-            "SELECT * FROM workspace_records WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM workspace_records WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::StockCount => {
-            "SELECT * FROM inventory_counts WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM inventory_counts WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Transfer => {
-            "SELECT * FROM inventory_transfers WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM inventory_transfers WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Order => {
-            "SELECT * FROM commerce_orders WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM commerce_orders WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Invoice => {
-            "SELECT * FROM finance_invoices WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM finance_invoices WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
         FlowKind::Journal => {
-            "SELECT * FROM finance_journals WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM finance_journals WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         }
     }
 }
@@ -465,54 +465,87 @@ mod tests {
     fn routing_attention_page_sql_pins_the_owner_literals() {
         assert_eq!(
             page_sql(FlowKind::Expense, false),
-            "SELECT * FROM finance_expenses WHERE company_id=$1 AND id>$2 AND TRUE ORDER BY id LIMIT 100"
+            "SELECT * FROM finance_expenses WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" AND TRUE ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Leave, false),
-            "SELECT * FROM leave_requests WHERE company_id=$1 AND id>$2 AND TRUE ORDER BY id LIMIT 100"
+            "SELECT * FROM leave_requests WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" AND TRUE ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Payroll, false),
-            "SELECT * FROM hr_payroll_runs WHERE company_id=$1 AND id>$2 AND TRUE ORDER BY id LIMIT 100"
+            "SELECT * FROM hr_payroll_runs WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" AND TRUE ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::StaffTask, false),
-            "SELECT * FROM staff_tasks WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM staff_tasks WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Request, false),
-            "SELECT * FROM employee_requests WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM employee_requests WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Record, false),
-            "SELECT * FROM workspace_records WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM workspace_records WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::StockCount, false),
-            "SELECT * FROM inventory_counts WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM inventory_counts WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Transfer, false),
-            "SELECT * FROM inventory_transfers WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM inventory_transfers WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Order, false),
-            "SELECT * FROM commerce_orders WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM commerce_orders WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Invoice, false),
-            "SELECT * FROM finance_invoices WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM finance_invoices WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         assert_eq!(
             page_sql(FlowKind::Journal, false),
-            "SELECT * FROM finance_journals WHERE company_id=$1 AND id>$2 ORDER BY id LIMIT 100"
+            "SELECT * FROM finance_journals WHERE company_id=$1 AND id COLLATE \"C\" > $2 COLLATE \"C\" ORDER BY id COLLATE \"C\" LIMIT 100"
         );
         let scoped = page_sql(FlowKind::Expense, true);
         assert!(scoped.contains("company_package_grants"));
         assert!(scoped.contains("purchase.package_id='people-expenses'"));
         assert!(scoped.contains("parent.package_id='people'"));
-        assert!(scoped.ends_with("ORDER BY id LIMIT 100"));
+        assert!(scoped.ends_with("ORDER BY id COLLATE \"C\" LIMIT 100"));
         assert_ne!(scoped, page_sql(FlowKind::Expense, false));
+    }
+
+    #[test]
+    fn routing_attention_page_sql_is_byte_wise_and_bounded_for_every_kind() {
+        for kind in [
+            FlowKind::Expense,
+            FlowKind::Leave,
+            FlowKind::Payroll,
+            FlowKind::StaffTask,
+            FlowKind::Request,
+            FlowKind::Record,
+            FlowKind::StockCount,
+            FlowKind::Transfer,
+            FlowKind::Order,
+            FlowKind::Invoice,
+            FlowKind::Journal,
+        ] {
+            for enforced in [false, true] {
+                let sql = page_sql(kind, enforced);
+                assert!(
+                    sql.contains("id COLLATE \"C\" > $2 COLLATE \"C\""),
+                    "{kind:?} enforced={enforced}"
+                );
+                assert!(
+                    sql.contains("ORDER BY id COLLATE \"C\" LIMIT 100"),
+                    "{kind:?} enforced={enforced}"
+                );
+                assert!(!sql.contains("id>$2"), "{kind:?} enforced={enforced}");
+            }
+        }
+        let mut ids = ["a", "A", "b", "B"];
+        ids.sort();
+        assert_eq!(ids, ["A", "B", "a", "b"]);
     }
 
     #[test]

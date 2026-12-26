@@ -43,7 +43,7 @@ async fn inspect(State(state): State<InvitationHttpState>, request: Request) -> 
     drop(body);
     let result = async {
         central(&state.authentication, &parts.headers, false, false)?;
-        if parts.uri.query().is_some_and(|q| q.len() > 4096) {
+        if parts.uri.query().is_some_and(|q| q.chars().count() > 4096) {
             return Err(BusinessError::invalid(
                 "INVALID_INVITATION_QUERY",
                 "Use the current invitation link.",

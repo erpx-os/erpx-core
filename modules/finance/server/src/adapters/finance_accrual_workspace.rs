@@ -66,7 +66,7 @@ pub async fn lock_finance_accrual_workspace_sources(c: &mut PgConnection) -> Res
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
@@ -110,6 +110,37 @@ fn postgres_sql(sql: &str) -> String {
     out
 }
 
+fn fence_once(sql: &str, fragment: &str, replacement: &str) -> Result<String, Error> {
+    if sql.matches(fragment).count() != 1 {
+        return Err(unavailable());
+    }
+    Ok(sql.replacen(fragment, replacement, 1))
+}
+
+fn fenced_sql(kind: &str, sql: &str) -> Result<String, Error> {
+    match kind {
+        FINANCE_RD_ACCRUAL_SCHEDULE_ROWS => {
+            let sql = fence_once(
+                sql,
+                "JOIN finance_accounts da ON da.id=s.debit_account_id",
+                "JOIN finance_accounts da ON da.id=s.debit_account_id AND da.company_id=s.company_id",
+            )?;
+            fence_once(
+                &sql,
+                "JOIN finance_accounts ca ON ca.id=s.credit_account_id",
+                "JOIN finance_accounts ca ON ca.id=s.credit_account_id AND ca.company_id=s.company_id",
+            )
+        }
+        FINANCE_RD_ACCRUAL_RUN_ROWS => fence_once(
+            sql,
+            "JOIN finance_accrual_schedules s ON s.id=r.schedule_id",
+            "JOIN finance_accrual_schedules s ON s.id=r.schedule_id AND s.company_id=r.company_id",
+        ),
+        RD_ACTIVE_ACCOUNT_LIST => Ok(sql.to_owned()),
+        _ => Err(unavailable()),
+    }
+}
+
 fn parse(value: String) -> Result<Value, Error> {
     serde_json::from_str(&value).map_err(|_| unavailable())
 }
@@ -126,7 +157,7 @@ async fn json_rows(
     }
     let sql = format!(
         "SELECT to_jsonb(t)::text FROM ({}) t",
-        postgres_sql(plan.sql)
+        postgres_sql(&fenced_sql(kind, plan.sql)?)
     );
     let mut statement = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
     for bind in binds {
@@ -201,6 +232,36 @@ mod tests {
             assert_eq!(plan.bind_count, 1, "{kind}");
             assert!(plan.sql.contains(fragment), "{kind}: {}", plan.sql);
         }
+    }
+
+    #[test]
+    fn fenced_sql_adds_same_company_to_schedule_account_and_run_joins() {
+        let cases: [(&str, &[&str]); 3] = [
+            (
+                FINANCE_RD_ACCRUAL_SCHEDULE_ROWS,
+                &[
+                    "JOIN finance_accounts da ON da.id=s.debit_account_id AND da.company_id=s.company_id",
+                    "JOIN finance_accounts ca ON ca.id=s.credit_account_id AND ca.company_id=s.company_id",
+                ],
+            ),
+            (
+                FINANCE_RD_ACCRUAL_RUN_ROWS,
+                &["JOIN finance_accrual_schedules s ON s.id=r.schedule_id AND s.company_id=r.company_id"],
+            ),
+            (RD_ACTIVE_ACCOUNT_LIST, &[]),
+        ];
+        for (kind, fragments) in cases {
+            let plan = read_statement(kind).unwrap();
+            let fenced = fenced_sql(kind, plan.sql).unwrap();
+            assert_eq!(fenced.matches('?').count(), 1, "{kind}");
+            for fragment in fragments {
+                assert!(fenced.contains(fragment), "{kind}: {fenced}");
+            }
+        }
+        let drifted = fenced_sql(FINANCE_RD_ACCRUAL_SCHEDULE_ROWS, "SELECT 1").unwrap_err();
+        assert_eq!(code(&drifted), "FINANCE_ACCRUAL_WORKSPACE_UNAVAILABLE");
+        let unknown = fenced_sql("unknown_kind", "SELECT 1").unwrap_err();
+        assert_eq!(code(&unknown), "FINANCE_ACCRUAL_WORKSPACE_UNAVAILABLE");
     }
 
     #[test]

@@ -12,6 +12,32 @@ use sqlx::{Connection, PgConnection, Row};
 
 pub type AiGatewayError = PgTransactionError<BusinessError>;
 
+const POLICY_SQL: &str = "SELECT p.platform_enabled,p.monthly_request_limit::bigint monthly_request_limit,p.monthly_spend_cap_satang,p.reservation_satang,p.updated_by,p.updated_at,(SELECT count(*)::bigint FROM ai_gateway_requests r WHERE r.created_at>=$1 AND r.created_at<$2) monthly_requests,(SELECT coalesce(sum(coalesce(e.thb_satang,r.reservation_satang)),0)::bigint FROM ai_gateway_requests r LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id WHERE r.funding_source='erpx' AND r.created_at>=$1 AND r.created_at<$2) monthly_reserved_or_verified_satang,(SELECT count(*)::bigint FROM ai_gateway_requests r LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id WHERE r.funding_source='erpx' AND r.status='succeeded' AND e.reconciled_at IS NULL AND r.created_at>=$1 AND r.created_at<$2) pending_platform_cost_requests FROM ai_gateway_policies p WHERE p.singleton=1";
+
+const INSERT_COST_SQL: &str = "INSERT INTO ai_provider_cost_evidence(request_id,provider_statement_id,currency,amount_minor,thb_satang,fx_evidence_ref,verified_by,verified_at,reconciled_at) \
+             SELECT r.id,$1,$2,$3,$4,$5,$6,$7,NULL \
+             FROM ai_gateway_requests r JOIN ai_provider_statements s ON s.id=$8 \
+             WHERE r.id=$9 AND r.status='succeeded' AND r.funding_source='erpx' \
+               AND s.holding_id=r.holding_id AND s.provider=r.provider AND s.currency=$10 \
+               AND s.month=to_char(to_timestamp(r.created_at/1000.0) AT TIME ZONE 'Asia/Bangkok','YYYY-MM') \
+               AND s.reconciled_at IS NULL \
+             ON CONFLICT(request_id) DO NOTHING";
+
+const INSERT_STATEMENT_SQL: &str = "INSERT INTO ai_provider_statements(id,holding_id,provider,month,currency,amount_minor,statement_digest,verified_by,verified_at) \
+             SELECT $1,h.holding_id,$2,$3,$4,$5,$6,$7,$8 \
+             FROM beta_bootstrap h WHERE h.singleton=1 AND h.holding_id=$9 \
+             ON CONFLICT(id) DO NOTHING";
+
+const EXISTING_COST_SQL: &str = "SELECT e.provider_statement_id,e.currency,e.amount_minor,e.thb_satang,e.fx_evidence_ref \
+             FROM ai_provider_cost_evidence e \
+             JOIN ai_gateway_requests r ON r.id=e.request_id \
+             JOIN ai_provider_statements s ON s.id=e.provider_statement_id \
+             WHERE e.request_id=$1 AND r.status='succeeded' AND r.funding_source='erpx' \
+               AND s.holding_id=r.holding_id AND s.provider=r.provider AND e.currency=s.currency \
+               AND s.month=to_char(to_timestamp(r.created_at/1000.0) AT TIME ZONE 'Asia/Bangkok','YYYY-MM')";
+
+const STATEMENT_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock(hashtext($1))";
+
 pub struct PgAiGateway<'c> {
     connection: &'c mut PgConnection,
 }
@@ -69,23 +95,11 @@ impl AiGatewayPorts for PgAiGateway<'_> {
 
     async fn policy(&mut self, start: i64, end: i64) -> Result<Option<AiPolicyFacts>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
-        let row = sqlx::query(
-            "SELECT p.platform_enabled,p.monthly_request_limit::bigint monthly_request_limit,\
-             p.monthly_spend_cap_satang,p.reservation_satang,p.updated_by,p.updated_at,\
-             (SELECT count(*)::bigint FROM ai_gateway_requests r WHERE r.created_at>=$1 AND r.created_at<$2) monthly_requests,\
-             (SELECT coalesce(sum(coalesce(e.thb_satang,r.reservation_satang)),0)::bigint FROM ai_gateway_requests r \
-               LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id \
-               WHERE r.funding_source='erpx' AND r.created_at>=$1 AND r.created_at<$2) monthly_reserved_or_verified_satang,\
-             (SELECT count(*)::bigint FROM ai_gateway_requests r \
-               LEFT JOIN ai_provider_cost_evidence e ON e.request_id=r.id \
-               WHERE r.funding_source='erpx' AND r.status='succeeded' AND e.reconciled_at IS NULL \
-                 AND r.created_at>=$1 AND r.created_at<$2) pending_platform_cost_requests \
-             FROM ai_gateway_policies p WHERE p.singleton=1",
-        )
-        .bind(start)
-        .bind(end)
-        .fetch_optional(&mut *self.connection)
-        .await?;
+        let row = sqlx::query(POLICY_SQL)
+            .bind(start)
+            .bind(end)
+            .fetch_optional(&mut *self.connection)
+            .await?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -196,12 +210,7 @@ impl AiGatewayPorts for PgAiGateway<'_> {
         now: i64,
     ) -> Result<bool, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
-        let result = sqlx::query(
-            "INSERT INTO ai_provider_statements(id,holding_id,provider,month,currency,amount_minor,statement_digest,verified_by,verified_at) \
-             SELECT $1,h.holding_id,$2,$3,$4,$5,$6,$7,$8 \
-             FROM beta_bootstrap h WHERE h.singleton=1 AND h.holding_id=$9 \
-             ON CONFLICT(id) DO NOTHING",
-        )
+        let result = sqlx::query(INSERT_STATEMENT_SQL)
         .bind(&input.id)
         .bind(&input.provider)
         .bind(&input.month)
@@ -247,27 +256,22 @@ impl AiGatewayPorts for PgAiGateway<'_> {
         now: i64,
     ) -> Result<bool, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
-        let result = sqlx::query(
-            "INSERT INTO ai_provider_cost_evidence(request_id,provider_statement_id,currency,amount_minor,thb_satang,fx_evidence_ref,verified_by,verified_at,reconciled_at) \
-             SELECT r.id,$1,$2,$3,$4,$5,$6,$7,NULL \
-             FROM ai_gateway_requests r JOIN ai_provider_statements s ON s.id=$8 \
-             WHERE r.id=$9 AND r.status='succeeded' AND r.funding_source='erpx' \
-               AND s.holding_id=r.holding_id AND s.provider=r.provider AND s.currency=$10 \
-               AND s.month=to_char(to_timestamp(r.created_at/1000.0) AT TIME ZONE 'Asia/Bangkok','YYYY-MM') \
-               AND s.reconciled_at IS NULL \
-             ON CONFLICT(request_id) DO NOTHING",
-        )
-        .bind(&input.provider_statement_id)
-        .bind(&input.currency)
-        .bind(input.amount_minor)
-        .bind(input.thb_satang)
-        .bind(input.fx_evidence_ref.as_deref())
-        .bind(&input.verified_by)
-        .bind(now)
-        .bind(&input.provider_statement_id)
-        .bind(&input.request_id)
-        .bind(&input.currency)
-        .execute(&mut *self.connection)
+        sqlx::query(STATEMENT_LOCK_SQL)
+            .bind(format!("ai-statement:{}", input.provider_statement_id))
+            .execute(&mut *self.connection)
+            .await?;
+        let result = sqlx::query(INSERT_COST_SQL)
+            .bind(&input.provider_statement_id)
+            .bind(&input.currency)
+            .bind(input.amount_minor)
+            .bind(input.thb_satang)
+            .bind(input.fx_evidence_ref.as_deref())
+            .bind(&input.verified_by)
+            .bind(now)
+            .bind(&input.provider_statement_id)
+            .bind(&input.request_id)
+            .bind(&input.currency)
+            .execute(&mut *self.connection)
         .await?;
         Ok(result.rows_affected() == 1)
     }
@@ -277,12 +281,9 @@ impl AiGatewayPorts for PgAiGateway<'_> {
         request_id: &str,
     ) -> Result<Option<AiExistingCost>, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
-        let row = sqlx::query(
-            "SELECT provider_statement_id,currency,amount_minor,thb_satang,fx_evidence_ref \
-             FROM ai_provider_cost_evidence WHERE request_id=$1",
-        )
-        .bind(request_id)
-        .fetch_optional(&mut *self.connection)
+        let row = sqlx::query(EXISTING_COST_SQL)
+            .bind(request_id)
+            .fetch_optional(&mut *self.connection)
         .await?;
         row.map(|row| {
             Ok(AiExistingCost {
@@ -298,7 +299,7 @@ impl AiGatewayPorts for PgAiGateway<'_> {
 
     async fn reconcile(&mut self, statement_id: &str, now: i64) -> Result<bool, Self::Error> {
         Self::require_transaction(&mut *self.connection).await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        sqlx::query(STATEMENT_LOCK_SQL)
             .bind(format!("ai-statement:{statement_id}"))
             .execute(&mut *self.connection)
             .await?;
@@ -381,5 +382,52 @@ impl AiGatewayPorts for PgAiGateway<'_> {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EXISTING_COST_SQL, INSERT_COST_SQL, INSERT_STATEMENT_SQL, POLICY_SQL, STATEMENT_LOCK_SQL,
+    };
+
+    #[test]
+    fn policy_monthly_requests_counts_local_byok_and_erpx() {
+        assert_eq!(POLICY_SQL.matches("r.funding_source='erpx'").count(), 2);
+        assert!(POLICY_SQL.contains("(SELECT count(*)::bigint FROM ai_gateway_requests r WHERE r.created_at>=$1 AND r.created_at<$2) monthly_requests"));
+        assert!(POLICY_SQL.contains("WHERE r.funding_source='erpx' AND r.created_at>=$1 AND r.created_at<$2) monthly_reserved_or_verified_satang"));
+    }
+
+    #[test]
+    fn statement_insert_rejects_duplicate_and_cross_holding() {
+        assert!(INSERT_STATEMENT_SQL.contains("ON CONFLICT(id) DO NOTHING"));
+        assert!(INSERT_STATEMENT_SQL.contains("SELECT $1,h.holding_id,$2,$3,$4,$5,$6,$7,$8"));
+        assert!(INSERT_STATEMENT_SQL.contains("FROM beta_bootstrap h WHERE h.singleton=1 AND h.holding_id=$9"));
+    }
+
+    #[test]
+    fn cost_evidence_insert_conflicts_on_request_once() {
+        assert!(INSERT_COST_SQL.contains("ON CONFLICT(request_id) DO NOTHING"));
+        assert!(INSERT_COST_SQL.contains("s.holding_id=r.holding_id AND s.provider=r.provider AND s.currency=$10"));
+        assert!(INSERT_COST_SQL.contains("s.reconciled_at IS NULL"));
+    }
+
+    #[test]
+    fn existing_cost_receipt_requires_same_tenant_statement() {
+        assert!(EXISTING_COST_SQL.contains("JOIN ai_gateway_requests r ON r.id=e.request_id"));
+        assert!(EXISTING_COST_SQL.contains("JOIN ai_provider_statements s ON s.id=e.provider_statement_id"));
+        assert!(EXISTING_COST_SQL.contains("r.status='succeeded' AND r.funding_source='erpx'"));
+        assert!(EXISTING_COST_SQL.contains("s.holding_id=r.holding_id AND s.provider=r.provider"));
+        assert!(EXISTING_COST_SQL.contains("e.currency=s.currency"));
+        assert!(EXISTING_COST_SQL.contains("s.month=to_char(to_timestamp(r.created_at/1000.0) AT TIME ZONE 'Asia/Bangkok','YYYY-MM')"));
+        assert!(!EXISTING_COST_SQL.contains("reconciled_at IS NULL"));
+    }
+
+    #[test]
+    fn statement_lock_serializes_cost_insert_with_reconciliation() {
+        assert_eq!(
+            STATEMENT_LOCK_SQL,
+            "SELECT pg_advisory_xact_lock(hashtext($1))"
+        );
     }
 }

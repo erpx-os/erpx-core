@@ -16,7 +16,7 @@ use erpx_customer_authority_server::public::portal_binding::{
 };
 use std::sync::Arc;
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 struct Fake {
     scope: Option<PortalBindingScope>,
     facts: Option<PortalBindingFacts>,
@@ -26,67 +26,123 @@ struct Fake {
     release: bool,
     version_current: bool,
     calls: Vec<&'static str>,
+    user: String,
+    email: String,
+    binding: String,
+    company: String,
+    link_id: String,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            scope: None,
+            facts: None,
+            link: None,
+            identity: false,
+            purchase: false,
+            release: false,
+            version_current: false,
+            calls: Vec::new(),
+            user: "customer-1".into(),
+            email: "customer@example.invalid".into(),
+            binding: "binding-1".into(),
+            company: "company-1".into(),
+            link_id: "link-1".into(),
+        }
+    }
 }
 
 impl PortalBindingSource for Fake {
     fn binding_scope<'a>(
         &'a mut self,
-        _: &'a BindingScopeQuery,
+        query: &'a BindingScopeQuery,
     ) -> PortalBindingFuture<'a, Option<PortalBindingScope>> {
         self.calls.push("scope");
-        let row = self.scope.clone();
+        let row = self.scope.clone().filter(|row| {
+            query.binding_id == self.binding
+                && query.user_id == self.user
+                && query.email == self.email
+                && row.id == self.binding
+        });
         Box::pin(async move { Ok(row) })
     }
     fn binding_facts<'a>(
         &'a mut self,
-        _: &'a BindingFactsQuery,
+        query: &'a BindingFactsQuery,
     ) -> PortalBindingFuture<'a, Option<PortalBindingFacts>> {
         self.calls.push("facts");
-        let row = self.facts.clone();
+        let row = self.facts.clone().filter(|row| match query {
+            BindingFactsQuery::Staff {
+                binding_id,
+                company_id,
+            } => binding_id == &self.binding && row.company_id == *company_id,
+            BindingFactsQuery::External {
+                user_id,
+                email,
+                binding_id,
+                company_id,
+                ..
+            } => {
+                user_id == &self.user
+                    && email == &self.email
+                    && binding_id == &self.binding
+                    && row.company_id == *company_id
+            }
+        });
         Box::pin(async move { Ok(row) })
     }
     fn withdraw_link<'a>(
         &'a mut self,
-        _: &'a str,
-        _: &'a str,
+        company_id: &'a str,
+        link_id: &'a str,
     ) -> PortalBindingFuture<'a, Option<WithdrawLink>> {
         self.calls.push("link");
-        let row = self.link.clone();
+        let row = self
+            .link
+            .clone()
+            .filter(|row| row.company_id == company_id && link_id == self.link_id.as_str());
         Box::pin(async move { Ok(row) })
     }
     fn identity_current<'a>(
         &'a mut self,
-        _: &'a str,
-        _: &'a str,
-        _: &'a str,
-        _: &'a str,
+        binding_id: &'a str,
+        company_id: &'a str,
+        user_id: &'a str,
+        email: &'a str,
     ) -> PortalBindingFuture<'a, bool> {
         self.calls.push("identity");
-        let value = self.identity;
+        let value = self.identity
+            && binding_id == self.binding.as_str()
+            && company_id == self.company.as_str()
+            && user_id == self.user.as_str()
+            && email == self.email.as_str();
         Box::pin(async move { Ok(value) })
     }
     fn purchase_allowed_read<'a>(
         &'a mut self,
         _: &'a str,
-        _: &'a str,
+        company_id: &'a str,
     ) -> PortalBindingFuture<'a, bool> {
         self.calls.push("purchase");
-        let value = self.purchase;
+        let value = self.purchase && company_id == self.company.as_str();
         Box::pin(async move { Ok(value) })
     }
-    fn release_allowed<'a>(&'a mut self, _: &'a str) -> PortalBindingFuture<'a, bool> {
+    fn release_allowed<'a>(&'a mut self, company_id: &'a str) -> PortalBindingFuture<'a, bool> {
         self.calls.push("release");
-        let value = self.release;
+        let value = self.release && company_id == self.company.as_str();
         Box::pin(async move { Ok(value) })
     }
     fn binding_version_current<'a>(
         &'a mut self,
-        _: &'a str,
-        _: &'a str,
+        binding_id: &'a str,
+        company_id: &'a str,
         _: i64,
     ) -> PortalBindingFuture<'a, bool> {
         self.calls.push("version");
-        let value = self.version_current;
+        let value = self.version_current
+            && binding_id == self.binding.as_str()
+            && company_id == self.company.as_str();
         Box::pin(async move { Ok(value) })
     }
 }
@@ -118,6 +174,32 @@ fn actor() -> WithdrawActor {
         company_id: "company-1".into(),
         assignment_id: "customer-portal:binding-1".into(),
         role: "external_customer".into(),
+    }
+}
+
+fn facts_row() -> PortalBindingFacts {
+    PortalBindingFacts {
+        company_id: "company-1".into(),
+        branch_id: None,
+        department_id: Some("department-1".into()),
+        version: 3,
+    }
+}
+
+fn bound() -> Fake {
+    Fake {
+        scope: Some(scope_row()),
+        facts: Some(facts_row()),
+        link: Some(WithdrawLink {
+            set_id: "set-1".into(),
+            company_id: "company-1".into(),
+            binding_id: "binding-1".into(),
+        }),
+        identity: true,
+        purchase: true,
+        release: true,
+        version_current: true,
+        ..Fake::default()
     }
 }
 
@@ -294,6 +376,148 @@ async fn scope_and_facts_return_none_without_purchase() {
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn bound_customer_authorized_scope_facts_and_withdraw() {
+    let mut fake = bound();
+    let row = read_portal_binding_scope(&mut fake, PortalPurchaseMode::Enforced, scope_query())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row, scope_row());
+    assert_eq!(fake.calls, ["scope", "release", "purchase"]);
+
+    let mut fake = bound();
+    let facts = read_portal_binding_facts(
+        &mut fake,
+        PortalPurchaseMode::Enforced,
+        BindingFactsQuery::External {
+            user_id: "customer-1".into(),
+            email: "customer@example.invalid".into(),
+            binding_id: "binding-1".into(),
+            company_id: "company-1".into(),
+            now: 1000,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(facts, facts_row());
+    assert_eq!(fake.calls, ["facts", "release", "purchase"]);
+
+    let mut fake = bound();
+    assert_eq!(
+        read_portal_binding_facts(
+            &mut fake,
+            PortalPurchaseMode::Enforced,
+            BindingFactsQuery::Staff {
+                binding_id: "binding-1".into(),
+                company_id: "company-1".into(),
+            },
+        )
+        .await
+        .unwrap(),
+        Some(facts_row())
+    );
+
+    let mut fake = bound();
+    let proof = portal_attachment_withdraw_proof(&mut fake, actor(), "link-1")
+        .await
+        .unwrap();
+    assert_eq!(proof.company_id, "company-1");
+    assert_eq!(proof.binding_id, "binding-1");
+    assert_eq!(proof.assignment_id, "customer-portal:binding-1");
+    assert_eq!(fake.calls, ["link", "identity"]);
+}
+
+#[tokio::test]
+async fn bound_customer_cross_org_denied() {
+    let mut fake = bound();
+    let foreign = BindingScopeQuery {
+        user_id: "customer-9".into(),
+        email: "customer-9@example.invalid".into(),
+        binding_id: "binding-1".into(),
+        now: 1000,
+    };
+    assert!(
+        read_portal_binding_scope(&mut fake, PortalPurchaseMode::Enforced, foreign)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fake.calls, ["scope"]);
+
+    let mut fake = bound();
+    let mut foreign = scope_query();
+    foreign.binding_id = "binding-9".into();
+    assert!(
+        read_portal_binding_scope(&mut fake, PortalPurchaseMode::Enforced, foreign)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(fake.calls, ["scope"]);
+
+    let mut fake = bound();
+    assert!(
+        read_portal_binding_facts(
+            &mut fake,
+            PortalPurchaseMode::Enforced,
+            BindingFactsQuery::External {
+                user_id: "customer-1".into(),
+                email: "customer@example.invalid".into(),
+                binding_id: "binding-1".into(),
+                company_id: "company-2".into(),
+                now: 1000,
+            },
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(fake.calls, ["facts"]);
+
+    let mut fake = bound();
+    assert!(
+        read_portal_binding_facts(
+            &mut fake,
+            PortalPurchaseMode::Enforced,
+            BindingFactsQuery::Staff {
+                binding_id: "binding-1".into(),
+                company_id: "company-2".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(fake.calls, ["facts"]);
+
+    let mut fake = bound();
+    assert!(
+        !customer_portal_purchase_allowed(
+            &mut fake,
+            PortalPurchaseMode::Enforced,
+            "company-2",
+            PortalPurchasePurpose::History,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(fake.calls, ["release"]);
+
+    let mut fake = bound();
+    let mut foreign = actor();
+    foreign.company_id = "company-2".into();
+    assert_eq!(
+        portal_attachment_withdraw_proof(&mut fake, foreign, "link-1")
+            .await
+            .unwrap_err()
+            .code,
+        "ATTACHMENT_LINK_NOT_FOUND"
+    );
+    assert_eq!(fake.calls, ["link"]);
 }
 
 #[tokio::test]

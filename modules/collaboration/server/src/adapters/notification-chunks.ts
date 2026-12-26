@@ -4,7 +4,7 @@ import 'server-only';
  * `alternatives`, when present, are builder-authored OR disjuncts of this
  * scope (union semantics, exact binds); the chunked read unions them
  * instead of textually expanding the joined predicate. */
-export type NotificationScope = Readonly<{ where: string; args: readonly unknown[]; alternatives?: readonly NotificationScope[] }>;
+export type NotificationScope = Readonly<{ where: string; args: readonly unknown[]; alternatives?: readonly NotificationScope[]; key?: string }>;
 
 /**
  * Request-shape budgets for one chunked staff-notification plan request.
@@ -36,13 +36,13 @@ function chunkNotificationScopes(
   let predicateChars = 0;
   const argsOf = (group: readonly NotificationScope[]) => group.flatMap(scope => scope.args);
   for (const scope of scopes) {
-    const joined = scope.where.length + (current.length ? 5 : 0);
+    const joined = (scope.key ? scope.key.length + 6 : scope.where.length) + (current.length ? 5 : 0);
     const candidate = [...current, scope];
     const valuesChars = JSON.stringify([...headValues, ...argsOf(candidate), ...tailValues]).length;
     if (current.length && (predicateChars + joined > predicateBudget || valuesChars > valuesBudget)) {
       chunks.push(current);
       current = [scope];
-      predicateChars = scope.where.length;
+      predicateChars = scope.key ? scope.key.length + 6 : scope.where.length;
     } else {
       current = candidate;
       predicateChars += joined;
@@ -246,6 +246,7 @@ function expandSegment(segment: Segment, budget: number, depth: number): Segment
  * each carrying only its own binds (tracked by placeholder order).
  * Unioning the alternatives reproduces the original predicate exactly. */
 function expandNotificationScope(scope: NotificationScope, budget = NOTIFICATION_ALTERNATIVE_BUDGET): NotificationScope[] {
+  if (scope.key) return [scope];
   if (scope.alternatives?.length) return [...scope.alternatives];
   if (scope.where.length <= budget) return [scope];
   const marks = scope.args.map((_, index) => index);
@@ -403,7 +404,7 @@ export async function notificationChunkedRead<T extends { id: string }>(
           });
       const union = new Map<string, T>();
       for (const alt of relevant) {
-        const rows = await read(alt.where, [...headValues, ...alt.args, ...tailValues]);
+        const rows = await read(alt.key ? `keys:${alt.key}` : alt.where, [...headValues, ...alt.args, ...tailValues]);
         for (const row of rows) if (!union.has(row.id)) union.set(row.id, row);
       }
       candidates = candidates === undefined
@@ -450,7 +451,7 @@ async function notificationChunkedIntersect<T extends { id: string }>(
   if (!chunks.length) return [];
   let merged: readonly T[] | undefined;
   for (const chunk of chunks) {
-const rows = await read(chunk.map(scope => scope.where).join(' AND '), [...headValues, ...chunk.flatMap(scope => scope.args), ...tailValues]);
+const rows = await read(chunk.every(scope => scope.key) ? `keys:${chunk.map(scope => scope.key).join(',')}` : chunk.map(scope => scope.where).join(' AND '), [...headValues, ...chunk.flatMap(scope => scope.args), ...tailValues]);
     if (merged === undefined) {
       merged = rows;
     } else {

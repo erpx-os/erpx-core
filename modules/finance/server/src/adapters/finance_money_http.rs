@@ -87,6 +87,7 @@ pub trait FinanceMoneyHttpBackend: Send + Sync {
 pub struct FinanceMoneyHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
@@ -108,7 +109,7 @@ pub enum FinanceMoneyMethod {
 }
 
 pub struct FinanceMoneyHttpState {
-    targets: BTreeMap<(String, String), FinanceMoneyHttpTarget>,
+    targets: BTreeMap<(String, String, String), FinanceMoneyHttpTarget>,
     rules: CurrencyRules,
 }
 
@@ -229,10 +230,10 @@ fn bounded(status: StatusCode, body: Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -273,7 +274,8 @@ impl FinanceMoneyHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -283,7 +285,14 @@ impl FinanceMoneyHttpState {
                 || target.host.contains(':')
                 || !valid_origin(&target.origin, &target.host, policy)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(configuration_invalid());
@@ -303,10 +312,43 @@ impl FinanceMoneyHttpState {
         let host = unique_header(headers, header::HOST)?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+        let requested = unique_header(
+            headers,
+            HeaderName::from_static("x-erpx-context-company"),
+        )?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
         Ok(ParsedTarget { target, host })
     }
 
@@ -438,7 +480,7 @@ impl FinanceMoneyHttpState {
 }
 
 fn check_command_key(key: &str) -> Result<(), BusinessError> {
-    if (8..=180).contains(&key.len())
+    if (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -572,7 +614,7 @@ fn check_currency(
     value: &str,
     code: &'static str,
 ) -> Result<(), BusinessError> {
-    if value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    if value.chars().count() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(invalid(
             code,
             "Invalid string: must match pattern /^[A-Z]{3}$/",
@@ -626,14 +668,14 @@ fn valid_rate_decimal(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (value, None),
     };
-    if whole.is_empty() || whole.len() > 20 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+    if whole.is_empty() || whole.chars().count() > 20 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
     match fraction {
         None => true,
         Some(fraction) => {
             !fraction.is_empty()
-                && fraction.len() <= 18
+                && fraction.chars().count() <= 18
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }
     }
@@ -645,14 +687,14 @@ fn valid_amount_decimal(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (digits, None),
     };
-    if whole.is_empty() || whole.len() > 26 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
+    if whole.is_empty() || whole.chars().count() > 26 || !whole.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
     match fraction {
         None => true,
         Some(fraction) => {
             !fraction.is_empty()
-                && fraction.len() <= 12
+                && fraction.chars().count() <= 12
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         }
     }
@@ -1005,6 +1047,7 @@ mod tests {
         FinanceMoneyHttpState::new(vec![FinanceMoneyHttpTarget {
             host: "acme.jesadakorn.com".to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: "https://acme.jesadakorn.com".to_owned(),
             backend: Arc::new(backend),
         }])
@@ -1045,10 +1088,14 @@ mod tests {
         let target = || FinanceMoneyHttpTarget {
             host: "acme.jesadakorn.com".to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: "https://acme.jesadakorn.com".to_owned(),
             backend: Arc::new(FakeBackend::ok()),
         };
         assert!(FinanceMoneyHttpState::new(vec![target()]).is_ok());
+        let mut beacon = target();
+        beacon.company_id = "beacon-co".to_owned();
+        assert!(FinanceMoneyHttpState::new(vec![target(), beacon]).is_ok());
         let duplicate = match FinanceMoneyHttpState::new(vec![target(), target()]) {
             Ok(_) => panic!("duplicate target accepted"),
             Err(error) => error,
@@ -1061,6 +1108,103 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "FINANCE_MONEY_HTTP_CONFIGURATION_INVALID");
+    }
+
+    #[tokio::test]
+    async fn routes_by_context_company_and_rejects_closed() {
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(GOOD_HOST, GOOD_ORIGIN, None);
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let target = |company_id: &str, backend: FakeBackend| FinanceMoneyHttpTarget {
+            host: "acme.jesadakorn.com".to_owned(),
+            holding_slug: "acme".to_owned(),
+            company_id: company_id.to_owned(),
+            origin: "https://acme.jesadakorn.com".to_owned(),
+            backend: Arc::new(backend),
+        };
+        let state = FinanceMoneyHttpState::new(vec![
+            target("acme-co", FakeBackend::ok()),
+            target(
+                "beacon-co",
+                FakeBackend {
+                    error: None,
+                    resolve_error: Some((
+                        FailureKind::Forbidden,
+                        "BEACON_ACTOR_DENIED",
+                        "Beacon actor denied.",
+                    )),
+                },
+            ),
+        ])
+        .unwrap();
+        let (status, _headers, _body) = body_text(
+            state
+                .money(
+                    &company_headers(Some("acme-co")),
+                    "acme",
+                    FinanceMoneyMethod::Get,
+                    None,
+                    b"",
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _headers, body) = body_text(
+            state
+                .money(
+                    &company_headers(Some("beacon-co")),
+                    "acme",
+                    FinanceMoneyMethod::Get,
+                    None,
+                    b"",
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"BEACON_ACTOR_DENIED","message":"Beacon actor denied."}}"#
+        );
+        let (status, _headers, body) = body_text(
+            state
+                .money(
+                    &company_headers(Some("other-co")),
+                    "acme",
+                    FinanceMoneyMethod::Get,
+                    None,
+                    b"",
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your work role changed. Reload and review before submitting."}}"#
+        );
+        let (status, _headers, body) = body_text(
+            state
+                .money(
+                    &company_headers(None),
+                    "acme",
+                    FinanceMoneyMethod::Get,
+                    None,
+                    b"",
+                )
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"WORK_COMPANY_REQUIRED","message":"Select the Company before reading this Holding workspace."}}"#
+        );
     }
 
     #[tokio::test]

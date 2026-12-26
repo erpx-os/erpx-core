@@ -108,7 +108,7 @@ pub fn matches_signature(mime: PosImageMime, bytes: &[u8]) -> bool {
 
 /// TS key schema `/^[a-zA-Z0-9:_.-]{8,180}$/` (pos-images.ts:133, pos-core.ts:986).
 pub fn valid_command_key(key: &str) -> bool {
-    (8..=180).contains(&key.len())
+    (8..=180).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
@@ -197,7 +197,7 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         let id = image_id_for("company-1", "product-1", &sha256_hex(b"abc"));
-        assert!(id.starts_with("pos-image-") && id.len() == 10 + 64);
+        assert!(id.starts_with("pos-image-") && id.chars().count() == 10 + 64);
         assert_eq!(
             id,
             image_id_for("company-1", "product-1", &sha256_hex(b"abc"))

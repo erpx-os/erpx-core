@@ -1,7 +1,7 @@
 //! Quick-access preference port. Pins are selectors only; current authorized
 //! catalogue IDs must be supplied by the caller.
 pub use crate::application::quick_access_preferences::{
-    QuickAccessReceipt, QuickAccessRepository, request_hash, result_json,
+    QuickAccessReceipt, QuickAccessRepository, SaveReceipt, request_hash, result_json,
 };
 use crate::application::quick_access_preferences::{
     read_quick_access_preferences, save_quick_access_preferences,

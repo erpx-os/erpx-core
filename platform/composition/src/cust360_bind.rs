@@ -8,27 +8,25 @@
 //! authority from W347). Preview bytes are read from the Holding local
 //! object root with the same sha256-directory/current.json layout the
 //! TS `LocalFileStore` and the Rust `LocalPreviewStore` publish into.
+#![cfg(feature = "private-field-api")]
 use erpx_customer_360_server::public::customer_portal_attachments_http::{
     PortalAttachmentCommands as Cust360Commands, PortalAttachmentObjectReader,
     PortalAttachmentWorkActor as CustWorkActor, PortalAttachmentsFuture,
     PortalCreateSetBody as CustCreateSetBody, PortalReserveFileBody as CustReserveFileBody,
     CUSTOMER_PORTAL_ATTACHMENT_BACKEND_UNAVAILABLE_CODE,
 };
-use erpx_files_server::public::attachment_create_set::{
-    AttachmentCreateSetEnvironment, AttachmentIntakeReadiness,
-};
+use erpx_files_server::public::attachment_create_set::AttachmentCreateSetEnvironment;
 use erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter;
 use erpx_files_server::public::portal_attachment_commands::{
-    AttachmentIntakeProbe, LocalPortalAttachmentQuarantineWriter, PgPortalAttachmentAuthority,
+    LocalPortalAttachmentQuarantineWriter, PgPortalAttachmentAuthority,
     PgPortalAttachmentCommands, PortalAttachmentCommands as FilesCommands,
     PortalAttachmentWorkActor as FilesWorkActor,
     PortalCreateSetBody as FilesCreateSetBody, PortalPurchaseMode,
-    PortalReserveFileBody as FilesReserveFileBody,
+    PortalReserveFileBody as FilesReserveFileBody, unavailable_intake_probe,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -50,10 +48,9 @@ fn work_actor(work: &CustWorkActor) -> FilesWorkActor {
 }
 
 /// Field-copy adapter from the customer-360 command port to the Files
-/// owner's PostgreSQL implementation. The reviewed store root only exists
-/// when the Field Files providers (ClamAV/preview) are configured, so the
-/// intake probe reports ready exactly when a root was supplied; the
-/// native scan receipt still gates bind and content downstream.
+/// owner's PostgreSQL implementation. Intake stays fail-closed until
+/// composition wires the real scanner/preview probe; reads, withdraw and
+/// object authorization are unaffected.
 pub(crate) struct PortalCommandsAdapter {
     inner: PgPortalAttachmentCommands<PgPortalAttachmentAuthority, LocalPortalAttachmentQuarantineWriter>,
 }
@@ -67,12 +64,8 @@ pub(crate) fn portal_commands(
     let writer = LocalPortalAttachmentQuarantineWriter::new(LocalFieldQuarantineWriter::open(
         root, 2,
     )?);
-    let probe: AttachmentIntakeProbe = Arc::new(|enabled| AttachmentIntakeReadiness {
-        enabled,
-        ready: true,
-        preview_ready: true,
-    });
-    let authority = PgPortalAttachmentAuthority::new(PortalPurchaseMode::Enforced, probe);
+    let authority =
+        PgPortalAttachmentAuthority::new(PortalPurchaseMode::Enforced, unavailable_intake_probe());
     Ok(PortalCommandsAdapter {
         inner: PgPortalAttachmentCommands::new(pool, authority, writer, holding_id, environment),
     })

@@ -161,7 +161,7 @@ pub async fn handle_authority_overview<
     input: &AuthorityOverviewActorInput,
     now: i64,
 ) -> Result<Value, BusinessError> {
-    if input.company_id.is_empty() || input.company_id.len() > 200 {
+    if input.company_id.is_empty() || input.company_id.chars().count() > 200 {
         return Err(BusinessError::invalid(
             "ORGANIZATION_AUTHORITY_READ_INVALID",
             "Use one bounded Organization authority read.",

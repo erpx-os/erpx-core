@@ -27,6 +27,7 @@
 //!   idempotency key; the receipt is exactly `{revoked: true}`.
 use crate::adapters::account_entry_http::{
     AccountEntryFuture, AccountIamBackend, AccountIamCommand, AccountIamRequest,
+    AccountLaunchBackend, AccountLaunchRequest,
 };
 use crate::adapters::account_holding_bindings::ConfiguredHoldingRegistry;
 use crate::adapters::account_http::{invalid, one_header, presented};
@@ -163,6 +164,33 @@ impl IamSessionPort for PgIamSessionPort {
 
     fn list<'a>(&'a self, user_id: &'a str) -> AccountEntryFuture<'a, Vec<SessionRow>> {
         Box::pin(async move { self.list.list_sessions(user_id).await })
+    }
+}
+
+fn launch_audience(
+    policy: &AccountPolicy,
+    host: &str,
+    headers: &HeaderMap,
+) -> Result<(), BusinessError> {
+    if policy.audience(host) != Some(RequestAudience::Account) {
+        return Err(not_found());
+    }
+    if one_header(headers, "host")? != Some(host) {
+        return Err(not_found());
+    }
+    Ok(())
+}
+
+impl AccountLaunchBackend for PgIamSessionPort {
+    fn execute<'a>(
+        &'a self,
+        request: AccountLaunchRequest<'a>,
+    ) -> AccountEntryFuture<'a, ()> {
+        Box::pin(async move {
+            launch_audience(&self.policy, request.host, request.headers)?;
+            self.facts(request.headers).await?;
+            Ok(())
+        })
     }
 }
 
@@ -375,5 +403,68 @@ impl AccountIamBackend for PgAccountIamBackend {
                 AccountIamCommand::SessionsRevoke { id } => self.revoke(host, headers, id).await,
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::account_auth::HoldingOrigin;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.test".into(),
+            account_host: "account.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.test".into(),
+                host: "acme.test".into(),
+                audience: "holding:development:h001:acme.test".into(),
+            }],
+            products: Vec::new(),
+        }
+    }
+
+    fn headers(hosts: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for host in hosts {
+            headers.append(
+                HeaderName::from_static("host"),
+                HeaderValue::from_str(host).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn launch_audience_requires_trusted_account_host() {
+        let policy = policy();
+        assert!(launch_audience(&policy, "account.test", &headers(&["account.test"])).is_ok());
+        for (host, sent) in [
+            ("unknown.test", &["unknown.test"][..]),
+            ("acme.test", &["acme.test"][..]),
+            ("account.test", &["acme.test"][..]),
+            ("account.test", &[][..]),
+        ] {
+            let error = launch_audience(&policy, host, &headers(sent)).unwrap_err();
+            assert_eq!(error.kind, FailureKind::NotFound);
+            assert_eq!(error.code, "NOT_FOUND");
+        }
+        let error =
+            launch_audience(&policy, "account.test", &headers(&["account.test", "account.test"]))
+                .unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "AMBIGUOUS_REQUEST_AUTHORITY");
+
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.append(
+            HeaderName::from_static("host"),
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        let error = launch_audience(&policy, "account.test", &non_utf8).unwrap_err();
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(error.code, "INVALID_REQUEST_HEADER");
     }
 }

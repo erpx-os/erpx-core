@@ -21,12 +21,13 @@ use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_company_workspace::FinanceCompanyReadFacts;
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -65,6 +66,53 @@ fn business(
 fn company_scope(current: &AuthorizedWorkContext) -> bool {
     let workspace = current.selection().workspace();
     workspace.branch_id.is_none() && workspace.department_id.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn rendered_read_requires_complete_selection_stamps() {
+        let complete = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]);
+        let request = CapturedHoldingMutation::capture(&complete, None, None)
+            .resolve_rendered_read()
+            .unwrap();
+        assert_eq!(request.company_id.as_str(), "co-a");
+        assert!(!request.mutation);
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+        let incomplete = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-assignment", "grant-1"),
+        ]);
+        let error = match CapturedHoldingMutation::capture(&incomplete, None, None)
+            .resolve_rendered_read()
+        {
+            Ok(_) => panic!("incomplete selection stamps must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -107,10 +155,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
-            let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -119,20 +165,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .execute_with_sources_deferred(
                     request.host,
                     inbound.into_proof(),
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: false,
-                        })
-                    },
+                    move || captured.resolve_rendered_read(),
                     WorkAuthorizationRequest {
                         permission: "finance.read".into(),
                         module: Some("finance".into()),
@@ -194,8 +227,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             // The planning reader takes the Company Money
@@ -244,10 +277,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
-            let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -256,20 +287,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .execute_with_sources_deferred(
                     request.host,
                     inbound.into_proof(),
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: false,
-                        })
-                    },
+                    move || captured.resolve_rendered_read(),
                     WorkAuthorizationRequest {
                         permission: "finance.read".into(),
                         module: Some("finance".into()),
@@ -331,8 +349,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_company_workspace::read_finance_budget_actuals(
@@ -376,10 +394,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
-            let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -388,20 +404,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .execute_with_sources_deferred(
                     request.host,
                     inbound.into_proof(),
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: false,
-                        })
-                    },
+                    move || captured.resolve_rendered_read(),
                     WorkAuthorizationRequest {
                         permission: "finance.read".into(),
                         module: Some("finance".into()),
@@ -463,8 +466,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_company_workspace::read_finance_reporting_workspace(
@@ -508,10 +511,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
-            let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -520,20 +521,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .execute_with_sources_deferred(
                     request.host,
                     inbound.into_proof(),
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: false,
-                        })
-                    },
+                    move || captured.resolve_rendered_read(),
                     WorkAuthorizationRequest {
                         permission: "finance.read".into(),
                         module: Some("finance".into()),
@@ -595,8 +583,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             let asset_purchased = read_facts.purchased;
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
-                                asset_purchased: asset_purchased,
+                                company_scoped: company_scope(current),
+                                asset_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
                             let rows = erpx_finance_server::public::finance_company_workspace::read_finance_statement_package_detail(
@@ -639,10 +627,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
-            let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -651,20 +637,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .execute_with_sources_deferred(
                     request.host,
                     inbound.into_proof(),
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: false,
-                        })
-                    },
+                    move || captured.resolve_rendered_read(),
                     WorkAuthorizationRequest {
                         permission: "finance.read".into(),
                         module: Some("finance".into()),
@@ -733,7 +706,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             };
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                                 asset_purchased: any_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;
@@ -776,10 +749,8 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
-            let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -788,20 +759,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                 .execute_with_sources_deferred(
                     request.host,
                     inbound.into_proof(),
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: false,
-                        })
-                    },
+                    move || captured.resolve_rendered_read(),
                     WorkAuthorizationRequest {
                         permission: "finance.read".into(),
                         module: Some("finance".into()),
@@ -871,7 +829,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                             };
                             let facts = FinanceCompanyReadFacts {
                                 read: read_facts,
-                                company_scoped: company_scope(&current),
+                                company_scoped: company_scope(current),
                                 asset_purchased: any_purchased,
                             };
                             erpx_finance_server::public::finance_company_workspace::lock_finance_company_workspace_sources(c).await?;

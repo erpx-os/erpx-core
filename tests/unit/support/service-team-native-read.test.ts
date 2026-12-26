@@ -2,9 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 /** Inlined oracle: the retired r45 assignment-EXISTS head; the native registry owns the SQL. */
-const readTailR45AssignmentExistsSql = (alias: string, tail: string) =>
-    `EXISTS(SELECT 1 FROM (${identityAccessProjections.assignments}) ${alias} WHERE ${tail})`;
-import { finalRootOwnerProjectionSources as identityAccessProjections } from '@erpx/identity-access-server/public/final-root-owner-projection-sources';
+const readTailR45AssignmentExistsSql = (alias: string, tail: string, assignments: string) =>
+    `EXISTS(SELECT 1 FROM (${assignments}) ${alias} WHERE ${tail})`;
 import { finalRootOwnerProjectionSources as payrollProjections } from '@erpx/people-payroll-server/public/final-root-owner-projection-sources';
 
 vi.mock('server-only', () => ({}));
@@ -28,11 +27,11 @@ vi.mock('@erpx/commerce-server/public/support-attachment-sources', () => ({
 
 const source = (path: string) => readFile(new URL(`../../../${path}`, import.meta.url), 'utf8');
 /** Inlined oracle: the retired `supportReviewerCountSql` rendering. */
-const reviewerCountSql = (predicate: string) =>
-  `(SELECT COUNT(DISTINCT m.user_id) FROM (${identityAccessProjections.assignments}) m WHERE ${predicate})`;
+const reviewerCountSql = (predicate: string, assignments: string) =>
+  `(SELECT COUNT(DISTINCT m.user_id) FROM (${assignments}) m WHERE ${predicate})`;
 /** Inlined oracles: the retired `supportRecipientEligibility`, `supportEligibleFlagSql` and `scope` renderings. */
-const retiredRecipientEligibility = () => `EXISTS(SELECT 1 FROM (${identityAccessProjections.assignments}) a JOIN (${payrollProjections.hr_people}) p ON p.user_id=a.user_id AND p.company_id=a.company_id JOIN (${payrollProjections.hr_engagements}) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=t.company_id AND a.user_id=t.owner_id AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'support.work') AND iam_role_allows(a.role,a.company_id,'support.read') AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=t.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=t.department_id)) AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))`;
-const retiredEligibleFlagSql = (predicate: string, alias: string) => `CASE WHEN ${readTailR45AssignmentExistsSql('m', `${predicate} AND m.user_id=?`)} THEN 1 ELSE 0 END ${alias}`;
+const retiredRecipientEligibility = (assignments: string) => `EXISTS(SELECT 1 FROM (${assignments}) a JOIN (${payrollProjections.hr_people}) p ON p.user_id=a.user_id AND p.company_id=a.company_id JOIN (${payrollProjections.hr_engagements}) e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=t.company_id AND a.user_id=t.owner_id AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'support.work') AND iam_role_allows(a.role,a.company_id,'support.read') AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=t.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=t.department_id)) AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))`;
+const retiredEligibleFlagSql = (predicate: string, alias: string, assignments: string) => `CASE WHEN ${readTailR45AssignmentExistsSql('m', `${predicate} AND m.user_id=?`, assignments)} THEN 1 ELSE 0 END ${alias}`;
 const ticketScope = "t.company_id=? AND (?::text IS NULL OR t.branch_id=?) AND (?::text IS NULL OR t.department_id=?)";
 const config = JSON.stringify({
   privateBaseUrl: 'http://127.0.0.1:3997',
@@ -173,7 +172,7 @@ describe('support service-team coverage native read', () => {
         { results: [{ created_at: 99 }], success: true, meta: { changes: 0, duration: 0 } }]);
       const ackDb = { prepare, batch: ackBatch } as unknown as SqlDatabase;
       await expect(nativeSupportReadAll('support_rd_ticket_portal_acknowledged_at', ['binding-1', 'response-1'], ackDb)
-        .then((result: { results: { created_at: number }[] }) => result.results)).resolves.toEqual([{ created_at: 99 }]);
+        .then((result: { results: unknown[] }) => result.results)).resolves.toEqual([{ created_at: 99 }]);
       const ackCall = fetchMock.mock.calls[0]!;
       expect(JSON.parse(String(ackCall[1]!.body))).toMatchObject({ kind: 'support_rd_ticket_portal_acknowledged_at', values: ['binding-1', 'response-1'] });
 
@@ -729,13 +728,19 @@ describe('support service-team coverage native read', () => {
 
   it('keeps the retired SLA-alert and ticket-recipient SQL byte-identical in the Rust registry', async () => {
     const registry = await source('modules/support/server/src/adapters/native_support_read_sql.rs');
-    const eligibility = retiredRecipientEligibility().replaceAll('t.owner_id', 'm.user_id');
+    const control = await source('modules/identity-access/server/src/adapters/control_read_plan.rs');
+    const identityAdapter = await source('modules/identity-access/server/src/adapters/read-tail-family-r48.ts');
+    const assignmentsMatch = /pub const SQL_SRC_ASSIGNMENTS: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/.exec(control);
+    expect(assignmentsMatch).not.toBeNull();
+    const assignments = assignmentsMatch![1]!.replaceAll('\\"', '"');
+    expect(identityAdapter).toContain("'pc_src_assignments'");
+    const eligibility = retiredRecipientEligibility(assignments).replaceAll('t.owner_id', 'm.user_id');
     const recipient = 'm.company_id=t.company_id AND iam_assignment_active(m.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)'
       + " AND iam_role_allows(m.role,m.company_id,'support.manage')"
       + " AND (m.scope_kind='holding' OR (m.scope_kind='branch' AND m.scope_node_id=t.branch_id) OR (m.scope_kind='department' AND m.scope_node_id=t.department_id))"
       + ' AND ' + eligibility;
-    const sla = `SELECT s.*,t.title,t.company_id,t.branch_id,t.department_id, ${retiredEligibleFlagSql(recipient, 'can_ack')}, ${reviewerCountSql(recipient)} recipients FROM support_sla_alerts s JOIN support_tickets t ON t.id=s.ticket_id WHERE ${ticketScope} ORDER BY s.breached_at,s.id`;
-    const recipients = `SELECT DISTINCT m.user_id id,p.legal_name name FROM support_tickets t JOIN (${identityAccessProjections.assignments}) m ON m.company_id=t.company_id JOIN (${payrollProjections.hr_people}) p ON p.company_id=t.company_id AND p.user_id=m.user_id WHERE t.id=? AND ${ticketScope} AND ${eligibility} ORDER BY p.legal_name`;
+    const sla = `SELECT s.*,t.title,t.company_id,t.branch_id,t.department_id, ${retiredEligibleFlagSql(recipient, 'can_ack', assignments)}, ${reviewerCountSql(recipient, assignments)} recipients FROM support_sla_alerts s JOIN support_tickets t ON t.id=s.ticket_id WHERE ${ticketScope} ORDER BY s.breached_at,s.id`;
+    const recipients = `SELECT DISTINCT m.user_id id,p.legal_name name FROM support_tickets t JOIN (${assignments}) m ON m.company_id=t.company_id JOIN (${payrollProjections.hr_people}) p ON p.company_id=t.company_id AND p.user_id=m.user_id WHERE t.id=? AND ${ticketScope} AND ${eligibility} ORDER BY p.legal_name`;
     for (const sql of [sla, recipients]) {
       expect(sql.match(/\?/g)).toHaveLength(6);
       expect(registry).toContain(`"${sql.replaceAll('"', '\\"')}"`);

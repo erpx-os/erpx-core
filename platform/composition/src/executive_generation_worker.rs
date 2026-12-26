@@ -43,7 +43,10 @@ use crate::executive_generation::{
     ExecutiveGenerationDispatch, ExecutiveGenerationFailure, ExecutiveProviderOutcome,
     PreparedExecutiveGeneration, prepare_executive_generation, settle_executive_generation,
 };
-use erpx_agent_server::public::guided_intake_ports::AiProviderEnv;
+use erpx_agent_server::public::guided_intake_ports::{
+    AiProviderEnv, AiProviderFunding, AiProviderSnapshot,
+};
+use erpx_agent_server::public::social_ai_draft::env_endpoint;
 use erpx_collaboration_server::public::executive_report_http::{Filters, parse_filters_value};
 use erpx_identity_access_server::public::{
     AccountPolicy, HoldingOrigin, SystemAccountClock,
@@ -141,6 +144,18 @@ fn company_log(holding_id: &str, company_id: &str, stage: &str, code: &str) {
     );
 }
 
+pub struct RunOncePoolsInput<'a, C, F, P> {
+    pub holding_pool: &'a DatabasePool,
+    pub holding_id: HoldingId,
+    pub holding_slug: &'a str,
+    pub queued: &'a PgQueuedWorkAuthorizer,
+    pub clock: Arc<C>,
+    pub policy: Arc<FeaturePredicateConfig>,
+    pub provider_env: Arc<AiProviderEnv>,
+    pub read_metrics: F,
+    pub provider: P,
+}
+
 /// One bounded drain pass over every Company with native-lane work in this
 /// Holding. Company enumeration reads the jobs table itself (never Control
 /// or request data), so terminal rows drop out of the set on their own and
@@ -148,15 +163,7 @@ fn company_log(holding_id: &str, company_id: &str, stage: &str, code: &str) {
 /// that Company; `Err` is returned only when the enumeration itself fails
 /// (pool/configuration), matching the worker report contract.
 pub async fn run_once_pools<C, F, P, T>(
-    holding_pool: &DatabasePool,
-    holding_id: HoldingId,
-    holding_slug: &str,
-    queued: &PgQueuedWorkAuthorizer,
-    clock: Arc<C>,
-    policy: Arc<FeaturePredicateConfig>,
-    provider_env: Arc<AiProviderEnv>,
-    read_metrics: F,
-    provider: P,
+    input: RunOncePoolsInput<'_, C, F, P>,
 ) -> Result<ExecutiveGenerationWorkerOutcome, String>
 where
     C: Clock + Send + Sync + 'static,
@@ -177,6 +184,17 @@ where
         + 'static,
     T: Send + 'static,
 {
+    let RunOncePoolsInput {
+        holding_pool,
+        holding_id,
+        holding_slug,
+        queued,
+        clock,
+        policy,
+        provider_env,
+        read_metrics,
+        provider,
+    } = input;
     let mut outcome = ExecutiveGenerationWorkerOutcome::default();
     let companies: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT company_id FROM executive_generation_jobs \
@@ -323,6 +341,18 @@ fn unavailable() -> ExecutiveProviderOutcome {
     ExecutiveProviderOutcome::Failed(ExecutiveGenerationFailure::ProviderUnavailable)
 }
 
+fn non_deployment_snapshot(snapshot: &AiProviderSnapshot) -> bool {
+    snapshot.connection_id.is_some()
+        || matches!(
+            snapshot.funding_source,
+            AiProviderFunding::Byok | AiProviderFunding::Local | AiProviderFunding::Simulation
+        )
+        || snapshot
+            .deployment_digest
+            .as_deref()
+            .is_some_and(|digest| digest.starts_with("simulation:"))
+}
+
 /// Map one provider envelope to an outcome: unparseable content is an
 /// invalid proposal (the retained generic failure message); transport,
 /// non-2xx and envelope failures never reach this pure mapping. Usage
@@ -357,7 +387,7 @@ fn outcome_from_envelope(value: &Value) -> ExecutiveProviderOutcome {
     }
     match ExecutiveGenerationProposal::parse(content.as_bytes()) {
         Ok(proposal) => ExecutiveProviderOutcome::Ready {
-            proposal,
+            proposal: Box::new(proposal),
             input_tokens,
             output_tokens,
         },
@@ -388,26 +418,20 @@ pub fn deployment_provider(
             Box::pin(async move {
                 let dispatch = attempt.dispatch();
                 let snapshot = &dispatch.provider;
-                let simulation = snapshot
-                    .deployment_digest
-                    .as_deref()
-                    .is_some_and(|digest| digest.starts_with("simulation:"));
-                if snapshot.connection_id.is_some() || simulation {
+                if non_deployment_snapshot(snapshot) {
                     return unavailable();
                 }
-                let (Some(base_url), Some(model), Some(api_key)) = (
-                    env.deployment_base_url.as_deref(),
-                    env.deployment_model.as_deref(),
-                    env.deployment_api_key.as_deref(),
+                let Some(endpoint) = env_endpoint(&env) else {
+                    return unavailable();
+                };
+                let (Some(api_key), model, base_url) = (
+                    endpoint.api_key.as_deref(),
+                    endpoint.model.as_str(),
+                    endpoint.base_url.as_str(),
                 ) else {
                     return unavailable();
                 };
-                if base_url.is_empty()
-                    || model.is_empty()
-                    || api_key.is_empty()
-                    || api_key.chars().any(char::is_control)
-                    || snapshot.model != model
-                {
+                if api_key.chars().any(char::is_control) || snapshot.model != model {
                     return unavailable();
                 }
                 let user = json!({
@@ -2265,17 +2289,17 @@ pub async fn run_once_with_slug_file(
         // Validate the deployment transport now so a TLS/configuration
         // failure is reported at configuration time, not mid-pass.
         let provider = deployment_provider(env.clone())?;
-        let outcome = run_once_pools(
-            &holding_pool,
-            holding,
+        let outcome = run_once_pools(RunOncePoolsInput {
+            holding_pool: &holding_pool,
+            holding_id: holding,
             holding_slug,
-            &queued,
+            queued: &queued,
             clock,
             policy,
-            env,
-            production_read_metrics(),
+            provider_env: env,
+            read_metrics: production_read_metrics(),
             provider,
-        )
+        })
         .await?;
         Ok(report(holding_id, &outcome))
     }
@@ -2315,6 +2339,7 @@ pub async fn run_once_file(path: &Path, holding_id: &str) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_agent_server::public::guided_intake_ports::AiProviderKind;
 
     fn proposal() -> String {
         json!({
@@ -2565,5 +2590,61 @@ mod tests {
             renumber("SELECT '?', a FROM t WHERE b=?"),
             "SELECT '?', a FROM t WHERE b=$1"
         );
+    }
+
+    fn test_snapshot(
+        connection_id: Option<&str>,
+        funding_source: AiProviderFunding,
+        deployment_digest: Option<&str>,
+    ) -> AiProviderSnapshot {
+        AiProviderSnapshot {
+            company_id: "co1".to_owned(),
+            connection_id: connection_id.map(str::to_owned),
+            revision: 0,
+            settings_version: 0,
+            model: "m1".to_owned(),
+            kind: AiProviderKind::Text,
+            funding_source,
+            deployment_digest: deployment_digest.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn non_deployment_snapshots_are_blocked() {
+        assert!(!non_deployment_snapshot(&test_snapshot(
+            None,
+            AiProviderFunding::Erpx,
+            Some("digest")
+        )));
+        assert!(!non_deployment_snapshot(&test_snapshot(
+            None,
+            AiProviderFunding::Unknown,
+            Some("digest")
+        )));
+        assert!(non_deployment_snapshot(&test_snapshot(
+            Some("conn-1"),
+            AiProviderFunding::Erpx,
+            Some("digest")
+        )));
+        assert!(non_deployment_snapshot(&test_snapshot(
+            None,
+            AiProviderFunding::Byok,
+            None
+        )));
+        assert!(non_deployment_snapshot(&test_snapshot(
+            None,
+            AiProviderFunding::Local,
+            None
+        )));
+        assert!(non_deployment_snapshot(&test_snapshot(
+            None,
+            AiProviderFunding::Simulation,
+            Some("simulation:m1")
+        )));
+        assert!(non_deployment_snapshot(&test_snapshot(
+            None,
+            AiProviderFunding::Erpx,
+            Some("simulation:m1")
+        )));
     }
 }

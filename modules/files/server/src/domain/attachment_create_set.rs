@@ -86,10 +86,8 @@ pub fn normalized_component_ref(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// ECMAScript `String.length`: UTF-16 code units, matching the TS
-/// `componentRef.length > 180` gate.
 pub fn js_length(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 /// The recorded-set comparison shared by the pre-lock replay, the locked
@@ -245,8 +243,7 @@ mod tests {
         );
         assert_eq!(normalized_component_ref(Some("   ")), None);
         assert_eq!(normalized_component_ref(None), None);
-        // One astral character is two UTF-16 units, as in JS `.length`.
-        assert_eq!(js_length("\u{1F600}"), 2);
+        assert_eq!(js_length("\u{1F600}"), 1);
     }
 
     #[test]

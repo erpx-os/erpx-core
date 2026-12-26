@@ -44,6 +44,7 @@ pub mod record_registry;
 pub mod record_write;
 
 pub mod record_registry_http;
+pub mod record_plan_execute;
 
 pub mod record_search;
 pub mod record_search_http;

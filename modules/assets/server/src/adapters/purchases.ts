@@ -10,9 +10,9 @@ import {holdingResources} from "../../../../../platform/runtime/server/src/publi
 import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {checkPurchasedCapability, readPurchasedAccesses, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {assetsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 
-import {maintenancePurchaseSourceReadLocks} from "@erpx/maintenance-server/adapters/purchase-sources";
+import {maintenancePurchaseSourceReadLocks} from "@erpx/maintenance-server/public/purchase-sources";
 import {nativeAssetsGuard,nativeAssetsLock,nativeAssetsReadFirst} from "./native-assets-read";
 
 type Capability="assets.register"|"assets.custody"|"assets.maintenance"|"assets.downtime"|"assets.preventive"|"assets.parts-costs";
@@ -20,10 +20,10 @@ type Target={kind:"asset"|"work"|"plan";id:string};
 const ownerReadKind=(target:Target,file:boolean)=>target.kind==="asset"?(file?"asset-owner-file-source":"asset-owner-source"):target.kind==="plan"?(file?"maintenance-plan-owner-file-source":"maintenance-plan-owner-source"):(file?"maintenance-work-owner-file-source":"maintenance-work-owner-source");
 const ownerGuardKind=(target:Target,file:boolean)=>target.kind==="asset"?(file?"asset-owner-file-source-guard":"asset-owner-source-guard"):target.kind==="plan"?(file?"maintenance-plan-owner-file-source-guard":"maintenance-plan-owner-source-guard"):(file?"maintenance-work-owner-file-source-guard":"maintenance-work-owner-source-guard");
 export async function assetOwnerSourceImage(database:SqlDatabase,actor:WorkContext,target:Target,file=false){
- const row=await nativeAssetsReadFirst<{image:string}>(ownerReadKind(target,file),{targetId:target.id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId},database);return row?.image??null;
+ const row=await nativeAssetsReadFirst<{image:string}>(ownerReadKind(target,file),{targetId:target.id},database);return row?.image??null;
 }
 export async function assetOwnerSourceGuards(database:SqlDatabase,actor:WorkContext,target:Target,key:string,witness:string,file=false){
- const plan=await nativeAssetsGuard(ownerGuardKind(target,file),{targetId:target.id,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,witness});return [assertionPlan(database,key,file?"asset-file-owner":"assets-owner-source",plan), await nativeClearCommandAssertions(database, actor.companyId, key)];
+ const plan=await nativeAssetsGuard(ownerGuardKind(target,file),{targetId:target.id,witness});return [assertionPlan(database,key,file?"asset-file-owner":"assets-owner-source",plan), await nativeClearCommandAssertions(database, actor.companyId, key)];
 }
 /** Writer leases serialize before the source snapshot; SHARE followed by the
  * original Asset update can deadlock between unrelated Companies. */
@@ -36,7 +36,7 @@ export async function assetCurrentAuthority(database:SqlDatabase,actor:WorkConte
  for(const permission of permissions){
   const kind=permission==="records.read"?"asset-purchase-permission-read":permission==="records.write"?"asset-purchase-permission-write":undefined;
   if(!kind)throw new ApiError(403,"ASSETS_ACCESS_CHANGED","Choose a current authorized Assets or Maintenance work role.");
-  const allowed=await nativeAssetsReadFirst<{allowed:boolean}>(kind,{assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId},database);
+  const allowed=await nativeAssetsReadFirst<{allowed:boolean}>(kind,{},database);
   if(!allowed?.allowed)throw new ApiError(403,"ASSETS_ACCESS_CHANGED","Choose a current authorized Assets or Maintenance work role.");
  }
  await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),await nativeClearCommandAssertions(database, actor.companyId, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});

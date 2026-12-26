@@ -1,6 +1,14 @@
 # ERPX staging on this Mac
 
-Staging is an isolated web/jobs instance under `/Library/Application Support/ERPX-Staging`. It uses `_erpx_staging`, PostgreSQL 18.6 databases prefixed `erpx_stage` on the shared `127.0.0.1:5432` cluster, its own `data/files`, Better Auth secret and service set. Its web server listens on `127.0.0.1:3103`. It does not read production's databases, files, auth secret, sessions or Tunnel token. The old staging cluster at `5435` is disabled and retained for rollback.
+Staging was an isolated web/jobs instance under `/Library/Application Support/ERPX-Staging`. It used `_erpx_staging`, PostgreSQL 18.6 databases prefixed `erpx_stage` on the shared `127.0.0.1:5432` cluster, its own `data/files`, Better Auth secret and service set. Its web server listened on `127.0.0.1:3103`. It did not read production's databases, files, auth secret, sessions or Tunnel token. The old staging cluster at `5435` remains disabled.
+
+## Current operational status — 2026-12-17
+
+Staging is retired and disabled. Do not re-enable staging, restart its former services, or restore routes to `127.0.0.1:3103` from this runbook; the procedures below are preserved as historical records only.
+
+- The shared development connector runs in Docker on the `colima-erpx-foundation` context; the host `com.erpx.tunnel` is disabled and unloaded and must not be re-enabled. See the [Docker runbook](../../.devcontainer/foundation/README.md) and the [development environment map](../../docs/development/environment.md).
+- `erpx.jesadakorn.com`, `console-erpx.jesadakorn.com` and `erpx-internal.jesadakorn.com` return generic 404. Remote DNS deletion is not verified; Cloudflare changes are operator-only and are not a prerequisite for development work.
+- The host development gateway (3100), private API (3197), jobs and database remain authoritative until a verified cutover. Development work defaults to the Foundation Linux workspace.
 
 ## Install from a pinned release
 
@@ -25,7 +33,7 @@ The schema-changing AI Gateway and target Billing release must follow the
 [reviewed migration, backup and rollback gate](billing-target-staging-migration.md).
 The code-only upgrade path below does not apply to this release.
 
-The active service labels are `com.erpx.shared-postgres`, `com.erpx.staging.jobs`, `com.erpx.staging.web`, and `com.erpx.staging.backup`. To inspect staging, use:
+The former staging service labels were `com.erpx.staging.jobs`, `com.erpx.staging.web`, and `com.erpx.staging.backup`; the shared `com.erpx.shared-postgres` cluster on `5432` remains authoritative for development and private production. Staging services are disabled and must not be restarted from this runbook. Historical inspection used:
 
 ```sh
 sudo launchctl print system/com.erpx.shared-postgres
@@ -39,7 +47,9 @@ PostgreSQL listens only on loopback. Check that staging manifests contain only `
 
 ## Public hostnames
 
-The target `erpx-local` Tunnel mapping is configured in Cloudflare Dashboard:
+Retired: the mapping below is a historical record. Staging hostnames return generic 404 through the Docker connector and must not be routed to `127.0.0.1:3103` again. Remote DNS deletion is not verified.
+
+The former target `erpx-local` Tunnel mapping was configured in the Cloudflare Dashboard:
 
 | Hostname | Local origin | Environment |
 | --- | --- | --- |
@@ -48,9 +58,9 @@ The target `erpx-local` Tunnel mapping is configured in Cloudflare Dashboard:
 | `erpx.jesadakorn.com` | `http://127.0.0.1:3103` | Staging homepage |
 | `console-erpx.jesadakorn.com` | `http://127.0.0.1:3103` | Staging console |
 
-All four DNS records must be proxied and point to the same `cfargotunnel.com` target. These first-level console names are covered by the zone's Universal SSL certificate. In the zone's two Windows/Android redirect rules, exclude all four ERPX names. Check `/api/health`, TLS, the public homepage, and console sign-in on both environments. Sign in separately; never copy sessions between them.
+All four DNS records were proxied to the same `cfargotunnel.com` target. These first-level console names were covered by the zone's Universal SSL certificate. In the zone's two Windows/Android redirect rules, all four ERPX names were excluded. At the time, `/api/health`, TLS, the public homepage and console sign-in were checked on both environments, with separate sign-ins and no copied sessions.
 
-Production remains private on loopback `3101` and shares PostgreSQL `5432`. If staging fails after publication, restore the previous staging release and configuration from its backup. Keep both staging Tunnel routes on `http://127.0.0.1:3103`; never route staging traffic to the development service on `3100`.
+Production remains private on loopback `3101` and shares PostgreSQL `5432`. Do not restore staging routes to `http://127.0.0.1:3103` and do not reroute staging hostnames to the development service on `3100`; both staging hostnames stay retired at generic 404.
 
 ## Bootstrap implementation notes
 
@@ -70,6 +80,8 @@ After activation, staging administrator sign-in through the local `3103` service
 
 
 ## Front application activation (explicit staging request only)
+
+Retired 2026-12-17: staging is disabled. Do not use this procedure to re-enable staging, restart its services, or publish staging hostnames. Preserved below as a historical record only.
 
 ### Code-only staging activation
 

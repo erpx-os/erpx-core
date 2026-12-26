@@ -7,12 +7,16 @@
 mod fixture;
 
 use erpx_manufacturing_server::public::bom::{BomActor, BomRegister, PgBomRead, bom_register};
+use erpx_manufacturing_server::public::specification::{
+    CreateRequest, PgSpecificationCommands, create_specification,
+};
+use erpx_platform_runtime_server::public::http_support::serde_json;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis,
+    BusinessError, CommandKey, CompanyId, FailureKind, RecordId, TimestampMillis,
 };
 use sqlx::Connection;
 
@@ -49,6 +53,10 @@ async fn setup(pool: &DatabasePool) {
          ('branch','branch','branch','Branch',NULL,'company',NULL,'active',1),\
          ('foreign','company','foreign','Foreign',NULL,'foreign',NULL,'active',1),\
          ('foreign-branch','branch','foreign-branch','Foreign branch',NULL,'foreign',NULL,'active',1);\
+         INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES \
+         ('company','owner','local:owner','active','local',1);\
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,scope_kind,scope_node_id,source) VALUES \
+         ('assignment-owner','owner','holding_owner','[]','company','branch',0,9000000000000,NULL,'holding','company','manual');\
          INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) VALUES \
          ('output','company','OUT','Bounded output','each',1000,0,'active',1),\
          ('material-a','company','MA','Material A','each',100,0,'active',1),\
@@ -88,6 +96,27 @@ async fn read(
             Box::pin(async move {
                 let mut repository = PgBomRead::new(connection);
                 bom_register(&actor, &mut repository, NOW).await
+            })
+        })
+        .await
+}
+
+async fn create(
+    pool: &DatabasePool,
+    key_value: &str,
+    request: CreateRequest,
+) -> Result<serde_json::Value, PgTransactionError<BusinessError>> {
+    let key = CommandKey::new(key_value).unwrap();
+    let mut writer = actor("company", "owner");
+    writer.permissions.push("records.write".into());
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let key = key.clone();
+            let writer = writer.clone();
+            let request = request.clone();
+            Box::pin(async move {
+                let mut repository = PgSpecificationCommands::new(connection);
+                create_specification(&mut repository, &writer, &key, request, NOW).await
             })
         })
         .await
@@ -301,6 +330,58 @@ async fn policy_and_late_failures_roll_back_without_persisting_a_read_view() {
                 .iter()
                 .all(|row| row.id != "spec-uncommitted")
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wrong_company_component_is_denied_without_persisting_a_specification() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let request: CreateRequest = serde_json::from_value(serde_json::json!({
+            "name": "Bounded assembly",
+            "mode": "bom",
+            "outputProductId": "output",
+            "batchQuantity": "10",
+            "expectedYieldBps": 9800,
+            "lines": [{"productId": "foreign-material", "quantity": "1"}]
+        }))
+        .unwrap();
+        match create(&pool, "manufacturing-key-0300", request).await {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "MANUFACTURING_SOURCE_CHANGED")
+            }
+            other => panic!("expected the wrong-company component denial, got {other:?}"),
+        }
+        let specifications: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM manufacturing_specifications WHERE id='mfg-spec-manufacturing-key-0300'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let lines: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM manufacturing_specification_lines WHERE specification_id='mfg-spec-manufacturing-key-0300'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='manufacturing-key-0300'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!((specifications, lines, receipts), (0, 0, 0));
+
+        let register = read(&pool, actor("company", "owner")).await.unwrap();
+        assert_eq!(register.specifications.len(), 2);
+        assert!(register.specifications.iter().all(|specification| {
+            specification.id != "mfg-spec-manufacturing-key-0300"
+                && specification
+                    .lines
+                    .iter()
+                    .all(|line| line.product_id != "foreign-material")
+        }));
     })
     .await;
 }

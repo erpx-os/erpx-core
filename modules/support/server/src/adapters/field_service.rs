@@ -145,10 +145,10 @@ impl SupportServicePartsProjection {
             return Err(invalid());
         }
         if !(2..=9_007_199_254_740_992).contains(&self.order_version_after)
-            || self.event_id.len() > 200
+            || self.event_id.chars().count() > 200
             || !self.event_id.starts_with("service-order-event-")
             || self.reason.chars().count() > 3000
-            || self.reason.len() > 12000
+            || self.reason.chars().count() > 12000
             || !(0..=9_007_199_254_740_991).contains(&self.application_at.get())
             || self
                 .scheduled_at

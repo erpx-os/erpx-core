@@ -299,13 +299,17 @@ async fn exec_builder(
     Ok(())
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 /// Execute a registered guard condition verbatim on the locked unit.
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -380,25 +384,55 @@ where
         .ok_or_else(unavailable)
 }
 
+struct CommitReceiptParams<'a, T> {
+    actor: &'a InvoiceCommandActor,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
 /// Write the single workflow receipt for a multi-step commit through
 /// the ledger-only `finance_command_receipt` kind.
 async fn commit_receipt<T>(
     c: &mut PgConnection,
-    actor: &InvoiceCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    params: CommitReceiptParams<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitReceiptParams {
+        actor,
+        key,
+        now,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        result,
+    } = params;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -409,17 +443,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -530,7 +554,7 @@ fn len_range(value: &str, min: usize, max: usize) -> bool {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -550,7 +574,7 @@ fn valid_money(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=6).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=6).contains(&fraction.chars().count()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -562,7 +586,7 @@ fn valid_quantity(value: &str, decimals: usize) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=decimals).contains(&fraction.len())
+            (1..=decimals).contains(&fraction.chars().count())
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
@@ -584,7 +608,7 @@ fn decimal_to_minor(value: &str, scale: usize) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             if scale == 6 {
@@ -902,20 +926,33 @@ fn party_row_json(row: &Value) -> String {
     )
 }
 
+pub struct CreateInvoiceDraftParams<'a> {
+    pub actor: &'a InvoiceCommandActor,
+    pub facts: &'a InvoiceCommandFacts,
+    pub command: &'a CommandKey,
+    pub existing_id: Option<&'a str>,
+    pub input: &'a InvoiceInput,
+    pub now: i64,
+    pub ai_port: Option<&'a dyn InvoiceAiDraftPort>,
+}
+
 /// Create a standalone draft invoice, or edit one when
 /// `existing_id` is set (the AI draft-application leg). Retained
 /// order: authority, schema, replay, money scale, amounts, account
 /// set, AI/business/editable proofs, line revision, guards, commit.
 pub async fn create_invoice_draft(
     c: &mut PgConnection,
-    actor: &InvoiceCommandActor,
-    facts: &InvoiceCommandFacts,
-    command: &CommandKey,
-    existing_id: Option<&str>,
-    input: &InvoiceInput,
-    now: i64,
-    ai_port: Option<&dyn InvoiceAiDraftPort>,
+    params: CreateInvoiceDraftParams<'_>,
 ) -> Result<InvoiceDraftResult, Error> {
+    let CreateInvoiceDraftParams {
+        actor,
+        facts,
+        command,
+        existing_id,
+        input,
+        now,
+        ai_port,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1113,13 +1150,11 @@ pub async fn create_invoice_draft(
         if !line_account_ids.contains(&row.account_id) {
             line_account_ids.push(row.account_id.clone());
         }
-        if row.tax_minor != 0 {
-            if let Some(tax_account) = &row.tax_account_id {
-                if !line_account_ids.contains(tax_account) {
+        if row.tax_minor != 0
+            && let Some(tax_account) = &row.tax_account_id
+                && !line_account_ids.contains(tax_account) {
                     line_account_ids.push(tax_account.clone());
                 }
-            }
-        }
     }
     let line_accounts = json_rows(
         c,
@@ -1194,8 +1229,8 @@ pub async fn create_invoice_draft(
     {
         return Err(unavailable());
     }
-    if let Some(existing) = existing_id {
-        if !guard_ok(
+    if let Some(existing) = existing_id
+        && !guard_ok(
             c,
             FINANCE_GUARD_INVOICE_DRAFT_STANDALONE,
             &[
@@ -1208,7 +1243,6 @@ pub async fn create_invoice_draft(
         {
             return Err(unavailable());
         }
-    }
     if !guard_ok(
         c,
         FINANCE_GUARD_PARTY_ACTIVE,
@@ -1389,14 +1423,16 @@ pub async fn create_invoice_draft(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        &invoice_id,
-        revision,
-        &request_hash,
-        &result,
+        CommitReceiptParams {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: &invoice_id,
+            version: revision,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1410,7 +1446,19 @@ pub async fn create_invoice(
     input: &InvoiceInput,
     now: i64,
 ) -> Result<InvoiceDraftResult, Error> {
-    create_invoice_draft(c, actor, facts, command, None, input, now, None).await
+    create_invoice_draft(
+        c,
+        CreateInvoiceDraftParams {
+            actor,
+            facts,
+            command,
+            existing_id: None,
+            input,
+            now,
+            ai_port: None,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1483,5 +1531,32 @@ mod tests {
         assert_eq!(minor_to_decimal(12345), "123.45");
         assert_eq!(minor_to_decimal(5), "0.05");
         assert_eq!(minor_to_decimal(-250), "-2.50");
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.invoice.create",
+            "invoice-1",
+            1,
+            "fixture-a",
+            123,
+            "invoice-key-0001",
+        );
+        let sql = crate::adapters::finance_owner_write::statement_sql(
+            "finance_command_receipt",
+            values.len(),
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_parties WHERE id=? AND company_id=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2))"
+        );
     }
 }

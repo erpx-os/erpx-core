@@ -349,6 +349,13 @@ async fn require_transfer_current(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub struct TransferAttachmentCtx<'a> {
+    pub mode: InventoryEnforcementMode,
+    pub now: TimestampMillis,
+    pub facts: &'a (dyn InventoryPurchaseAccessPort + 'a),
+}
+
 /// Retained read half of `authorizeTransferAttachmentPurchase`:
 /// `requireTransferPurchasedRead` (current assignment → transfers
 /// history gate → scoped source read) then the single capability
@@ -363,10 +370,9 @@ pub async fn authorize_transfer_attachment_purchase_pg(
     purpose_key: &str,
     id: &str,
     operation: TransferAttachmentOperation,
-    mode: InventoryEnforcementMode,
-    now: TimestampMillis,
-    facts: &dyn InventoryPurchaseAccessPort,
+    ctx: TransferAttachmentCtx<'_>,
 ) -> TxResult<Option<TransferAttachmentPurchaseScope>> {
+    let TransferAttachmentCtx { mode, now, facts } = ctx;
     let Some(kind) = target_kind(target_type) else {
         return Ok(None);
     };
@@ -643,9 +649,11 @@ mod tests {
                     "dispatch_evidence",
                     "tr-missing",
                     Op::Read,
-                    mode,
-                    now,
-                    &granted,
+                    TransferAttachmentCtx {
+                        mode,
+                        now,
+                        facts: &granted,
+                    },
                 )
                 .await
                 .unwrap();
@@ -738,9 +746,11 @@ mod tests {
                 "receipt_evidence",
                 "tr-1",
                 Op::Read,
-                enforced,
-                now,
-                &granted,
+                TransferAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &granted,
+                },
             )
             .await
             .unwrap()
@@ -755,9 +765,11 @@ mod tests {
                 "dispatch_evidence",
                 "tr-1",
                 Op::Bind,
-                enforced,
-                now,
-                &granted,
+                TransferAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &granted,
+                },
             )
             .await
             .unwrap()
@@ -771,9 +783,11 @@ mod tests {
                 "receipt_evidence",
                 "tt-1",
                 Op::Write,
-                enforced,
-                now,
-                &granted,
+                TransferAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &granted,
+                },
             )
             .await
             .unwrap()
@@ -818,9 +832,11 @@ mod tests {
                     "dispatch_evidence",
                     "tr-1",
                     Op::Read,
-                    enforced,
-                    now,
-                    &granted,
+                    TransferAttachmentCtx {
+                        mode: enforced,
+                        now,
+                        facts: &granted,
+                    },
                 )
                 .await
                 .unwrap_err();
@@ -849,9 +865,11 @@ mod tests {
                 "dispatch_evidence",
                 "tr-missing",
                 Op::Read,
-                enforced,
-                now,
-                &denied_history,
+                TransferAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &denied_history,
+                },
             )
             .await
             .unwrap_err();
@@ -896,9 +914,11 @@ mod tests {
                     "dispatch_evidence",
                     id,
                     Op::Read,
-                    enforced,
-                    now,
-                    &granted,
+                    TransferAttachmentCtx {
+                        mode: enforced,
+                        now,
+                        facts: &granted,
+                    },
                 )
                 .await
                 .unwrap_err();
@@ -944,9 +964,11 @@ mod tests {
                     purpose_key,
                     "tr-1",
                     operation,
-                    enforced,
-                    now,
-                    &facts,
+                    TransferAttachmentCtx {
+                        mode: enforced,
+                        now,
+                        facts: &facts,
+                    },
                 )
                 .await
                 .unwrap_err();
@@ -976,9 +998,11 @@ mod tests {
                 "dispatch_evidence",
                 "tr-1",
                 Op::Bind,
-                InventoryEnforcementMode::Shadow,
-                now,
-                &denied_all,
+                TransferAttachmentCtx {
+                    mode: InventoryEnforcementMode::Shadow,
+                    now,
+                    facts: &denied_all,
+                },
             )
             .await
             .unwrap()
@@ -993,9 +1017,11 @@ mod tests {
                 "dispatch_evidence",
                 "tr-1",
                 Op::Bind,
-                enforced,
-                now,
-                &UnavailableTransferPurchaseAccessPort,
+                TransferAttachmentCtx {
+                    mode: enforced,
+                    now,
+                    facts: &UnavailableTransferPurchaseAccessPort,
+                },
             )
             .await
             .unwrap_err();

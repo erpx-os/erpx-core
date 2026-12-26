@@ -1006,12 +1006,16 @@ mod tests {
              ('party-1','company','customer','C-1','Customer One','THB',0,0);\
              INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,parent_id,currency,created_at,updated_at) VALUES \
              ('acct-ar','chart-1','company','1100','Receivables','asset',NULL,'THB',0,0),\
-             ('acct-rev','chart-1','company','4000','Revenue','revenue',NULL,'THB',0,0);\
+             ('acct-rev','chart-1','company','4000','Revenue','revenue',NULL,'THB',0,0),\
+             ('acct-inv','chart-1','company','1000','Inventory','asset',NULL,'THB',0,0),\
+             ('acct-var','chart-1','company','5400','Variance','expense',NULL,'THB',0,0);\
              INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,status,version,created_by,created_at,updated_at) VALUES \
              ('invoice-plain','company','party-1','payable','INV-1','2026-01-10','2026-02-10','THB',10000,10000,0,'acct-rev','acct-ar','posted',3,'creator-user',1,1),\
              ('invoice-pos','company','party-1','payable','INV-2','2026-01-10','2026-02-10','THB',10000,10000,0,'acct-rev','acct-ar','posted',1,'creator-user',1,1);\
              INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES ('company','company','company','Company',NULL,'company',NULL,'active'),('b1','branch','b1','Branch 1','company','company',NULL,'active');\
              INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status) VALUES ('pos-wh-1','company','b1','POSW1','Main','active');\
+             INSERT INTO commerce_products(id,company_id,sku,name,price_minor,tracking_mode) VALUES ('product-initial','company','P-INIT','Initial product',100,'none');\
+             INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES ('company','chart-1','THB','acct-inv','acct-inv','acct-inv','acct-inv','acct-inv','acct-inv','acct-inv','acct-inv','acct-inv');\
              INSERT INTO pos_registers(id,company_id,branch_id,warehouse_id,name,mode,active) VALUES ('pos-reg-1','company','b1','pos-wh-1','Alpha','retail',true);\
              INSERT INTO pos_shifts(id,register_id,company_id,branch_id,opened_by,opened_at,opening_minor) VALUES ('pos-shift-1','pos-reg-1','company','b1','fixture',0,0);\
              INSERT INTO pos_sales(id,company_id,branch_id,register_id,shift_id,number,currency,business_date,created_by,created_at,updated_at,accounts_json,invoice_id) VALUES ('pos-sale-1','company','b1','pos-reg-1','pos-shift-1','S-1','THB','2026-09-02','fixture',0,0,'{}','invoice-pos');\
@@ -1021,8 +1025,13 @@ mod tests {
              ('journal-initial','company','chart-1','period-1','J-INIT','2026-01-15','THB','stock_count','posted','poster-user','creator-user',1,1);\
              INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,journal_id,created_by,prepared_by,created_at,updated_at) VALUES \
              ('count-initial','company','b1','pos-wh-1','CNT-INIT','2026-01-15','Opening physical count','posted',1,0,'journal-initial','maker','maker',1,1);\
+             INSERT INTO inventory_count_lines(id,count_id,product_id,product_version,description,unit,snapshot_quantity_milli,snapshot_value_minor,snapshot_version,counted_quantity_milli,counted_value_minor,unit_cost_minor,ordinal) VALUES \
+             ('line-initial','count-initial','product-initial',1,'Opening physical count','pcs',0,0,0,0,0,NULL,1);\
              INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES \
-             ('cmd-count-initial','inventory.count.create','maker','hash-count-initial','count-initial','{\"_initialPhysicalStockCount\":{\"kind\":\"initial-physical-stock-count\"}}',1000,'{\"companyId\":\"company\"}');",
+             ('goods-setup-initial','commerce.sales-goods-posting-setup.initialize','maker','hash-goods-initial','company',jsonb_build_object('id','company','status','configured','version','1')::text,1000,'{\"companyId\":\"company\"}'),\
+             ('initial','inventory.count.create','maker','hash-count-initial','count-initial',jsonb_build_object('id','count-initial','status','draft','version',1,'_initialPhysicalStockCount',jsonb_build_object('kind','initial-physical-stock-count','countId','count-initial','companyId','company','warehouseId','pos-wh-1','branchId','b1','productId','product-initial','countCommandId','initial','goodsSetupCommandId','goods-setup-initial','goodsSetupRequestHash','hash-goods-initial','chartId','chart-1','inventoryAccountId','acct-inv','varianceAccountId','acct-var','currency','THB'))::text,1000,'{\"companyId\":\"company\"}');\
+             INSERT INTO inventory_initial_physical_stock_sources(count_id,company_id,branch_id,warehouse_id,product_id,count_command_id,goods_setup_command_id,chart_id,inventory_account_id,variance_account_id,currency,proof_json,created_by,created_at) VALUES \
+             ('count-initial','company','b1','pos-wh-1','product-initial','initial','goods-setup-initial','chart-1','acct-inv','acct-var','THB',jsonb_build_object('kind','initial-physical-stock-count','countId','count-initial','companyId','company','warehouseId','pos-wh-1','branchId','b1','productId','product-initial','countCommandId','initial','goodsSetupCommandId','goods-setup-initial','goodsSetupRequestHash','hash-goods-initial','chartId','chart-1','inventoryAccountId','acct-inv','varianceAccountId','acct-var','currency','THB'),'maker',1000);",
         )
         .execute(pool.raw())
         .await

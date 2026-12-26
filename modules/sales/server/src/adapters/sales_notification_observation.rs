@@ -34,8 +34,8 @@ pub struct ResendEmailObservation {
 
 impl ResendEmailObservation {
     fn build(key: String) -> Result<Self, BusinessError> {
-        if key.len() < 16
-            || key.len() > 4096
+        if key.chars().count() < 16
+            || key.chars().count() > 4096
             || !key.is_ascii()
             || key
                 .chars()
@@ -88,7 +88,7 @@ impl ProviderObservationPort for ResendEmailObservation {
     ) -> ReconcileFuture<'a, ProviderObservation, BusinessError> {
         Box::pin(async move {
             if provider_message_id.is_empty()
-                || provider_message_id.len() > 256
+                || provider_message_id.chars().count() > 256
                 || !provider_message_id
                     .chars()
                     .all(|value| value.is_ascii_alphanumeric() || matches!(value, '-' | '_'))

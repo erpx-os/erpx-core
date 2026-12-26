@@ -163,7 +163,7 @@ pub fn parse_suggestions_query(
 
 /// TS: `/^[a-zA-Z0-9:_.-]{8,120}$/` on the Idempotency-Key.
 pub fn valid_command_key(key: &str) -> bool {
-    (8..=120).contains(&key.len())
+    (8..=120).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))

@@ -282,7 +282,7 @@ impl<C: Clock + Send + Sync + 'static> QualityService<C> {
                             department_scope: workspace.department_id.is_some(),
                             read_allowed: true,
                         };
-                        Ok(read_quality_alert_queue(connection, &query).await?)
+                        read_quality_alert_queue(connection, &query).await
                     })
                 },
             )

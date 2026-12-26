@@ -86,7 +86,7 @@ export function getRuntime(): RuntimeEnv {
       if(!/^(CONTROL|H00[1-3])(_READ)?_DB$/.test(binding))return false;
       const url=new URL(value);
       const expected=engineering.nativeRoster?.entries.find(entry=>entry.binding===binding);
-      return ['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&url.port==='5432'&&url.username==='erpx_test_admin'&&!!url.password&&!url.search&&!url.hash&&url.pathname===(expected?`/erpx_dev_rust_${expected.token}`:`/erpx_browser_${engineering.run}_${binding.toLowerCase()}`);
+      return ['postgres:','postgresql:'].includes(url.protocol)&&url.hostname==='127.0.0.1'&&['5432','49152'].includes(url.port)&&url.username==='erpx_test_admin'&&!!url.password&&!url.search&&!url.hash&&url.pathname===(expected?`/erpx_dev_rust_${expected.token}`:`/erpx_browser_${engineering.run}_${binding.toLowerCase()}`);
     })||Object.keys(manifest.databases).length!==8||!['CONTROL_DB','CONTROL_READ_DB','H001_DB','H001_READ_DB','H002_DB','H002_READ_DB','H003_DB','H003_READ_DB'].every(binding=>Boolean(manifest.databases[binding]))||manifest.slots.length!==3||new Set(manifest.slots.map(slot=>slot.id)).size!==3||manifest.slots.some(slot=>!/^h00[1-3]$/.test(slot.id)||slot.write!==`${slot.id.toUpperCase()}_DB`||slot.read!==`${slot.id.toUpperCase()}_READ_DB`||slot.files!==`${slot.id.toUpperCase()}_FILES`))throw new Error('ENGINEERING_DATABASE_MANIFEST_MISMATCH');
     if(process.env.ERPX_MINIO_ENDPOINT||process.env.ERPX_MINIO_BUCKET)throw new Error('ENGINEERING_LOCAL_FILES_REQUIRED');
   }
@@ -150,7 +150,7 @@ export function getRuntime(): RuntimeEnv {
         if(engineering){
           const url=new URL(connectionString);
           const expected=engineering.nativeRoster?.entries.find(entry=>entry.binding===binding);
-          if(!/^(CONTROL|H00[1-3])(_READ)?_DB$/.test(binding)||!['postgres:','postgresql:'].includes(url.protocol)||url.hostname!=='127.0.0.1'||url.port!=='5432'||url.username!=='erpx_test_admin'||!url.password||url.search||url.hash||url.pathname!==(expected?`/erpx_dev_rust_${expected.token}`:`/erpx_browser_${engineering.run}_${binding.toLowerCase()}`))throw new Error('ENGINEERING_MIGRATION_MANIFEST_MISMATCH');
+          if(!/^(CONTROL|H00[1-3])(_READ)?_DB$/.test(binding)||!['postgres:','postgresql:'].includes(url.protocol)||url.hostname!=='127.0.0.1'||!['5432','49152'].includes(url.port)||url.username!=='erpx_test_admin'||!url.password||url.search||url.hash||url.pathname!==(expected?`/erpx_dev_rust_${expected.token}`:`/erpx_browser_${engineering.run}_${binding.toLowerCase()}`))throw new Error('ENGINEERING_MIGRATION_MANIFEST_MISMATCH');
         }
         env[`MIGRATION_${binding}`] = new PostgresDatabase({ connectionString, application_name: 'erpx-migration', max: 1 });
       }

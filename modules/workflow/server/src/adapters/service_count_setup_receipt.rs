@@ -66,7 +66,7 @@ pub async fn read_service_count_setup_receipt(
     command: &str,
     mapping: &str,
 ) -> Result<CurrentServiceCountSetupReceipt, Error> {
-    if company.is_empty() || command.is_empty() || mapping.len() > 2 * 1024 * 1024 {
+    if company.is_empty() || command.is_empty() || mapping.chars().count() > 2 * 1024 * 1024 {
         return Err(invalid());
     }
     let tx = unit(c).await?;
@@ -104,7 +104,7 @@ async fn capture(
     command: &str,
     mapping: Option<&str>,
 ) -> Result<Image, Error> {
-    let row=sqlx::query("SELECT CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 THEN request_hash END request_hash,CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 THEN (result_json::jsonb->'_servicePartsPostingSetup')::text END proof,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') digest,octet_length(to_jsonb(r)::text)<=2097152 AND record_id=$1 AND authority_json::jsonb->>'companyId'=$1 AND operation IN ('commerce.service-parts-posting-setup.initialize','commerce.service-parts-posting-setup.confirm-existing') AND result_json::jsonb->>'id'=$1 AND result_json::jsonb->>'version'='1' AND result_json::jsonb->>'status'=CASE operation WHEN 'commerce.service-parts-posting-setup.initialize' THEN 'configured' ELSE 'confirmed-existing' END AND result_json::jsonb->'_servicePartsPostingSetup'->>'kind'='service-parts-posting-setup' AND result_json::jsonb->'_servicePartsPostingSetup'->>'companyId'=$1 AND result_json::jsonb->'_servicePartsPostingSetup'->>'commandId'=$2 AND result_json::jsonb->'_servicePartsPostingSetup'->'mapping'->>'company_id'=$1 AND ($3::text IS NULL OR result_json::jsonb->'_servicePartsPostingSetup'->'mapping'=$3::jsonb) valid FROM command_receipts r WHERE command_id=$2").bind(company).bind(command).bind(mapping).fetch_optional(c).await?;
+    let row=sqlx::query("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 THEN request_hash END request_hash,CASE WHEN char_length(to_jsonb(r)::text)<=2097152 THEN (result_json::jsonb->'_servicePartsPostingSetup')::text END proof,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') digest,char_length(to_jsonb(r)::text)<=2097152 AND record_id=$1 AND authority_json::jsonb->>'companyId'=$1 AND operation IN ('commerce.service-parts-posting-setup.initialize','commerce.service-parts-posting-setup.confirm-existing') AND result_json::jsonb->>'id'=$1 AND result_json::jsonb->>'version'='1' AND result_json::jsonb->>'status'=CASE operation WHEN 'commerce.service-parts-posting-setup.initialize' THEN 'configured' ELSE 'confirmed-existing' END AND result_json::jsonb->'_servicePartsPostingSetup'->>'kind'='service-parts-posting-setup' AND result_json::jsonb->'_servicePartsPostingSetup'->>'companyId'=$1 AND result_json::jsonb->'_servicePartsPostingSetup'->>'commandId'=$2 AND result_json::jsonb->'_servicePartsPostingSetup'->'mapping'->>'company_id'=$1 AND ($3::text IS NULL OR result_json::jsonb->'_servicePartsPostingSetup'->'mapping'=$3::jsonb) valid FROM command_receipts r WHERE command_id=$2").bind(company).bind(command).bind(mapping).fetch_optional(c).await?;
     let Some(r) = row else {
         return Ok(Image {
             data: None,

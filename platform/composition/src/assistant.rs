@@ -11,23 +11,30 @@
 
 #[cfg(feature = "private-field-api")]
 use crate::private_development_api::DevelopmentApiConfiguration;
+#[cfg(feature = "private-field-api")]
 use axum::Router;
 use erpx_agent_server::public::assistant_ask::{
     AssistantAskContext, AssistantAskGenerator, AssistantAskHttpBackend, AssistantAskHttpFuture,
-    AssistantAskHttpRequest, AssistantAskHttpTarget, AssistantAskSources,
-    AssistantAskSourcesFuture, GeneratedAnswer, PgAssistantAsk, PgAssistantAskContext,
-    ask_assistant, assistant_ask_router_for_holdings,
+    AssistantAskHttpRequest, AssistantAskSources, AssistantAskSourcesFuture, GeneratedAnswer,
+    PgAssistantAsk, PgAssistantAskContext, ask_assistant,
+};
+#[cfg(any(feature = "private-field-api", test))]
+use erpx_agent_server::public::assistant_ask::{
+    AssistantAskHttpTarget, assistant_ask_router_for_holdings,
 };
 use erpx_agent_server::public::assistant_view::{
-    AssistantViewContext, AssistantViewHttpBackend, AssistantViewHttpFuture,
-    AssistantViewHttpTarget, PgAssistantView, assistant_view,
+    AssistantViewContext, AssistantViewHttpBackend, AssistantViewHttpFuture, PgAssistantView,
+    assistant_view,
 };
+#[cfg(any(feature = "private-field-api", test))]
+use erpx_agent_server::public::assistant_view::AssistantViewHttpTarget;
 #[cfg(feature = "private-field-api")]
 use erpx_agent_server::public::guided_intake_ports::THAI_HOTEL_SIMULATION_SLUG;
 use erpx_agent_server::public::guided_intake_ports::{AiProviderEnv, AiProviderSnapshot};
 use erpx_agent_server::public::native_assistant_sources::{
     AssistantSourceQuery, PgAssistantSourcesRead, assistant_sources,
 };
+#[cfg(any(feature = "private-field-api", test))]
 use erpx_agent_server::public::native_r3_assistant_get::assistant_get_router_for_holdings;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience, SystemAccountClock,
@@ -53,6 +60,7 @@ use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+#[cfg(feature = "private-field-api")]
 const ERROR: &str = "PRIVATE_API_AGENT_ASSISTANT_INVALID";
 
 fn unavailable() -> BusinessError {
@@ -114,6 +122,12 @@ fn access() -> WorkAuthorizationRequest {
     }
 }
 
+fn provider_env(simulation_enabled: bool) -> AiProviderEnv {
+    let mut env = crate::agent_ai_providers::ai_provider_env_from_environment();
+    env.simulation_enabled = simulation_enabled;
+    env
+}
+
 /// Force the authorizer's higher-ranked closure signature so the lent unit
 /// and the sealed context share one lifetime inside the returned future.
 fn hrtb_action<T, F>(action: F) -> F
@@ -138,7 +152,6 @@ struct Target {
     company: CompanyId,
     origin: String,
     pool: DatabasePool,
-    production: bool,
     simulation: bool,
 }
 
@@ -159,7 +172,6 @@ impl AssistantAuthority {
                 String,
                 DatabasePool,
                 bool,
-                bool,
             ),
         >,
     ) -> Self {
@@ -176,7 +188,6 @@ impl AssistantAuthority {
                             company,
                             origin,
                             pool,
-                            production,
                             simulation,
                         )| {
                             (
@@ -188,7 +199,6 @@ impl AssistantAuthority {
                                     company,
                                     origin,
                                     pool,
-                                    production,
                                     simulation,
                                 },
                             )
@@ -206,6 +216,7 @@ impl AssistantAuthority {
             .ok_or_else(not_found)
     }
 
+    #[cfg(feature = "private-field-api")]
     fn view_targets(&self) -> Vec<AssistantViewHttpTarget> {
         let backend: Arc<dyn AssistantViewHttpBackend> = Arc::new(self.clone());
         self.targets
@@ -220,6 +231,7 @@ impl AssistantAuthority {
             .collect()
     }
 
+    #[cfg(feature = "private-field-api")]
     fn ask_targets(&self) -> Vec<AssistantAskHttpTarget> {
         let backend: Arc<dyn AssistantAskHttpBackend> = Arc::new(self.clone());
         self.targets
@@ -234,6 +246,7 @@ impl AssistantAuthority {
             .collect()
     }
 
+    #[cfg(feature = "private-field-api")]
     fn routers(&self) -> Result<Router, BusinessError> {
         Ok(assistant_get_router_for_holdings(self.view_targets())?
             .merge(assistant_ask_router_for_holdings(self.ask_targets())?))
@@ -508,7 +521,6 @@ impl AssistantAskHttpBackend for AssistantAuthority {
                 let facts = context_facts(current, &target);
                 let company_id = target.company.as_str().to_owned();
                 let pool = target.pool.clone();
-                let production = target.production;
                 let simulation = target.simulation;
                 let ask = ask.clone();
                 let key = key.clone();
@@ -527,13 +539,7 @@ impl AssistantAskHttpBackend for AssistantAuthority {
                             transport: crate::guided_intake::transport(),
                             simulation,
                         });
-                    let env = AiProviderEnv {
-                        production,
-                        deployment_base_url: std::env::var("AI_BASE_URL").ok(),
-                        deployment_model: std::env::var("AI_MODEL").ok(),
-                        deployment_api_key: std::env::var("AI_API_KEY").ok(),
-                        simulation_enabled: simulation,
-                    };
+                    let env = provider_env(simulation);
                     let context = PgAssistantAskContext {
                         ask: AssistantAskContext {
                             company_id,
@@ -584,7 +590,6 @@ pub fn mount(
         && std::env::var("ERPX_ENVIRONMENT").as_deref() == Ok("local")
         && std::env::var("ERPX_AI_ADAPTER").as_deref() == Ok("deterministic-v1")
         && std::env::var("ERPX_BROWSER_SIMULATION").is_ok();
-    let production = std::env::var("NODE_ENV").as_deref() == Ok("production");
     let policy = config.account_policy();
     let mut targets = Vec::new();
     for (index, holding) in config.holdings.iter().enumerate() {
@@ -610,7 +615,6 @@ pub fn mount(
             CompanyId::new(company).map_err(|_| ERROR)?,
             format!("https://{}", holding.host),
             pools[index + 1].clone(),
-            production,
             simulation && holding.registration.slug == THAI_HOTEL_SIMULATION_SLUG,
         ));
     }
@@ -678,6 +682,12 @@ mod tests {
     }
 
     #[test]
+    fn provider_env_keeps_slug_simulation_gate() {
+        assert!(provider_env(true).simulation_enabled);
+        assert!(!provider_env(false).simulation_enabled);
+    }
+
+    #[test]
     fn simulation_answer_validates() {
         let generator = AssistantAiGenerator {
             transport: crate::guided_intake::transport(),
@@ -695,6 +705,7 @@ mod tests {
             model: "simulation".into(),
             kind: erpx_agent_server::public::guided_intake_ports::AiProviderKind::Text,
             deployment_digest: Some("digest".into()),
+            funding_source: erpx_agent_server::public::guided_intake_ports::AiProviderFunding::Unknown,
         };
         let generated = runtime
             .block_on(generator.generate(&snapshot, &json!([{"role": "user", "content": "{}"}])))

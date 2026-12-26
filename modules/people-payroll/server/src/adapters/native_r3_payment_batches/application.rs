@@ -111,22 +111,23 @@ pub trait BatchReads: Send + Sync {
     ) -> BatchFuture<'a, Option<PayrollItemRow>>;
 }
 
+pub struct JournalPrepare<'a> {
+    pub actor: &'a BatchActor,
+    pub chart_id: &'a str,
+    pub period_id: &'a str,
+    pub entry_date: &'a str,
+    pub currency: &'a str,
+    pub memo: &'a str,
+    pub source_type: &'a str,
+    pub source_id: &'a str,
+    pub lines: &'a [JournalLine],
+    pub key: &'a str,
+}
+
 /// Finance journal port (`prepareJournal` planning; steps execute
 /// inside the settlement transaction).
 pub trait JournalPort: Send + Sync {
-    fn prepare<'a>(
-        &'a self,
-        actor: &'a BatchActor,
-        chart_id: &'a str,
-        period_id: &'a str,
-        entry_date: &'a str,
-        currency: &'a str,
-        memo: &'a str,
-        source_type: &'a str,
-        source_id: &'a str,
-        lines: &'a [JournalLine],
-        key: &'a str,
-    ) -> BatchFuture<'a, JournalPlan>;
+    fn prepare<'a>(&'a self, prepare: &JournalPrepare<'a>) -> BatchFuture<'a, JournalPlan>;
 }
 
 /// File-store port for batch export bytes (`files.put`).
@@ -181,19 +182,7 @@ fn port_unavailable(what: &str) -> BusinessError {
 
 pub struct FailClosedJournal;
 impl JournalPort for FailClosedJournal {
-    fn prepare<'a>(
-        &'a self,
-        _a: &'a BatchActor,
-        _ch: &'a str,
-        _p: &'a str,
-        _e: &'a str,
-        _c: &'a str,
-        _m: &'a str,
-        _t: &'a str,
-        _s: &'a str,
-        _l: &'a [JournalLine],
-        _k: &'a str,
-    ) -> BatchFuture<'a, JournalPlan> {
+    fn prepare<'a>(&'a self, _prepare: &JournalPrepare<'a>) -> BatchFuture<'a, JournalPlan> {
         Box::pin(async move { Err(port_unavailable("journal")) })
     }
 }
@@ -238,6 +227,28 @@ impl FinanceStmtPort for FailClosedFinanceStmts {
     ) -> BatchFuture<'a, Vec<Stmt>> {
         Box::pin(async move { Err(port_unavailable("finance")) })
     }
+}
+
+pub struct ExportCommit<'a> {
+    pub actor: &'a BatchActor,
+    pub batch: &'a ExportBatchRow,
+    pub items: &'a [ExportItemPlan],
+    pub eligible_status: &'a str,
+    pub file_key: &'a str,
+    pub checksum: &'a str,
+    pub total_minor: i64,
+    pub key: &'a str,
+    pub now_ms: i64,
+}
+
+pub struct ConfirmCommit<'a> {
+    pub actor: &'a BatchActor,
+    pub batch: &'a ConfirmBatchRow,
+    pub rows: &'a [ConfirmRow],
+    pub plans: &'a [ConfirmPlan],
+    pub status: &'a str,
+    pub key: &'a str,
+    pub now_ms: i64,
 }
 
 /// Replay reads + one-transaction staged commits. Implemented by
@@ -291,28 +302,8 @@ pub trait BatchUnit: Send + Sync {
         key: &'a str,
         now_ms: i64,
     ) -> BatchFuture<'a, ApproveResult>;
-    fn commit_export<'a>(
-        &'a self,
-        actor: &'a BatchActor,
-        batch: &'a ExportBatchRow,
-        items: &'a [ExportItemPlan],
-        eligible_status: &'a str,
-        file_key: &'a str,
-        checksum: &'a str,
-        total_minor: i64,
-        key: &'a str,
-        now_ms: i64,
-    ) -> BatchFuture<'a, ExportResult>;
-    fn commit_confirm<'a>(
-        &'a self,
-        actor: &'a BatchActor,
-        batch: &'a ConfirmBatchRow,
-        rows: &'a [ConfirmRow],
-        plans: &'a [ConfirmPlan],
-        status: &'a str,
-        key: &'a str,
-        now_ms: i64,
-    ) -> BatchFuture<'a, ConfirmResult>;
+    fn commit_export<'a>(&'a self, commit: &ExportCommit<'a>) -> BatchFuture<'a, ExportResult>;
+    fn commit_confirm<'a>(&'a self, commit: &ConfirmCommit<'a>) -> BatchFuture<'a, ConfirmResult>;
 }
 
 pub struct BatchPorts {
@@ -479,20 +470,18 @@ pub async fn create_batch(
             "There are no approved payable items to export.",
         ));
     }
-    if input.source_type == "payroll" {
-        if let Some(bank_account_id) = &input.bank_account_id {
-            if !ports
-                .reads
-                .bank_account_exists(bank_account_id, &actor.company_id, &currency)
-                .await?
-            {
-                return Err(err(
-                    FailureKind::InvalidInput,
-                    "BANK_ACCOUNT_INVALID",
-                    "Select an active bank asset account in the payroll currency.",
-                ));
-            }
-        }
+    if input.source_type == "payroll"
+        && let Some(bank_account_id) = &input.bank_account_id
+        && !ports
+            .reads
+            .bank_account_exists(bank_account_id, &actor.company_id, &currency)
+            .await?
+    {
+        return Err(err(
+            FailureKind::InvalidInput,
+            "BANK_ACCOUNT_INVALID",
+            "Select an active bank asset account in the payroll currency.",
+        ));
     }
     let total_minor: i64 = items.iter().map(|item| item.amount_minor).sum();
     if total_minor <= 0 {
@@ -759,17 +748,17 @@ pub async fn export_batch(
         .await?;
     ports
         .unit
-        .commit_export(
+        .commit_export(&ExportCommit {
             actor,
-            &batch,
-            &plans,
+            batch: &batch,
+            items: &plans,
             eligible_status,
-            &file_key,
-            &checksum,
+            file_key: &file_key,
+            checksum: &checksum,
             total_minor,
             key,
             now_ms,
-        )
+        })
         .await
 }
 
@@ -1005,18 +994,18 @@ pub async fn confirm_batch(
             let journal_key = format!("{key}-settlement-{index}");
             let journal = ports
                 .journal
-                .prepare(
+                .prepare(&JournalPrepare {
                     actor,
-                    &posting.chart_id,
-                    &periods[0],
-                    &transaction.transaction_date,
-                    &batch.currency,
-                    &memo,
-                    "payroll_payment",
-                    &item.id,
-                    &lines,
-                    &journal_key,
-                )
+                    chart_id: &posting.chart_id,
+                    period_id: &periods[0],
+                    entry_date: &transaction.transaction_date,
+                    currency: &batch.currency,
+                    memo: &memo,
+                    source_type: "payroll_payment",
+                    source_id: &item.id,
+                    lines: &lines,
+                    key: &journal_key,
+                })
                 .await?;
             let bank_stmts = ports
                 .finance_stmts
@@ -1037,7 +1026,15 @@ pub async fn confirm_batch(
     }
     ports
         .unit
-        .commit_confirm(actor, &batch, rows, &plans, status, key, now_ms)
+        .commit_confirm(&ConfirmCommit {
+            actor,
+            batch: &batch,
+            rows,
+            plans: &plans,
+            status,
+            key,
+            now_ms,
+        })
         .await
 }
 

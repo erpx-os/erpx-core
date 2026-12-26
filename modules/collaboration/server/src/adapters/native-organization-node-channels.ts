@@ -4,9 +4,10 @@ import { nativeSystemNotificationStatement } from './native-system-notification'
 
 /** Native-owned organization node-channel statements. */
 export function nativeOrganizationNodeChannels(db: SqlDatabase, companyId: string, sourceSql: string) {
+  void sourceSql;
   const call = (kind: string, values: unknown[]): Promise<SqlStatement> =>
     nativeSystemNotificationStatement(db, companyId,
-      { userId: '', recordType: '', recordId: '', recordVersion: 0, message: '', kind, values_json: JSON.stringify(values), source_access_sql: sourceSql }, '', 0);
+      { userId: '', recordType: '', recordId: '', recordVersion: 0, message: '', kind, values_json: JSON.stringify(values) }, '', 0);
   return {
     team: (now: number) => call('org_node_team', [`org-team-${companyId}`, companyId, now]),
     room: (f: { nodeId: string | null; displayName: string; now: number }) =>

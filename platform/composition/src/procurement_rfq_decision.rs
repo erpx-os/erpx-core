@@ -1,7 +1,10 @@
 //! Fresh RFQ transition decision bound to actual owner and Identity sources.
 //! Not a receipt, purchase grant, writer, HTTP route or completion claim.
+#[cfg(test)]
 use crate::procurement_rfq_request::checked_rfq_source_status;
+#[cfg(test)]
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
+#[cfg(test)]
 use erpx_procurement_server::public::{
     rfq_request_status::ApprovalJsonError,
     rfq_target_source::CurrentRfqTarget,
@@ -10,16 +13,24 @@ use erpx_procurement_server::public::{
     },
     rfq_transition_normalization::NormalizedRfqTransition,
 };
+#[cfg(test)]
 use erpx_records_server::public::rfq_request_source::CurrentRfqRequest;
+#[cfg(test)]
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
+#[cfg(test)]
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+#[cfg(test)]
 use sqlx::PgConnection;
+#[cfg(test)]
 use std::collections::HashSet;
+#[cfg(test)]
 type Error = PgTransactionError<BusinessError>;
+#[cfg(test)]
 fn invalid() -> Error {
     PersistenceError::new("RFQ_TARGET_IMAGE_INVALID").into()
 }
 
+#[cfg(test)]
 pub(crate) enum RfqDecisionPreparation {
     Decision(RfqTransitionDecision),
     InvalidApprovalJson(ApprovalJsonError),
@@ -32,6 +43,7 @@ pub(crate) enum RfqDecisionPreparation {
 /// Call only for a fresh request after original purchase admission and replay.
 /// An invalid stored approval JSON is returned separately so the eventual HTTP
 /// bridge can preserve the TypeScript error mapping. No write is performed.
+#[cfg(test)]
 pub(crate) async fn prepare_rfq_decision(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -130,7 +142,7 @@ pub(crate) async fn prepare_rfq_decision(
             ))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    sorted.sort_by(|a, b| b.0.cmp(&a.0));
+    sorted.sort_by_key(|o| std::cmp::Reverse(o.0));
     let mut suppliers = HashSet::new();
     let current_offers = sorted
         .into_iter()
@@ -161,10 +173,9 @@ pub(crate) async fn prepare_rfq_decision(
         current.require_permission("commerce.approve")
     })?;
     target.require_current(&mut *c).await?;
-    if request.is_some_and(|id| !id.is_empty()) {
-        if let Some(source) = source {
+    if request.is_some_and(|id| !id.is_empty())
+        && let Some(source) = source {
             source.require_current(c).await?;
         }
-    }
     Ok(RfqDecisionPreparation::Decision(decision))
 }

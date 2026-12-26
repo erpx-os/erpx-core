@@ -837,14 +837,12 @@ async fn build_preview(
             .ok_or_else(|| fail("Choose a published package revision."))?;
         let recipe = parse_package_definition(&raw_definition)?;
         let grants: Vec<Value> = jarr(&recipe, "grants")
-            .into_iter()
-            .cloned()
-            .filter(|grant| {
+            .into_iter().filter(|&grant| {
                 !input
                     .exclude
                     .iter()
                     .any(|entry| entry == &format!("role:{}", js(grant, "roleId")))
-            })
+            }).cloned()
             .collect();
         let group_ids: Vec<String> = jstrs(&recipe, "groupIds")
             .into_iter()
@@ -865,14 +863,12 @@ async fn build_preview(
             })
             .collect();
         let windows_policies: Vec<Value> = jarr(&recipe, "windowsPolicies")
-            .into_iter()
-            .cloned()
-            .filter(|policy| {
+            .into_iter().filter(|&policy| {
                 !input
                     .exclude
                     .iter()
                     .any(|entry| entry == &format!("gpo:{}", js(policy, "id")))
-            })
+            }).cloned()
             .collect();
         let mut definition = recipe.clone();
         definition["grants"] = json!(grants);

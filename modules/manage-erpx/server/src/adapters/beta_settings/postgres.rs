@@ -19,6 +19,21 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::Row;
 
+fn dollar_form(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut rest = sql;
+    let mut index = 1_usize;
+    while let Some(at) = rest.find('?') {
+        out.push_str(&rest[..at]);
+        out.push('$');
+        out.push_str(&index.to_string());
+        rest = &rest[at + 1..];
+        index += 1;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Postgres-backed settings reader. `beta_policy` is manage_erpx-owned; the
 /// Company scope is the only authorization boundary this read asserts. The
 /// usage aggregate keeps its closed cross-owner UNION branches.
@@ -44,11 +59,14 @@ impl BetaSettingsQuery for PgBetaSettingsQuery {
                 Box::pin(async move {
                     let policy_statement = read_statement(ME_RD_BETA_POLICY_POINT_ALL)
                         .ok_or_else(unavailable)?;
-                    let policy_row = sqlx::query(policy_statement.sql)
-                        .bind(company.as_str())
-                        .fetch_optional(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable())?;
+                    let policy_row = sqlx::query_with(
+                        sqlx::AssertSqlSafe(dollar_form(policy_statement.sql)),
+                        sqlx::postgres::PgArguments::default(),
+                    )
+                    .bind(company.as_str())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
                     let policy = policy_row
                         .map(|row| {
                             Ok::<BetaSettingsPolicy, BusinessError>(BetaSettingsPolicy {
@@ -75,14 +93,17 @@ impl BetaSettingsQuery for PgBetaSettingsQuery {
                         .transpose()?;
                     let usage_statement =
                         read_statement(ME_RD_BETA_AI_USAGE).ok_or_else(unavailable)?;
-                    let usage_row = sqlx::query(usage_statement.sql)
-                        .bind(company.as_str())
-                        .bind(month.as_str())
-                        .bind(company.as_str())
-                        .bind(month.as_str())
-                        .fetch_optional(&mut *connection)
-                        .await
-                        .map_err(|_| unavailable())?;
+                    let usage_row = sqlx::query_with(
+                        sqlx::AssertSqlSafe(dollar_form(usage_statement.sql)),
+                        sqlx::postgres::PgArguments::default(),
+                    )
+                    .bind(company.as_str())
+                    .bind(month.as_str())
+                    .bind(company.as_str())
+                    .bind(month.as_str())
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(|_| unavailable())?;
                     let usage = usage_row
                         .map(|row| {
                             Ok::<BetaSettingsUsage, BusinessError>(BetaSettingsUsage {
@@ -107,5 +128,28 @@ impl BetaSettingsQuery for PgBetaSettingsQuery {
                 PgTransactionError::Persistence(_) => unavailable(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dollar_form;
+    use crate::adapters::native_owner_read_sql::{
+        ME_RD_BETA_AI_USAGE, ME_RD_BETA_POLICY_POINT_ALL, read_statement,
+    };
+
+    #[test]
+    fn registry_binds_translate_to_positional_dollar_form() {
+        let policy = read_statement(ME_RD_BETA_POLICY_POINT_ALL).expect("policy statement");
+        let translated = dollar_form(policy.sql);
+        assert_eq!(translated, "SELECT * FROM beta_policy WHERE company_id=$1");
+        assert_eq!(translated.matches('$').count(), policy.bind_count);
+        assert!(!translated.contains('?'));
+        let usage = read_statement(ME_RD_BETA_AI_USAGE).expect("usage statement");
+        let translated = dollar_form(usage.sql);
+        assert_eq!(translated.matches('$').count(), usage.bind_count);
+        assert!(!translated.contains('?'));
+        assert!(translated.contains("company_id=$1 AND month=$2"));
+        assert!(translated.ends_with("WHERE company_id=$3 AND month=$4)"));
     }
 }

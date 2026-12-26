@@ -60,7 +60,7 @@ function ownerCfg(actor:WorkContext){
 async function ownerFirst<T>(actor:WorkContext,kind:string,values:readonly unknown[]):Promise<T|null>{
  const {base,timeout,holding,host}=ownerCfg(actor);
  let response:Response;
- try{response=await nativeRequest(new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/talent/owner-read`,base),{method:"POST",headers:{host,origin:holding.origin,"content-type":"application/json",accept:"application/json","cache-control":"no-cache","idempotency-key":randomUUID(),"x-erpx-context-company":holding.holdingId},body:JSON.stringify({kind,values})},timeout);}catch{return ownerUnavailable();}
+ try{response=await nativeRequest(new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/talent/owner-read`,base),{method:"POST",headers:{host,origin:holding.origin,"content-type":"application/json",accept:"application/json","cache-control":"no-cache","idempotency-key":randomUUID(),"x-erpx-context-company":actor.companyId,"x-erpx-context-actor":actor.userId,"x-erpx-context-assignment":actor.assignmentId,"x-erpx-context-role":actor.role,...(actor.branchId?{"x-erpx-context-branch":actor.branchId}:{}),...(actor.departmentId?{"x-erpx-context-department":actor.departmentId}:{})},body:JSON.stringify({kind,values})},timeout);}catch{return ownerUnavailable();}
  if(response.status!==200){void response.body?.cancel().catch(()=>undefined);return ownerUnavailable();}
  const payload=await response.json().catch(():unknown=>null);
  const rows=isRecord(payload)?(payload as {data?:{rows?:unknown}}).data?.rows:undefined;
@@ -70,13 +70,6 @@ async function ownerFirst<T>(actor:WorkContext,kind:string,values:readonly unkno
 export async function talentOwnerSourceImage(database:SqlDatabase,actor:WorkContext,target:TalentTarget,file=false){
  const kind=ownerImageKind(target,file);
  const values=target.kind==="candidate"?[target.id,actor.companyId]:[target.id,actor.companyId,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId];
- // The two W1 allow-listed file witnesses (candidate, offer) execute on
- // the mounted owner-read route; every other image stays a caller-unit
- // planned read observing the caller's snapshot, exactly as retired.
- if(file&&(target.kind==="candidate"||target.kind==="offer")){
-  const row=await ownerFirst<{image:string}>(actor,kind,values);
-  return row?.image??null;
- }
  const row=await executeNativeFirst<{image:string}>(database,await nativeTalentPlan(kind,values));
  return row?.image??null;
 }

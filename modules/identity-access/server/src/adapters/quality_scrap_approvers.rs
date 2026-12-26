@@ -61,7 +61,7 @@ pub async fn inspect_quality_scrap_approvers(
     actor: &str,
 ) -> Result<CurrentQualityScrapApprovers, Error> {
     require_catalog_lock(c).await?;
-    if actor.is_empty() || actor.len() > 1024 {
+    if actor.is_empty() || actor.chars().count() > 1024 {
         return Err(invalid());
     }
     let unit = unit(c).await?;

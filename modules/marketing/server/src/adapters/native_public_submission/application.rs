@@ -111,7 +111,21 @@ pub async fn submit<U: Unit + ?Sized>(
     let rate_key = unit.digest(&format!("{}:{}", form.id, request.ip)).await?;
     if let Some(prior) = unit.receipt(&request.key, &form.company_id).await? {
         if prior.request_hash != request_hash {
-            return Err(domain::conflict());
+            let replay = match request.body.form_version.filter(|version| *version >= 1) {
+                Some(version) if version != form.version => {
+                    let original = Form {
+                        version,
+                        ..form.clone()
+                    };
+                    unit.digest(&domain::hash_preimage(&original, &request.body))
+                        .await?
+                        == prior.request_hash
+                }
+                _ => false,
+            };
+            if !replay {
+                return Err(domain::conflict());
+            }
         }
         return Ok(Receipt {
             id: prior.candidate_id,
@@ -341,6 +355,69 @@ mod tests {
                 .code,
             "IDEMPOTENCY_CONFLICT"
         );
+    }
+
+    #[test]
+    fn replay_after_form_version_drift_returns_prior_without_writes() {
+        let mut fake = Fake::new();
+        let original = fake.form.clone().unwrap();
+        let hash = format!("h{:?}", domain::hash_preimage(&original, &request().body));
+        fake.receipt = Some(StoredReceipt {
+            request_hash: hash,
+            candidate_id: "marketing-candidate-old".into(),
+        });
+        fake.form.as_mut().unwrap().version = 3;
+        let receipt = block_on(submit(&mut fake, &request(), 60_000)).unwrap();
+        assert_eq!(receipt.id, "marketing-candidate-old");
+        assert_eq!(receipt.status, "pending");
+        assert!(fake.writes.is_empty());
+    }
+
+    #[test]
+    fn changed_body_after_form_version_drift_still_conflicts() {
+        let mut fake = Fake::new();
+        let original = fake.form.clone().unwrap();
+        let hash = format!("h{:?}", domain::hash_preimage(&original, &request().body));
+        fake.receipt = Some(StoredReceipt {
+            request_hash: hash,
+            candidate_id: "marketing-candidate-old".into(),
+        });
+        fake.form.as_mut().unwrap().version = 3;
+        let mut changed_req = request();
+        changed_req.body.brief = "Changed brief".into();
+        assert_eq!(
+            block_on(submit(&mut fake, &changed_req, 60_000))
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert!(fake.writes.is_empty());
+    }
+
+    #[test]
+    fn drift_replay_without_client_version_still_conflicts() {
+        let mut fake = Fake::new();
+        let form = fake.form.clone().unwrap();
+        let mut original_req = request();
+        original_req.body.form_version = None;
+        let hash = format!(
+            "h{:?}",
+            domain::hash_preimage(&form, &original_req.body)
+        );
+        fake.receipt = Some(StoredReceipt {
+            request_hash: hash,
+            candidate_id: "marketing-candidate-old".into(),
+        });
+        fake.form.as_mut().unwrap().version = 3;
+        let mut retry_req = request();
+        retry_req.body.form_version = None;
+        assert_eq!(
+            block_on(submit(&mut fake, &retry_req, 60_000))
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert!(fake.writes.is_empty());
     }
 
     #[test]

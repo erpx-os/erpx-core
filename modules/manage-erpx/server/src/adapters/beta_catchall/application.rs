@@ -106,6 +106,19 @@ pub trait BetaInvitationMailPort: Send + Sync {
     ) -> BetaCatchallFuture<'a, ()>;
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BetaInvitationRequest<'a> {
+    pub company: &'a str,
+    pub user: &'a str,
+    pub holding_id: &'a str,
+    pub holding_slug: &'a str,
+    pub key: &'a str,
+    pub email: &'a str,
+    pub branch_id: &'a str,
+    pub role: &'a str,
+    pub now_ms: i64,
+}
+
 /// Owner backend for the browser paths. `settings` returns the fully
 /// assembled TS `data` object; `insert_feedback` stores one feedback row
 /// under the idempotency key and returns the key (`{id}` on the wire);
@@ -139,15 +152,7 @@ pub trait BetaCatchallBackend: Send + Sync {
     /// `invitationId` (`invite-{key}`) merged over it.
     fn create_invitation<'a>(
         &'a self,
-        company: &'a str,
-        user: &'a str,
-        holding_id: &'a str,
-        holding_slug: &'a str,
-        key: &'a str,
-        email: &'a str,
-        branch_id: &'a str,
-        role: &'a str,
-        now_ms: i64,
+        invitation: BetaInvitationRequest<'a>,
     ) -> BetaCatchallFuture<'a, Value>;
     /// TS commit `beta.member.revoke` result `{id: user}`.
     fn revoke_member<'a>(

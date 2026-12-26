@@ -6,7 +6,7 @@
 use crate::application::owner_write_wave3::{
     LedgerEntry, OwnerWriteFuture, OwnerWriteRepository, StoredReceipt,
 };
-use crate::domain::owner_write_wave3::{CallerReceipt, OwnerWrite, invalid};
+use crate::domain::owner_write_wave3::{CallerReceipt, OWNER_WRITE_OPERATION, OwnerWrite, invalid};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -22,36 +22,86 @@ fn conflict() -> BusinessError {
     )
 }
 
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND authority_json::jsonb->>'companyId'=$3";
+
+fn caller_company_ok(receipt: &CallerReceipt, company: &str) -> bool {
+    receipt.authority.get("companyId").and_then(Value::as_str) == Some(company)
+}
+
+#[derive(Clone, Debug)]
+struct StoredCaller {
+    operation: String,
+    actor_id: String,
+    record_id: String,
+    request_hash: String,
+    result_json: Option<String>,
+    authority_json: Option<String>,
+}
+
+impl StoredCaller {
+    fn matches(&self, receipt: &CallerReceipt, actor: &str, result_json: &str) -> bool {
+        self.operation == receipt.operation
+            && self.actor_id == actor
+            && self.record_id == receipt.record_id
+            && self.request_hash == receipt.request_hash
+            && self.result_json.as_deref() == Some(result_json)
+            && self
+                .authority_json
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .as_ref()
+                == Some(&receipt.authority)
+    }
+}
+
 /// The authoritative owner SQL for every retired Manufacturing write literal.
 /// `pub(crate)` so the production order executor reuses the exact texts/binds
 /// in its own serializable unit instead of duplicating literals.
 pub(crate) fn kind_sql(kind: &str) -> &'static str {
     match kind {
-        "posting" => "INSERT INTO manufacturing_order_postings\
+        "posting" => {
+            "INSERT INTO manufacturing_order_postings\
              (id,company_id,order_id,source_order_version,phase,profile_id,profile_version,\
              journal_id,currency,amount_minor,account_snapshot_json,created_by,created_at) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'THB',$9,$10,$11,$12)",
-        "cost_movement" => "INSERT INTO manufacturing_cost_movements\
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'THB',$9,$10,$11,$12)"
+        }
+        "cost_movement" => {
+            "INSERT INTO manufacturing_cost_movements\
              (id,company_id,order_id,movement_kind,quantity_milli,amount_minor,source_type,\
              source_id,journal_id,occurred_on,version,created_by,created_at) \
-             VALUES($1,$2,$3,$4,$5,$6,'production_event',$7,$8,$9,1,$10,$11)",
-        "order_create" => "INSERT INTO manufacturing_orders\
+             VALUES($1,$2,$3,$4,$5,$6,'production_event',$7,$8,$9,1,$10,$11)"
+        }
+        "order_create" => {
+            "INSERT INTO manufacturing_orders\
              (id,company_id,branch_id,warehouse_id,recommendation_id,specification_id,\
              specification_version,planned_quantity_milli,status,created_by,created_at,updated_at) \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,$10,$11)",
-        "order_release_event" => "INSERT INTO manufacturing_order_events \
-             VALUES($1,$2,1,'release',$3,$4,'planned','{}',$5)",
-        "order_reservation" => "INSERT INTO manufacturing_material_reservations \
-             VALUES($1,$2,$3,$4,$5,0,0,$6,$7,$8)",
-        "order_output_report" => "UPDATE manufacturing_orders SET reported_output_milli=$1,\
-             reported_scrap_milli=$2,labor_cost_minor=$3,overhead_cost_minor=$4 WHERE id=$5",
-        "order_operation_event" => "INSERT INTO manufacturing_operation_events\
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,$10,$11)"
+        }
+        "order_release_event" => {
+            "INSERT INTO manufacturing_order_events \
+             VALUES($1,$2,1,'release',$3,$4,'planned','{}',$5)"
+        }
+        "order_reservation" => {
+            "INSERT INTO manufacturing_material_reservations \
+             VALUES($1,$2,$3,$4,$5,0,0,$6,$7,$8)"
+        }
+        "order_output_report" => {
+            "UPDATE manufacturing_orders SET reported_output_milli=$1,\
+             reported_scrap_milli=$2,labor_cost_minor=$3,overhead_cost_minor=$4 WHERE id=$5"
+        }
+        "order_operation_event" => {
+            "INSERT INTO manufacturing_operation_events\
              (id,order_id,operation_id,action,source_order_version,labor_minutes,machine_minutes,\
-             evidence,created_by,created_at) VALUES($1,$2,$3,'complete',$4,$5,$6,$7,$8,$9)",
-        "order_transition" => "UPDATE manufacturing_orders SET status=$1,\
-             version=version+1,updated_at=$2 WHERE id=$3",
-        "order_event" => "INSERT INTO manufacturing_order_events \
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+             evidence,created_by,created_at) VALUES($1,$2,$3,'complete',$4,$5,$6,$7,$8,$9)"
+        }
+        "order_transition" => {
+            "UPDATE manufacturing_orders SET status=$1,\
+             version=version+1,updated_at=$2 WHERE id=$3"
+        }
+        "order_event" => {
+            "INSERT INTO manufacturing_order_events \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)"
+        }
         _ => "",
     }
 }
@@ -87,14 +137,18 @@ impl<'c> PgOwnerWrite<'c> {
 
     async fn ready(&mut self) -> Result<(), Error> {
         if !self.connection.is_in_transaction() {
-            return Err(PersistenceError::new("MANUFACTURING_OWNER_WRITE_TRANSACTION_REQUIRED").into());
+            return Err(
+                PersistenceError::new("MANUFACTURING_OWNER_WRITE_TRANSACTION_REQUIRED").into(),
+            );
         }
         if sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
             .fetch_one(&mut *self.connection)
             .await?
             != "serializable"
         {
-            return Err(PersistenceError::new("MANUFACTURING_OWNER_WRITE_SERIALIZABLE_REQUIRED").into());
+            return Err(
+                PersistenceError::new("MANUFACTURING_OWNER_WRITE_SERIALIZABLE_REQUIRED").into(),
+            );
         }
         Ok(())
     }
@@ -208,11 +262,11 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     ) -> OwnerWriteFuture<'a, Option<StoredReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-            )
-            .bind(format!("mfg-owner-write:{key}"))
-            .fetch_optional(&mut *self.connection)
+            let row = sqlx::query(RECEIPT_SQL)
+                .bind(format!("mfg-owner-write:{key}"))
+                .bind(OWNER_WRITE_OPERATION)
+                .bind(&self.company)
+                .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else {
                 return Ok(None);
@@ -225,7 +279,10 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
         })
     }
 
-    fn ledger<'a>(&'a mut self, entry: &'a LedgerEntry<'a>) -> OwnerWriteFuture<'a, (), Self::Error> {
+    fn ledger<'a>(
+        &'a mut self,
+        entry: &'a LedgerEntry<'a>,
+    ) -> OwnerWriteFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             self.insert_ledger(entry).await
@@ -241,10 +298,13 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
     ) -> OwnerWriteFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let result_json = serde_json::to_string(&receipt.result)
-                .map_err(|_| Error::from(invalid()))?;
-            let authority_json = serde_json::to_string(&receipt.authority)
-                .map_err(|_| Error::from(invalid()))?;
+            if !caller_company_ok(receipt, &self.company) {
+                return Err(conflict().into());
+            }
+            let result_json =
+                serde_json::to_string(&receipt.result).map_err(|_| Error::from(invalid()))?;
+            let authority_json =
+                serde_json::to_string(&receipt.authority).map_err(|_| Error::from(invalid()))?;
             let record_version = receipt
                 .result
                 .get("version")
@@ -257,8 +317,8 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
                 .take(2)
                 .collect::<Vec<_>>()
                 .join("_");
-            let stored = sqlx::query_scalar::<_, String>(
-                "INSERT INTO command_receipts                 (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json)                  VALUES($1,$2,$3,$4,$5,$6,$7,$8)                  ON CONFLICT(command_id) DO UPDATE SET command_id=excluded.command_id                  RETURNING request_hash",
+            let row = sqlx::query(
+                "INSERT INTO command_receipts                 (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json)                  VALUES($1,$2,$3,$4,$5,$6,$7,$8)                  ON CONFLICT(command_id) DO UPDATE SET command_id=excluded.command_id                  RETURNING operation,actor_id,record_id,request_hash,result_json,authority_json",
             )
             .bind(key)
             .bind(&receipt.operation)
@@ -270,7 +330,15 @@ impl OwnerWriteRepository for PgOwnerWrite<'_> {
             .bind(&authority_json)
             .fetch_one(&mut *self.connection)
             .await?;
-            if stored != receipt.request_hash {
+            let stored = StoredCaller {
+                operation: row.try_get::<String, _>("operation")?,
+                actor_id: row.try_get::<String, _>("actor_id")?,
+                record_id: row.try_get::<String, _>("record_id")?,
+                request_hash: row.try_get::<String, _>("request_hash")?,
+                result_json: row.try_get::<Option<String>, _>("result_json")?,
+                authority_json: row.try_get::<Option<String>, _>("authority_json")?,
+            };
+            if !stored.matches(receipt, actor, &result_json) {
                 return Err(conflict().into());
             }
             sqlx::query(
@@ -338,5 +406,73 @@ mod tests {
             assert_eq!(n - 1, count, "placeholder mismatch for {kind}");
         }
         assert!(kind_sql("bogus").is_empty());
+    }
+
+    fn caller_receipt(authority: Value) -> CallerReceipt {
+        CallerReceipt {
+            operation: "manufacturing.order.create".to_owned(),
+            record_id: "order-1".to_owned(),
+            request_hash: "a".repeat(64),
+            result: serde_json::json!({"id": "order-1", "version": 1}),
+            authority,
+            assignment_id: "assign-1".to_owned(),
+        }
+    }
+
+    fn stored_caller() -> StoredCaller {
+        StoredCaller {
+            operation: "manufacturing.order.create".to_owned(),
+            actor_id: "actor-1".to_owned(),
+            record_id: "order-1".to_owned(),
+            request_hash: "a".repeat(64),
+            result_json: Some(r#"{"id":"order-1","version":1}"#.to_owned()),
+            authority_json: Some(
+                r#"{"assignmentId":"assign-1","companyId":"company-1"}"#.to_owned(),
+            ),
+        }
+    }
+
+    #[test]
+    fn receipt_sql_binds_operation_and_authorized_company() {
+        assert!(RECEIPT_SQL.contains("command_id=$1"));
+        assert!(RECEIPT_SQL.contains("operation=$2"));
+        assert!(RECEIPT_SQL.contains("authority_json::jsonb->>'companyId'=$3"));
+    }
+
+    #[test]
+    fn caller_replay_requires_exact_tenant_actor_operation_record_hash_result_authority() {
+        let receipt =
+            caller_receipt(serde_json::json!({"companyId": "company-1", "assignmentId": "assign-1"}));
+        let result_json = serde_json::to_string(&receipt.result).unwrap();
+        let stored = stored_caller();
+        assert!(stored.matches(&receipt, "actor-1", &result_json));
+        assert!(caller_company_ok(&receipt, "company-1"));
+        assert!(!caller_company_ok(&receipt, "company-2"));
+        assert!(!stored.matches(&receipt, "actor-2", &result_json));
+        let mut wrong = stored.clone();
+        wrong.operation = "manufacturing.order.transition".to_owned();
+        assert!(!wrong.matches(&receipt, "actor-1", &result_json));
+        let mut wrong = stored.clone();
+        wrong.record_id = "order-2".to_owned();
+        assert!(!wrong.matches(&receipt, "actor-1", &result_json));
+        let mut wrong = stored.clone();
+        wrong.request_hash = "b".repeat(64);
+        assert!(!wrong.matches(&receipt, "actor-1", &result_json));
+        let mut wrong = stored.clone();
+        wrong.result_json = Some(r#"{"id":"order-2","version":1}"#.to_owned());
+        assert!(!wrong.matches(&receipt, "actor-1", &result_json));
+        let mut wrong = stored.clone();
+        wrong.authority_json =
+            Some(r#"{"assignmentId":"assign-1","companyId":"company-2"}"#.to_owned());
+        assert!(!wrong.matches(&receipt, "actor-1", &result_json));
+        let mut wrong = stored;
+        wrong.authority_json = None;
+        assert!(!wrong.matches(&receipt, "actor-1", &result_json));
+    }
+
+    #[test]
+    fn caller_authority_without_company_is_rejected() {
+        let receipt = caller_receipt(serde_json::json!({"assignmentId": "assign-1"}));
+        assert!(!caller_company_ok(&receipt, "company-1"));
     }
 }

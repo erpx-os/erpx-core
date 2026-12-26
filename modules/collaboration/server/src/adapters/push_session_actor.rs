@@ -65,7 +65,7 @@ fn configuration_invalid() -> BusinessError {
 
 /// The one value of a header, or `None` when it is absent, duplicated or
 /// not visible text, so callers fail closed on every drift shape.
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     if values.next().is_some() {
@@ -76,7 +76,7 @@ fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str
 
 fn valid_host(host: &str) -> bool {
     !host.is_empty()
-        && host.len() <= 253
+        && host.chars().count() <= 253
         && !host
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '@'))
@@ -84,13 +84,13 @@ fn valid_host(host: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
 }
 
-fn identifier<'a>(headers: &'a HeaderMap, name: HeaderName) -> Option<&'a str> {
+fn identifier(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     unique_header(headers, name).filter(|value| valid_identifier(value))
 }
 
@@ -214,7 +214,7 @@ fn unavailable() -> BusinessError {
 
 fn valid_permission(permission: &str) -> bool {
     !permission.is_empty()
-        && permission.len() <= 256
+        && permission.chars().count() <= 256
         && permission.chars().all(|c| !c.is_control())
 }
 
@@ -448,7 +448,7 @@ impl<P: PushIdentityPort> SessionPushActorPort<P> {
             return Err(unauthenticated());
         }
         let cookie = unique_header(headers, header::COOKIE)
-            .filter(|value| !value.is_empty() && value.len() <= 8192)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 8192)
             .ok_or_else(unauthenticated)?;
         let company_id = identifier(headers, CONTEXT_COMPANY)
             .filter(|value| {

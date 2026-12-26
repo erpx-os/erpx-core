@@ -7,6 +7,7 @@ pub use crate::adapters::handbook::{
     apply_plan, lock_handbook_sources, read_article, read_article_detail, read_editor_options,
     read_list, read_settings_version, retain_effects,
 };
+pub use crate::adapters::handbook_pg::{HandbookScope, PgHandbookUnit};
 pub use crate::adapters::handbook_wire::{DecodedHandbookCommand, decode_handbook_command};
 pub use crate::application::handbook::{Access, HandbookUnit, authorize_read, execute};
 pub use crate::domain::handbook::{

@@ -17,8 +17,9 @@ import { requirePermission } from "@erpx/identity-access-server/public/iam-permi
 import { requirePmsCounterPurchase, withPmsCounterPurchasedTransaction } from "@erpx/pms-server/adapters/counter-purchase-boundary";
 import { requirePmsFinancialRead } from "@erpx/pms-server/adapters/property-purchase-boundary";
 import { nativeStripeRefundApproveCommand } from "@erpx/pms-server/adapters/native-refund-command";
+import { ownerWrite } from "./pms-owner-write-rows";
 function unit(db: SqlDatabase, _whole?: TransactionalSqlDatabase, companyId = ''): PmsCounterPaymentUnit {
-        const write = (kind: string, values: unknown[]): any => nativePmsOwnerWrite(companyId, kind, values);
+        const write = ownerWrite(companyId);
     void _whole;
     return {
         authorize: (actor,permission)=>assertPmsProviderAuthority(db,actor,permission),
@@ -229,5 +230,4 @@ export function processPmsStripeRefund(db: TransactionalSqlDatabase, id: string,
 export function pmsStripeRefundsForFinance(actor: WorkContext) { return application.pmsStripeRefundsForFinance(actor); }
 export function recoverPmsStripeRefund(db: TransactionalSqlDatabase, actor: WorkContext, id: string, reason: string, payerEmail?: string) { return application.recoverPmsStripeRefund(repository(db, actor.companyId), actor, id, reason, payerEmail); }
 import { pmsCounterPaymentFacts } from "@erpx/pos-server/public/pms-counter-payment-facts";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from './native-pms-read';

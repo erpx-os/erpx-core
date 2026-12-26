@@ -124,7 +124,7 @@ describe('Organization read-tail r42 byte-identical families', () => {
     walk(srcRoot);
     // r42 collapses three active-company-node, two branch-optional-id, two
     // latest-department-flow and two change-row reads into four shared sources (-5).
-    expect(space).toBe(43);
+    expect(space).toBe(33);
     expect(space).toBeLessThan(249);
   });
 });

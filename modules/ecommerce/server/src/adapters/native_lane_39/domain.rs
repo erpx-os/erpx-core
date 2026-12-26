@@ -62,7 +62,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID_LEN
+        && value.chars().count() <= MAX_ID_LEN
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -84,7 +84,7 @@ pub fn validate_scope(scope: &WorkspaceScope<'_>) -> Result<(), BusinessError> {
 
 fn valid_channel(row: &ChannelRow) -> bool {
     valid_id(&row.id)
-        && row.company_id.len() <= MAX_ID_LEN
+        && row.company_id.chars().count() <= MAX_ID_LEN
         && !row.name.is_empty()
         && matches!(row.channel_type.as_str(), "web" | "marketplace" | "social")
         && matches!(
@@ -97,7 +97,7 @@ fn valid_channel(row: &ChannelRow) -> bool {
 
 fn valid_cart(row: &CartRow) -> bool {
     valid_id(&row.id)
-        && row.company_id.len() <= MAX_ID_LEN
+        && row.company_id.chars().count() <= MAX_ID_LEN
         && valid_id(&row.branch_id)
         && row.department_id.as_deref().map(valid_id).unwrap_or(true)
         && matches!(row.status.as_str(), "open" | "checked_out" | "abandoned")

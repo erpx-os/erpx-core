@@ -543,20 +543,16 @@ fn require_scope(
     actor: &RemainingOperationalActor,
     row: &OperationalTargetFacts,
 ) -> Result<(), BusinessError> {
-    if let Some(branch) = selected(actor.branch_id.as_deref()) {
-        if let Some(row_branch) = selected(row.branch_id.as_deref()) {
-            if branch != row_branch {
+    if let Some(branch) = selected(actor.branch_id.as_deref())
+        && let Some(row_branch) = selected(row.branch_id.as_deref())
+            && branch != row_branch {
                 return Err(branch_scope_forbidden());
             }
-        }
-    }
-    if let Some(department) = selected(actor.department_id.as_deref()) {
-        if let Some(row_department) = selected(row.department_id.as_deref()) {
-            if department != row_department {
+    if let Some(department) = selected(actor.department_id.as_deref())
+        && let Some(row_department) = selected(row.department_id.as_deref())
+            && department != row_department {
                 return Err(department_scope_forbidden());
             }
-        }
-    }
     Ok(())
 }
 
@@ -567,16 +563,14 @@ fn require_exact_scope(
     actor: &RemainingOperationalActor,
     row: &OperationalTargetFacts,
 ) -> Result<(), BusinessError> {
-    if let Some(branch) = selected(actor.branch_id.as_deref()) {
-        if Some(branch) != row.branch_id.as_deref() {
+    if let Some(branch) = selected(actor.branch_id.as_deref())
+        && Some(branch) != row.branch_id.as_deref() {
             return Err(branch_scope_forbidden());
         }
-    }
-    if let Some(department) = selected(actor.department_id.as_deref()) {
-        if Some(department) != row.department_id.as_deref() {
+    if let Some(department) = selected(actor.department_id.as_deref())
+        && Some(department) != row.department_id.as_deref() {
             return Err(department_scope_forbidden());
         }
-    }
     Ok(())
 }
 
@@ -627,15 +621,14 @@ pub fn inventory_transfer_scope(
                 "Inventory read authority is required for transfer evidence.",
             ));
         }
-        if let Some(branch) = branch {
-            if branch != row.source_branch_id && branch != row.target_branch_id {
+        if let Some(branch) = branch
+            && branch != row.source_branch_id && branch != row.target_branch_id {
                 return Err(err(
                     FailureKind::Forbidden,
                     "ATTACHMENT_SCOPE_FORBIDDEN",
                     "The transfer is outside your Branch scope.",
                 ));
             }
-        }
     } else {
         let branch_denied = branch.is_some_and(|branch| {
             !actor.has_permission("inventory.prepare") || branch != row.target_branch_id
@@ -868,13 +861,12 @@ pub fn marketing_asset_scope(
     operation: Operation,
     row: Option<&MarketingAssetFacts>,
 ) -> Result<RemainingOperationalScope, BusinessError> {
-    if let Some(row) = row {
-        if matches!(purpose_key, "creative" | "consent") && row.kind != "content" {
+    if let Some(row) = row
+        && matches!(purpose_key, "creative" | "consent") && row.kind != "content" {
             return Err(purpose_owner(
                 "Creative media and rights evidence belong to a content marketing asset.",
             ));
         }
-    }
     let row = row.ok_or_else(owner_not_found)?;
     require_scope(actor, &row.target)?;
     Ok(target_scope(&row.target, operation))

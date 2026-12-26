@@ -132,17 +132,8 @@ where
         return Err(email_not_configured().into());
     }
     let invite = reservations.reserve(token).await?;
-    let mut released = false;
-    macro_rules! release {
-        () => {
-            if !released {
-                reservations.release(&invite.reservation).await?;
-                released = true;
-            }
-        };
-    }
     if attempts_exceeded(invite.attempts) {
-        release!();
+        reservations.release(&invite.reservation).await?;
         return Ok(PortalSignupOutcome::RateLimited);
     }
     let created = match credentials
@@ -158,7 +149,7 @@ where
         Err(error) => {
             // TS catch / 5xx passthrough: release, then propagate.
             if error.kind == FailureKind::Unavailable {
-                release!();
+                reservations.release(&invite.reservation).await?;
             }
             return Err(error.into());
         }
@@ -174,7 +165,7 @@ where
             message,
         }),
         PortalCredentialOutcome::AlreadyExists => {
-            release!();
+            reservations.release(&invite.reservation).await?;
             Ok(PortalSignupOutcome::VerificationDeliveryFailed { created: false })
         }
         PortalCredentialOutcome::Created {
@@ -194,7 +185,7 @@ where
                 Ok(PortalVerificationOutcome::Sent)
             );
             if !sent {
-                release!();
+                reservations.release(&invite.reservation).await?;
                 return Ok(PortalSignupOutcome::VerificationDeliveryFailed { created: true });
             }
             Ok(PortalSignupOutcome::Created { user })

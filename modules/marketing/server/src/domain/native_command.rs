@@ -5,7 +5,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 
 pub const MAX_VALUES: usize = 64;
-pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+pub const MAX_VALUE_SCALARS: usize = 16 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct NativeCommand {
@@ -20,7 +20,7 @@ impl NativeCommand {
             return Err(invalid());
         };
         if kind.is_empty()
-            || kind.len() > 120
+            || kind.chars().count() > 120
             || !kind
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -34,7 +34,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         for value in values {
-            if serialized_len(value) > MAX_VALUE_BYTES {
+            if serialized_len(value) > MAX_VALUE_SCALARS {
                 return Err(invalid());
             }
         }
@@ -59,7 +59,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         Ok(CommandPlan {
-            kind: &statement.kind,
+            kind: statement.kind,
             sql: statement.sql,
             values: &self.values,
             now: self.now,
@@ -77,9 +77,9 @@ pub struct CommandPlan<'a> {
 
 fn serialized_len(value: &Value) -> usize {
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -107,6 +107,13 @@ mod tests {
         let c = NativeCommand::parse(&json!({"kind":"x","values":["a",2,null],"now":42})).unwrap();
         assert_eq!(c.values.len(), 3);
         assert_eq!(c.now, 42);
+    }
+    #[test]
+    fn value_bounds_count_unicode_scalars() {
+        let wide = NativeCommand::parse(&json!({"kind":"x","values":["é".repeat(16_382)],"now":42}));
+        assert!(wide.is_ok());
+        let over = NativeCommand::parse(&json!({"kind":"x","values":["é".repeat(16_383)],"now":42}));
+        assert!(over.is_err());
     }
     #[test]
     fn rejects_bad_envelope() {

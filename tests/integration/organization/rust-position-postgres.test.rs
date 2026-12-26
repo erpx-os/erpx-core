@@ -245,13 +245,16 @@ async fn seed(pool: &erpx_platform_runtime_server::public::postgres::DatabasePoo
          UPDATE iam_roles SET published_revision=1 WHERE company_id='*' AND id IN ('custom_organization','custom_people_only');\
          INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) \
          VALUES('person-owner','owner','company','Owner','TH','active',1,'fixture',0,0), \
+               ('person-other','other-owner','company','Other owner','TH','active',1,'fixture',0,0), \
                ('person-foreign','foreign-owner','foreign','Foreign owner','TH','active',1,'fixture',0,0), \
                ('person-holder','holder','company','Holder','TH','active',1,'fixture',0,0);\
          INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) \
          VALUES('company','owner','local:owner','person-owner','active','local',1), \
+               ('company','other-owner','local:other-owner','person-other','active','local',1), \
                ('foreign','foreign-owner','local:foreign-owner','person-foreign','active','local',1);\
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
          VALUES('assignment-owner','owner','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
+               ('assignment-other','other-owner','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
                ('assignment-foreign','foreign-owner','custom_organization','[\"people\"]','foreign',0,9999999999999,1,'holding');\
          INSERT INTO staff_levels(id,company_id,code,name,rank,active,version,created_at,updated_at,level_number) \
          VALUES('level-1','company','ORG_L1','CEO',-1,1,1,0,0,1), \
@@ -679,6 +682,231 @@ async fn position_save_requires_current_organization_authority_and_company_isola
         })
         .await;
         business(foreign_update, "POSITION_NOT_FOUND");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn position_receipt_replay_is_bound_to_tenant_user_and_authority() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let created = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut unit = Unit { ports: PgOrganizationPosition::new(connection), exit: NoExit };
+                save_position(
+                    &mut unit,
+                    owner(),
+                    "position-receipt-0001",
+                    None,
+                    position_input(
+                        "Scoped Lead",
+                        "level-3",
+                        Some("position-ceo"),
+                        Some("branch"),
+                        Some("department"),
+                        None,
+                        0,
+                    ),
+                    &TestClock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            created,
+            json!({"id": "position-position-receipt-0001", "version": 1})
+        );
+        type ReceiptRow = (
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let receipt: ReceiptRow = sqlx::query_as(
+            "SELECT operation,request_hash,actor_id,record_id,result_json,authority_json \
+             FROM command_receipts WHERE command_id='position-receipt-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let position: (String, i64, String) = sqlx::query_as(
+            "SELECT title,version::bigint,company_id FROM organization_positions \
+             WHERE id='position-position-receipt-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let effects: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM audit_events WHERE command_id='position-receipt-0001'), \
+             (SELECT count(*) FROM outbox_events WHERE command_id='position-receipt-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(effects, (1, 1));
+
+        let retried = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut unit = Unit { ports: PgOrganizationPosition::new(connection), exit: NoExit };
+                save_position(
+                    &mut unit,
+                    owner(),
+                    "position-receipt-0001",
+                    None,
+                    position_input(
+                        "Scoped Lead",
+                        "level-3",
+                        Some("position-ceo"),
+                        Some("branch"),
+                        Some("department"),
+                        None,
+                        0,
+                    ),
+                    &TestClock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(retried, created);
+
+        let foreign_tenant = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut unit = Unit { ports: PgOrganizationPosition::new(connection), exit: NoExit };
+                save_position(
+                    &mut unit,
+                    actor(
+                        "foreign",
+                        "foreign-owner",
+                        "assignment-foreign",
+                        &["organization.manage"],
+                    ),
+                    "position-receipt-0001",
+                    None,
+                    position_input(
+                        "Scoped Lead",
+                        "level-3",
+                        Some("position-ceo"),
+                        Some("branch"),
+                        Some("department"),
+                        None,
+                        0,
+                    ),
+                    &TestClock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await;
+        business(foreign_tenant, "IDEMPOTENCY_CONFLICT");
+
+        let other_user = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut unit = Unit { ports: PgOrganizationPosition::new(connection), exit: NoExit };
+                save_position(
+                    &mut unit,
+                    actor(
+                        "company",
+                        "other-owner",
+                        "assignment-other",
+                        &["organization.manage"],
+                    ),
+                    "position-receipt-0001",
+                    None,
+                    position_input(
+                        "Scoped Lead",
+                        "level-3",
+                        Some("position-ceo"),
+                        Some("branch"),
+                        Some("department"),
+                        None,
+                        0,
+                    ),
+                    &TestClock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await;
+        business(other_user, "IDEMPOTENCY_CONFLICT");
+
+        let narrowed_authority = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut narrowed = owner();
+                narrowed.command.iam_json = json!({
+                    "principalId": "principal-owner",
+                    "permissions": ["organization.manage"],
+                    "grantablePermissions": [],
+                    "personId": "person-owner",
+                    "personUserIds": [],
+                    "freshUntil": null
+                })
+                .to_string();
+                let mut unit = Unit { ports: PgOrganizationPosition::new(connection), exit: NoExit };
+                save_position(
+                    &mut unit,
+                    narrowed,
+                    "position-receipt-0001",
+                    None,
+                    position_input(
+                        "Scoped Lead",
+                        "level-3",
+                        Some("position-ceo"),
+                        Some("branch"),
+                        Some("department"),
+                        None,
+                        0,
+                    ),
+                    &TestClock,
+                )
+                .await
+                .map_err(expect_business)
+            })
+        })
+        .await;
+        business(narrowed_authority, "IDEMPOTENCY_CONFLICT");
+
+        let receipt_after: ReceiptRow = sqlx::query_as(
+            "SELECT operation,request_hash,actor_id,record_id,result_json,authority_json \
+             FROM command_receipts WHERE command_id='position-receipt-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipt_after, receipt);
+        let position_after: (String, i64, String) = sqlx::query_as(
+            "SELECT title,version::bigint,company_id FROM organization_positions \
+             WHERE id='position-position-receipt-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(position_after, position);
+        let effects_after: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM audit_events WHERE command_id='position-receipt-0001'), \
+             (SELECT count(*) FROM outbox_events WHERE command_id='position-receipt-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(effects_after, effects);
+        let foreign_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM organization_positions \
+             WHERE id='position-position-receipt-0001' AND company_id='foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_rows, 0);
     })
     .await;
 }

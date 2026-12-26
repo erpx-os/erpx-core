@@ -18,9 +18,13 @@ use erpx_platform_runtime_server::public::http_support::{
     header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_pos_server::public::actor_context::{
+    PosActorContext, PosActorContextFuture, PosActorContextPort,
+};
 use erpx_pos_server::public::owner_writes_http::{
     POS_READPOSJOBS1_245, POS_READPOSREFUNDS3_230, PosOwnerStatement, PosOwnerWriteBackend,
-    PosOwnerWriteFuture, PosOwnerWriteRequest, pos_owner_write_company_router,
+    PosOwnerWriteExecuteFuture, PosOwnerWriteFuture, PosOwnerWriteRequest,
+    pos_owner_write_company_router, pos_owner_write_company_router_with_actor,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -66,10 +70,65 @@ impl PosOwnerWriteBackend for Probe {
             Ok(PosOwnerStatement { sql, values })
         })
     }
+
+    fn execute_plan<'a>(
+        &'a self,
+        request: PosOwnerWriteRequest<'a>,
+    ) -> PosOwnerWriteExecuteFuture<'a> {
+        self.seen.lock().unwrap().push(Seen {
+            company: request.company.to_owned(),
+            kind: request.kind.to_owned(),
+            values: request.values.to_vec(),
+            key: request.key.to_owned(),
+        });
+        let fail = self.fail.clone();
+        let sql = match request.kind {
+            POS_READPOSJOBS1_245 => JOBS_SQL.to_owned(),
+            POS_READPOSREFUNDS3_230 => REFUNDS_SQL.to_owned(),
+            kind => format!("SELECT '{kind}'"),
+        };
+        let values = request.values.to_vec();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            Ok(Some(serde_json::json!({"sql": sql, "values": values})))
+        })
+    }
+}
+
+struct StaticActor;
+
+impl PosActorContextPort for StaticActor {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _holding_slug: &'a str,
+        _headers: &'a HeaderMap,
+    ) -> PosActorContextFuture<'a> {
+        Box::pin(async move {
+            Ok(PosActorContext::new(
+                "user-1",
+                "assignment-1",
+                "company",
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+                false,
+                false,
+                false,
+            ))
+        })
+    }
 }
 
 fn router(probe: &Arc<Probe>) -> Router {
-    pos_owner_write_company_router(vec![("company".to_owned(), probe.clone())]).unwrap()
+    pos_owner_write_company_router_with_actor(
+        vec![("company".to_owned(), probe.clone())],
+        Arc::new(StaticActor),
+    )
+    .unwrap()
 }
 
 fn request(uri: &str, body: &str) -> Request {

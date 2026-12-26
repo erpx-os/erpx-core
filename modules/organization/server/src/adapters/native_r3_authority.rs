@@ -196,7 +196,7 @@ pub async fn handle_overview<R: AuthorityOverviewRead + ?Sized>(
     // Mirrors the retained native owner transport's identifier fence: a
     // non-empty Company id of at most 200 UTF-8 bytes. The Company id comes
     // from the verified work context, never from caller-controlled text.
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(BusinessError::invalid(
             "ORGANIZATION_AUTHORITY_READ_INVALID",
             "Use one bounded Organization authority read.",

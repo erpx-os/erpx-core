@@ -239,6 +239,7 @@ pub fn select_projection_from(columns: &str, from: &str) -> String {
 }
 
 /// Render the staff_projects by-reference head for one closed shape.
+#[cfg(test)]
 pub fn staff_project_by_ref_head(
     columns: &str,
     alias: &str,

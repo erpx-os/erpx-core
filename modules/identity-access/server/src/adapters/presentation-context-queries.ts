@@ -2,6 +2,7 @@ import "server-only";
 import { headers } from "next/headers";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import type { IamActor } from "../domain/iam-actor";
+import type { WorkContext } from "../domain/authorization";
 import { peopleAccessSnapshot, peopleRelationshipsSnapshot } from "@erpx/identity-access-server/public/people-access";
 import { iamContext } from "@erpx/identity-access-server/public/iam-context";
 import { organizationAccessData } from "@erpx/organization-server/public/organization-access";
@@ -96,7 +97,7 @@ export async function iamPresentationQueries(holdingSlug: string | null) {
       return nativeDirectoryOperationsRead(await headers(), holdingSlug);
     },
     technologyData: (...args: ReadArguments<typeof technologyData>) => technologyData(db, ...args),
-    gpoRulesOverview: async (_actor: IamActor) => {
+    gpoRulesOverview: async (_local: WorkContext) => {
       if (!actor.holdingId)
         throw new ApiError(503, "NATIVE_POSITION_GPO_REQUIRED", "GPO overview requires a Holding context.");
       return nativePositionGpoOverviewForHolding(await headers(), actor.holdingId);

@@ -4,11 +4,12 @@
 //! SQL and no caller predicate. The exact `(Host, holding_slug)` pair selects a
 //! single Holding reader, and the Company header is the only SQL bind.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_company_header, resolve_actor,
+};
 use crate::adapters::native_lane_6::{
     application::{ChartListRead, handle},
-    domain::{
-        configuration_invalid, invalid_request, missing, valid_company_id, valid_host, valid_slug,
-    },
+    domain::{configuration_invalid, invalid_request, missing, valid_host, valid_slug},
     postgres::PgChartListRead,
 };
 use erpx_platform_runtime_server::public::{
@@ -21,8 +22,6 @@ use erpx_platform_runtime_server::public::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{collections::BTreeMap, sync::Arc};
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-
 /// A registered Holding host/slug pair. Both the Host header and the path slug
 /// must match exactly; no suffix or first-holding fallback exists.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,6 +32,7 @@ pub struct LaneTarget {
 
 struct LaneState {
     readers: BTreeMap<(String, String), Arc<dyn ChartListRead>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -83,6 +83,16 @@ fn state_from<I>(entries: I) -> Result<Arc<LaneState>, BusinessError>
 where
     I: IntoIterator<Item = (LaneTarget, Arc<dyn ChartListRead>)>,
 {
+    state_from_with_actor(entries, deny_actor())
+}
+
+fn state_from_with_actor<I>(
+    entries: I,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Arc<LaneState>, BusinessError>
+where
+    I: IntoIterator<Item = (LaneTarget, Arc<dyn ChartListRead>)>,
+{
     let mut readers = BTreeMap::new();
     for (target, reader) in entries {
         if !valid_host(&target.host)
@@ -97,7 +107,7 @@ where
     if readers.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(Arc::new(LaneState { readers }))
+    Ok(Arc::new(LaneState { readers, actor }))
 }
 
 fn mounted(state: Arc<LaneState>) -> Router {
@@ -114,8 +124,17 @@ pub fn router_with_reader(
     reader: Arc<dyn ChartListRead>,
     targets: Vec<LaneTarget>,
 ) -> Result<Router, BusinessError> {
-    Ok(mounted(state_from(
+    router_with_reader_and_actor(reader, targets, deny_actor())
+}
+
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn ChartListRead>,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    Ok(mounted(state_from_with_actor(
         targets.into_iter().map(|target| (target, reader.clone())),
+        actor,
     )?))
 }
 
@@ -124,10 +143,20 @@ pub fn router_with_reader(
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    let state = state_from(targets.into_iter().map(|(target, pool)| {
-        let reader: Arc<dyn ChartListRead> = Arc::new(PgChartListRead::new(pool));
-        (target, reader)
-    }))?;
+    router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
+    let state = state_from_with_actor(
+        targets.into_iter().map(|(target, pool)| {
+            let reader: Arc<dyn ChartListRead> = Arc::new(PgChartListRead::new(pool));
+            (target, reader)
+        }),
+        actor,
+    )?;
     Ok(mounted(state))
 }
 
@@ -139,16 +168,17 @@ async fn read(
     let result = async move {
         let host = unique_header(request.headers(), header::HOST)?
             .filter(|host| valid_host(host))
-            .ok_or_else(missing)?;
+            .ok_or_else(missing)?
+            .to_owned();
         let reader = state
             .readers
-            .get(&(host.to_owned(), slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|company| valid_company_id(company))
-            .ok_or_else(invalid_request)?
-            .to_owned();
-        let value = handle(reader.as_ref(), &company).await?;
+        let headers = request.headers().clone();
+        let actor = resolve_actor(state.actor.as_ref(), &host, &slug, &headers, "finance.read")
+            .await?;
+        require_company_header(&actor, &headers)?;
+        let value = handle(reader.as_ref(), &actor.company_id).await?;
         Ok::<_, BusinessError>(value)
     }
     .await;

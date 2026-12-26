@@ -22,12 +22,15 @@ use erpx_identity_access_server::public::{
         OperationalWorkerPermission, RawOperationalWorkerRequest, inspect_operational_worker_raw,
     },
 };
+use erpx_inventory_server::public::native_service_spares::{
+    PgServiceSparesStockPort, ServiceSparesActor, read_service_spares_pg,
+};
 use erpx_platform_runtime_server::public::http_support::Value;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis,
 };
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::collections::HashMap;
 
 type Error = PgTransactionError<BusinessError>;
@@ -35,6 +38,13 @@ type Error = PgTransactionError<BusinessError>;
 const WORK_LIMIT: i64 = 2_000;
 const PLAN_LIMIT: i64 = 300;
 const HISTORY_LIMIT: i64 = 500;
+const OCCURRENCES_SQL: &str = "SELECT o.id,o.plan_id,o.plan_version,o.work_order_id,o.due_local,o.due_at,\
+ o.source_asset_version,o.generated_by,o.generated_at,o.definition_json,w.status,w.version work_version \
+ FROM maintenance_preventive_occurrences o \
+ JOIN maintenance_preventive_plans p ON p.id=o.plan_id AND p.company_id=$2 \
+ JOIN maintenance_work_orders w ON w.id=o.work_order_id AND w.company_id=p.company_id \
+ WHERE o.plan_id=$1 ORDER BY o.due_at DESC LIMIT $3";
+const CONSUMPTIONS_WORK_SCOPE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4))";
 
 fn read_limit(code: &'static str) -> BusinessError {
     BusinessError::new(
@@ -133,8 +143,12 @@ impl<'a> PgMaintenanceRead<'a> {
             created_by: row.try_get("created_by")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
-            asset_code: String::new(),
-            asset_name: String::new(),
+            asset_code: row
+                .try_get::<Option<String>, _>("asset_code")?
+                .unwrap_or_default(),
+            asset_name: row
+                .try_get::<Option<String>, _>("asset_name")?
+                .unwrap_or_default(),
             owner_name: None,
             owner_eligible: 0,
             can_review: 0,
@@ -165,8 +179,12 @@ impl<'a> PgMaintenanceRead<'a> {
             approved_at: row.try_get("approved_at")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
-            asset_code: String::new(),
-            asset_name: String::new(),
+            asset_code: row
+                .try_get::<Option<String>, _>("asset_code")?
+                .unwrap_or_default(),
+            asset_name: row
+                .try_get::<Option<String>, _>("asset_name")?
+                .unwrap_or_default(),
             owner_name: None,
             owner_eligible: 0,
         })
@@ -180,12 +198,15 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         Box::pin(async move {
             let (company, branch, department) = self.scope();
             let rows = sqlx::query(
-                "SELECT id,company_id,branch_id,department_id,asset_id,title,priority,status,owner_id,\
-                 scheduled_at,downtime_started_at,downtime_ended_at,blocked_reason,completion_evidence,\
-                 resulting_condition,version,created_by,created_at,updated_at \
-                 FROM maintenance_work_orders WHERE company_id=$1 \
-                 AND ($2::text IS NULL OR branch_id=$2) AND ($3::text IS NULL OR department_id=$3) \
-                 ORDER BY updated_at DESC,id LIMIT $4",
+                "SELECT w.id,w.company_id,w.branch_id,w.department_id,w.asset_id,w.title,w.priority,\
+                 w.status,w.owner_id,w.scheduled_at,w.downtime_started_at,w.downtime_ended_at,\
+                 w.blocked_reason,w.completion_evidence,w.resulting_condition,w.version,w.created_by,\
+                 w.created_at,w.updated_at,a.code asset_code,a.name asset_name \
+                 FROM maintenance_work_orders w \
+                 LEFT JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
+                 WHERE w.company_id=$1 \
+                 AND ($2::text IS NULL OR w.branch_id=$2) AND ($3::text IS NULL OR w.department_id=$3) \
+                 ORDER BY w.updated_at DESC,w.id LIMIT $4",
             )
             .bind(&company)
             .bind(&branch)
@@ -197,6 +218,32 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
                 return Err(read_limit("MAINTENANCE_READ_LIMIT").into());
             }
             rows.iter().map(|row| self.work_row(row)).collect()
+        })
+    }
+
+    fn work<'a>(
+        &'a mut self,
+        id: &'a str,
+    ) -> MaintenanceReadFuture<'a, Option<MaintenanceWorkRow>, Error> {
+        Box::pin(async move {
+            let (company, branch, department) = self.scope();
+            let row = sqlx::query(
+                "SELECT w.id,w.company_id,w.branch_id,w.department_id,w.asset_id,w.title,w.priority,\
+                 w.status,w.owner_id,w.scheduled_at,w.downtime_started_at,w.downtime_ended_at,\
+                 w.blocked_reason,w.completion_evidence,w.resulting_condition,w.version,w.created_by,\
+                 w.created_at,w.updated_at,a.code asset_code,a.name asset_name \
+                 FROM maintenance_work_orders w \
+                 LEFT JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
+                 WHERE w.id=$1 AND w.company_id=$2 \
+                 AND ($3::text IS NULL OR w.branch_id=$3) AND ($4::text IS NULL OR w.department_id=$4)",
+            )
+            .bind(id)
+            .bind(&company)
+            .bind(&branch)
+            .bind(&department)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            row.as_ref().map(|row| self.work_row(row)).transpose()
         })
     }
 
@@ -245,12 +292,15 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         Box::pin(async move {
             let (company, branch, department) = self.scope();
             let rows = sqlx::query(
-                "SELECT id,company_id,branch_id,department_id,asset_id,title,priority,owner_id,\
-                 interval_days,time_zone,first_due_local,next_due_local,next_due_at,lead_days,status,\
-                 version,created_by,edited_by,approved_by,approved_at,created_at,updated_at \
-                 FROM maintenance_preventive_plans WHERE company_id=$1 \
-                 AND ($2::text IS NULL OR branch_id=$2) AND ($3::text IS NULL OR department_id=$3) \
-                 ORDER BY next_due_at,id LIMIT $4",
+                "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.asset_id,p.title,p.priority,\
+                 p.owner_id,p.interval_days,p.time_zone,p.first_due_local,p.next_due_local,p.next_due_at,\
+                 p.lead_days,p.status,p.version,p.created_by,p.edited_by,p.approved_by,p.approved_at,\
+                 p.created_at,p.updated_at,a.code asset_code,a.name asset_name \
+                 FROM maintenance_preventive_plans p \
+                 LEFT JOIN operational_assets a ON a.id=p.asset_id AND a.company_id=p.company_id \
+                 WHERE p.company_id=$1 \
+                 AND ($2::text IS NULL OR p.branch_id=$2) AND ($3::text IS NULL OR p.department_id=$3) \
+                 ORDER BY p.next_due_at,p.id LIMIT $4",
             )
             .bind(&company)
             .bind(&branch)
@@ -272,11 +322,14 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         Box::pin(async move {
             let (company, branch, department) = self.scope();
             let row = sqlx::query(
-                "SELECT id,company_id,branch_id,department_id,asset_id,title,priority,owner_id,\
-                 interval_days,time_zone,first_due_local,next_due_local,next_due_at,lead_days,status,\
-                 version,created_by,edited_by,approved_by,approved_at,created_at,updated_at \
-                 FROM maintenance_preventive_plans WHERE id=$1 AND company_id=$2 \
-                 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)",
+                "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.asset_id,p.title,p.priority,\
+                 p.owner_id,p.interval_days,p.time_zone,p.first_due_local,p.next_due_local,p.next_due_at,\
+                 p.lead_days,p.status,p.version,p.created_by,p.edited_by,p.approved_by,p.approved_at,\
+                 p.created_at,p.updated_at,a.code asset_code,a.name asset_name \
+                 FROM maintenance_preventive_plans p \
+                 LEFT JOIN operational_assets a ON a.id=p.asset_id AND a.company_id=p.company_id \
+                 WHERE p.id=$1 AND p.company_id=$2 \
+                 AND ($3::text IS NULL OR p.branch_id=$3) AND ($4::text IS NULL OR p.department_id=$4)",
             )
             .bind(id)
             .bind(&company)
@@ -328,14 +381,7 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         id: &'a str,
     ) -> MaintenanceReadFuture<'a, Vec<MaintenanceOccurrenceRow>, Error> {
         Box::pin(async move {
-            let rows = sqlx::query(
-                "SELECT o.id,o.plan_id,o.plan_version,o.work_order_id,o.due_local,o.due_at,\
-                 o.source_asset_version,o.generated_by,o.generated_at,o.definition_json,w.status,w.version work_version \
-                 FROM maintenance_preventive_occurrences o \
-                 JOIN maintenance_preventive_plans p ON p.id=o.plan_id AND p.company_id=$2 \
-                 JOIN maintenance_work_orders w ON w.id=o.work_order_id \
-                 WHERE o.plan_id=$1 ORDER BY o.due_at DESC LIMIT $3",
-            )
+            let rows = sqlx::query(OCCURRENCES_SQL)
             .bind(id)
             .bind(self.scope().0)
             .bind(HISTORY_LIMIT + 1)
@@ -533,6 +579,60 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
                 .collect()
         })
     }
+
+    fn consumptions<'a>(
+        &'a mut self,
+        id: &'a str,
+    ) -> MaintenanceReadFuture<'a, Vec<Value>, Error> {
+        Box::pin(async move {
+            let (company, branch, department) = self.scope();
+            let work_id = id.to_owned();
+            let scoped: bool = sqlx::query_scalar(CONSUMPTIONS_WORK_SCOPE_SQL)
+                .bind(work_id.clone())
+                .bind(&company)
+                .bind(&branch)
+                .bind(&department)
+                .fetch_one(&mut *self.connection)
+                .await?;
+            if !scoped {
+                return Ok(Vec::new());
+            }
+            let statement = crate::adapters::native_read_sql::plan_statement(
+                crate::adapters::native_read_sql::MAINTENANCE_RD_WORK_CONSUMPTIONS,
+            )
+            .ok_or_else(|| Error::from(unavailable()))?;
+            let numbered = statement.sql.replace('?', "$1");
+            let sql = format!(
+                "SELECT COALESCE(jsonb_agg(to_jsonb(__consumption) ORDER BY __consumption.created_at,__consumption.id),'[]'::jsonb)::text FROM ({numbered}) __consumption"
+            );
+            let text: String = sqlx::query_scalar(AssertSqlSafe(sql.as_str()))
+                .bind(work_id)
+                .fetch_one(&mut *self.connection)
+                .await?;
+            serde_json::from_str(&text).map_err(|_| Error::from(unavailable()))
+        })
+    }
+
+    fn spares<'a>(
+        &'a mut self,
+        branch_id: &'a str,
+    ) -> MaintenanceReadFuture<'a, Value, Error> {
+        let branch_id = branch_id.to_owned();
+        Box::pin(async move {
+            let actor = ServiceSparesActor {
+                company_id: self.scope().0,
+            };
+            let port = PgServiceSparesStockPort::new();
+            let data = read_service_spares_pg(
+                &mut *self.connection,
+                &actor,
+                &branch_id,
+                &port,
+            )
+            .await?;
+            Ok(data.into_value())
+        })
+    }
 }
 
 /// Open the actual owner read on the caller's already-retained serializable
@@ -684,4 +784,23 @@ pub async fn read_maintenance_downtime_evidence(
         now,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn occurrences_sql_scopes_work_join_to_plan_company() {
+        assert!(OCCURRENCES_SQL.contains("p.id=o.plan_id AND p.company_id=$2"));
+        assert!(OCCURRENCES_SQL.contains("w.id=o.work_order_id AND w.company_id=p.company_id"));
+        assert!(!OCCURRENCES_SQL.contains("w.id=o.work_order_id WHERE"));
+    }
+
+    #[test]
+    fn consumptions_scope_sql_enforces_tenant_and_workspace_scope() {
+        assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("company_id=$2"));
+        assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("($3::text IS NULL OR branch_id=$3)"));
+        assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("($4::text IS NULL OR department_id=$4)"));
+    }
 }

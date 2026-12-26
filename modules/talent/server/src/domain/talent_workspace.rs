@@ -11,7 +11,7 @@
 //! `talent_work` port: requisitions reuse the canonical
 //! [`RequisitionRow`] (the plan is `SELECT *`), candidates carry only
 //! the eight selected columns, applications carry the `a.*` columns
-//! plus `job_title`, `candidate_name` and the `owner_eligible`
+//! plus `job_title`, `candidate_name`, `candidate_status` and the `owner_eligible`
 //! witness, and people carry the recruiter-reference `id`/`name` pair.
 //!
 //! Denial semantics differ from the work queue on purpose: the
@@ -19,6 +19,7 @@
 //! failures propagate to the caller, so this module validates and
 //! returns errors rather than degrading to empty lists.
 
+use super::candidate::{redact_identity, redacted_name};
 use crate::domain::requisition::{RequisitionRow, valid_date};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
@@ -51,10 +52,7 @@ impl WorkspaceCandidateRow {
         if self.id.is_empty()
             || self.legal_name.is_empty()
             || self.email.is_empty()
-            || self
-                .phone
-                .as_ref()
-                .is_some_and(String::is_empty)
+            || self.phone.as_ref().is_some_and(String::is_empty)
             || !valid_date(&self.retention_until)
             || self.version < 1
             || self.updated_at < 0
@@ -63,6 +61,16 @@ impl WorkspaceCandidateRow {
             return Err(source_invalid());
         }
         Ok(())
+    }
+
+    pub fn redact_erased(&mut self) {
+        redact_identity(
+            &self.status.clone(),
+            &self.id.clone(),
+            &mut self.legal_name,
+            &mut self.email,
+            &mut self.phone,
+        );
     }
 }
 
@@ -86,6 +94,7 @@ pub struct WorkspaceApplicationRow {
     pub updated_at: i64,
     pub job_title: String,
     pub candidate_name: String,
+    pub candidate_status: String,
     pub owner_eligible: bool,
 }
 
@@ -99,6 +108,10 @@ impl WorkspaceApplicationRow {
             || self.created_by.is_empty()
             || self.job_title.is_empty()
             || self.candidate_name.is_empty()
+            || !matches!(
+                self.candidate_status.as_str(),
+                "active" | "withdrawn" | "erased"
+            )
             || self.requisition_version < 1
             || self.version < 1
             || self.updated_at < 0
@@ -116,6 +129,10 @@ impl WorkspaceApplicationRow {
             return Err(source_invalid());
         }
         Ok(())
+    }
+
+    pub fn redact_erased(&mut self) {
+        self.candidate_name = redacted_name(&self.candidate_status.clone(), &self.candidate_name);
     }
 }
 
@@ -157,10 +174,16 @@ impl TalentWorkspace {
     pub fn assemble(
         actor_user_id: &str,
         requisitions: Vec<RequisitionRow>,
-        candidates: Vec<WorkspaceCandidateRow>,
-        applications: Vec<WorkspaceApplicationRow>,
+        mut candidates: Vec<WorkspaceCandidateRow>,
+        mut applications: Vec<WorkspaceApplicationRow>,
         people: Vec<WorkspacePersonRow>,
     ) -> Self {
+        for candidate in &mut candidates {
+            candidate.redact_erased();
+        }
+        for application in &mut applications {
+            application.redact_erased();
+        }
         Self {
             requisitions,
             candidates,
@@ -244,6 +267,7 @@ mod tests {
             updated_at: 300,
             job_title: "Service specialist".into(),
             candidate_name: "Anong Candidate".into(),
+            candidate_status: "active".into(),
             owner_eligible: true,
         }
     }
@@ -314,5 +338,69 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(workspace.validate_source(), Err(source_invalid()));
+    }
+
+    #[test]
+    fn erased_candidate_identity_is_redacted_in_candidate_and_application_rows() {
+        let mut erased_candidate = candidate();
+        erased_candidate.status = "erased".into();
+        erased_candidate.phone = Some("+66000000000".into());
+        let mut erased_application = application();
+        erased_application.candidate_name = "Real Person".into();
+        erased_application.candidate_status = "erased".into();
+        let workspace = TalentWorkspace::assemble(
+            "recruiter",
+            vec![requisition()],
+            vec![erased_candidate],
+            vec![erased_application],
+            vec![person()],
+        );
+        assert_eq!(
+            workspace.candidates[0].legal_name,
+            "Erased recruitment contact"
+        );
+        assert_eq!(workspace.candidates[0].email, "cand-1@erased.invalid");
+        assert_eq!(workspace.candidates[0].phone, None);
+        assert_eq!(workspace.candidates[0].status, "erased");
+        assert_eq!(
+            workspace.applications[0].candidate_name,
+            "Erased recruitment contact"
+        );
+        assert_eq!(workspace.applications[0].candidate_id, "cand-1");
+        assert_eq!(workspace.applications[0].job_title, "Service specialist");
+        assert!(workspace.validate_source().is_ok());
+
+        let workspace = TalentWorkspace::assemble(
+            "recruiter",
+            vec![requisition()],
+            vec![candidate()],
+            vec![application()],
+            vec![person()],
+        );
+        assert_eq!(workspace.candidates[0].legal_name, "Anong Candidate");
+        assert_eq!(workspace.applications[0].candidate_name, "Anong Candidate");
+    }
+
+    #[test]
+    fn erased_application_redacts_without_joined_candidate_and_unknown_status_fails_closed() {
+        let mut orphan = application();
+        orphan.candidate_name = "Real Person".into();
+        orphan.candidate_status = "erased".into();
+        let workspace = TalentWorkspace::assemble(
+            "recruiter",
+            vec![requisition()],
+            Vec::new(),
+            vec![orphan],
+            vec![person()],
+        );
+        assert_eq!(
+            workspace.applications[0].candidate_name,
+            "Erased recruitment contact"
+        );
+        assert!(workspace.validate_source().is_ok());
+
+        let mut unknown = application();
+        unknown.candidate_status = "pending".into();
+        assert_eq!(unknown.validate_source(), Err(source_invalid()));
     }
 }

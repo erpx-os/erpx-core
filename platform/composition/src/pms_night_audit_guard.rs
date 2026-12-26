@@ -8,6 +8,7 @@
 //! reads), renumbered from `?` to `$n` in textual order because production
 //! runs on `sqlx::PgConnection`. No SQL is built from caller input.
 
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_pms_server::public::night_audit::{
     PmsBoardFuture, PmsNightAuditCommand, PmsNightAuditGuardPort, PmsNightAuditOperation,
@@ -15,6 +16,8 @@ use erpx_pms_server::public::night_audit::{
 };
 use erpx_pms_server::public::room_board::{PmsBoardActor, PmsPropertyRow};
 use sqlx::{PgConnection, Row};
+
+use crate::pms_workspace_facts::{PmsWorkspacePosReads, split_night_day_controls};
 
 /// Same closed shape as the composition `unavailable()` helper (`pms.rs`).
 fn unavailable() -> BusinessError {
@@ -44,7 +47,7 @@ const MISSING_ROOM_CHARGES_SQL: &str = concat!(
     "        WHERE ps.property_id=$5 AND ps.source_key='pos:'||s.id||':'||s.id AND (e.data_json::jsonb->>'total')::bigint=s.total_minor)",
 );
 const STOCK_MOVES_SQL: &str = concat!(
-    "SELECT COALESCE(SUM(m.value_minor),0) n FROM pos_stock_moves m JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"code\",\"name\",\"status\",\"version\" FROM commerce_warehouses) w ON w.id=m.warehouse_id\n",
+    "SELECT COALESCE(SUM(m.value_minor),0)::bigint n FROM pos_stock_moves m JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"code\",\"name\",\"status\",\"version\" FROM commerce_warehouses) w ON w.id=m.warehouse_id\n",
     "    WHERE m.company_id=$1 AND w.branch_id=$2 AND m.movement_date=$3 AND EXISTS(SELECT 1 FROM pos_sales s JOIN pos_registers r ON r.id=s.register_id WHERE r.property_id=$4 AND (s.id=m.source_id OR EXISTS(SELECT 1 FROM pos_lines l WHERE l.sale_id=s.id AND l.fulfillment_id=m.fulfillment_id)))",
 );
 const PENDING_REVERSALS_SQL: &str = "SELECT count(*) n FROM pos_room_charge_reversal_requests WHERE company_id=$1 AND property_id=$2 AND state IN ('requested','pos_approved')";
@@ -61,7 +64,7 @@ const FAILED_COUNTER_REFUNDS_SQL: &str = "SELECT count(*) n FROM pms_stripe_paym
 const MISSING_DIRECT_INVOICES_SQL: &str = "SELECT count(*) n FROM pos_sales s WHERE s.company_id=$1 AND s.branch_id=$2 AND s.business_date=$3 AND s.state='completed'\n      AND s.register_id IN (SELECT id FROM pos_registers WHERE property_id=$4) AND s.invoice_id IS NOT NULL AND (NOT EXISTS(SELECT 1 FROM finance_invoices i WHERE i.id=s.invoice_id AND i.company_id=s.company_id AND i.source_type='pos' AND i.source_id=s.id AND i.total_minor=s.total_minor AND i.tax_minor=s.tax_minor AND i.currency=s.currency AND i.status='paid')\n        OR NOT EXISTS(SELECT 1 FROM pos_postings pp WHERE pp.company_id=s.company_id AND pp.source_key='sale:'||s.id))";
 const UNMATCHED_TRANSFERS_SQL: &str = "SELECT count(*) n FROM pos_payments p JOIN pos_sales s ON s.id=p.sale_id\n    WHERE s.company_id=$1 AND s.branch_id=$2 AND s.business_date=$3 AND p.method='transfer' AND p.state='succeeded'\n      AND s.register_id IN (SELECT id FROM pos_registers WHERE property_id=$4) AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t WHERE t.company_id=s.company_id AND t.matched_type='payment'\n        AND t.matched_id=p.finance_payment_id AND t.match_status='matched' AND t.external_id=p.reference\n        AND t.amount_minor=p.amount_minor AND t.currency=s.currency)";
 const UNMATCHED_HOTEL_TRANSFERS_SQL: &str = "SELECT count(*) n FROM pms_transfer_requests r WHERE r.company_id=$1 AND r.property_id=$2 AND r.business_date=$3 AND r.state='verified'\n    AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t JOIN finance_bank_statements b ON b.id=t.statement_id\n      WHERE t.id=r.bank_transaction_id AND t.company_id=r.company_id AND t.match_status='matched' AND t.matched_type='payment'\n        AND t.matched_id=r.finance_payment_id AND t.external_id=r.reference AND t.amount_minor=r.amount_minor AND t.currency=r.currency\n        AND b.bank_account=(SELECT p.config_json::jsonb->'accounts'->>'bank' FROM pms_properties p WHERE p.id=r.property_id))";
-const STOCK_LEDGER_SQL: &str = "SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0) n FROM finance_journal_lines l\n    JOIN finance_journals j ON j.id=l.journal_id\n    WHERE j.company_id=$1 AND j.entry_date=$2 AND j.source_type='pos' AND j.status='posted'\n      AND l.dimension_json::jsonb->>'branchId'=$3\n      AND l.account_id IN (SELECT DISTINCT s.accounts_json::jsonb->>'inventory' FROM pos_sales s WHERE s.company_id=j.company_id AND s.branch_id=$4) AND EXISTS(SELECT 1 FROM pos_registers r WHERE r.property_id=$5 AND (EXISTS(SELECT 1 FROM pos_sales s WHERE s.register_id=r.id AND s.company_id=j.company_id AND (s.id=j.source_id OR EXISTS(SELECT 1 FROM pos_lines li WHERE li.sale_id=s.id AND li.fulfillment_id=j.source_id) OR EXISTS(SELECT 1 FROM pos_refunds rf WHERE rf.sale_id=s.id AND rf.id=j.source_id))) OR EXISTS(SELECT 1 FROM pos_shifts sh WHERE sh.register_id=r.id AND sh.id=j.source_id AND sh.company_id=j.company_id)))";
+const STOCK_LEDGER_SQL: &str = "SELECT COALESCE(SUM(l.debit_minor-l.credit_minor),0)::bigint n FROM finance_journal_lines l\n    JOIN finance_journals j ON j.id=l.journal_id\n    WHERE j.company_id=$1 AND j.entry_date=$2 AND j.source_type='pos' AND j.status='posted'\n      AND l.dimension_json::jsonb->>'branchId'=$3\n      AND l.account_id IN (SELECT DISTINCT s.accounts_json::jsonb->>'inventory' FROM pos_sales s WHERE s.company_id=j.company_id AND s.branch_id=$4) AND EXISTS(SELECT 1 FROM pos_registers r WHERE r.property_id=$5 AND (EXISTS(SELECT 1 FROM pos_sales s WHERE s.register_id=r.id AND s.company_id=j.company_id AND (s.id=j.source_id OR EXISTS(SELECT 1 FROM pos_lines li WHERE li.sale_id=s.id AND li.fulfillment_id=j.source_id) OR EXISTS(SELECT 1 FROM pos_refunds rf WHERE rf.sale_id=s.id AND rf.id=j.source_id))) OR EXISTS(SELECT 1 FROM pos_shifts sh WHERE sh.register_id=r.id AND sh.id=j.source_id AND sh.company_id=j.company_id)))";
 const UNBALANCED_JOURNALS_SQL: &str = r#"SELECT count(*) n FROM (
       SELECT j.id FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id
       WHERE j.company_id=$1 AND j.entry_date=$2 AND j.status='posted'
@@ -86,7 +89,6 @@ async fn first_row(
     q.fetch_optional(&mut *c).await.map_err(|_| unavailable())
 }
 
-/// `count(*)` decode. A missing row is a contract break, never a zero.
 async fn count(
     c: &mut PgConnection,
     sql: &'static str,
@@ -94,17 +96,6 @@ async fn count(
 ) -> Result<i64, BusinessError> {
     let row = first_row(c, sql, binds).await?.ok_or_else(unavailable)?;
     row.try_get::<i64, _>("n").map_err(|_| unavailable())
-}
-
-/// `SUM(bigint)` decodes as PG numeric text; signed, parsed exactly.
-async fn sum(
-    c: &mut PgConnection,
-    sql: &'static str,
-    binds: &[&str],
-) -> Result<i64, BusinessError> {
-    let row = first_row(c, sql, binds).await?.ok_or_else(unavailable)?;
-    let text: String = row.try_get("n").map_err(|_| unavailable())?;
-    text.parse::<i64>().map_err(|_| unavailable())
 }
 
 async fn exists(
@@ -216,8 +207,8 @@ pub(crate) async fn night_day_controls(
     .await?;
     let unmatched_verified_hotel_transfers =
         count(c, UNMATCHED_HOTEL_TRANSFERS_SQL, &[company, property, date]).await?;
-    let stock_value_minor = sum(c, STOCK_MOVES_SQL, &[company, branch, date, property]).await?;
-    let stock_ledger_minor = sum(
+    let stock_value_minor = count(c, STOCK_MOVES_SQL, &[company, branch, date, property]).await?;
+    let stock_ledger_minor = count(
         c,
         STOCK_LEDGER_SQL,
         &[company, date, branch, branch, property],
@@ -396,10 +387,60 @@ impl PmsNightAuditGuardPort for PmsNightAuditGuardImpl {
 /// Infallible by construction: any failure returns the all-`None` guard, so
 /// a missing property still 404s in the repository `load` and a replay hit
 /// still returns its retained result without touching the guard.
+async fn acquire_pos(
+    pool: &DatabasePool,
+) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, BusinessError> {
+    pool.raw().acquire().await.map_err(|_| unavailable())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NightControlsSource {
+    Split,
+    LegacyHolding,
+}
+
+fn night_controls_source(pos_reads: &PmsWorkspacePosReads) -> Option<NightControlsSource> {
+    match pos_reads {
+        PmsWorkspacePosReads::Split(_) => Some(NightControlsSource::Split),
+        PmsWorkspacePosReads::LegacyHolding => Some(NightControlsSource::LegacyHolding),
+        PmsWorkspacePosReads::Unconfigured => None,
+    }
+}
+
+async fn start_controls(
+    c: &mut PgConnection,
+    scope: &PmsNightControlScope,
+    tz: &str,
+    pos_reads: &PmsWorkspacePosReads,
+) -> Result<PmsNightDayControlFacts, BusinessError> {
+    match (night_controls_source(pos_reads), pos_reads) {
+        (Some(NightControlsSource::Split), PmsWorkspacePosReads::Split(pool)) => {
+            let mut pos = acquire_pos(pool).await?;
+            split_night_day_controls(&mut *pos, c, scope, tz).await
+        }
+        (Some(NightControlsSource::LegacyHolding), _) => night_day_controls(c, scope, tz).await,
+        _ => Err(unavailable()),
+    }
+}
+
 pub async fn precompute_night_guard(
     c: &mut PgConnection,
     board: &PmsBoardActor,
     command: &PmsNightAuditCommand,
+    pos_pool: Option<&DatabasePool>,
+) -> PmsNightAuditGuardImpl {
+    let pos_reads = match pos_pool {
+        Some(pool) => PmsWorkspacePosReads::Split(pool.clone()),
+        None => PmsWorkspacePosReads::LegacyHolding,
+    };
+    precompute_night_guard_with_pos_reads(c, board, command, &pos_reads).await
+}
+
+pub async fn precompute_night_guard_with_pos_reads(
+    c: &mut PgConnection,
+    board: &PmsBoardActor,
+    command: &PmsNightAuditCommand,
+    pos_reads: &PmsWorkspacePosReads,
 ) -> PmsNightAuditGuardImpl {
     let row = match property_row(c, board, &command.property_id).await {
         Ok(Some(row)) => row,
@@ -421,7 +462,7 @@ pub async fn precompute_night_guard(
             Ok(tz) => tz,
             Err(_) => return PmsNightAuditGuardImpl::default(),
         };
-        match night_day_controls(c, &controls_scope, &tz).await {
+        match start_controls(c, &controls_scope, &tz, pos_reads).await {
             Ok(controls) => Some(controls),
             Err(_) => return PmsNightAuditGuardImpl::default(),
         }
@@ -561,6 +602,62 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn split_pos_pool_unreachable_fails_closed() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://user@127.0.0.1:1/owner_pos").unwrap();
+        let pool = connect_pool_lazy(&config, PoolLimits::default()).unwrap();
+        closed(&acquire_pos(&pool).await.unwrap_err());
+    }
+
+    fn lazy_pos_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://user@127.0.0.1:1/owner_pos").unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn missing_separate_pos_owner_dispatch_refused() {
+        assert_eq!(
+            night_controls_source(&PmsWorkspacePosReads::Unconfigured),
+            None
+        );
+        assert_eq!(
+            night_controls_source(&PmsWorkspacePosReads::Split(lazy_pos_pool())),
+            Some(NightControlsSource::Split)
+        );
+        assert_eq!(
+            night_controls_source(&PmsWorkspacePosReads::LegacyHolding),
+            Some(NightControlsSource::LegacyHolding)
+        );
+    }
+
+    #[tokio::test]
+    async fn split_result_refused_when_pos_owner_unreachable() {
+        closed(&acquire_pos(&lazy_pos_pool()).await.unwrap_err());
+    }
+
+    #[test]
+    fn controls_scope_requires_every_field() {
+        let base = control_scope();
+        let fields: [fn(&mut PmsNightControlScope); 4] = [
+            |s| s.company_id = "company-2".into(),
+            |s| s.branch_id = "branch-2".into(),
+            |s| s.property_id = "property-2".into(),
+            |s| s.business_date = "2026-09-03".into(),
+        ];
+        for field in fields {
+            let mut other = base.clone();
+            field(&mut other);
+            assert!(!same_scope(&base, &other));
+        }
+        assert!(same_scope(&base, &control_scope()));
+    }
+
     #[test]
     fn timezone_parse_and_default() {
         assert_eq!(
@@ -571,6 +668,16 @@ mod tests {
             assert_eq!(property_timezone(config).unwrap(), "Asia/Bangkok");
         }
         closed(&property_timezone("{").unwrap_err());
+    }
+
+    #[test]
+    fn stock_sums_cast_to_bigint() {
+        for sql in [STOCK_MOVES_SQL, STOCK_LEDGER_SQL] {
+            assert_eq!(sql.matches("::bigint").count(), 1, "{sql}");
+            assert!(sql.contains(")::bigint n"), "{sql}");
+        }
+        let info = <i64 as sqlx::Type<sqlx::Postgres>>::type_info();
+        assert_eq!(info.oid().map(|oid| oid.0), Some(20));
     }
 
     #[test]

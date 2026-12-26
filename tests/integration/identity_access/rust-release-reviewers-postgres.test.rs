@@ -109,8 +109,8 @@ process.stdout.write(JSON.stringify({members,reviewers}));await c.end();
         lock_stock_count_flow_assignment_sources(&mut tx).await.unwrap();
         let now:i64=sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint").fetch_one(&mut *tx).await.unwrap();
         let company=CompanyId::new("company").unwrap();
-        let projection_script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const {finalRootOwnerProjectionSources:s}=await import('./modules/identity-access/server/src/adapters/final-root-owner-projection-sources.ts');process.stdout.write(s.assignments);"#;
-        let projection=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).args(["--conditions=react-server","-e",projection_script]).output().unwrap();assert!(projection.status.success());let ts_sql=String::from_utf8(projection.stdout).unwrap();
+        let projection_script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const {finalRootOwnerProjectionSources:s}=await import('./modules/identity-access/server/src/adapters/final-root-owner-projection-sources.ts');process.stdout.write(await s.assignments());"#;
+        let projection=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).args(["--conditions=react-server","-e",projection_script]).output().unwrap();assert!(projection.status.success(),"TS assignments projection failed: {}",String::from_utf8_lossy(&projection.stderr));let ts_sql=String::from_utf8(projection.stdout).unwrap();
         let witness=inspect_stock_count_flow_assignments(&mut tx,&company,now).await.unwrap();
         {
             let mut bound=witness.bind_projection(&mut tx).await.unwrap();

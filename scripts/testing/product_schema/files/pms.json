@@ -1,0 +1,34 @@
+[
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_PROJECT_ATTACHMENT_TARGET",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_PMS_ATTACHMENT_LINK_SET",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_PMS_ATTACHMENT_LINK_SET",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_PMS_UPLOAD_FACT",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  }
+]

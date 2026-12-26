@@ -10,6 +10,7 @@ import { useRouter } from "@erpx/platform-shared-ui/lib/destination-router";
 import { workFetch } from "@erpx/work-projection-ui/lib/work-fetch";
 import type { agentWorkspace } from "@erpx/agent-server/public/agent-governance";
 import { FormLayout, Card } from "@erpx/platform-ui/components/foundation";
+import { MenuPermissionImpact } from "./menu-permission-impact";
 export function AgentGovernanceConsole({ recordOnly=false,
   base,
   data,
@@ -243,6 +244,7 @@ export function AgentGovernanceConsole({ recordOnly=false,
         <p>Scope {String(row.scope_path)} · {String(row.user_id??row.pool_id)}</p>
         <Lifecycle entity="assignment" row={row} actions={["revoke"]} send={send} busy={busy}/>
       </Card>)}
+      {!recordOnly && <MenuPermissionImpact base={base} />}
       <Card as="section" appearance="standard" className="ui-panel">
         <h2>Private session retention</h2>
         <p>A hold preserves evidence. Expiry starts a fresh private conversation and keeps retained evidence out of the new history.</p>

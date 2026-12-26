@@ -1,13 +1,11 @@
 //! Owner-local HTTP ingress for the native Projects member-roster read.
 //!
-//! Transport facts only: exact Host/Holding target, bounded Company and user
-//! context headers, project identity and query rejection. Account/session
 //! resolution, selected-context checks and the project read policy are
 //! composition responsibilities supplied through the backend trait. The SQL
 //! is executed by this crate's sqlx adapter; no TypeScript prepares or executes
 //! it and no TS reader fallback exists in this slice.
 
-use crate::domain::project_members::{ProjectMemberRow, ProjectMemberScope};
+use crate::domain::project_members::{ProjectMembers, ProjectMemberScope};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -19,7 +17,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 
 pub type ProjectMemberHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -40,7 +37,7 @@ pub trait ProjectMemberHttpBackend: Send + Sync {
     fn read<'a>(
         &'a self,
         request: ProjectMemberHttpRequest<'a>,
-    ) -> ProjectMemberHttpFuture<'a, Vec<ProjectMemberRow>>;
+    ) -> ProjectMemberHttpFuture<'a, ProjectMembers>;
 }
 
 pub struct ProjectMemberHttpTarget {
@@ -84,7 +81,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -136,10 +133,14 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
-fn bounded(members: Vec<ProjectMemberRow>) -> Response {
+fn bounded(reply: ProjectMembers) -> Response {
     let mut response = (
         StatusCode::OK,
-        Json(serde_json::json!({"data": members})),
+        Json(serde_json::json!({
+            "data": reply.members,
+            "is_owner": reply.is_owner,
+            "can_write": reply.can_write,
+        })),
     )
         .into_response();
     for (name, value) in [
@@ -154,10 +155,10 @@ fn bounded(members: Vec<ProjectMemberRow>) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -200,7 +201,6 @@ async fn read_members(
         }
         let target = target(&state, request.headers(), &slug)?;
         let company = required_context(request.headers(), CONTEXT_COMPANY)?;
-        let user = required_context(request.headers(), CONTEXT_USER)?;
         let scope = ProjectMemberScope::new(&company, &project_id).map_err(|_| request_invalid())?;
         target
             .backend
@@ -208,7 +208,7 @@ async fn read_members(
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 company: &company,
-                user: &user,
+                user: "",
                 project_id: scope.project_id.as_str(),
                 scope: &scope,
                 headers: request.headers(),
@@ -217,7 +217,7 @@ async fn read_members(
     }
     .await;
     match result {
-        Ok(members) => bounded(members),
+        Ok(reply) => bounded(reply),
         Err(error) => error_response(error),
     }
 }
@@ -233,8 +233,14 @@ mod tests {
         fn read<'a>(
             &'a self,
             _: ProjectMemberHttpRequest<'a>,
-        ) -> ProjectMemberHttpFuture<'a, Vec<ProjectMemberRow>> {
-            Box::pin(async { Ok(Vec::new()) })
+        ) -> ProjectMemberHttpFuture<'a, ProjectMembers> {
+            Box::pin(async {
+                Ok(ProjectMembers {
+                    members: Vec::new(),
+                    is_owner: false,
+                    can_write: false,
+                })
+            })
         }
     }
 
@@ -282,7 +288,11 @@ mod tests {
 
     #[test]
     fn empty_roster_has_exact_data_envelope() {
-        let response = bounded(Vec::new());
+        let response = bounded(ProjectMembers {
+            members: Vec::new(),
+            is_owner: false,
+            can_write: false,
+        });
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response
@@ -295,9 +305,17 @@ mod tests {
         );
     }
 
-    fn row(user_id: &str) -> ProjectMemberRow {
-        ProjectMemberRow {
+    fn row(user_id: &str) -> crate::domain::project_members::ProjectMemberRow {
+        crate::domain::project_members::ProjectMemberRow {
             user_id: user_id.into(),
+        }
+    }
+
+    fn reply(is_owner: bool, can_write: bool) -> ProjectMembers {
+        ProjectMembers {
+            members: vec![row("owner"), row("member")],
+            is_owner,
+            can_write,
         }
     }
 
@@ -308,7 +326,7 @@ mod tests {
 
     #[tokio::test]
     async fn success_bodies_are_byte_exact() {
-        let response = bounded(vec![row("owner"), row("member")]);
+        let response = bounded(reply(true, true));
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response
@@ -339,10 +357,17 @@ mod tests {
         );
         assert_eq!(
             body_text(response).await,
-            r#"{"data":[{"user_id":"owner"},{"user_id":"member"}]}"#
+            r#"{"can_write":true,"data":[{"user_id":"owner"},{"user_id":"member"}],"is_owner":true}"#
         );
-        let response = bounded(Vec::new());
-        assert_eq!(body_text(response).await, r#"{"data":[]}"#);
+        let response = bounded(ProjectMembers {
+            members: Vec::new(),
+            is_owner: false,
+            can_write: false,
+        });
+        assert_eq!(
+            body_text(response).await,
+            r#"{"can_write":false,"data":[],"is_owner":false}"#
+        );
     }
 
     #[tokio::test]
@@ -403,7 +428,7 @@ mod tests {
         fn read<'a>(
             &'a self,
             request: ProjectMemberHttpRequest<'a>,
-        ) -> ProjectMemberHttpFuture<'a, Vec<ProjectMemberRow>> {
+        ) -> ProjectMemberHttpFuture<'a, ProjectMembers> {
             Box::pin(async move {
                 self.seen.lock().unwrap().push(format!(
                     "{}|{}|{}|{}|{}",
@@ -421,9 +446,13 @@ mod tests {
                     ));
                 }
                 if request.project_id == "project-empty" {
-                    return Ok(Vec::new());
+                    return Ok(ProjectMembers {
+                        members: Vec::new(),
+                        is_owner: false,
+                        can_write: false,
+                    });
                 }
-                Ok(vec![row("owner"), row("member")])
+                Ok(reply(true, true))
             })
         }
     }
@@ -489,7 +518,7 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(
             body,
-            r#"{"data":[{"user_id":"owner"},{"user_id":"member"}]}"#
+            r#"{"can_write":true,"data":[{"user_id":"owner"},{"user_id":"member"}],"is_owner":true}"#
         );
         assert!(head.contains("cache-control: private, no-store"));
         assert!(head.contains("referrer-policy: no-referrer"));
@@ -506,7 +535,10 @@ mod tests {
         )
         .await;
         assert_eq!(code, 200);
-        assert_eq!(body, r#"{"data":[]}"#);
+        assert_eq!(
+            body,
+            r#"{"can_write":false,"data":[],"is_owner":false}"#
+        );
 
         let (code, _, body) = raw_http(
             addr,
@@ -525,8 +557,11 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(code, 422);
-        assert_eq!(body, invalid_body);
+        assert_eq!(code, 200);
+        assert_eq!(
+            body,
+            r#"{"can_write":true,"data":[{"user_id":"owner"},{"user_id":"member"}],"is_owner":true}"#
+        );
 
         let (code, _, body) = raw_http(
             addr,
@@ -573,9 +608,10 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap().clone(),
             vec![
-                "company-1|user-1|project-1|acme.jesadakorn.com|acme".to_owned(),
-                "company-1|user-1|project-empty|acme.jesadakorn.com|acme".to_owned(),
-                "company-1|user-1|project-1|fail.jesadakorn.com|fail".to_owned(),
+                "company-1||project-1|acme.jesadakorn.com|acme".to_owned(),
+                "company-1||project-empty|acme.jesadakorn.com|acme".to_owned(),
+                "company-1||project-1|acme.jesadakorn.com|acme".to_owned(),
+                "company-1||project-1|fail.jesadakorn.com|fail".to_owned(),
             ]
         );
         server.abort();

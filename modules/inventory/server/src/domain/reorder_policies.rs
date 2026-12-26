@@ -148,7 +148,7 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 fn require_reason(value: &str) -> Result<String, BusinessError> {
     let trimmed = value.trim_matches(char::is_whitespace);
     let length = trimmed.chars().count();
-    if length < 5 || length > MAX_REASON {
+    if !(5..=MAX_REASON).contains(&length) {
         return Err(invalid(
             "REORDER_REASON_REQUIRED",
             "Record a bounded reorder reason with the required detail.",

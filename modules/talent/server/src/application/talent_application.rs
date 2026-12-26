@@ -52,15 +52,20 @@ fn receipt_value(
     {
         return Err(conflict());
     }
-    let authority: Value = serde_json::from_str(&receipt.authority_json).map_err(|_| readback())?;
+    let Some(authority_json) = receipt.authority_json.as_deref() else {
+        return Ok(None);
+    };
+    let authority: Value = serde_json::from_str(authority_json).map_err(|_| readback())?;
     if authority["companyId"].as_str() != Some(actor.company_id.as_str())
         || authority["assignmentId"].as_str() != Some(actor.assignment_id.as_str())
     {
         return Err(conflict());
     }
+    let Some(result_json) = receipt.result_json.as_deref() else {
+        return Ok(None);
+    };
     if proposal {
-        let parsed: ProposalReceipt =
-            serde_json::from_str(&receipt.result_json).map_err(|_| readback())?;
+        let parsed: ProposalReceipt = serde_json::from_str(result_json).map_err(|_| readback())?;
         if parsed.id != id
             || parsed.version < 1
             || !matches!(
@@ -73,7 +78,7 @@ fn receipt_value(
         Ok(Some(parsed.to_wire()))
     } else {
         let parsed: ApplicationReceipt =
-            serde_json::from_str(&receipt.result_json).map_err(|_| readback())?;
+            serde_json::from_str(result_json).map_err(|_| readback())?;
         if parsed.id != id
             || parsed.version < 1
             || !matches!(
@@ -181,7 +186,7 @@ async fn require_current<R: TalentApplicationCommandRepository>(
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[allow(clippy::too_many_arguments)]

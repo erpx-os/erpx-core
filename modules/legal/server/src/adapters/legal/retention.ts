@@ -1,5 +1,5 @@
 import {recordLegalRetentionExecution} from "@erpx/legal-server/adapters/retention-execution";
-import {legalPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {legalPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {withLegalPurchasedCommand,requireLegalItemPurchasedRead,legalPurchaseControls,inLegacyLegalOperationsUnit} from '@erpx/legal-server/adapters/purchases';
 import "server-only";
 import {samePerson} from "@erpx/platform-contracts/iam";

@@ -73,7 +73,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -81,7 +81,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_value(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| !byte.is_ascii_control() && byte != b'?' && byte != b'#' && byte != b'\\')
@@ -173,8 +173,10 @@ impl From<PmsHotelMetric> for HotelMetricRow {
     }
 }
 
+type Targets = BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>;
+
 struct MetricsState {
-    targets: BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>,
+    targets: Targets,
 }
 
 /// Validate exact registered targets and index them by `(host, holding_slug)`.
@@ -182,7 +184,7 @@ struct MetricsState {
 /// rejection cannot drift between them.
 fn configured_targets(
     entries: impl IntoIterator<Item = (HomeMetricsTarget, Arc<dyn HomeMetricsRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -200,7 +202,7 @@ fn configured_targets(
     Ok(configured)
 }
 
-fn read_router_from(configured: BTreeMap<(String, String), Arc<dyn HomeMetricsRead>>) -> Router {
+fn read_router_from(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/pms/home-metrics",

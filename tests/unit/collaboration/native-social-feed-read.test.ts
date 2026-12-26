@@ -8,6 +8,14 @@ const src = (f: string) => readFileSync(resolve(root, 'adapters', f), 'utf8');
 const feed = src('social.ts');
 const planner = src('notification_statement.rs');
 
+function fragmentSql(kind: string): string {
+  const simple = new RegExp(`"${kind}" => ("(?:[^"\\\\]|\\\\.)*"),`).exec(planner);
+  if (simple) return JSON.parse(simple[1]) as string;
+  const block = new RegExp(`"${kind}" => \\{\\s*("(?:[^"\\\\]|\\\\.)*")\\s*\\}`).exec(planner);
+  if (block) return JSON.parse(block[1]) as string;
+  throw new Error(`MISSING_FRAGMENT:${kind}`);
+}
+
 const KINDS = [
   'social_feed_head',
   'social_feed_appreciations',
@@ -22,9 +30,9 @@ describe('Social feed projection on the native planner', () => {
   it('all seven retired SELECT fragments are owner-registered and read-only', () => {
     for (const kind of KINDS) {
       expect(planner).toContain(`"${kind}" =>`);
-      const line = planner.split('\n').find(l => l.includes(`"${kind}" =>`))!;
-      expect(line).toMatch(/SELECT |EXISTS\(SELECT/);
-      expect(line).not.toMatch(/INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i);
+      const sql = fragmentSql(kind);
+      expect(sql).toMatch(/SELECT |EXISTS\(SELECT/);
+      expect(sql).not.toMatch(/INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|FOR\s+UPDATE|LOCK\s+TABLE|pg_advisory/i);
     }
   });
 
@@ -35,7 +43,7 @@ describe('Social feed projection on the native planner', () => {
     // the comments-by-post, following-filter and stories reads remain
     // owner-planned fetches for their own statements.
     expect(planner).toContain('"social_feed"');
-    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql}${await filterSql(context.companyId, filter)} AND ${purchase.where}`})");
+    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed',[...purchase.args,context.userId, context.userId, ...scope.bindings, ...followingBindings],{ctePrefix:purchase.prefixKey,runtimePredicate:`${purchase.whereKey}|scope:${context.departmentId?'department':'branch'}:${context.assignmentId?1:0}|filter:${filter==='records'?'record':filter==='all'?'':filter}`})");
     expect(feed).not.toContain("nativeInboxSqlFragment(context.companyId, 'social_feed_head')");
     expect(feed).not.toContain('${purchase.prefix}${head}');
     expect(feed).toContain("nativeInboxSqlFragment(companyId, 'social_feed_filter_following')");
@@ -45,7 +53,7 @@ describe('Social feed projection on the native planner', () => {
     expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_feed_comments_by_post',[row.id])");
     expect(feed).not.toContain("nativeInboxSqlFragment(context.companyId, 'social_feed_comments_by_post')");
     expect(planner).toContain('"social_stories"');
-    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_stories',[...purchase.args,...scope.bindings],{ctePrefix:purchase.prefix,runtimePredicate:`${scope.sql} AND ${purchase.where}`})");
+    expect(feed).toContain("nativeOwnerReadAll<Record<string, unknown>>(db,context.companyId,'social_stories',[...purchase.args,...scope.bindings],{ctePrefix:purchase.prefixKey,runtimePredicate:`${purchase.whereKey}|scope:${context.departmentId?'department':'branch'}:${context.assignmentId?1:0}`})");
     expect(feed).not.toContain('db.prepare(');
     expect(feed).not.toContain('commentsByPost');
     expect(feed).not.toContain('${purchase.prefix}${storiesHead}${scope.sql} AND ${purchase.where} ORDER BY created_at DESC LIMIT 20');
@@ -72,13 +80,13 @@ describe('Social feed projection on the native planner', () => {
   });
 
   it('the following filter is one owner kind byte-identical to the retired six-span composition', () => {
-    const retired = planSql('social_feed_filter_following_head') +
-      planSql('social_following_post_exists') +
-      planSql('social_feed_filter_following_or') +
-      planSql('social_following_person_exists') +
-      planSql('social_feed_filter_following_topic_head') +
-      planSql('social_following_topic_exists');
-    expect(planSql('social_feed_filter_following')).toBe(retired);
+    const retired = fragmentSql('social_feed_filter_following_head') +
+      fragmentSql('social_following_post_exists') +
+      fragmentSql('social_feed_filter_following_or') +
+      fragmentSql('social_following_person_exists') +
+      fragmentSql('social_feed_filter_following_topic_head') +
+      fragmentSql('social_following_topic_exists');
+    expect(fragmentSql('social_feed_filter_following')).toBe(retired);
     expect(retired.match(/\?/g) ?? []).toHaveLength(3);
     expect(feed).toContain("'social_feed_filter_following'");
     expect(feed).not.toContain('followFragments');

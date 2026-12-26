@@ -3,10 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 vi.mock('server-only', () => ({}));
 
-import { commercialOwnerProjectionSources } from '../../../modules/commerce/server/src/public/commercial-owner-projection-sources';
 const srcRoot = resolve(__dirname, '../../../modules/ecommerce/server/src');
 const src = readFileSync(resolve(srcRoot, 'adapters/ecommerce.ts'), 'utf8');
-const orders = commercialOwnerProjectionSources.commerce_orders;
+const orders = 'SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders';
 
 // Deterministic stubs: the interpolations are identical in the pre-dedupe
 // source and the shared helper, so byte-identity of the frame is provable.

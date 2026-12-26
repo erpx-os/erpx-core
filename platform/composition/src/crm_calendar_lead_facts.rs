@@ -251,7 +251,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCalendarLeadFactsService<C> {
                         let data = serde_json::to_value(rows).map_err(|_| unavailable())?;
                         Ok(CalendarLeadFactsHttpResponse {
                             data,
-                            context: context(&current),
+                            context: context(current),
                         })
                     })
                 },

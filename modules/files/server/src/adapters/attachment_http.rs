@@ -306,6 +306,12 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
         Box::pin(async { Err(content_unavailable()) })
     }
+    fn shared_talent_content<'a>(
+        &'a self,
+        _: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
     fn shared_incident_content<'a>(
         &'a self,
         _: AttachmentContentHttpByLinkRequest<'a>,
@@ -479,7 +485,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -762,7 +768,7 @@ fn content_query(query: Option<&str>) -> Result<(&'static str, Option<u32>), Bus
             "frontLocation" => {
                 if front
                     || value.is_empty()
-                    || value.len() > 200
+                    || value.chars().count() > 200
                     || value.bytes().any(|byte| byte.is_ascii_control())
                 {
                     return Err(malformed());
@@ -988,8 +994,22 @@ pub fn attachment_read_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, true, true, false, false, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: true,
+            withdraw: true,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -997,8 +1017,22 @@ pub fn attachment_read_router_without_withdraw(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, true, false, false, false, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: true,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1011,8 +1045,22 @@ pub fn attachment_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, true, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: true,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1024,8 +1072,22 @@ pub fn attachment_list_content_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, true, false, false, false, false,
-        true,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: true,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: true,
+        },
     )
 }
 
@@ -1033,8 +1095,22 @@ pub fn attachment_withdraw_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, true, true, false, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: true,
+            public_withdrawal: true,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1045,8 +1121,22 @@ pub fn attachment_create_set_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, true, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: true,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1056,8 +1146,22 @@ pub fn attachment_link_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, true, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: true,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1071,8 +1175,22 @@ pub fn attachment_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, true, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: true,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1085,8 +1203,22 @@ pub fn attachment_bare_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, true, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: true,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1097,8 +1229,22 @@ pub fn attachment_reserve_file_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, false, true, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: true,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1110,8 +1256,22 @@ pub fn attachment_generic_bind_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, false, false, true, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: true,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
@@ -1122,8 +1282,22 @@ pub fn attachment_set_upload_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, false, false, false, false, false, false, false, false, true,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: false,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: true,
+            include_list: false,
+        },
     )
 }
 
@@ -1131,13 +1305,26 @@ pub fn pms_record_bind_router(
     targets: Vec<AttachmentReadHttpTarget>,
 ) -> Result<Router, BusinessError> {
     routes(
-        targets, false, false, false, true, false, false, false, false, false, false, false, false,
-        false,
+        targets,
+        RouteFlags {
+            reads: false,
+            withdraw: false,
+            public_withdrawal: false,
+            pms_record_bind: true,
+            create_set: false,
+            link_existing: false,
+            upload: false,
+            content: false,
+            bare_upload: false,
+            reserve_file: false,
+            generic_bind: false,
+            set_upload: false,
+            include_list: false,
+        },
     )
 }
 
-fn routes(
-    targets: Vec<AttachmentReadHttpTarget>,
+struct RouteFlags {
     reads: bool,
     withdraw: bool,
     public_withdrawal: bool,
@@ -1151,7 +1338,27 @@ fn routes(
     generic_bind: bool,
     set_upload: bool,
     include_list: bool,
+}
+
+fn routes(
+    targets: Vec<AttachmentReadHttpTarget>,
+    flags: RouteFlags,
 ) -> Result<Router, BusinessError> {
+    let RouteFlags {
+        reads,
+        withdraw,
+        public_withdrawal,
+        pms_record_bind,
+        create_set,
+        link_existing,
+        upload,
+        content,
+        bare_upload,
+        reserve_file,
+        generic_bind,
+        set_upload,
+        include_list,
+    } = flags;
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -1192,6 +1399,9 @@ fn routes(
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-messaging-content",
             get(shared_messaging_content),
+        ).route(
+            "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-talent-content",
+            get(shared_talent_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-incident-content",
             get(shared_incident_content),
@@ -1384,8 +1594,6 @@ async fn content_owner(
     }
 }
 
-/// Mirror of the retained route's zod `createSchema`: lengths are UTF-16
-/// code-unit counts, exactly as zod measures JavaScript strings.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateSetBody {
@@ -1398,19 +1606,19 @@ struct CreateSetBody {
     expected_target_version: i64,
 }
 
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+fn scalars(value: &str) -> usize {
+    value.chars().count()
 }
 
 fn validate_create_set(body: &CreateSetBody) -> Result<(), BusinessError> {
-    let valid = (1..=80).contains(&js_len(&body.target_type))
-        && (1..=180).contains(&js_len(&body.target_id))
+    let valid = (1..=80).contains(&scalars(&body.target_type))
+        && (1..=180).contains(&scalars(&body.target_id))
         && COMPONENT_KINDS.contains(&body.component_kind.as_str())
         && body
             .component_ref
             .as_deref()
-            .is_none_or(|value| js_len(value) <= 180)
-        && (1..=80).contains(&js_len(&body.purpose_key))
+            .is_none_or(|value| scalars(value) <= 180)
+        && (1..=80).contains(&scalars(&body.purpose_key))
         && (1..=9_007_199_254_740_991).contains(&body.expected_target_version);
     if valid {
         Ok(())
@@ -1483,7 +1691,6 @@ async fn create_attachment_set(
 }
 
 /// Mirror of the retained bare route's zod schema: exact 13-owner and
-/// 7-media enums, UTF-16 length bounds, declared bytes 1..=10 MiB, and
 /// an optional positive `expectedVersion`. No unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1503,9 +1710,9 @@ fn validate_bare_upload(body: &BareUploadBody) -> Result<(), BusinessError> {
         && body
             .expected_version
             .is_none_or(|value| (1..=9_007_199_254_740_991).contains(&value))
-        && (1..=128).contains(&js_len(&body.owner_id))
-        && (1..=64).contains(&js_len(&body.purpose))
-        && (1..=255).contains(&js_len(&body.filename))
+        && (1..=128).contains(&scalars(&body.owner_id))
+        && (1..=64).contains(&scalars(&body.purpose))
+        && (1..=255).contains(&scalars(&body.filename))
         && BARE_UPLOAD_MEDIA_TYPES.contains(&body.media_type.as_str())
         && (1..=10 * 1024 * 1024).contains(&body.bytes);
     if valid {
@@ -1722,8 +1929,6 @@ async fn set_upload_content(
     }
 }
 
-/// Mirror of the retained route's zod schema: `sourceLinkId` 1..=180 UTF-16
-/// units, `caption` at most 1000, no unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinkBody {
@@ -1733,11 +1938,11 @@ struct LinkBody {
 }
 
 fn validate_link(body: &LinkBody) -> Result<(), BusinessError> {
-    let valid = (1..=180).contains(&js_len(&body.source_link_id))
+    let valid = (1..=180).contains(&scalars(&body.source_link_id))
         && body
             .caption
             .as_deref()
-            .is_none_or(|value| js_len(value) <= 1000);
+            .is_none_or(|value| scalars(value) <= 1000);
     if valid {
         Ok(())
     } else {
@@ -1802,7 +2007,6 @@ async fn link_existing_attachment(
 /// Mirror of the retained reserve route's zod schema: `filename`
 /// 1..=255, `mediaType` 1..=100, `bytes` a positive int at most 10 MiB,
 /// optional `caption` at most 1000 and `supersedesLinkId` 1..=180, all
-/// UTF-16 code-unit counts. No unknown fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReserveFileBody {
@@ -1819,14 +2023,14 @@ fn validate_reserve_file(body: &ReserveFileBody) -> Result<(), BusinessError> {
     let supersedes_valid = body
         .supersedes_link_id
         .as_deref()
-        .is_none_or(|value| (1..=180).contains(&js_len(value)));
-    let valid = (1..=255).contains(&js_len(&body.filename))
-        && (1..=100).contains(&js_len(&body.media_type))
+        .is_none_or(|value| (1..=180).contains(&scalars(value)));
+    let valid = (1..=255).contains(&scalars(&body.filename))
+        && (1..=100).contains(&scalars(&body.media_type))
         && (1..=10 * 1024 * 1024).contains(&body.bytes)
         && body
             .caption
             .as_deref()
-            .is_none_or(|value| js_len(value) <= 1000)
+            .is_none_or(|value| scalars(value) <= 1000)
         && supersedes_valid;
     if valid {
         Ok(())
@@ -2075,7 +2279,7 @@ async fn attachment_bind_response(
             .into());
         }
         if if shared {
-            set_id.is_empty() || set_id.len() > 2 * 1024 * 1024 || set_id.contains('\0')
+            set_id.is_empty() || set_id.chars().count() > 2 * 1024 * 1024 || set_id.contains('\0')
         } else {
             !valid_link_id(&set_id)
         } {
@@ -2157,7 +2361,9 @@ async fn withdraw_response(
             return Err(malformed());
         }
         if if public || legacy_field {
-            link_id.is_empty() || link_id.len() > 2 * 1024 * 1024 || link_id.contains('\0')
+            link_id.is_empty()
+                || link_id.chars().count() > 2 * 1024 * 1024
+                || link_id.contains('\0')
         } else {
             !valid_link_id(&link_id)
         } {
@@ -2208,7 +2414,7 @@ async fn withdraw_response(
             body.get("reason")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|value| (3..=1000).contains(&value.encode_utf16().count()))
+                .filter(|value| (3..=1000).contains(&value.chars().count()))
                 .ok_or_else(|| {
                     BusinessError::invalid("VALIDATION_FAILED", "A withdrawal reason is required.")
                 })?
@@ -2370,6 +2576,14 @@ async fn shared_messaging_content(
     .await
 }
 
+async fn shared_talent_content(
+    State(state): State<Arc<AttachmentReadHttpState>>,
+    Path((slug, link_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Talent).await
+}
+
 async fn shared_incident_content(
     State(state): State<Arc<AttachmentReadHttpState>>,
     Path((slug, link_id)): Path<(String, String)>,
@@ -2405,6 +2619,7 @@ async fn shared_generic_content(
 enum PrivateContentOwner {
     SupplierBill,
     Messaging,
+    Talent,
     Incident,
     Ticket,
     Brand,
@@ -2456,6 +2671,7 @@ async fn shared_private_content(
             PrivateContentOwner::Messaging => {
                 target.backend.shared_messaging_content(request).await
             }
+            PrivateContentOwner::Talent => target.backend.shared_talent_content(request).await,
             PrivateContentOwner::Incident => target.backend.shared_incident_content(request).await,
             PrivateContentOwner::Ticket => target.backend.shared_ticket_content(request).await,
             PrivateContentOwner::Brand => target.backend.shared_brand_content(request).await,
@@ -3047,6 +3263,26 @@ mod tests {
         format!(
             "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: erpx=session\r\nConnection: close\r\n\r\n"
         )
+    }
+
+    #[test]
+    fn create_set_bounds_count_unicode_scalars() {
+        let mut body = CreateSetBody {
+            target_type: "asset".into(),
+            target_id: "ก".repeat(180),
+            component_kind: "record".into(),
+            component_ref: None,
+            purpose_key: "manual".into(),
+            expected_target_version: 1,
+        };
+        assert!(validate_create_set(&body).is_ok());
+        body.target_id = "\u{1F600}".repeat(181);
+        assert!(validate_create_set(&body).is_err());
+        body.target_id = "record-1".into();
+        body.purpose_key = "ก".repeat(80);
+        assert!(validate_create_set(&body).is_ok());
+        body.purpose_key = "ก".repeat(81);
+        assert!(validate_create_set(&body).is_err());
     }
 
     #[tokio::test]

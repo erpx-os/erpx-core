@@ -22,6 +22,17 @@ use crate::domain::target_command::{
 use crate::domain::target_pricing::month_bounds;
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 
+#[derive(Clone, Copy, Debug)]
+pub struct AssignInsert<'a> {
+    pub assignment: &'a ValidatedAssignment,
+    pub holding: &'a HoldingId,
+    pub price_id: &'a str,
+    pub service_started_at: i64,
+    pub actor: &'a BillingActor,
+    pub reason: &'a str,
+    pub now: TimestampMillis,
+}
+
 pub trait AssignTargetRepository: Send {
     type Error: From<BusinessError> + Send;
 
@@ -71,13 +82,7 @@ pub trait AssignTargetRepository: Send {
 
     fn insert_assignment<'a>(
         &'a mut self,
-        assignment: &'a ValidatedAssignment,
-        holding: &'a HoldingId,
-        price_id: &'a str,
-        service_started_at: i64,
-        actor: &'a BillingActor,
-        reason: &'a str,
-        now: TimestampMillis,
+        insert: AssignInsert<'a>,
     ) -> BillingFuture<'a, bool, Self::Error>;
 
     fn increment_account_version<'a>(
@@ -176,15 +181,15 @@ pub async fn execute_assign_target<R: AssignTargetRepository>(
         now.get().max(bounds.0)
     };
     if !repository
-        .insert_assignment(
-            &validated,
-            target,
-            &price.id,
+        .insert_assignment(AssignInsert {
+            assignment: &validated,
+            holding: target,
+            price_id: &price.id,
             service_started_at,
             actor,
-            js_trim(&command.reason),
+            reason: js_trim(&command.reason),
             now,
-        )
+        })
         .await?
     {
         return Err(assignment_exists().into());
