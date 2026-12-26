@@ -1989,29 +1989,261 @@ fn rove(current: usize, count: usize, key: &Key) -> Option<usize> {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DomFocus {
+    Focused,
+    Disabled,
+    Missing,
+    Unknown,
+}
+
 #[cfg(target_arch = "wasm32")]
-fn focus_id(id: &str) {
-    use web_sys::wasm_bindgen::JsCast;
-    if let Some(el) = web_sys::window()
+fn dom_el(id: &str) -> Option<web_sys::Element> {
+    web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id(id))
-    {
-        if !el.has_attribute("disabled") {
-            if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
-                let _ = el.focus();
-            }
-        }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_dom(id: &str) -> DomFocus {
+    use web_sys::wasm_bindgen::JsCast;
+    let Some(el) = dom_el(id) else {
+        return DomFocus::Missing;
+    };
+    if el.has_attribute("disabled") {
+        return DomFocus::Disabled;
     }
+    let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() else {
+        return DomFocus::Missing;
+    };
+    if el.focus().is_ok() {
+        DomFocus::Focused
+    } else {
+        DomFocus::Missing
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_dom(_id: &str) -> DomFocus {
+    DomFocus::Unknown
+}
+
+#[cfg(target_arch = "wasm32")]
+fn dom_probe(id: &str) -> DomFocus {
+    match dom_el(id) {
+        None => DomFocus::Missing,
+        Some(el) if el.has_attribute("disabled") => DomFocus::Disabled,
+        Some(_) => DomFocus::Focused,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dom_probe(_id: &str) -> DomFocus {
+    DomFocus::Unknown
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_id(id: &str) {
+    let _ = focus_dom(id);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn focus_id(_id: &str) {}
 
-fn close_drawer(mut drawer: Signal<bool>) {
-    let open = *drawer.read();
-    if open {
+#[derive(Default)]
+struct FocusMounts {
+    mounted: std::collections::HashMap<String, std::rc::Rc<dioxus::html::MountedData>>,
+    pending: Option<String>,
+    stamp: u64,
+    closed: bool,
+}
+
+fn mount_take_pending(
+    mounts: &mut FocusMounts,
+    id: &str,
+    data: std::rc::Rc<dioxus::html::MountedData>,
+) -> bool {
+    mounts.mounted.insert(id.to_owned(), data);
+    if mounts.pending.as_deref() == Some(id) {
+        mounts.pending = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn focus_take_mount(
+    mounts: &mut FocusMounts,
+    id: &str,
+) -> Option<std::rc::Rc<dioxus::html::MountedData>> {
+    match mounts.mounted.get(id) {
+        Some(data) => {
+            if mounts.pending.as_deref() == Some(id) {
+                mounts.pending = None;
+            }
+            Some(data.clone())
+        }
+        None => {
+            mounts.pending = Some(id.to_owned());
+            None
+        }
+    }
+}
+
+fn evict_stale_mount(
+    mounts: &mut FocusMounts,
+    id: &str,
+    data: &std::rc::Rc<dioxus::html::MountedData>,
+) -> bool {
+    match mounts.mounted.get(id) {
+        Some(current) if std::rc::Rc::ptr_eq(current, data) => {
+            mounts.mounted.remove(id);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn forget_focus_mounts(mounts: &mut FocusMounts, ids: &[&str]) {
+    for id in ids {
+        mounts.mounted.remove(*id);
+    }
+    if mounts
+        .pending
+        .as_deref()
+        .is_some_and(|pending| ids.contains(&pending))
+    {
+        mounts.pending = None;
+    }
+}
+
+fn register_focus_mount(
+    mut mounts: Signal<FocusMounts>,
+    id: &str,
+    evt: dioxus::html::MountedEvent,
+) {
+    let data = evt.data();
+    let take = {
+        let mut guard = mounts.write();
+        mount_take_pending(&mut guard, id, data.clone())
+    };
+    if take && dom_probe(id) != DomFocus::Disabled {
+        let owned = id.to_owned();
+        spawn(async move {
+            if data.set_focus(true).await.is_err() {
+                let mut guard = mounts.write();
+                evict_stale_mount(&mut guard, &owned, &data);
+            }
+        });
+    }
+}
+
+fn focus_target(mut mounts: Signal<FocusMounts>, id: &str) {
+    if DRAWER_IDS.contains(&id) && mounts.read().closed {
+        return;
+    }
+    match focus_dom(id) {
+        DomFocus::Focused => {
+            let mut guard = mounts.write();
+            if guard.pending.as_deref() == Some(id) {
+                guard.pending = None;
+            }
+            return;
+        }
+        DomFocus::Disabled => return,
+        DomFocus::Missing | DomFocus::Unknown => {}
+    }
+    let hit = {
+        let mut guard = mounts.write();
+        focus_take_mount(&mut guard, id)
+    };
+    if let Some(data) = hit {
+        let owned = id.to_owned();
+        spawn(async move {
+            if data.set_focus(true).await.is_err() {
+                let mut guard = mounts.write();
+                evict_stale_mount(&mut guard, &owned, &data);
+            }
+        });
+    }
+}
+
+const DRAWER_IDS: [&str; 4] = [
+    DRAWER_CLOSE_ID,
+    DRAWER_CANCEL_ID,
+    DRAWER_RETRY_ID,
+    DRAWER_DONE_ID,
+];
+
+fn open_mounts(mounts: &mut FocusMounts) -> u64 {
+    mounts.stamp += 1;
+    mounts.closed = false;
+    mounts.stamp
+}
+
+fn open_drawer(mut mounts: Signal<FocusMounts>) -> u64 {
+    let mut guard = mounts.write();
+    open_mounts(&mut guard)
+}
+
+fn focus_deferred(mounts: Signal<FocusMounts>, stamp: u64, id: &str) {
+    if mounts.read().stamp == stamp {
+        focus_target(mounts, id);
+    }
+}
+
+fn pick_return(probe: DomFocus, has_review: bool, preferred: &str) -> &'static str {
+    if preferred != REVIEW_ID {
+        return TASKS_ID;
+    }
+    match probe {
+        DomFocus::Focused => REVIEW_ID,
+        DomFocus::Disabled | DomFocus::Missing => TASKS_ID,
+        DomFocus::Unknown => {
+            if has_review {
+                REVIEW_ID
+            } else {
+                TASKS_ID
+            }
+        }
+    }
+}
+
+fn shut_mounts(mounts: &mut FocusMounts) {
+    mounts.stamp += 1;
+    mounts.closed = true;
+    forget_focus_mounts(mounts, &DRAWER_IDS);
+    if mounts.pending.as_deref() == Some(REVIEW_ID) {
+        mounts.pending = None;
+    }
+}
+
+fn close_mounts(mounts: &mut FocusMounts, preferred: &str) -> &'static str {
+    shut_mounts(mounts);
+    let target = pick_return(
+        dom_probe(REVIEW_ID),
+        mounts.mounted.contains_key(REVIEW_ID),
+        preferred,
+    );
+    if target == TASKS_ID && preferred == REVIEW_ID {
+        mounts.mounted.remove(REVIEW_ID);
+    }
+    target
+}
+
+fn close_focus(mut mounts: Signal<FocusMounts>, preferred: &str) {
+    let target = {
+        let mut guard = mounts.write();
+        close_mounts(&mut guard, preferred)
+    };
+    focus_target(mounts, target);
+}
+
+fn close_drawer(mut drawer: Signal<bool>, mounts: Signal<FocusMounts>) {
+    if *drawer.read() {
         drawer.set(false);
-        focus_id(REVIEW_ID);
+        close_focus(mounts, REVIEW_ID);
     }
 }
 
@@ -2174,6 +2406,7 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
     mut drawer: Signal<bool>,
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
+    mounts: Signal<FocusMounts>,
 ) {
     let title = snapshot(state.read().0.items())
         .into_iter()
@@ -2200,11 +2433,12 @@ fn complete_task<P: erpx_client::InboxPort + 'static>(
             selected.set(next);
             drawer.set(false);
             if was_open {
-                if rows.iter().any(|row| !row.done && row.id != id) {
-                    focus_id(REVIEW_ID);
+                let preferred = if rows.iter().any(|row| !row.done && row.id != id) {
+                    REVIEW_ID
                 } else {
-                    focus_id(TASKS_ID);
-                }
+                    TASKS_ID
+                };
+                close_focus(mounts, preferred);
             }
             error.set(None);
             notice.set(Some(format!("Task read · {title}")));
@@ -31409,6 +31643,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let mut sum_focus = use_signal(|| 0usize);
     let mut area_focus = use_signal(|| 0usize);
     let mut sec_focus = use_signal(|| 0usize);
+    let mut focus_mounts = use_signal(|| FocusMounts::default());
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
     let land = landing(state.read().0.work_context(), state.read().0.preference());
@@ -31956,6 +32191,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 gone.set(None);
                 notice.set(None);
                 drawer_open.set(false);
+                {
+                    let mut guard = focus_mounts.write();
+                    shut_mounts(&mut guard);
+                }
                 cancel_link(want, link_pages, link_stamp);
                 let (land_now, land_rev_now) = {
                     let guard = state.read();
@@ -32454,7 +32693,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     if pending_switch.peek().is_some() {
                         pending_switch.set(None);
                     } else {
-                        close_drawer(drawer_open);
+                        close_drawer(drawer_open, focus_mounts);
                     }
                 }
             },
@@ -32510,7 +32749,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         if let Some(i) = rove(current, ctx_ids.len(), &key) {
                             evt.prevent_default();
                             ctx_focus.set(i);
-                            focus_id(&ctx_ids[i]);
+                            focus_target(focus_mounts, &ctx_ids[i]);
                         }
                     },
                     button {
@@ -32518,11 +32757,12 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         class: if area_now.is_none() { "fx-tile fx-tile-active" } else { "fx-tile" },
                         aria_pressed: if area_now.is_none() { "true" } else { "false" },
                         aria_label: "Open area: All tasks",
+                        onmounted: move |evt| register_focus_mount(focus_mounts, "fx-tile-ctx-0", evt),
                         onfocus: move |_| ctx_focus.set(0),
                         onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                             cancel_link(want, link_pages, link_stamp);
                             area.set(None);
-                            focus_id(TASKS_ID);
+                            focus_target(focus_mounts, TASKS_ID);
                         }),
                         span { class: "fx-tile-label", "All tasks" }
                         if let Some(label) = &workspace {
@@ -32537,6 +32777,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             class: if area_now.as_deref() == Some(item.term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
                             aria_pressed: if area_now.as_deref() == Some(item.term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {item.label}",
+                            onmounted: move |evt| register_focus_mount(focus_mounts, &format!("fx-tile-ctx-{}", i + 1), evt),
                             onfocus: move |_| ctx_focus.set(i + 1),
                             onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                 cancel_link(want, link_pages, link_stamp);
@@ -32555,7 +32796,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 crm_port.set(live_crm_port(state.read().3.clone()));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(item.term.clone()));
-                                focus_id(TASKS_ID);
+                                focus_target(focus_mounts, TASKS_ID);
                             }),
                             span { class: "fx-tile-label", "{item.label}" }
                             span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
@@ -32570,13 +32811,14 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     if let Some(i) = rove(current, sum_ids.len(), &key) {
                         evt.prevent_default();
                         sum_focus.set(i);
-                        focus_id(sum_ids[i]);
+                        focus_target(focus_mounts, sum_ids[i]);
                     }
                 },
                 button {
                     id: sum_ids[0],
                     class: if *filter.read() == Filter::Open { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::Open { "true" } else { "false" },
+                    onmounted: move |evt| register_focus_mount(focus_mounts, sum_ids[0], evt),
                     onfocus: move |_| sum_focus.set(0),
                     onclick: move |_| {
                         cancel_link(want, link_pages, link_stamp);
@@ -32592,6 +32834,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     id: sum_ids[1],
                     class: if *filter.read() == Filter::Done { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::Done { "true" } else { "false" },
+                    onmounted: move |evt| register_focus_mount(focus_mounts, sum_ids[1], evt),
                     onfocus: move |_| sum_focus.set(1),
                     onclick: move |_| {
                         cancel_link(want, link_pages, link_stamp);
@@ -32607,6 +32850,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     id: sum_ids[2],
                     class: if *filter.read() == Filter::All { "fx-tile fx-tile-active" } else { "fx-tile" },
                     aria_pressed: if *filter.read() == Filter::All { "true" } else { "false" },
+                    onmounted: move |evt| register_focus_mount(focus_mounts, sum_ids[2], evt),
                     onfocus: move |_| sum_focus.set(2),
                     onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                         cancel_link(want, link_pages, link_stamp);
@@ -32657,7 +32901,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 record_details_denied.set(false);
                                 area.set(None);
                                 gone.set(None);
-                                focus_id(TASKS_ID);
+                                focus_target(focus_mounts, TASKS_ID);
                             }),
                             "View all tasks"
                         }
@@ -32669,7 +32913,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                     onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                         area.set(Some(start.clone()));
                                         gone.set(None);
-                                        focus_id(TASKS_ID);
+                                        focus_target(focus_mounts, TASKS_ID);
                                     }),
                                     "Go to {label}"
                                 }
@@ -32686,7 +32930,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         if let Some(i) = rove(current, area_ids.len(), &key) {
                             evt.prevent_default();
                             area_focus.set(i);
-                            focus_id(&area_ids[i]);
+                            focus_target(focus_mounts, &area_ids[i]);
                         }
                     },
                     for (i, (term, label, count, caption)) in areas.clone().into_iter().enumerate() {
@@ -32696,6 +32940,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             class: if area_now.as_deref() == Some(term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
+                            onmounted: move |evt| register_focus_mount(focus_mounts, &format!("fx-tile-area-{i}"), evt),
                             onfocus: move |_| area_focus.set(i),
                             onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                 cancel_link(want, link_pages, link_stamp);
@@ -32714,7 +32959,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 crm_port.set(live_crm_port(state.read().3.clone()));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
-                                focus_id(TASKS_ID);
+                                focus_target(focus_mounts, TASKS_ID);
                             }),
                             span { class: "fx-tile-label", "{label}" }
                             span { class: "fx-tile-value", "{count}" }
@@ -32733,7 +32978,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         if let Some(i) = rove(current, sec_ids.len(), &key) {
                             evt.prevent_default();
                             sec_focus.set(i);
-                            focus_id(&sec_ids[i]);
+                            focus_target(focus_mounts, &sec_ids[i]);
                         }
                     },
                     for (i, (term, label, caption)) in secs.clone().into_iter().enumerate() {
@@ -32743,6 +32988,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             class: if area_now.as_deref() == Some(term.as_str()) { "fx-tile fx-tile-active" } else { "fx-tile" },
                             aria_pressed: if area_now.as_deref() == Some(term.as_str()) { "true" } else { "false" },
                             aria_label: "Open area: {label}",
+                            onmounted: move |evt| register_focus_mount(focus_mounts, &format!("fx-tile-sec-{i}"), evt),
                             onfocus: move |_| sec_focus.set(i),
                             onclick: guarded_switch(dirty, pending_switch, switch_scope.clone(), move || {
                                 cancel_link(want, link_pages, link_stamp);
@@ -32761,7 +33007,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 crm_port.set(live_crm_port(state.read().3.clone()));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
-                                focus_id(TASKS_ID);
+                                focus_target(focus_mounts, TASKS_ID);
                             }),
                             span { class: "fx-tile-label", "{label}" }
                             span { class: "fx-tile-caption", "{caption}" }
@@ -32966,7 +33212,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
-                        h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
+                        h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", onmounted: move |evt| register_focus_mount(focus_mounts, TASKS_ID, evt), "Tasks" }
                         p { class: "fx-muted fx-inbox-meta", "{meta}" }
                         if let Some(line) = checked_line.clone() {
                             p { class: "fx-muted fx-last-checked", "{line}" }
@@ -33117,7 +33363,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                     gone.set(None);
                                     cancel_link(want, link_pages, link_stamp);
                                     if let Some(id) = next {
-                                        focus_id(&row_id(id));
+                                        focus_target(focus_mounts, &row_id(id));
                                     }
                                 }
                                 Key::Named(NamedKey::ArrowUp) => {
@@ -33155,7 +33401,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                     gone.set(None);
                                     cancel_link(want, link_pages, link_stamp);
                                     if let Some(id) = next {
-                                        focus_id(&row_id(id));
+                                        focus_target(focus_mounts, &row_id(id));
                                     }
                                 }
                                 Key::Named(NamedKey::Home) => {
@@ -33165,7 +33411,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                         selected.set(Some(id));
                                         gone.set(None);
                                         cancel_link(want, link_pages, link_stamp);
-                                        focus_id(&row_id(id));
+                                        focus_target(focus_mounts, &row_id(id));
                                     }
                                 }
                                 Key::Named(NamedKey::End) => {
@@ -33175,7 +33421,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                         selected.set(Some(id));
                                         gone.set(None);
                                         cancel_link(want, link_pages, link_stamp);
-                                        focus_id(&row_id(id));
+                                        focus_target(focus_mounts, &row_id(id));
                                     }
                                 }
                                 _ => {}
@@ -33185,6 +33431,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             li { key: "{row.id}",
                                 button {
                                     id: row_id(row.id),
+                                    onmounted: move |evt| { let rid = row_id(row.id); register_focus_mount(focus_mounts, &rid, evt) },
                                     class: if Some(row.id) == active_id { "fx-row fx-row-selected" } else { "fx-row" },
                                     aria_current: if Some(row.id) == active_id { "true" } else { "false" },
                                     aria_label: format!("{}, {}, {}", row.title, row.context, if row.done { "Read" } else if row.pending { "Pending" } else { "Open" }),
@@ -33292,7 +33539,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 disabled: active_done || active_pending,
                                 onclick: move |_| {
                                     if let Some(id) = active_id {
-                                        complete_task(state, id, false, selected, drawer_open, error, notice);
+                                        complete_task(state, id, false, selected, drawer_open, error, notice, focus_mounts);
                                     }
                                 },
                                 if active_done { "Read" } else { "Mark read" }
@@ -33303,7 +33550,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                     class: "fx-btn fx-btn-ghost",
                                     aria_label: "Retry mark read: {active_title}",
                                     onclick: move |_| {
-                                        complete_task(state, id, true, selected, drawer_open, error, notice);
+                                        complete_task(state, id, true, selected, drawer_open, error, notice, focus_mounts);
                                     },
                                     "Retry"
                                 }
@@ -33312,10 +33559,12 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 id: REVIEW_ID,
                                 class: "fx-btn fx-btn-ghost",
                                 disabled: active_id.is_none(),
+                                onmounted: move |evt| register_focus_mount(focus_mounts, REVIEW_ID, evt),
                                 onclick: move |_| {
                                     error.set(None);
                                     drawer_open.set(true);
-                                    defer_after_paints(move || focus_id(DRAWER_CLOSE_ID));
+                                    let stamp = open_drawer(focus_mounts);
+                                    defer_after_paints(move || focus_deferred(focus_mounts, stamp, DRAWER_CLOSE_ID));
                                     drawer_focus.set(0);
                                 },
                                 "Review task"
@@ -33329,7 +33578,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
-                    onclick: move |_| close_drawer(drawer_open),
+                    onclick: move |_| close_drawer(drawer_open, focus_mounts),
                 }
                 aside {
                     class: "fx-drawer",
@@ -33338,7 +33587,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     aria_label: "Review task",
                     onkeydown: move |evt| {
                         if evt.key() == Key::Named(NamedKey::Escape) {
-                            close_drawer(drawer_open);
+                            close_drawer(drawer_open, focus_mounts);
                         }
                         if evt.key() == Key::Named(NamedKey::Tab) {
                             evt.prevent_default();
@@ -33354,7 +33603,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             );
                             drawer_focus.set(next);
                             if let Some(id) = targets.get(next) {
-                                focus_id(id);
+                                focus_target(focus_mounts, id);
                             }
                         }
                     },
@@ -33368,8 +33617,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             id: DRAWER_CLOSE_ID,
                             aria_label: "Close review",
                             autofocus: true,
+                            onmounted: move |evt| register_focus_mount(focus_mounts, DRAWER_CLOSE_ID, evt),
                             onfocus: move |_| drawer_focus.set(0),
-                            onclick: move |_| close_drawer(drawer_open),
+                            onclick: move |_| close_drawer(drawer_open, focus_mounts),
                             "×"
                         }
                     }
@@ -33393,8 +33643,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         button {
                             class: "fx-btn fx-btn-ghost",
                             id: DRAWER_CANCEL_ID,
+                            onmounted: move |evt| register_focus_mount(focus_mounts, DRAWER_CANCEL_ID, evt),
                             onfocus: move |_| drawer_focus.set(1),
-                            onclick: move |_| close_drawer(drawer_open),
+                            onclick: move |_| close_drawer(drawer_open, focus_mounts),
                             "Cancel"
                         }
                         if let Some(id) = retry_target {
@@ -33402,9 +33653,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 class: "fx-btn fx-btn-ghost",
                                 id: DRAWER_RETRY_ID,
                                 aria_label: "Retry mark read: {active_title}",
+                                onmounted: move |evt| register_focus_mount(focus_mounts, DRAWER_RETRY_ID, evt),
                                 onfocus: move |_| drawer_focus.set(2),
                                 onclick: move |_| {
-                                    complete_task(state, id, true, selected, drawer_open, error, notice);
+                                    complete_task(state, id, true, selected, drawer_open, error, notice, focus_mounts);
                                 },
                                 "Retry"
                             }
@@ -33413,10 +33665,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             class: "fx-btn fx-btn-primary",
                             id: DRAWER_DONE_ID,
                             disabled: active_done || active_pending,
+                            onmounted: move |evt| register_focus_mount(focus_mounts, DRAWER_DONE_ID, evt),
                             onfocus: move |_| drawer_focus.set(if active_pending { 3 } else { 2 }),
                             onclick: move |_| {
                                 if let Some(id) = active_id {
-                                    complete_task(state, id, false, selected, drawer_open, error, notice);
+                                    complete_task(state, id, false, selected, drawer_open, error, notice, focus_mounts);
                                 }
                             },
                             if active_done { "Read" } else { "Mark read" }
@@ -40817,6 +41070,168 @@ mod tests {
         assert_eq!(row_id(42), "fx-row-42");
     }
 
+    fn mounted_data() -> std::rc::Rc<dioxus::html::MountedData> {
+        std::rc::Rc::new(dioxus::html::MountedData::new(()))
+    }
+
+    #[test]
+    fn focus_mount_pending_is_consumed_by_the_next_mount_of_the_same_id() {
+        let mut mounts = FocusMounts::default();
+        assert!(focus_take_mount(&mut mounts, "fx-row-1").is_none());
+        assert_eq!(mounts.pending.as_deref(), Some("fx-row-1"));
+        assert!(mount_take_pending(&mut mounts, "fx-row-1", mounted_data()));
+        assert!(mounts.pending.is_none());
+        assert!(mounts.mounted.contains_key("fx-row-1"));
+        assert!(focus_take_mount(&mut mounts, "fx-row-1").is_some());
+    }
+
+    #[test]
+    fn focus_mount_miss_keeps_only_the_latest_pending_target() {
+        let mut mounts = FocusMounts::default();
+        assert!(focus_take_mount(&mut mounts, "fx-row-1").is_none());
+        assert!(focus_take_mount(&mut mounts, "fx-row-2").is_none());
+        assert_eq!(mounts.pending.as_deref(), Some("fx-row-2"));
+        assert!(mount_take_pending(&mut mounts, "fx-row-2", mounted_data()));
+        assert!(!mount_take_pending(&mut mounts, "fx-row-1", mounted_data()));
+        assert!(mounts.pending.is_none());
+    }
+
+    #[test]
+    fn focus_mount_remount_replaces_the_stale_handle_for_the_same_id() {
+        let mut mounts = FocusMounts::default();
+        let first = mounted_data();
+        let second = mounted_data();
+        assert!(!mount_take_pending(&mut mounts, "fx-review", first.clone()));
+        assert!(!mount_take_pending(
+            &mut mounts,
+            "fx-review",
+            second.clone()
+        ));
+        let hit = focus_take_mount(&mut mounts, "fx-review").expect("mount");
+        assert!(std::rc::Rc::ptr_eq(&hit, &second));
+    }
+
+    #[test]
+    fn focus_mount_evicts_only_the_stale_handle_it_failed_on() {
+        let mut mounts = FocusMounts::default();
+        let first = mounted_data();
+        let second = mounted_data();
+        assert!(!mount_take_pending(&mut mounts, "fx-review", first.clone()));
+        assert!(!mount_take_pending(
+            &mut mounts,
+            "fx-review",
+            second.clone()
+        ));
+        assert!(!evict_stale_mount(&mut mounts, "fx-review", &first));
+        assert!(mounts.mounted.contains_key("fx-review"));
+        assert!(evict_stale_mount(&mut mounts, "fx-review", &second));
+        assert!(!mounts.mounted.contains_key("fx-review"));
+    }
+
+    #[test]
+    fn forget_focus_mounts_drops_drawer_handles_and_their_pending_request() {
+        let mut mounts = FocusMounts::default();
+        assert!(!mount_take_pending(
+            &mut mounts,
+            DRAWER_CLOSE_ID,
+            mounted_data()
+        ));
+        assert!(focus_take_mount(&mut mounts, DRAWER_DONE_ID).is_none());
+        forget_focus_mounts(&mut mounts, &DRAWER_IDS);
+        assert!(mounts.mounted.is_empty());
+        assert!(mounts.pending.is_none());
+    }
+
+    #[test]
+    fn pick_return_prefers_review_only_when_review_can_take_focus() {
+        assert_eq!(pick_return(DomFocus::Focused, false, REVIEW_ID), REVIEW_ID);
+        assert_eq!(pick_return(DomFocus::Disabled, true, REVIEW_ID), TASKS_ID);
+        assert_eq!(pick_return(DomFocus::Missing, true, REVIEW_ID), TASKS_ID);
+        assert_eq!(pick_return(DomFocus::Unknown, true, REVIEW_ID), REVIEW_ID);
+        assert_eq!(pick_return(DomFocus::Unknown, false, REVIEW_ID), TASKS_ID);
+        assert_eq!(pick_return(DomFocus::Focused, true, TASKS_ID), TASKS_ID);
+    }
+
+    #[test]
+    fn close_mounts_without_a_review_mount_returns_focus_to_tasks() {
+        let mut mounts = FocusMounts::default();
+        mounts.pending = Some(REVIEW_ID.to_owned());
+        assert_eq!(close_mounts(&mut mounts, REVIEW_ID), TASKS_ID);
+        assert!(mounts.pending.is_none());
+        assert!(mounts.closed);
+        assert_eq!(mounts.stamp, 1);
+    }
+
+    #[test]
+    fn close_mounts_with_a_review_mount_returns_focus_to_review() {
+        let mut mounts = FocusMounts::default();
+        assert!(!mount_take_pending(&mut mounts, REVIEW_ID, mounted_data()));
+        assert_eq!(close_mounts(&mut mounts, REVIEW_ID), REVIEW_ID);
+        assert!(mounts.mounted.contains_key(REVIEW_ID));
+    }
+
+    #[test]
+    fn shut_mounts_invalidates_deferred_open_focus_and_drops_drawer_state() {
+        let mut mounts = FocusMounts::default();
+        assert!(!mount_take_pending(
+            &mut mounts,
+            DRAWER_CLOSE_ID,
+            mounted_data()
+        ));
+        mounts.pending = Some(REVIEW_ID.to_owned());
+        shut_mounts(&mut mounts);
+        assert_eq!(mounts.stamp, 1);
+        assert!(mounts.closed);
+        assert!(mounts.mounted.is_empty());
+        assert!(mounts.pending.is_none());
+    }
+
+    #[test]
+    fn open_mounts_clears_the_closed_stale_deferred_focus_state() {
+        let mut mounts = FocusMounts::default();
+        shut_mounts(&mut mounts);
+        assert_eq!(open_mounts(&mut mounts), 2);
+        assert!(!mounts.closed);
+    }
+
+    #[test]
+    fn inbox_keyboard_focus_registers_mounts_and_requests_the_mounted_fallback() {
+        let source = include_str!("foundation.rs");
+        let screen_at = source.find("fn screen<").expect("screen");
+        let rest = &source[screen_at..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let view = &rest[..end];
+        assert_eq!(
+            view.matches("register_focus_mount(focus_mounts").count(),
+            14
+        );
+        assert_eq!(view.matches("focus_target(focus_mounts").count(), 15);
+        assert!(view.contains("register_focus_mount(focus_mounts, TASKS_ID, evt)"));
+        assert!(view.contains("register_focus_mount(focus_mounts, REVIEW_ID, evt)"));
+        assert!(view.contains("register_focus_mount(focus_mounts, DRAWER_CLOSE_ID, evt)"));
+        assert!(view.contains("register_focus_mount(focus_mounts, DRAWER_CANCEL_ID, evt)"));
+        assert!(view.contains("register_focus_mount(focus_mounts, DRAWER_RETRY_ID, evt)"));
+        assert!(view.contains("register_focus_mount(focus_mounts, DRAWER_DONE_ID, evt)"));
+        assert!(view.contains("focus_target(focus_mounts, &row_id(id))"));
+        assert!(view.contains("focus_target(focus_mounts, TASKS_ID)"));
+        assert!(view.contains("focus_target(focus_mounts, sum_ids[i])"));
+        assert!(view.contains(
+            "defer_after_paints(move || focus_deferred(focus_mounts, stamp, DRAWER_CLOSE_ID))"
+        ));
+        assert!(view.contains("open_drawer(focus_mounts)"));
+        assert!(source.contains("fn focus_dom(id: &str) -> DomFocus"));
+        assert!(source.contains("DomFocus::Disabled => return"));
+        assert!(source.contains("dom_probe(id) != DomFocus::Disabled"));
+        assert!(
+            source.contains("fn focus_deferred(mounts: Signal<FocusMounts>, stamp: u64, id: &str)")
+        );
+        assert!(
+            source.contains("fn close_focus(mut mounts: Signal<FocusMounts>, preferred: &str)")
+        );
+        assert!(source.contains("data.set_focus(true).await.is_err()"));
+        assert!(source.contains("evict_stale_mount(&mut guard, &owned, &data)"));
+    }
+
     #[test]
     fn drawer_targets_include_complete_only_while_the_task_is_open() {
         assert_eq!(
@@ -44710,6 +45125,7 @@ mod tests {
         let mut drawer_open = use_signal(|| true);
         let mut error = use_signal(|| None::<String>);
         let mut notice = use_signal(|| None::<String>);
+        let focus_mounts = use_signal(|| FocusMounts::default());
         let rows = snapshot(state.read().0.items());
         let selected_now = *selected.read();
         let active = rows.iter().find(|row| Some(row.id) == selected_now);
@@ -44744,12 +45160,12 @@ mod tests {
                 }
                 button {
                     aria_label: "Complete task",
-                    onclick: move |_| complete_task(state, 1, false, selected, drawer_open, error, notice),
+                    onclick: move |_| complete_task(state, 1, false, selected, drawer_open, error, notice, focus_mounts),
                     "Complete task"
                 }
                 button {
                     aria_label: "Close drawer",
-                    onclick: move |_| close_drawer(drawer_open),
+                    onclick: move |_| close_drawer(drawer_open, focus_mounts),
                     "Close drawer"
                 }
                 button {
@@ -44795,6 +45211,119 @@ mod tests {
         assert!(live.text().contains("Drawer open"), "{}", live.text());
         assert!(
             live.text().contains("Approve the March payroll run · Read"),
+            "{}",
+            live.text()
+        );
+    }
+
+    fn fc_focus_root(_props: ()) -> Element {
+        let mut drawer = use_signal(|| true);
+        let mounts = use_signal(|| FocusMounts::default());
+        rsx! {
+            p { "drawer:{drawer.read()} pending:{mounts.read().pending.as_deref().unwrap_or(\"-\")}" }
+            button {
+                aria_label: "FC close",
+                onclick: move |_| close_drawer(drawer, mounts),
+                "FC close"
+            }
+            button {
+                aria_label: "FC deferred open focus",
+                onclick: move |_| focus_target(mounts, DRAWER_CLOSE_ID),
+                "FC deferred"
+            }
+        }
+    }
+
+    #[test]
+    fn focus_close_without_review_mount_arms_tasks_not_review() {
+        let mut live = PanelLive::start(fc_focus_root, ());
+        assert!(live.text().contains("drawer:true"), "{}", live.text());
+        live.click("FC close");
+        assert!(live.text().contains("drawer:false"), "{}", live.text());
+        assert!(live.text().contains("pending:fx-tasks"), "{}", live.text());
+    }
+
+    #[test]
+    fn focus_deferred_open_after_close_arms_nothing() {
+        let mut live = PanelLive::start(fc_focus_root, ());
+        live.click("FC close");
+        assert!(
+            !live.text().contains("pending:fx-drawer-close"),
+            "{}",
+            live.text()
+        );
+        live.click("FC deferred open focus");
+        assert!(
+            !live.text().contains("pending:fx-drawer-close"),
+            "{}",
+            live.text()
+        );
+    }
+
+    #[test]
+    fn focus_deferred_open_without_close_arms_pending() {
+        let mut live = PanelLive::start(fc_focus_root, ());
+        live.click("FC deferred open focus");
+        assert!(
+            live.text().contains("pending:fx-drawer-close"),
+            "{}",
+            live.text()
+        );
+    }
+
+    fn fc_gen_root(_props: ()) -> Element {
+        let mut drawer = use_signal(|| false);
+        let mounts = use_signal(|| FocusMounts::default());
+        let mut stamp = use_signal(|| 0u64);
+        rsx! {
+            p { "drawer:{drawer.read()} pending:{mounts.read().pending.as_deref().unwrap_or(\"-\")}" }
+            button {
+                aria_label: "FC open",
+                onclick: move |_| {
+                    drawer.set(true);
+                    stamp.set(open_drawer(mounts));
+                },
+                "FC open"
+            }
+            button {
+                aria_label: "FC deferred",
+                onclick: move |_| focus_deferred(mounts, *stamp.read(), DRAWER_CLOSE_ID),
+                "FC deferred"
+            }
+            button {
+                aria_label: "FC close",
+                onclick: move |_| close_drawer(drawer, mounts),
+                "FC close"
+            }
+        }
+    }
+
+    #[test]
+    fn focus_deferred_with_stale_generation_arms_nothing() {
+        let mut live = PanelLive::start(fc_gen_root, ());
+        live.click("FC open");
+        live.click("FC deferred");
+        assert!(
+            live.text().contains("pending:fx-drawer-close"),
+            "{}",
+            live.text()
+        );
+        live.click("FC close");
+        assert!(
+            !live.text().contains("pending:fx-drawer-close"),
+            "{}",
+            live.text()
+        );
+        live.click("FC deferred");
+        assert!(
+            !live.text().contains("pending:fx-drawer-close"),
+            "{}",
+            live.text()
+        );
+        live.click("FC open");
+        live.click("FC deferred");
+        assert!(
+            live.text().contains("pending:fx-drawer-close"),
             "{}",
             live.text()
         );
