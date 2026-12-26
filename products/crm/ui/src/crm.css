@@ -41,6 +41,14 @@
 .crm-form-label{display:block;font-size:14px;font-weight:600;margin:12px 0}
 .crm-input{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box;margin-top:6px;padding:10px 12px;border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:8px;font-size:14px;font-family:inherit;color:var(--ui-ink-strong,#182534);background:var(--ui-card,#fff);min-height:var(--ui-control-height,44px);transition:border-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))}
 .crm-input:disabled{opacity:.55}
+.crm-picker-btn{text-align:left;cursor:pointer}
+.crm-picker-list{border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:8px;margin-top:4px;overflow:hidden;background:var(--ui-card,#fff)}
+.crm-picker-opt{display:block;width:100%;box-sizing:border-box;text-align:left;background:none;border:0;border-top:1px solid var(--ui-line,#dce2e9);padding:10px 12px;font-size:14px;font-family:inherit;color:inherit;cursor:pointer;min-height:var(--ui-control-height,44px)}
+.crm-picker-opt:first-child{border-top:0}
+.crm-picker-opt-on{background:var(--ui-blue-soft,#edf2fb)}
+.crm-picker-opt-sel{font-weight:650;box-shadow:inset 3px 0 0 var(--ui-brand,#2f69f5)}
+.crm-picker-btn:disabled{cursor:not-allowed}
+.crm-picker-opt:disabled{opacity:.55;cursor:not-allowed}
 .crm-done{padding:12px 0}
 .crm-area{resize:vertical;min-height:88px;font-family:inherit}
 .crm-eyebrow,.crm-title,.crm-muted,.crm-error,.crm-h2,.crm-tile-label,.crm-tile-value,.crm-tile-caption,.crm-row-title,.crm-row-sub,.crm-action,.crm-action-note,.crm-step,.crm-readiness li,.crm-field dt{overflow-wrap:anywhere}

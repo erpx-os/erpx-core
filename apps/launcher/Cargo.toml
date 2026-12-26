@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["blitz"]
-blitz = ["dioxus/native"]
+blitz = ["dioxus/native", "erpx-crm-product-ui/blitz"]
 web = ["dioxus/web"]
 
 [dependencies]

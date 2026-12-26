@@ -844,6 +844,37 @@ impl Live {
         );
     }
 
+    #[cfg(feature = "blitz")]
+    fn click_id(&mut self, html_id: &str) {
+        let id = self.tree.field_id(html_id);
+        self.dispatch(
+            "click",
+            id,
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+        );
+    }
+
+    fn open_branch(&mut self) {
+        #[cfg(feature = "blitz")]
+        self.click_id("crm-lead-branch");
+    }
+
+    fn choose_branch(&mut self, value: &str, label: &str) {
+        #[cfg(feature = "blitz")]
+        {
+            let _ = value;
+            if self.tree.buttons(label).is_empty() {
+                self.click_id("crm-lead-branch");
+            }
+            self.click(label);
+        }
+        #[cfg(not(feature = "blitz"))]
+        {
+            let _ = label;
+            self.choose("crm-lead-branch", value);
+        }
+    }
+
     fn enter(&mut self, html_id: &str) {
         let id = self.tree.field_id(html_id);
         self.dispatch(
@@ -1561,9 +1592,20 @@ fn lead_list_capture_is_behind_drawer_trigger_until_opened() {
 
 #[test]
 fn lead_capture_renders_branch_and_campaign_options() {
-    let rendered = render(capture_root, props(Fake::sample(), ""));
-    assert_has(&rendered, "Bangkok");
-    assert_has(&rendered, "EAST-EXPO · Spring expo");
+    #[cfg(feature = "blitz")]
+    {
+        let mut live = Live::start_capture_swap(Fake::sample());
+        assert!(!live.showing("Bangkok"));
+        live.open_branch();
+        assert!(live.showing("Bangkok"));
+        assert!(live.showing("EAST-EXPO · Spring expo"));
+    }
+    #[cfg(not(feature = "blitz"))]
+    {
+        let rendered = render(capture_root, props(Fake::sample(), ""));
+        assert_has(&rendered, "Bangkok");
+        assert_has(&rendered, "EAST-EXPO · Spring expo");
+    }
 }
 
 #[test]
@@ -1868,8 +1910,10 @@ fn lead_capture_actor_switch_discards_in_flight_old_context_and_submits_in_new_s
     old_gate.release();
     live.settle();
     assert!(!live.showing("Oldtown"));
+    live.open_branch();
     assert!(live.showing("Newtown"));
-    live.choose("crm-lead-branch", "new-branch");
+    assert!(!live.showing("Oldtown"));
+    live.choose_branch("new-branch", "Newtown");
     live.fill("crm-lead-title", "Expo inquiry");
     live.fill("crm-lead-contact", "Niran");
     live.fill("crm-lead-detail", "Interested in expansion");
@@ -1901,6 +1945,7 @@ fn lead_capture_actor_switch_discards_in_flight_old_error() {
     old_gate.release();
     live.settle();
     assert!(!live.showing("Old session denied"));
+    live.open_branch();
     assert!(!live.showing("Oldtown"));
     assert!(live.showing("Newtown"));
 }

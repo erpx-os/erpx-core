@@ -9,6 +9,9 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[features]
+blitz = ["erpx-client/blitz"]
+
 [dependencies]
 dioxus = { workspace = true }
 erpx-client = { path = "../../../platform/client" }

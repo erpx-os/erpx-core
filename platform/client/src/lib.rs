@@ -10,6 +10,10 @@ pub use http::{
 };
 pub use outbox::{Draft, Entry, Fact, MemStore, Outbox, Plan, Queued, State, Store};
 
+pub const BLITZ: bool = cfg!(feature = "blitz");
+pub const DATE_INPUT_TYPE: &str = if BLITZ { "text" } else { "date" };
+pub const DATE_INPUT_PLACEHOLDER: &str = "YYYY-MM-DD";
+
 #[cfg(target_arch = "wasm32")]
 pub use http::Browser;
 
@@ -1241,8 +1245,9 @@ impl<P: InboxPort> Inbox<P> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApiMatch, CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, Context,
-        ContextIdentity, DESTINATION_HEADER, HEADER_NAMES, Inbox, InboxPort, Item, MODULE_HEADER,
+        ApiMatch, BLITZ, CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, Context,
+        ContextIdentity, DATE_INPUT_PLACEHOLDER, DATE_INPUT_TYPE, DESTINATION_HEADER,
+        HEADER_NAMES, Inbox, InboxPort, Item, MODULE_HEADER,
         MemoryInbox, PROOF_HEADER, Preference, RECEIPT_VERSION_HEADER, REQUESTED_COMPANY_HEADER,
         Section, SessionPort, WorkContext, fingerprint_matches, lease_expired_at, negotiate_api,
         negotiate_server_api, new_intent_nonce, now_ms, normalize_fingerprint, slug_for_host,
@@ -1258,6 +1263,12 @@ mod tests {
         let mut stub = Stub;
         assert!(!stub.signed_out());
         assert!(stub.sign_out().is_err());
+    }
+
+    #[test]
+    fn date_input_type_matches_active_renderer() {
+        assert_eq!(DATE_INPUT_TYPE, if BLITZ { "text" } else { "date" });
+        assert_eq!(DATE_INPUT_PLACEHOLDER, "YYYY-MM-DD");
     }
 
     #[test]

@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use erpx_client::{DATE_INPUT_PLACEHOLDER, DATE_INPUT_TYPE};
+
 use crate::port::{
     Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityCreate,
     ActivityReassign, ActivityReassignContext,
     ActivityPage, ActivityRecipient, AttachmentAccountPolicy, AttachmentAccountQuery,
     AttachmentOpportunityPolicy, AttachmentOpportunityQuery, CalendarLeadFact,
     CalendarLeadFactsQuery, CaptureCampaign,
-    CaptureContext, CaseEvent, CrmError, CrmPort,
+    CaptureBranch, CaptureContext, CaseEvent, CrmError, CrmPort,
     GuestHistory, GuestStay, Identities, IdentityAccount, IdentityAccountCreate,
     IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
@@ -7969,6 +7971,225 @@ impl PartialEq for CapturePort {
     }
 }
 
+#[cfg(any(feature = "blitz", test))]
+fn pick_step(current: usize, count: usize, key: &Key) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => {
+            Some(if current + 1 >= count { 0 } else { current + 1 })
+        }
+        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => {
+            Some(if current == 0 || current >= count {
+                count - 1
+            } else {
+                current - 1
+            })
+        }
+        Key::Named(NamedKey::Home) => Some(0),
+        Key::Named(NamedKey::End) => Some(count - 1),
+        _ => None,
+    }
+}
+
+#[cfg(any(feature = "blitz", test))]
+fn pick_index(branches: &[CaptureBranch], value: &str) -> usize {
+    branches
+        .iter()
+        .position(|item| item.id == value)
+        .map(|index| index + 1)
+        .unwrap_or(0)
+}
+
+#[cfg(any(feature = "blitz", test))]
+fn pick_value<'a>(branches: &'a [CaptureBranch], index: usize) -> &'a str {
+    match index.checked_sub(1).and_then(|i| branches.get(i)) {
+        Some(item) => item.id.as_str(),
+        None => "",
+    }
+}
+
+#[cfg(any(feature = "blitz", test))]
+fn pick_announce(shown: &str) -> String {
+    format!("Branch: {shown}")
+}
+
+#[cfg(any(feature = "blitz", test))]
+fn pick_descendant(open: bool, index: usize) -> Option<String> {
+    open.then(|| format!("crm-lead-branch-opt-{index}"))
+}
+
+#[cfg(any(feature = "blitz", test))]
+fn pick_class(index: usize, highlighted: usize, selected: usize) -> &'static str {
+    match (index == highlighted, index == selected) {
+        (true, true) => "crm-picker-opt crm-picker-opt-on crm-picker-opt-sel",
+        (true, false) => "crm-picker-opt crm-picker-opt-on",
+        (false, true) => "crm-picker-opt crm-picker-opt-sel",
+        (false, false) => "crm-picker-opt",
+    }
+}
+
+fn branch_label(item: &CaptureBranch) -> String {
+    if item.name.is_empty() {
+        item.id.clone()
+    } else {
+        item.name.clone()
+    }
+}
+
+#[component]
+fn BranchField(
+    branches: Vec<CaptureBranch>,
+    value: Signal<String>,
+    disabled: bool,
+) -> Element {
+    #[cfg(feature = "blitz")]
+    let field = {
+        let mut open = use_signal(|| false);
+        let mut hi = use_signal(|| 0usize);
+        let count = branches.len() + 1;
+        let value_now = value.read().clone();
+        let hi_now = (*hi.read()).min(count - 1);
+        let is_open = *open.read();
+        let shown_open = is_open && !disabled;
+        let shown = branches
+            .iter()
+            .find(|item| item.id == value_now.trim())
+            .map(branch_label)
+            .unwrap_or_else(|| "Choose branch".to_owned());
+        let current = pick_index(&branches, value_now.trim());
+        let mut opts: Vec<(usize, String, String)> =
+            vec![(0, String::new(), "Choose branch".to_owned())];
+        for (index, item) in branches.iter().enumerate() {
+            opts.push((index + 1, item.id.clone(), branch_label(item)));
+        }
+        let key_branches = branches.clone();
+        let key_value = value_now.clone();
+        let click_branches = branches.clone();
+        let click_value = value_now.clone();
+        rsx! {
+            div { class: "crm-picker",
+                button {
+                    id: "crm-lead-branch",
+                    class: "crm-input crm-picker-btn",
+                    r#type: "button",
+                    disabled: disabled,
+                    aria_label: pick_announce(&shown),
+                    aria_haspopup: "listbox",
+                    aria_expanded: if shown_open { "true" } else { "false" },
+                    aria_controls: "crm-lead-branch-list",
+                    aria_activedescendant: pick_descendant(shown_open, hi_now),
+                    onclick: move |_| {
+                        if !disabled {
+                            let now = *open.read();
+                            if !now {
+                                hi.set(pick_index(&click_branches, click_value.trim()));
+                            }
+                            open.set(!now);
+                        }
+                    },
+                    onkeydown: move |evt| {
+                        if !disabled {
+                            let key = evt.key();
+                            let base = if is_open {
+                                hi_now
+                            } else {
+                                pick_index(&key_branches, key_value.trim())
+                            };
+                            if let Some(next) = pick_step(base, count, &key) {
+                                evt.prevent_default();
+                                evt.stop_propagation();
+                                hi.set(next);
+                                open.set(true);
+                            } else if (matches!(key, Key::Named(NamedKey::Enter))
+                                || matches!(&key, Key::Character(text) if text.as_str() == " "))
+                                && !evt.is_auto_repeating()
+                            {
+                                evt.prevent_default();
+                                evt.stop_propagation();
+                                if *open.read() {
+                                    let mut held = value;
+                                    held.set(
+                                        pick_value(&key_branches, hi_now).to_owned(),
+                                    );
+                                    open.set(false);
+                                } else {
+                                    hi.set(pick_index(
+                                        &key_branches,
+                                        key_value.trim(),
+                                    ));
+                                    open.set(true);
+                                }
+                            } else if matches!(key, Key::Named(NamedKey::Escape)) && is_open
+                            {
+                                evt.prevent_default();
+                                evt.stop_propagation();
+                                open.set(false);
+                            }
+                        }
+                    },
+                    "{shown}"
+                }
+                if shown_open {
+                    div {
+                        class: "crm-picker-list",
+                        role: "listbox",
+                        id: "crm-lead-branch-list",
+                        aria_label: "Branch",
+                        for (idx, opt_value, opt_label) in opts {
+                            button {
+                                key: "{idx}",
+                                id: format!("crm-lead-branch-opt-{idx}"),
+                                class: pick_class(idx, hi_now, current),
+                                r#type: "button",
+                                role: "option",
+                                aria_selected: if idx == current {
+                                    "true"
+                                } else {
+                                    "false"
+                                },
+                                disabled: disabled,
+                                onclick: move |_| {
+                                    if !disabled {
+                                        let mut held = value;
+                                        held.set(opt_value.clone());
+                                        open.set(false);
+                                    }
+                                },
+                                "{opt_label}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    #[cfg(not(feature = "blitz"))]
+    let field = {
+        let value_now = value.read().clone();
+        rsx! {
+            select {
+                id: "crm-lead-branch",
+                class: "crm-input",
+                value: "{value_now}",
+                disabled: disabled,
+                onchange: move |event| {
+                    if !disabled {
+                        let mut held = value;
+                        held.set(event.value());
+                    }
+                },
+                option { value: "", "Choose branch" }
+                for item in branches.clone() {
+                    option { key: "{item.id}", value: "{item.id}", "{branch_label(&item)}" }
+                }
+            }
+        }
+    };
+    field
+}
+
 #[component]
 fn LeadCapturePanel(
     port: CapturePort,
@@ -8070,7 +8291,6 @@ pub fn LeadCapture(
     let locked = submitting || held_uncertain;
     let done_id = receipt.as_ref().map(|done| done.id.clone());
     let show_id = done_id.clone();
-    let branch_now = branch.read().clone();
     let title_now = title.read().clone();
     let contact_now = contact_name.read().clone();
     let detail_now = contact_detail.read().clone();
@@ -8221,18 +8441,10 @@ pub fn LeadCapture(
                         }
                         label { class: "crm-form-label", r#for: "crm-lead-branch",
                             "Branch"
-                            select {
-                                id: "crm-lead-branch",
-                                class: "crm-input",
-                                value: "{branch_now}",
+                            BranchField {
+                                branches: found.branches.clone(),
+                                value: branch,
                                 disabled: locked,
-                                onchange: move |event| branch.set(event.value()),
-                                option { value: "", "Choose branch" }
-                                for item in found.branches.clone() {
-                                    option { key: "{item.id}", value: "{item.id}",
-                                        if item.name.is_empty() { "{item.id}" } else { "{item.name}" }
-                                    }
-                                }
                             }
                         }
                         label { class: "crm-form-label", r#for: "crm-lead-account",
@@ -8356,7 +8568,8 @@ pub fn LeadCapture(
                             input {
                                 id: "crm-lead-due",
                                 class: "crm-input",
-                                type: "date",
+                                type: "{DATE_INPUT_TYPE}",
+                                placeholder: "{DATE_INPUT_PLACEHOLDER}",
                                 value: "{due_now}",
                                 disabled: locked,
                                 oninput: move |event| due.set(event.value()),
@@ -10750,7 +10963,8 @@ mod tests {
         work_kind_label, work_queue_label, work_row, work_rows, activity_work_counts,
         build_work_queue_filter, work_can_review, work_entries_for_queue, work_review_block,
         build_calendar_query, build_lead_create_linked, capture_accounts, capture_contacts,
-        capture_link_source,
+        capture_link_source, branch_label, pick_announce, pick_class, pick_descendant,
+        pick_index, pick_step, pick_value,
         calendar_mode_label, calendar_row, calendar_rows, CALENDAR_LIMIT,
         attachment_account_block, attachment_account_row, attachment_opportunity_block,
         attachment_opportunity_row, build_attachment_account_query,
@@ -13401,5 +13615,57 @@ mod tests {
                 "CRM access is denied for your role".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn branch_pick_step_wraps_and_jumps() {
+        use dioxus::prelude::{Key, NamedKey};
+        let down = Key::Named(NamedKey::ArrowDown);
+        let up = Key::Named(NamedKey::ArrowUp);
+        assert_eq!(pick_step(0, 3, &down), Some(1));
+        assert_eq!(pick_step(2, 3, &down), Some(0));
+        assert_eq!(pick_step(0, 3, &up), Some(2));
+        assert_eq!(pick_step(1, 3, &Key::Named(NamedKey::Home)), Some(0));
+        assert_eq!(pick_step(1, 3, &Key::Named(NamedKey::End)), Some(2));
+        assert_eq!(pick_step(1, 0, &down), None);
+        assert_eq!(pick_step(1, 3, &Key::Named(NamedKey::Enter)), None);
+    }
+
+    #[test]
+    fn branch_pick_index_value_and_label() {
+        let branches = vec![
+            CaptureBranch {
+                id: "b1".to_owned(),
+                name: "Bangkok".to_owned(),
+            },
+            CaptureBranch {
+                id: "b2".to_owned(),
+                name: String::new(),
+            },
+        ];
+        assert_eq!(pick_index(&branches, "b1"), 1);
+        assert_eq!(pick_index(&branches, "b2"), 2);
+        assert_eq!(pick_index(&branches, ""), 0);
+        assert_eq!(pick_index(&branches, "missing"), 0);
+        assert_eq!(pick_value(&branches, 0), "");
+        assert_eq!(pick_value(&branches, 1), "b1");
+        assert_eq!(pick_value(&branches, 2), "b2");
+        assert_eq!(pick_value(&branches, 9), "");
+        assert_eq!(branch_label(&branches[0]), "Bangkok");
+        assert_eq!(branch_label(&branches[1]), "b2");
+    }
+
+    #[test]
+    fn branch_pick_announce_descendant_and_class() {
+        assert_eq!(pick_announce("Bangkok"), "Branch: Bangkok");
+        assert_eq!(pick_announce("Choose branch"), "Branch: Choose branch");
+        assert_eq!(pick_descendant(false, 2), None);
+        assert_eq!(pick_descendant(true, 2), Some("crm-lead-branch-opt-2".to_owned()));
+        assert_eq!(pick_descendant(true, 0), Some("crm-lead-branch-opt-0".to_owned()));
+        assert_eq!(pick_class(1, 1, 1), "crm-picker-opt crm-picker-opt-on crm-picker-opt-sel");
+        assert_eq!(pick_class(1, 2, 1), "crm-picker-opt crm-picker-opt-sel");
+        assert_eq!(pick_class(2, 2, 1), "crm-picker-opt crm-picker-opt-on");
+        assert_eq!(pick_class(0, 2, 1), "crm-picker-opt");
+        assert_eq!(pick_class(0, 0, 0), "crm-picker-opt crm-picker-opt-on crm-picker-opt-sel");
     }
 }
