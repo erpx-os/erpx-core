@@ -36,7 +36,7 @@ async function atomic(path: string, value: unknown, exclusive=false) {
 export function testAdministratorUrl(value = process.env.ERPX_TEST_ADMIN_URL) {
   if (!value) throw new Error("TEST_DATABASE_ADMINISTRATOR_REQUIRED");
   const url = new URL(value);
-  if (url.hostname !== "127.0.0.1" || !["5432", "49152"].includes(url.port) || url.username !== "erpx_test_admin" || url.pathname !== "/postgres") throw new Error("LOCAL_TEST_DATABASE_REQUIRED");
+  if (!["postgres:", "postgresql:"].includes(url.protocol) || url.hostname !== "127.0.0.1" || !["5432", "49152"].includes(url.port) || url.username !== "erpx_test_admin" || url.pathname !== "/postgres" || url.search || url.hash) throw new Error("LOCAL_TEST_DATABASE_REQUIRED");
   return value;
 }
 export async function assertTestAdministrator(admin: Pool) {
@@ -117,7 +117,7 @@ export async function assertSuiteDatabaseIdentity(root: string, prefix: string, 
   const expected = `${prefix}_${slot.toLowerCase()}`, configured = new URL(db.pool.options.connectionString ?? '');
   if (lease.pid !== process.pid || lease.completed || !lease.databases.includes(expected)
     || !['postgres:', 'postgresql:'].includes(configured.protocol) || configured.hostname !== '127.0.0.1'
-    || configured.port !== '5432' || configured.username !== 'erpx_test_admin' || configured.pathname !== `/${expected}`
+    || !['5432', '49152'].includes(configured.port) || configured.username !== 'erpx_test_admin' || configured.pathname !== `/${expected}`
     || configured.search || configured.hash) throw new Error('EXACT_NATIVE_SOURCE_DATABASE_REQUIRED');
   const result = await db.pool.query<{ name: string; actor: string; owner: string; port: number; marker: string }>(
     "SELECT current_database() name,current_user actor,pg_get_userbyid(datdba) owner,inet_server_port() port,shobj_description(oid,'pg_database') marker FROM pg_database WHERE datname=current_database()");

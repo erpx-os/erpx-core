@@ -11,7 +11,7 @@ import { startNativeAccountSsoProxy, stopNativeAccountSsoProxy } from './native-
 
 const adminUrl=process.env.ERPX_TEST_ADMIN_URL ?? 'postgresql://erpx_test_admin@127.0.0.1:5432/postgres';
 const parsedAdminUrl=new URL(adminUrl);
-if(parsedAdminUrl.hostname!=='127.0.0.1'||!['5432','49152'].includes(parsedAdminUrl.port)||parsedAdminUrl.username!=='erpx_test_admin'||parsedAdminUrl.pathname!=='/postgres')throw new Error('LOCAL_TEST_DATABASE_REQUIRED');
+if(!['postgres:','postgresql:'].includes(parsedAdminUrl.protocol)||parsedAdminUrl.hostname!=='127.0.0.1'||!['5432','49152'].includes(parsedAdminUrl.port)||parsedAdminUrl.username!=='erpx_test_admin'||parsedAdminUrl.pathname!=='/postgres'||parsedAdminUrl.search||parsedAdminUrl.hash)throw new Error('LOCAL_TEST_DATABASE_REQUIRED');
 const fixturePrefixEnv = process.env.ERPX_TEST_FIXTURE_PREFIX;
 if (fixturePrefixEnv !== undefined && !/^erpx_test_[a-f0-9]{10}$/.test(fixturePrefixEnv)) throw new Error('ERPX_TEST_FIXTURE_PREFIX_INVALID');
 const prefix = fixturePrefixEnv ?? `erpx_test_${randomUUID().replaceAll('-','').slice(0,10)}`;
