@@ -7,6 +7,14 @@ use erpx_workflow_server::public::graph::GraphDocument;
 
 use erpx_workflow_server::public::graph_loop::{AddLoopArgs, AdvanceLoopArgs};
 use erpx_workflow_server::public::graph_loop::{GraphLoopScope, PgGraphLoopStore};
+use erpx_workflow_server::public::graph_subflow::{
+    GraphSubflowScope, GraphSubflowTransition, InputBinding, OutputBinding, PgGraphSubflowStore,
+    Port, Privilege, SubflowContract, SubflowInvocation, SubflowStack, ValueKind,
+};
+use erpx_workflow_server::public::graph_timer::{
+    GraphTimerSchedule, GraphTimerScope, PgGraphTimerStore, ScheduleArgs,
+};
+use std::collections::BTreeMap;
 use erpx_workflow_server::public::graph_migration::{
     GraphMigration, GraphMigrationPersist, GraphMigrationScope, MigrationPlan,
     PgGraphMigrationStore, plan_migration,
@@ -40,6 +48,7 @@ const DOC_V1_APPR_CUR: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"k
 const DOC_V2_APPR_AFTER_CUR: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"appr2\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"appr\",\"to\":\"appr2\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"appr2\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V2_APPR_BEFORE_CUR: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"appr2\",\"kind\":\"approval\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"appr2\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"appr2\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"appr\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const OWNER: &str = "owner-1-token-0001";
+const DOC_TIMER_V1: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"c\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"c\",\"to\":\"e\",\"kind\":\"next\"}]}";
 
 fn user() -> UserId {
     UserId::new("user-1").unwrap()
@@ -404,6 +413,305 @@ async fn migration_count(pool: &DatabasePool, company_id: &str, run_key: &str) -
 fn output_pin(output: &str) -> serde_json::Value {
     let value: Value = serde_json::from_str(output).unwrap();
     value["pin"]["graphRevision"].clone()
+}
+
+fn subflow_document(child_version: u32, digest: &str, future_approval: bool) -> String {
+    let (nodes, edges) = if future_approval {
+        (
+            serde_json::json!([
+                {"id": "s", "kind": "start"},
+                {"id": "sub", "kind": "subflow", "config": {"workflowId": "w-child", "version": child_version, "digest": digest}},
+                {"id": "appr", "kind": "approval"},
+                {"id": "e", "kind": "end"},
+            ]),
+            serde_json::json!([
+                {"id": "e1", "from": "s", "to": "sub", "kind": "next"},
+                {"id": "e2", "from": "sub", "to": "appr", "kind": "next"},
+                {"id": "e3", "from": "appr", "to": "e", "kind": "next"},
+            ]),
+        )
+    } else {
+        (
+            serde_json::json!([
+                {"id": "s", "kind": "start"},
+                {"id": "sub", "kind": "subflow", "config": {"workflowId": "w-child", "version": child_version, "digest": digest}},
+                {"id": "e", "kind": "end"},
+            ]),
+            serde_json::json!([
+                {"id": "e1", "from": "s", "to": "sub", "kind": "next"},
+                {"id": "e2", "from": "sub", "to": "e", "kind": "next"},
+            ]),
+        )
+    };
+    serde_json::json!({"schemaVersion": 1, "nodes": nodes, "edges": edges}).to_string()
+}
+
+fn sub_port(name: &str, kind: ValueKind, required: bool) -> Port {
+    Port::new(name, kind, required).unwrap()
+}
+
+fn subflow_child_contract(company_id: &str, digest: &str) -> SubflowContract {
+    SubflowContract::new(
+        "w-child",
+        1,
+        digest,
+        company_id,
+        Privilege::Operator,
+        vec![
+            sub_port("title", ValueKind::Text, true),
+            sub_port("count", ValueKind::Integer, true),
+        ],
+        vec![
+            sub_port("result", ValueKind::Text, true),
+            sub_port("done", ValueKind::Boolean, true),
+        ],
+    )
+    .unwrap()
+}
+
+fn subflow_root_contract(company_id: &str, digest: &str) -> SubflowContract {
+    SubflowContract::new(
+        "approve",
+        1,
+        digest,
+        company_id,
+        Privilege::Administrator,
+        vec![sub_port("title", ValueKind::Text, true)],
+        vec![sub_port("result", ValueKind::Text, true)],
+    )
+    .unwrap()
+}
+
+fn subflow_child_invocation(company_id: &str, digest: &str) -> SubflowInvocation {
+    SubflowInvocation {
+        workflow_id: "w-child".to_owned(),
+        version: 1,
+        digest: digest.to_owned(),
+        tenant_id: company_id.to_owned(),
+        privilege: Privilege::Operator,
+        caller_node: "sub".to_owned(),
+        input_bindings: vec![
+            InputBinding {
+                from: "title".to_owned(),
+                to: "title".to_owned(),
+            },
+            InputBinding {
+                from: "count".to_owned(),
+                to: "count".to_owned(),
+            },
+        ],
+        output_bindings: vec![
+            OutputBinding {
+                from: "result".to_owned(),
+                to: "outcome".to_owned(),
+            },
+            OutputBinding {
+                from: "done".to_owned(),
+                to: "finished".to_owned(),
+            },
+        ],
+    }
+}
+
+async fn insert_child_revision(pool: &DatabasePool, company_id: &str) {
+    let company = CompanyId::new(company_id).unwrap();
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let revision = GraphRevision {
+        company,
+        product: "finance".to_owned(),
+        workflow: "w-child".to_owned(),
+        version: 1,
+        document: document(DOC_V1),
+        created_by: user(),
+        created_at: 100,
+    };
+    assert_eq!(
+        PgGraphRevisionStore::new()
+            .insert_revision(&mut tx, &revision)
+            .await
+            .unwrap(),
+        GraphRevisionInsert::Inserted
+    );
+    tx.commit().await.unwrap();
+}
+
+async fn stored_digest(
+    pool: &DatabasePool,
+    company_id: &str,
+    workflow: &str,
+    version: i64,
+) -> String {
+    let stored: String = sqlx::query_scalar(
+        "SELECT graph_doc::text FROM workflow_graph_revisions \
+         WHERE company_id=$1 AND product='finance' AND workflow=$2 AND version=$3",
+    )
+    .bind(company_id)
+    .bind(workflow)
+    .bind(version)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    PgGraphSubflowStore::pin_digest(&stored).unwrap()
+}
+
+async fn subflow_step_count(pool: &DatabasePool, company_id: &str, run_key: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM workflow_graph_subflow_steps \
+         WHERE company_id=$1 AND product='finance' AND workflow='approve' AND run_key=$2",
+    )
+    .bind(company_id)
+    .bind(run_key)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn invoke_active_subflow(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+    child_digest: &str,
+    root_digest: &str,
+) -> CheckpointState {
+    let scope = run_scope(company_id, run_key);
+    let sub_scope = GraphSubflowScope {
+        company: CompanyId::new(company_id).unwrap(),
+        product: "finance".to_owned(),
+        workflow: "approve".to_owned(),
+        run_key: run_key.to_owned(),
+    };
+    let base = db_now(pool).await;
+    let claimed = {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let run = PgGraphRunStore::new()
+            .acquire_lease(&mut tx, &scope, OWNER, base, base + 600_000)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        run
+    };
+    let stepped = {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let run = PgGraphRunStore::new()
+            .complete_step(
+                &mut tx,
+                RunCompleteStepArgs {
+                    scope: &scope,
+                    owner_token: OWNER,
+                    expected_revision: claimed.checkpoint.revision(),
+                    node_id: "s",
+                    step_key: "k-s",
+                    output: "out-s",
+                    next_node: Some("sub"),
+                    now: base + 1_000,
+                },
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        run
+    };
+    assert_eq!(stepped.checkpoint.current_node(), Some("sub"));
+    let root_contract = subflow_root_contract(company_id, root_digest);
+    let root_stack =
+        SubflowStack::new(company_id, "approve", 1, root_digest, Privilege::Administrator)
+            .unwrap();
+    let encoded_root = root_stack.encode().unwrap();
+    let child_contract = subflow_child_contract(company_id, child_digest);
+    let invocation = subflow_child_invocation(company_id, child_digest);
+    let values = BTreeMap::from([
+        ("title".to_owned(), serde_json::json!("hello")),
+        ("count".to_owned(), serde_json::json!(2)),
+    ]);
+    let (_, transition) = {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let result = PgGraphSubflowStore::new()
+            .invoke_persisted(
+                &mut tx,
+                &sub_scope,
+                OWNER,
+                &root_contract,
+                &encoded_root,
+                "k-invoke",
+                &child_contract,
+                &invocation,
+                &values,
+                db_now(pool).await,
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        result
+    };
+    assert_eq!(transition, GraphSubflowTransition::Applied);
+    let released = {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let run = PgGraphRunStore::new()
+            .release_lease(&mut tx, &scope, OWNER, base + 2_000)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        run
+    };
+    assert_eq!(released.status, "paused");
+    assert_eq!(released.checkpoint.current_node(), Some("sub"));
+    assert_eq!(released.checkpoint.steps().len(), 1);
+    released.checkpoint
+}
+
+async fn schedule_timer(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+    node_id: &str,
+    now: i64,
+) {
+    let scope = GraphTimerScope {
+        company: CompanyId::new(company_id).unwrap(),
+        product: "finance".to_owned(),
+        workflow: "approve".to_owned(),
+        run_key: run_key.to_owned(),
+    };
+    let payload = serde_json::json!({"wake": true});
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let (_, outcome) = PgGraphTimerStore::new()
+        .schedule(
+            &mut tx,
+            ScheduleArgs {
+                scope: &scope,
+                timer_key: "timer-1",
+                node_id,
+                due_at: now + 3_600_000,
+                payload: &payload,
+                now,
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(outcome, GraphTimerSchedule::Scheduled);
+}
+
+async fn timer_row(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+) -> (String, String, i64) {
+    sqlx::query_as(
+        "SELECT node_id,status,due_at FROM workflow_graph_timers \
+         WHERE company_id=$1 AND product='finance' AND workflow='approve' AND run_key=$2 AND timer_key='timer-1'",
+    )
+    .bind(company_id)
+    .bind(run_key)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -2639,6 +2947,159 @@ async fn graph_migration_legacy_branch_receipt_denied_preserving_checkpoint() {
         .await
         .unwrap();
         assert_eq!(stored_key, "k1");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_migration_active_subflow_pin_compatible_and_forged_refused() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        insert_child_revision(&pool, "company-1").await;
+        let child_digest = stored_digest(&pool, "company-1", "w-child", 1).await;
+        let v1 = subflow_document(1, &child_digest, false);
+        let v2 = subflow_document(1, &child_digest, true);
+        seed_graph(&pool, "company-1", &[(1, v1.as_str()), (2, v2.as_str())]).await;
+        let root_digest = stored_digest(&pool, "company-1", "approve", 1).await;
+        start_run(&pool, "company-1", "run-1", base + 1_000).await;
+        let checkpoint = invoke_active_subflow(&pool, "company-1", "run-1", &child_digest, &root_digest).await;
+        assert_eq!(checkpoint.current_node(), Some("sub"));
+        assert_eq!(checkpoint.steps().len(), 1);
+        assert_eq!(subflow_step_count(&pool, "company-1", "run-1").await, 1);
+        let scope = migration_scope("company-1", "run-1");
+        let plan = plan_migration(&checkpoint, &document(&v1), &document(&v2), 2, "mig-subflow-ok").unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        let (record, persisted) = migrate_committed(&pool, &scope, &plan, base + 20_000).await;
+        assert_eq!(persisted, GraphMigrationPersist::Persisted);
+        assert_eq!(record.migrated.pin().graph_revision(), 2);
+        assert_eq!(record.migrated.revision(), checkpoint.revision() + 1);
+        assert_eq!(record.migrated.current_node(), Some("sub"));
+        assert_eq!(record.migrated.steps(), checkpoint.steps());
+        assert_eq!(effective(&pool, &scope).await, 2);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await.unwrap();
+        assert_eq!(row.0, 1);
+        assert_eq!(row.3, i64::try_from(record.migrated.revision()).unwrap());
+        assert_eq!(output_pin(&row.4), serde_json::json!(2));
+        assert_eq!(subflow_step_count(&pool, "company-1", "run-1").await, 1);
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 1);
+        insert_child_revision(&pool, "company-2").await;
+        let forged_child_digest = stored_digest(&pool, "company-2", "w-child", 1).await;
+        let forged_pin = PgGraphSubflowStore::pin_digest(DOC_V2_TASK).unwrap();
+        assert_ne!(forged_pin, forged_child_digest);
+        let fv1 = subflow_document(1, &forged_pin, false);
+        let fv2 = subflow_document(1, &forged_pin, true);
+        seed_graph(&pool, "company-2", &[(1, fv1.as_str()), (2, fv2.as_str())]).await;
+        let forged_root_digest = stored_digest(&pool, "company-2", "approve", 1).await;
+        start_run(&pool, "company-2", "run-1", base + 1_000).await;
+        let forged_checkpoint = invoke_active_subflow(&pool, "company-2", "run-1", &forged_child_digest, &forged_root_digest).await;
+        assert_eq!(forged_checkpoint.current_node(), Some("sub"));
+        assert_eq!(subflow_step_count(&pool, "company-2", "run-1").await, 1);
+        let forged_scope = migration_scope("company-2", "run-1");
+        let row_before = graph_run_row(&pool, "company-2", "finance", "approve", "run-1").await.unwrap();
+        assert_eq!(row_before.0, 1);
+        assert_eq!(output_pin(&row_before.4), serde_json::json!(1));
+        let forged_plan = plan_migration(&forged_checkpoint, &document(&fv1), &document(&fv2), 2, "mig-subflow-forged").unwrap();
+        assert_eq!(
+            migrate_error(&pool, &forged_scope, &forged_plan, base + 20_000).await,
+            (
+                "GRAPH_MIGRATION_SUBFLOW_ACTIVE".to_owned(),
+                FailureKind::InvalidInput
+            )
+        );
+        assert_eq!(load_migration(&pool, &forged_scope, "mig-subflow-forged").await, None);
+        assert_eq!(successor(&pool, &forged_scope, 1).await, None);
+        assert_eq!(effective(&pool, &forged_scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-2", "run-1").await, 0);
+        assert_eq!(
+            graph_run_row(&pool, "company-2", "finance", "approve", "run-1").await.unwrap(),
+            row_before
+        );
+        assert_eq!(subflow_step_count(&pool, "company-2", "run-1").await, 1);
+        assert_eq!(graph_run_step_count(&pool, "company-2").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_migration_active_timer_pin_compatible_and_refused() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        seed_graph(&pool, "company-1", &[(1, DOC_V1), (2, DOC_V2_APPR)]).await;
+        start_run(&pool, "company-1", "run-1", base + 1_000).await;
+        let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
+        assert_eq!(checkpoint.current_node(), Some("b"));
+        schedule_timer(&pool, "company-1", "run-1", "b", base + 6_000).await;
+        let timer_before = timer_row(&pool, "company-1", "run-1").await;
+        assert_eq!(timer_before.0, "b");
+        assert_eq!(timer_before.1, "pending");
+        let scope = migration_scope("company-1", "run-1");
+        let plan = plan_migration(&checkpoint, &document(DOC_V1), &document(DOC_V2_APPR), 2, "mig-timer-ok").unwrap();
+        let (record, persisted) = migrate_committed(&pool, &scope, &plan, base + 20_000).await;
+        assert_eq!(persisted, GraphMigrationPersist::Persisted);
+        assert_eq!(record.migrated.pin().graph_revision(), 2);
+        assert_eq!(record.migrated.current_node(), Some("b"));
+        assert_eq!(effective(&pool, &scope).await, 2);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 1);
+        assert_eq!(timer_row(&pool, "company-1", "run-1").await, timer_before);
+        seed_graph(&pool, "company-2", &[(1, DOC_V1), (2, DOC_V2_APPR)]).await;
+        start_run(&pool, "company-2", "run-1", base + 1_000).await;
+        let refused_checkpoint = complete_first_steps(&pool, "company-2", "run-1", base).await;
+        schedule_timer(&pool, "company-2", "run-1", "appr", base + 6_000).await;
+        let refused_timer = timer_row(&pool, "company-2", "run-1").await;
+        assert_eq!(refused_timer.0, "appr");
+        assert_eq!(refused_timer.1, "pending");
+        let refused_scope = migration_scope("company-2", "run-1");
+        let refused_row =
+            graph_run_row(&pool, "company-2", "finance", "approve", "run-1").await.unwrap();
+        let refused_plan = plan_migration(&refused_checkpoint, &document(DOC_V1), &document(DOC_V2_APPR), 2, "mig-timer-new-node").unwrap();
+        assert_eq!(
+            migrate_error(&pool, &refused_scope, &refused_plan, base + 20_000).await,
+            (
+                "GRAPH_MIGRATION_TIMER_ACTIVE".to_owned(),
+                FailureKind::Conflict
+            )
+        );
+        assert_eq!(load_migration(&pool, &refused_scope, "mig-timer-new-node").await, None);
+        assert_eq!(successor(&pool, &refused_scope, 1).await, None);
+        assert_eq!(effective(&pool, &refused_scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-2", "run-1").await, 0);
+        assert_eq!(
+            graph_run_row(&pool, "company-2", "finance", "approve", "run-1").await.unwrap(),
+            refused_row
+        );
+        assert_eq!(timer_row(&pool, "company-2", "run-1").await, refused_timer);
+        let changed_v2 = with_amount(DOC_TIMER_V1, "c", "200");
+        seed_graph(&pool, "company-3", &[(1, DOC_TIMER_V1), (2, changed_v2.as_str())]).await;
+        start_run(&pool, "company-3", "run-1", base + 1_000).await;
+        let changed_checkpoint = complete_first_steps(&pool, "company-3", "run-1", base).await;
+        assert_eq!(changed_checkpoint.current_node(), Some("b"));
+        schedule_timer(&pool, "company-3", "run-1", "c", base + 6_000).await;
+        let changed_timer = timer_row(&pool, "company-3", "run-1").await;
+        assert_eq!(changed_timer.0, "c");
+        assert_eq!(changed_timer.1, "pending");
+        let changed_scope = migration_scope("company-3", "run-1");
+        let changed_row =
+            graph_run_row(&pool, "company-3", "finance", "approve", "run-1").await.unwrap();
+        let changed_plan = plan_migration(&changed_checkpoint, &document(DOC_TIMER_V1), &document(&changed_v2), 2, "mig-timer-changed").unwrap();
+        assert_eq!(
+            migrate_error(&pool, &changed_scope, &changed_plan, base + 20_000).await,
+            (
+                "GRAPH_MIGRATION_TIMER_ACTIVE".to_owned(),
+                FailureKind::Conflict
+            )
+        );
+        assert_eq!(load_migration(&pool, &changed_scope, "mig-timer-changed").await, None);
+        assert_eq!(successor(&pool, &changed_scope, 1).await, None);
+        assert_eq!(effective(&pool, &changed_scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-3", "run-1").await, 0);
+        assert_eq!(
+            graph_run_row(&pool, "company-3", "finance", "approve", "run-1").await.unwrap(),
+            changed_row
+        );
+        assert_eq!(timer_row(&pool, "company-3", "run-1").await, changed_timer);
     })
     .await;
 }
