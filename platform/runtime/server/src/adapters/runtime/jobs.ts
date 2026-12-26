@@ -217,6 +217,17 @@ export async function billingWork(env: JobEnv) {
 }
 
 let attachmentCleanupAt = 0;
+function trustedHoldingSlug(holdingId: string): string {
+  let slugs: string[] = [];
+  try {
+    const parsed = JSON.parse(process.env.ERPX_NATIVE_FILES_CONFIG ?? "") as { holdings?: unknown };
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.holdings)) slugs = [...new Set(parsed.holdings.flatMap(entry => entry && typeof entry === "object" && "holdingId" in entry && entry.holdingId === holdingId && "holdingSlug" in entry && typeof entry.holdingSlug === "string" && entry.holdingSlug ? entry.holdingSlug : []))];
+  } catch { slugs = []; }
+  if (slugs.length > 1) throw new Error(`HOLDING_SLUG_AMBIGUOUS:${holdingId}`);
+  const slug = slugs[0];
+  if (!slug) throw new Error(`HOLDING_SLUG_UNRESOLVED:${holdingId}`);
+  return slug;
+}
 export async function attachmentWork(env: JobEnv) {
   let attachments: Awaited<typeof import("@erpx/files-server/public/attachments/service")>;
   try { attachments = await import("@erpx/files-server/public/attachments/service"); }
@@ -227,9 +238,11 @@ export async function attachmentWork(env: JobEnv) {
   for (const slot of await activeSlots(env)) {
     try {
       const { write, files } = registeredResources(env, slot.id);
-      for (let processed = 0; processed < 25 && await attachments.drainAttachmentScans(write, files); processed++);
+      const feature = await import("@erpx/files-server/public/attachments/feature");
+      const selector = feature.attachmentsV2Enabled() && !feature.attachmentUploadsFrozen() ? {holdingId:slot.id,holdingSlug:trustedHoldingSlug(slot.id)} : undefined;
+      for (let processed = 0; processed < 25 && await attachments.drainAttachmentScans(write, files, undefined, selector); processed++);
       if (cleanupDue) {
-        await attachments.cleanupAttachmentDrafts(write, files);
+        await attachments.cleanupAttachmentDrafts(write, files, selector);
         cleaned = true;
       }
     } catch (error) {
