@@ -6342,6 +6342,42 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
         })
     }
 
+    fn get_project_task_creation_workspace<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, TaskCreationWorkspace> {
+        Box::pin(async move {
+            if project_id.is_empty() {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            let suffix = format!("/{}/task-creation", escape(project_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let row = data
+                .get("project")
+                .ok_or_else(|| malformed("task creation workspace"))?;
+            self.tenant_row(row, "project")?;
+            let project = project_of(row)?;
+            if project.id != project_id {
+                return Err(malformed("project"));
+            }
+            let can_create = req_bool(&data, "can_create", "task creation workspace")?;
+            let reason = match data.get("reason") {
+                Some(Value::Null) => None,
+                Some(Value::String(found)) if !found.is_empty() => Some(found.clone()),
+                _ => return Err(malformed("task creation workspace")),
+            };
+            if can_create != reason.is_none() {
+                return Err(malformed("task creation workspace"));
+            }
+            Ok(TaskCreationWorkspace {
+                project,
+                can_create,
+                reason,
+            })
+        })
+    }
+
     fn get_project_graph<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<ProjectGraph>> {
         Box::pin(async move {
             if project_id.is_empty() {
@@ -10519,133 +10555,168 @@ mod tests {
         }
     }
 
-    #[derive(Clone)]
-    struct TaskCreationFake {
-        project: Option<Project>,
-        members: Result<MemberPage, ProjectsError>,
-        tasks: Result<ProjectTaskPage, ProjectsError>,
+    fn task_creation_body(can_create: bool, reason: &str) -> String {
+        format!(
+            r#"{{"data":{{"project":{},"can_create":{can_create},"reason":{reason}}}}}"#,
+            project_detail_json()
+        )
     }
 
-    impl ProjectsPort for TaskCreationFake {
-        fn list_projects<'a>(&'a self) -> Fut<'a, ProjectPage> {
-            Box::pin(async move { Ok(ProjectPage { items: Vec::new() }) })
-        }
-        fn get_project<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Project>> {
-            Box::pin(async move { Ok(self.project.clone()) })
-        }
-        fn list_milestones<'a>(&'a self, _project_id: &'a str) -> Fut<'a, MilestonePage> {
-            Box::pin(async move { Ok(MilestonePage { items: Vec::new() }) })
-        }
-        fn get_wbs<'a>(&'a self, _project_id: &'a str) -> Fut<'a, Option<Wbs>> {
-            Box::pin(async move { Ok(None) })
-        }
-        fn list_members<'a>(&'a self, _project_id: &'a str) -> Fut<'a, MemberPage> {
-            Box::pin(async move { self.members.clone() })
-        }
-        fn list_project_tasks<'a>(&'a self, _project_id: &'a str) -> Fut<'a, ProjectTaskPage> {
-            Box::pin(async move { self.tasks.clone() })
-        }
-    }
-
-    fn task_creation_project(state: &str) -> Project {
+    fn task_creation_project() -> Project {
         Project {
             id: "project-1".to_owned(),
             title: "Alpha".to_owned(),
-            description: String::new(),
+            description: "Site build".to_owned(),
             owner: "user-1".to_owned(),
-            state: state.to_owned(),
-            version: 1,
-            updated_at: 0,
+            state: "active".to_owned(),
+            version: 2,
+            updated_at: 1768435200000,
         }
     }
 
     #[test]
-    fn task_creation_workspace_unavailable_for_active_and_retained() {
-        let unavailable = ProjectsError::Unavailable(
-            "project task creation workspace is unavailable".to_owned(),
-        );
-        let fake = TaskCreationFake {
-            project: Some(task_creation_project("active")),
-            members: Ok(MemberPage {
-                items: vec![
-                    ProjectMember {
-                        user_id: "user-1".to_owned(),
-                    },
-                    ProjectMember {
-                        user_id: "user-2".to_owned(),
-                    },
-                ],
-            }),
-            tasks: Ok(ProjectTaskPage { items: Vec::new() }),
-        };
+    fn task_creation_workspace_found_and_creation_denied() {
+        let rec = mk_rec(200, &task_creation_body(true, "null"));
+        let log = rec.log.clone();
+        let got = run(http(rec).get_project_task_creation_workspace("project-1"))
+            .expect("task creation workspace");
         assert_eq!(
-            run(fake.clone().get_project_task_creation_workspace("project-1")),
-            Err(unavailable.clone())
+            got,
+            TaskCreationWorkspace {
+                project: task_creation_project(),
+                can_create: true,
+                reason: None,
+            }
         );
-        let completed = TaskCreationFake {
-            project: Some(task_creation_project("completed")),
-            ..fake
-        };
         assert_eq!(
-            run(completed.get_project_task_creation_workspace("project-1")),
-            Err(unavailable)
+            log.lock().expect("log lock").as_slice(),
+            ["http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/task-creation"]
+        );
+        let purchase_denied = run(http(mk_rec(
+            200,
+            &task_creation_body(
+                false,
+                r#""New tasks are unavailable for this Project under your current role and purchase.""#,
+            ),
+        ))
+        .get_project_task_creation_workspace("project-1"))
+        .expect("purchase denied workspace");
+        assert_eq!(
+            purchase_denied,
+            TaskCreationWorkspace {
+                project: task_creation_project(),
+                can_create: false,
+                reason: Some(
+                    "New tasks are unavailable for this Project under your current role and purchase."
+                        .to_owned(),
+                ),
+            }
+        );
+        let staff_denied = run(http(mk_rec(
+            200,
+            &task_creation_body(
+                false,
+                r#""An active staff profile is required to own this Project task.""#,
+            ),
+        ))
+        .get_project_task_creation_workspace("project-1"))
+        .expect("staff denied workspace");
+        assert_eq!(
+            staff_denied,
+            TaskCreationWorkspace {
+                project: task_creation_project(),
+                can_create: false,
+                reason: Some(
+                    "An active staff profile is required to own this Project task.".to_owned(),
+                ),
+            }
         );
     }
 
     #[test]
-    fn task_creation_workspace_never_composes_member_or_task_reads() {
-        let unavailable = ProjectsError::Unavailable(
-            "project task creation workspace is unavailable".to_owned(),
-        );
-        let empty_members = MemberPage { items: Vec::new() };
-        let empty_tasks = ProjectTaskPage { items: Vec::new() };
-        let missing = TaskCreationFake {
-            project: None,
-            members: Ok(empty_members.clone()),
-            tasks: Ok(empty_tasks.clone()),
-        };
+    fn task_creation_workspace_missing_denied_malformed_and_invalid() {
         assert_eq!(
-            run(missing.clone().get_project_task_creation_workspace("project-1")),
-            Err(unavailable.clone())
+            run(http(mk_rec(
+                404,
+                r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+            ))
+            .get_project_task_creation_workspace("gone")),
+            Err(ProjectsError::NotFound)
         );
+        let err = run(http(mk_rec(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ))
+        .get_project_task_creation_workspace("gone"))
+        .expect_err("generic 404 must fail");
         assert_eq!(
-            run(missing.get_project_task_creation_workspace("")),
-            Err(ProjectsError::Invalid("project id is required".to_owned()))
+            err,
+            ProjectsError::Unavailable("Not found.".to_owned())
         );
-        let denied_members = TaskCreationFake {
-            project: Some(task_creation_project("active")),
-            members: Err(ProjectsError::Forbidden("No access".to_owned())),
-            tasks: Ok(empty_tasks.clone()),
-        };
-        assert_eq!(
-            run(denied_members.get_project_task_creation_workspace("project-1")),
-            Err(unavailable.clone())
+        for (code, message) in [
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant project write access.",
+            ),
+            ("FORBIDDEN", "No access"),
+        ] {
+            let body = format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#);
+            let err = run(http(mk_rec(403, &body)).get_project_task_creation_workspace("project-1"))
+                .expect_err("denied must fail");
+            assert_eq!(
+                err,
+                ProjectsError::Forbidden(message.to_owned()),
+                "{code}"
+            );
+        }
+        let workspace_bad = ProjectsError::Unavailable(
+            "malformed task creation workspace row in projects response".to_owned(),
         );
-        let denied_tasks = TaskCreationFake {
-            project: Some(task_creation_project("active")),
-            members: Ok(empty_members.clone()),
-            tasks: Err(ProjectsError::Forbidden("No access".to_owned())),
-        };
+        for body in [
+            format!(
+                r#"{{"data":{{"project":{},"reason":null}}}}"#,
+                project_detail_json()
+            ),
+            task_creation_body(true, "7"),
+            task_creation_body(
+                true,
+                r#""New tasks are unavailable for this Project under your current role and purchase.""#,
+            ),
+            task_creation_body(false, "null"),
+            task_creation_body(false, r#""""#),
+        ] {
+            let err = run(http(mk_rec(200, &body)).get_project_task_creation_workspace("project-1"))
+                .expect_err("malformed workspace must fail");
+            assert_eq!(err, workspace_bad, "{body}");
+        }
+        let wrong = task_creation_body(true, "null")
+            .replace(r#""id":"project-1""#, r#""id":"project-2""#);
+        let err = run(http(mk_rec(200, &wrong)).get_project_task_creation_workspace("project-1"))
+            .expect_err("mismatched project must fail");
         assert_eq!(
-            run(denied_tasks.get_project_task_creation_workspace("project-1")),
-            Err(unavailable.clone())
+            err,
+            ProjectsError::Unavailable("malformed project row in projects response".to_owned())
         );
-        let mut mismatched = task_creation_project("active");
-        mismatched.id = "project-2".to_owned();
-        let wrong = TaskCreationFake {
-            project: Some(mismatched),
-            members: Ok(empty_members),
-            tasks: Ok(empty_tasks),
-        };
+        let context = Context::new("co1", "as1", 7, 3, None, None).expect("context");
+        let foreign = task_creation_body(true, "null")
+            .replace(r#""id":"project-1""#, r#""id":"project-1","company_id":"co2""#);
+        let err = run(
+            http(mk_rec(200, &foreign))
+                .with_context(context)
+                .get_project_task_creation_workspace("project-1"),
+        )
+        .expect_err("foreign project must fail");
         assert_eq!(
-            run(wrong.get_project_task_creation_workspace("project-1")),
-            Err(unavailable.clone())
+            err,
+            ProjectsError::Unavailable("malformed project row in projects response".to_owned())
         );
-        let idle = mk_rec(200, "{}");
-        let log = idle.log.clone();
+        let rec = mk_rec(200, "{}");
+        let log = rec.log.clone();
+        let err = run(http(rec).get_project_task_creation_workspace(""))
+            .expect_err("empty id must fail");
         assert_eq!(
-            run(http(idle).get_project_task_creation_workspace("project-1")),
-            Err(unavailable)
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
     }

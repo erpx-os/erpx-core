@@ -26,6 +26,7 @@ pub(crate) mod project_catchall_backend;
 pub(crate) mod project_catchall_http;
 pub(crate) mod project_catchall_receipt;
 pub(crate) mod project_plan_execute;
+pub(crate) mod project_task_creation_http;
 
 pub(crate) mod staff_facts;
 pub mod canonical_read_heads;
