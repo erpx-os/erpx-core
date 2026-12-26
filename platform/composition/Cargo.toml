@@ -1086,3 +1086,8 @@ required-features = ["existing-business"]
 name = "development_first_admin"
 path = "../../tests/integration/identity_access/rust-development-first-admin.test.rs"
 required-features = ["existing-business", "private-field-api"]
+
+[[test]]
+name = "finance_starter_organization_postgres"
+path = "../../tests/integration/finance/rust-finance-starter-organization.test.rs"
+required-features = ["existing-business"]

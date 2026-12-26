@@ -23046,7 +23046,7 @@ finance_starter_command_targets.push(
             catalogue: catalogue.clone(),
             clock: Arc::new(SystemAccountClock),
             purchase_mode: finance_package_mode,
-                            organization: Arc::new(crate::finance_starter_command::FailClosedStarterOrganization),
+                            organization: Arc::new(crate::finance_starter_command::PgStarterOrganization),
         }),
     },
 );

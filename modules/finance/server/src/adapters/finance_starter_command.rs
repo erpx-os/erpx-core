@@ -512,12 +512,20 @@ fn bind_all<'q>(
     query
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
+fn control_value(kind: &str) -> i64 {
+    i64::from(kind != "none")
+}
+
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -580,6 +588,19 @@ struct ReceiptCommit<'a> {
     result: &'a FinanceStarterResult,
 }
 
+fn receipt_values(operation: &str, record_id: &str, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!("1"),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
 async fn commit_receipt(
     c: &mut PgConnection,
     actor: &StarterCommandActor,
@@ -596,6 +617,9 @@ async fn commit_receipt(
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -606,17 +630,7 @@ async fn commit_receipt(
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!("1"),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -789,7 +803,7 @@ pub async fn create_finance_starter(
         ));
     }
     for account in STARTER_ACCOUNTS {
-        let is_control = account.control_kind != "none";
+        let is_control = control_value(account.control_kind);
         let built = finance_starter_account_statement(
             c,
             &company,
@@ -967,5 +981,55 @@ mod tests {
         assert_eq!(month_period("2025-02").unwrap().1, "2025-02-28");
         assert_eq!(month_period("2025-12").unwrap().1, "2025-12-31");
         assert_eq!(STARTER_ACCOUNTS.len(), 23);
+    }
+
+    #[test]
+    fn guard_sql_wraps_raw_condition_as_select() {
+        let guard = guard_statement(FINANCE_GUARD_STARTER_CHART_ABSENT).unwrap();
+        assert_eq!(
+            guard_sql(guard.condition),
+            "SELECT (NOT EXISTS(SELECT 1 FROM finance_charts WHERE company_id=$1))"
+        );
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM t WHERE id=?) AND x=?"),
+            "SELECT (EXISTS(SELECT 1 FROM t WHERE id=$1) AND x=$2)"
+        );
+    }
+
+    #[test]
+    fn control_value_binds_bigint_one_or_zero() {
+        for kind in ["bank", "receivable", "payable"] {
+            let value = json!(control_value(kind));
+            assert_eq!(value.as_i64(), Some(1));
+            assert_eq!(value.as_bool(), None);
+        }
+        let value = json!(control_value("none"));
+        assert_eq!(value.as_i64(), Some(0));
+        assert_eq!(value.as_bool(), None);
+        assert_eq!(
+            STARTER_ACCOUNTS
+                .iter()
+                .filter(|a| control_value(a.control_kind) == 1)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.starter.create",
+            "starter-chart-company",
+            "fixture-a",
+            123,
+            "starter-org-dims-0001",
+        );
+        let sql = crate::adapters::finance_owner_write::statement_sql(
+            "finance_command_receipt",
+            values.len(),
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
     }
 }
