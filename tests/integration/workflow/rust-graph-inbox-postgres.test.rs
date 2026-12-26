@@ -333,7 +333,7 @@ async fn list_and_approve_completes_checkpoint_with_current_authority() {
                 )
                 .await
                 .unwrap_err();
-            assert!(business(repeated).code.starts_with("GRAPH_APPROVAL"));
+            assert_eq!(business(repeated).code, "GRAPH_APPROVAL_REVISION_CONFLICT");
             assert_eq!(
                 load_approval(&holding, "run-1").await.revision(),
                 approval.revision()
@@ -432,7 +432,7 @@ async fn decide_rejects_self_assignee_expired_and_reject_keeps_cursor() {
                 )
                 .await
                 .unwrap_err();
-            assert!(business(expired_error).code.starts_with("GRAPH_APPROVAL"));
+            assert_eq!(business(expired_error).code, "GRAPH_APPROVAL_EXPIRED");
             assert_eq!(
                 load_approval(&holding, "run-expired").await.status(),
                 ApprovalStatus::Pending
@@ -489,12 +489,338 @@ async fn decide_rejects_self_assignee_expired_and_reject_keeps_cursor() {
                 )
                 .await
                 .unwrap_err();
-            let _ = business(authority_error);
+            assert_eq!(business(authority_error).code, "WORK_ROLE_UNAVAILABLE");
             clock.0.store(NOW, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(
                 load_approval(&holding, "run-authority").await.status(),
                 ApprovalStatus::Pending
             );
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_finds_actionable_pending_after_first_page_of_others() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(3, move |holding| async move {
+            let (authorizer, clock) = setup_with_permissions(
+                &control,
+                &holding,
+                &["workflow.graph.decide", "workflow.graph.read"],
+            )
+            .await;
+            let service = GraphInboxService::new(
+                authorizer,
+                GraphInboxConfiguration::new(
+                    HoldingId::new("h001").unwrap(),
+                    CompanyId::new("company").unwrap(),
+                ),
+                clock,
+            );
+            for index in 0..120 {
+                seed_at_approval(
+                    &holding,
+                    &format!("run-{index:03}"),
+                    &live_seed("other-1", "requester-1", None),
+                )
+                .await;
+            }
+            seed_at_approval(
+                &holding,
+                "run-zzz",
+                &live_seed("user", "requester-1", None),
+            )
+            .await;
+            let listed = service
+                .inbox_list(HOST, proof(), read_input)
+                .await
+                .unwrap();
+            let items = listed["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "{listed}");
+            assert_eq!(items[0]["runKey"], "run-zzz");
+            assert_eq!(items[0]["status"], "pending");
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_orders_by_global_expiry_before_limiting() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(3, move |holding| async move {
+            let (authorizer, clock) = setup_with_permissions(
+                &control,
+                &holding,
+                &["workflow.graph.decide", "workflow.graph.read"],
+            )
+            .await;
+            let service = GraphInboxService::new(
+                authorizer,
+                GraphInboxConfiguration::new(
+                    HoldingId::new("h001").unwrap(),
+                    CompanyId::new("company").unwrap(),
+                ),
+                clock,
+            );
+            for index in 0..120 {
+                seed_at_approval(
+                    &holding,
+                    &format!("run-{index:03}"),
+                    &live_seed("user", "requester-1", None),
+                )
+                .await;
+            }
+            let mut seed = live_seed("user", "requester-1", None);
+            seed.expires_at = NOW + 60_000;
+            seed_at_approval(&holding, "run-zzz", &seed).await;
+            let listed = service
+                .inbox_list(HOST, proof(), read_input)
+                .await
+                .unwrap();
+            let items = listed["items"].as_array().unwrap();
+            let expiries: Vec<i64> = items
+                .iter()
+                .map(|item| item["expiresAt"].as_i64().unwrap())
+                .collect();
+            assert!(expiries.windows(2).all(|w| w[0] <= w[1]), "{expiries:?}");
+            assert_eq!(items.len(), 100, "{listed}");
+            assert_eq!(items[0]["runKey"], "run-zzz");
+            assert_eq!(items[0]["expiresAt"].as_i64(), Some(NOW + 60_000));
+            assert_eq!(items[1]["runKey"], "run-000");
+            assert_eq!(items[99]["runKey"], "run-098");
+        })
+        .await;
+    })
+    .await;
+}
+
+async fn tamper(pool: &DatabasePool, off: &'static str, on: &'static str, sql: &'static str) {
+    sqlx::raw_sql(off).execute(pool.raw()).await.unwrap();
+    let changed = sqlx::raw_sql(sql).execute(pool.raw()).await;
+    sqlx::raw_sql(on).execute(pool.raw()).await.unwrap();
+    changed.unwrap();
+}
+
+#[tokio::test]
+async fn list_finds_page_two_after_full_first_page_dropped_by_live_check_at_equal_expiry() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(3, move |holding| async move {
+            let (authorizer, clock) = setup_with_permissions(
+                &control,
+                &holding,
+                &["workflow.graph.decide", "workflow.graph.read"],
+            )
+            .await;
+            let service = GraphInboxService::new(
+                authorizer,
+                GraphInboxConfiguration::new(
+                    HoldingId::new("h001").unwrap(),
+                    CompanyId::new("company").unwrap(),
+                ),
+                clock,
+            );
+            for index in 0..100 {
+                seed_at_approval(
+                    &holding,
+                    &format!("run-{index:03}"),
+                    &live_seed("user", "requester-1", None),
+                )
+                .await;
+            }
+            let revision = GraphRevision {
+                company: CompanyId::new("company").unwrap(),
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                version: 2,
+                document: GraphDocument::parse(DOC).unwrap(),
+                created_by: UserId::new("user").unwrap(),
+                created_at: 100,
+            };
+            {
+                let mut connection = holding.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                assert_eq!(
+                    PgGraphRevisionStore::new()
+                        .insert_revision(&mut *tx, &revision)
+                        .await
+                        .unwrap(),
+                    GraphRevisionInsert::Inserted
+                );
+                tx.commit().await.unwrap();
+            }
+            tamper(
+                &holding,
+                "ALTER TABLE workflow_graph_runs DISABLE TRIGGER workflow_graph_run_guard",
+                "ALTER TABLE workflow_graph_runs ENABLE TRIGGER workflow_graph_run_guard",
+                "UPDATE workflow_graph_runs SET version=2 \
+                 WHERE company_id='company' AND product='finance' AND workflow='approve' AND version=1",
+            )
+            .await;
+            {
+                let mut connection = holding.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                match PgGraphApprovalStore::new()
+                    .load_locked(&mut *tx, &run_scope("run-000"), NODE, 0)
+                    .await
+                {
+                    Ok(_) => panic!("expected GRAPH_APPROVAL_REVISION_CONFLICT"),
+                    Err(error) => assert_eq!(
+                        business(error).code,
+                        "GRAPH_APPROVAL_REVISION_CONFLICT"
+                    ),
+                }
+                tx.rollback().await.unwrap();
+            }
+            for index in 100..102 {
+                seed_at_approval(
+                    &holding,
+                    &format!("run-{index:03}"),
+                    &live_seed("user", "requester-1", None),
+                )
+                .await;
+            }
+            let listed = service
+                .inbox_list(HOST, proof(), read_input)
+                .await
+                .unwrap();
+            let items = listed["items"].as_array().unwrap();
+            assert_eq!(items.len(), 2, "{listed}");
+            assert_eq!(items[0]["runKey"], "run-100");
+            assert_eq!(items[1]["runKey"], "run-101");
+            assert_eq!(items[0]["expiresAt"].as_i64(), Some(NOW + 3_600_000));
+            assert_eq!(items[1]["expiresAt"].as_i64(), Some(NOW + 3_600_000));
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_skips_malformed_expiry_rows_without_blocking_inbox() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(3, move |holding| async move {
+            let (authorizer, clock) = setup_with_permissions(
+                &control,
+                &holding,
+                &["workflow.graph.decide", "workflow.graph.read"],
+            )
+            .await;
+            let service = GraphInboxService::new(
+                authorizer,
+                GraphInboxConfiguration::new(
+                    HoldingId::new("h001").unwrap(),
+                    CompanyId::new("company").unwrap(),
+                ),
+                clock,
+            );
+            for run_key in [
+                "run-bad-expires",
+                "run-bad-overflow",
+                "run-bad-suspended",
+                "run-good",
+            ] {
+                seed_at_approval(
+                    &holding,
+                    run_key,
+                    &live_seed("user", "requester-1", None),
+                )
+                .await;
+            }
+            let off = "ALTER TABLE workflow_graph_approvals DISABLE TRIGGER workflow_graph_approval_guard";
+            let on = "ALTER TABLE workflow_graph_approvals ENABLE TRIGGER workflow_graph_approval_guard";
+            for sql in [
+                "UPDATE workflow_graph_approvals \
+                 SET state = state || jsonb_build_object('expiresAt', 'not-a-number') \
+                 WHERE company_id='company' AND product='finance' AND workflow='approve' AND run_key='run-bad-expires'",
+                "UPDATE workflow_graph_approvals \
+                 SET state = state || jsonb_build_object('expiresAt', '9999999999999999999') \
+                 WHERE company_id='company' AND product='finance' AND workflow='approve' AND run_key='run-bad-overflow'",
+                "UPDATE workflow_graph_approvals \
+                 SET state = state || jsonb_build_object('suspendedAt', 'junk') \
+                 WHERE company_id='company' AND product='finance' AND workflow='approve' AND run_key='run-bad-suspended'",
+            ] {
+                tamper(&holding, off, on, sql).await;
+            }
+            let listed = service
+                .inbox_list(HOST, proof(), read_input)
+                .await
+                .unwrap();
+            let items = listed["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "{listed}");
+            assert_eq!(items[0]["runKey"], "run-good");
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_finds_good_row_after_full_page_of_malformed_pending_rows() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(3, move |holding| async move {
+            let (authorizer, clock) = setup_with_permissions(
+                &control,
+                &holding,
+                &["workflow.graph.decide", "workflow.graph.read"],
+            )
+            .await;
+            let service = GraphInboxService::new(
+                authorizer,
+                GraphInboxConfiguration::new(
+                    HoldingId::new("h001").unwrap(),
+                    CompanyId::new("company").unwrap(),
+                ),
+                clock,
+            );
+            for index in 0..100 {
+                seed_at_approval(
+                    &holding,
+                    &format!("run-bad-{index:03}"),
+                    &live_seed("user", "requester-1", None),
+                )
+                .await;
+            }
+            let mut seed = live_seed("user", "requester-1", None);
+            seed.expires_at = NOW + 60_000;
+            seed_at_approval(&holding, "run-good", &seed).await;
+            let off = "ALTER TABLE workflow_graph_approvals DISABLE TRIGGER workflow_graph_approval_guard";
+            let on = "ALTER TABLE workflow_graph_approvals ENABLE TRIGGER workflow_graph_approval_guard";
+            for sql in [
+                "UPDATE workflow_graph_approvals \
+                 SET state = state || jsonb_build_object('expiresAt', 'not-a-number') \
+                 WHERE company_id='company' AND product='finance' AND workflow='approve' \
+                 AND run_key BETWEEN 'run-bad-000' AND 'run-bad-033'",
+                "UPDATE workflow_graph_approvals \
+                 SET state = state || jsonb_build_object('expiresAt', '9999999999999999999') \
+                 WHERE company_id='company' AND product='finance' AND workflow='approve' \
+                 AND run_key BETWEEN 'run-bad-034' AND 'run-bad-066'",
+                "UPDATE workflow_graph_approvals \
+                 SET state = state || jsonb_build_object('suspendedAt', 'junk') \
+                 WHERE company_id='company' AND product='finance' AND workflow='approve' \
+                 AND run_key BETWEEN 'run-bad-067' AND 'run-bad-099'",
+            ] {
+                tamper(&holding, off, on, sql).await;
+            }
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM workflow_graph_approvals \
+                 WHERE company_id='company' AND state->>'status'='pending'",
+            )
+            .fetch_one(holding.raw())
+            .await
+            .unwrap();
+            assert_eq!(pending, 101);
+            let listed = service
+                .inbox_list(HOST, proof(), read_input)
+                .await
+                .unwrap();
+            let items = listed["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "{listed}");
+            assert_eq!(items[0]["runKey"], "run-good");
+            assert_eq!(items[0]["status"], "pending");
+            assert_eq!(items[0]["expiresAt"].as_i64(), Some(NOW + 60_000));
         })
         .await;
     })

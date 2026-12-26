@@ -1683,14 +1683,14 @@ mod tests {
         let error = require_owner_catalogue(&settle, Some(&journal_only)).unwrap_err();
         assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
         assert_eq!(error.kind, FailureKind::Unavailable);
-        let unknown = contract_document(Some(json!({
-            "operation": "finance.journal.unknown",
+        let journal_post = contract_document(Some(json!({
+            "operation": "finance.journal.post",
             "schemaVersion": 1,
             "fields": ["expectedVersion"],
-            "outputFields": ["id"],
+            "outputFields": ["id", "status", "version"],
         })));
         let claimed = InstalledActions::new([(FlowKind::Journal, "unknown".to_owned())]);
-        let error = require_owner_catalogue(&unknown, Some(&claimed)).unwrap_err();
+        let error = require_owner_catalogue(&journal_post, Some(&claimed)).unwrap_err();
         assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
         for config in [None, Some(json!({ "label": "review" }))] {
             assert_eq!(
@@ -1741,6 +1741,60 @@ mod tests {
         let error = require_compiled_owner_contracts(&complete, None).unwrap_err();
         assert_eq!(error.code, "GRAPH_PUBLICATION_REGISTRY_UNAVAILABLE");
         assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn publish_missing_required_output_is_rejected_for_every_owner() {
+        let active = pointer(3, 2);
+        let installed = InstalledActions::new([
+            (FlowKind::Journal, "post".to_owned()),
+            (FlowKind::Invoice, "post".to_owned()),
+            (FlowKind::Invoice, "settle".to_owned()),
+        ]);
+        for (operation, fields, outputs) in [
+            (
+                "finance.journal.post",
+                json!(["expectedVersion"]),
+                json!(["id", "status"]),
+            ),
+            (
+                "finance.invoice.post",
+                json!(["periodId", "entryDate"]),
+                json!(["id", "journalId"]),
+            ),
+            (
+                "commerce.invoice.settle",
+                json!(["expectedVersion", "date", "amount", "reference"]),
+                json!(["id", "outstandingMinor"]),
+            ),
+        ] {
+            let document = contract_document(Some(json!({
+                "operation": operation,
+                "schemaVersion": 1,
+                "fields": fields,
+                "outputFields": outputs,
+            })));
+            let error =
+                plan_publish(3, Some(&active), &document, Some(&installed)).unwrap_err();
+            assert_eq!(error.code, "GRAPH_ACTION_MISSING_FIELD", "{operation} {outputs}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{operation} {outputs}");
+            let error = require_current_owner_contracts(&document).unwrap_err();
+            assert_eq!(
+                error.code, "GRAPH_PUBLICATION_CONTRACT_STALE",
+                "{operation} {outputs}"
+            );
+            assert_eq!(error.kind, FailureKind::Conflict, "{operation} {outputs}");
+        }
+        let complete = contract_document(Some(journal_contract(
+            json!(1),
+            json!(["expectedVersion"]),
+            json!(["id", "status", "version"]),
+        )));
+        assert_eq!(require_current_owner_contracts(&complete), Ok(()));
+        assert_eq!(
+            plan_publish(3, Some(&active), &complete, Some(&installed)),
+            Ok((4, 2))
+        );
     }
 
     #[test]

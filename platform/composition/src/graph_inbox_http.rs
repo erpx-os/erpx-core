@@ -33,7 +33,7 @@ use erpx_workflow_server::public::graph_run::{GraphRunScope, PgGraphRunStore, Ru
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use sqlx::PgConnection;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -41,10 +41,31 @@ pub const DECIDE_PERMISSION: &str = "workflow.graph.decide";
 
 const DECIDE_BODY_LIMIT: usize = 64 * 1024;
 const LEASE_SPAN: i64 = 600_000;
-const PENDING_SQL: &str = "SELECT product,workflow,run_key,node_id,iteration \
+const PENDING_PAGE: i64 = MAX_OPEN as i64;
+const PENDING_SQL: &str = "WITH pending AS (\
+ SELECT product,workflow,run_key,node_id,iteration,state,\
+ CASE WHEN (state -> 'expiresAt')::text ~ '^-?[0-9]+$' \
+ AND char_length(state ->> 'expiresAt') <= 19 \
+ THEN CASE WHEN (state ->> 'expiresAt')::numeric \
+ BETWEEN '-9223372036854775808'::numeric AND '9223372036854775807'::numeric \
+ THEN (state ->> 'expiresAt')::bigint END END AS expires_at,\
+ CASE WHEN (state -> 'suspendedAt')::text ~ '^-?[0-9]+$' \
+ AND char_length(state ->> 'suspendedAt') <= 19 \
+ THEN CASE WHEN (state ->> 'suspendedAt')::numeric \
+ BETWEEN '-9223372036854775808'::numeric AND '9223372036854775807'::numeric \
+ THEN (state ->> 'suspendedAt')::bigint END END AS suspended_at \
  FROM workflow_graph_approvals \
- WHERE company_id=$1 AND state->>'status'='pending' \
- ORDER BY product,workflow,run_key,node_id,iteration LIMIT $2";
+ WHERE company_id=$1 AND state->>'status'='pending') \
+SELECT product,workflow,run_key,node_id,iteration,expires_at,suspended_at \
+ FROM pending \
+ WHERE expires_at > $2 AND suspended_at IS NOT NULL \
+ AND ((state->>'approverUserId')=$3 \
+ OR state->'approverPool' @> jsonb_build_array($3::text)) \
+ AND ((state->>'phase')='completion' OR (state->>'requesterUserId') <> $3) \
+ AND (state->>'assigneeUserId') IS DISTINCT FROM $3 \
+ AND ($5::bigint IS NULL OR (expires_at,suspended_at,run_key,node_id,iteration,product,workflow) > \
+ ($5::bigint,$6::bigint,$7::text,$8::text,$9::bigint,$10::text,$11::text)) \
+ ORDER BY expires_at,suspended_at,run_key,node_id,iteration,product,workflow LIMIT $4";
 
 fn scope() -> BusinessError {
     BusinessError::new(
@@ -445,59 +466,102 @@ impl<C: Clock + Send + Sync + 'static> GraphInboxService<C> {
                     let actor = check_context(current, &holding, &company, GRAPH_READ_PERMISSION)
                         .map_err(PgTransactionError::Business)?;
                     let now = clock.now().get();
-                    let rows = sqlx::query_as::<_, (String, String, String, String, i64)>(
-                        PENDING_SQL,
-                    )
-                    .bind(company.as_str())
-                    .bind(MAX_OPEN as i64)
-                    .fetch_all(&mut *connection)
-                    .await?;
-                    let mut scopes = BTreeMap::new();
-                    let mut keys: Vec<(GraphRunScope, &str, u32)> = Vec::new();
-                    for (product, workflow, run_key, node_id, iteration) in &rows {
-                        let Ok(iteration) = u32::try_from(*iteration) else {
-                            continue;
-                        };
-                        scopes.insert(
-                            (run_key.clone(), node_id.clone(), iteration),
-                            (product.clone(), workflow.clone()),
-                        );
-                        keys.push((
-                            GraphRunScope {
-                                company: company.clone(),
-                                product: product.clone(),
-                                workflow: workflow.clone(),
-                                run_key: run_key.clone(),
-                            },
-                            node_id.as_str(),
-                            iteration,
-                        ));
-                    }
+                    let decider = actor.user_id.as_str().to_owned();
                     let mut authority = TrustedAuthority::from_context(current);
-                    let states = authority
-                        .open_live_persisted(
-                            connection,
-                            &keys,
-                            company.as_str(),
-                            actor.user_id.as_str(),
-                            now,
-                            MAX_OPEN,
+                    let mut emitted: Vec<(ApprovalState, String, String)> = Vec::new();
+                    let mut seen: HashSet<ApprovalScope> = HashSet::new();
+                    let mut cursor: Option<(i64, i64, String, String, i64, String, String)> =
+                        None;
+                    loop {
+                        let rows = sqlx::query_as::<_, (String, String, String, String, i64, i64, i64)>(
+                            PENDING_SQL,
                         )
+                        .bind(company.as_str())
+                        .bind(now)
+                        .bind(decider.as_str())
+                        .bind(PENDING_PAGE)
+                        .bind(cursor.as_ref().map(|c| c.0))
+                        .bind(cursor.as_ref().map(|c| c.1))
+                        .bind(cursor.as_ref().map(|c| c.2.clone()))
+                        .bind(cursor.as_ref().map(|c| c.3.clone()))
+                        .bind(cursor.as_ref().map(|c| c.4))
+                        .bind(cursor.as_ref().map(|c| c.5.clone()))
+                        .bind(cursor.as_ref().map(|c| c.6.clone()))
+                        .fetch_all(&mut *connection)
                         .await?;
-                    let items = states
+                        if rows.is_empty() {
+                            break;
+                        }
+                        let full = rows.len() as i64 == PENDING_PAGE;
+                        cursor = rows.last().map(|r| {
+                            (
+                                r.5,
+                                r.6,
+                                r.2.clone(),
+                                r.3.clone(),
+                                r.4,
+                                r.0.clone(),
+                                r.1.clone(),
+                            )
+                        });
+                        let mut scopes: BTreeMap<(String, String, u32), (String, String)> =
+                            BTreeMap::new();
+                        let mut keys: Vec<(GraphRunScope, &str, u32)> = Vec::new();
+                        for (product, workflow, run_key, node_id, iteration, _, _) in &rows {
+                            let Ok(iteration) = u32::try_from(*iteration) else {
+                                continue;
+                            };
+                            scopes
+                                .entry((run_key.clone(), node_id.clone(), iteration))
+                                .or_insert_with(|| (product.clone(), workflow.clone()));
+                            keys.push((
+                                GraphRunScope {
+                                    company: company.clone(),
+                                    product: product.clone(),
+                                    workflow: workflow.clone(),
+                                    run_key: run_key.clone(),
+                                },
+                                node_id.as_str(),
+                                iteration,
+                            ));
+                        }
+                        if !keys.is_empty() {
+                            let open = authority
+                                .open_live_persisted(
+                                    connection,
+                                    &keys,
+                                    company.as_str(),
+                                    decider.as_str(),
+                                    now,
+                                    MAX_OPEN,
+                                )
+                                .await?;
+                            for state in open {
+                                if emitted.len() >= MAX_OPEN {
+                                    break;
+                                }
+                                if !seen.insert(state.scope().clone()) {
+                                    continue;
+                                }
+                                let scope = state.scope();
+                                let (product, workflow) = scopes
+                                    .get(&(
+                                        scope.run_id().to_owned(),
+                                        scope.node_id().to_owned(),
+                                        scope.iteration(),
+                                    ))
+                                    .cloned()
+                                    .unwrap_or_default();
+                                emitted.push((state, product, workflow));
+                            }
+                        }
+                        if emitted.len() >= MAX_OPEN || !full {
+                            break;
+                        }
+                    }
+                    let items = emitted
                         .iter()
-                        .map(|state| {
-                            let scope = state.scope();
-                            let (product, workflow) = scopes
-                                .get(&(
-                                    scope.run_id().to_owned(),
-                                    scope.node_id().to_owned(),
-                                    scope.iteration(),
-                                ))
-                                .cloned()
-                                .unwrap_or_default();
-                            approval_json(state, &product, &workflow)
-                        })
+                        .map(|(state, product, workflow)| approval_json(state, product, workflow))
                         .collect::<Vec<_>>();
                     Ok(serde_json::json!({ "items": items }))
                 })
