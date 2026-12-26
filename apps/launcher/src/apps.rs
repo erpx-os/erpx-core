@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::role_choice::{
@@ -1235,20 +1236,50 @@ fn live_nav_proven(
     (scope, grant)
 }
 
+fn printable_ok(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+}
+
+fn clean_text(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.trim() == value
+        && value.chars().count() <= 128
+        && !value.chars().any(char::is_control)
+}
+
+fn core_screens(
+    scope: &erpx_ui::NavScope,
+    grant: &erpx_ui::NavGrant,
+    core: &[erpx_ui::NavItem],
+    now_ms: i64,
+) -> Vec<Screen> {
+    match erpx_ui::NavState::new(scope.clone(), core.to_vec(), grant.clone(), None, now_ms) {
+        Ok(state) => Screen::all()
+            .iter()
+            .copied()
+            .filter(|tab| state.is_visible(tab.key(), now_ms))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 fn shown_screens(
     scope: &Option<erpx_ui::NavScope>,
     grant: &erpx_ui::NavGrant,
     slug: &str,
     now_ms: i64,
-) -> Vec<Screen> {
+    supplementary: Vec<erpx_ui::SupplementaryEntry>,
+) -> (Vec<Screen>, Vec<erpx_ui::NavItem>) {
     let remedy = vec![Screen::Home, Screen::RoleChoice, Screen::WorkspaceChoice];
     if !grant.is_live(now_ms) {
-        return remedy;
+        return (remedy, Vec::new());
     }
     let Some(scope) = scope else {
-        return remedy;
+        return (remedy, Vec::new());
     };
-    let items: Vec<erpx_ui::NavItem> = Screen::all()
+    let core: Vec<erpx_ui::NavItem> = Screen::all()
         .iter()
         .map(|tab| {
             erpx_ui::NavItem::new(
@@ -1258,14 +1289,119 @@ fn shown_screens(
             )
         })
         .collect();
-    match erpx_ui::NavState::new(scope.clone(), items, grant.clone(), None, now_ms) {
-        Ok(state) => Screen::all()
-            .iter()
-            .copied()
-            .filter(|tab| state.is_visible(tab.key(), now_ms))
-            .collect(),
-        Err(_) => remedy,
+    let mut seen_ids: BTreeSet<String> = core.iter().map(|item| item.id().to_owned()).collect();
+    let mut seen_hrefs: BTreeSet<String> =
+        core.iter().map(|item| item.href().to_owned()).collect();
+    let mut kept: Vec<erpx_ui::SupplementaryEntry> = Vec::new();
+    for entry in supplementary {
+        if !entry.approved()
+            || entry.expires_at().is_some_and(|expires| expires <= now_ms)
+            || !clean_text(entry.id())
+            || !clean_text(entry.label())
+            || entry
+                .permission()
+                .is_some_and(|permission| !printable_ok(permission, 256))
+            || entry.roles().iter().any(|role| !printable_ok(role, 256))
+            || !erpx_ui::safe_nav_href(entry.href())
+            || seen_ids.len() >= erpx_ui::MAX_NAV_ITEMS
+            || seen_ids.contains(entry.id())
+            || seen_hrefs.contains(entry.href())
+        {
+            continue;
+        }
+        seen_ids.insert(entry.id().to_owned());
+        seen_hrefs.insert(entry.href().to_owned());
+        kept.push(entry);
     }
+    let merged = erpx_ui::supplementary_items(&core, kept, scope, grant, now_ms)
+        .unwrap_or_else(|_| core.clone());
+    match erpx_ui::NavState::new(scope.clone(), merged.clone(), grant.clone(), None, now_ms) {
+        Ok(state) => {
+            let screens = Screen::all()
+                .iter()
+                .copied()
+                .filter(|tab| state.is_visible(tab.key(), now_ms))
+                .collect();
+            let extra = merged
+                .iter()
+                .filter(|item| {
+                    !core.iter()
+                        .any(|tab| tab.id() == item.id() || tab.href() == item.href())
+                        && state.is_visible(item.id(), now_ms)
+                })
+                .cloned()
+                .collect();
+            (screens, extra)
+        }
+        Err(_) => (core_screens(scope, grant, &core, now_ms), Vec::new()),
+    }
+}
+
+fn supplementary_entries(
+    slug: &str,
+    pages: &[erpx_apps_product_ui::port::PublishedWorkspacePage],
+) -> Vec<erpx_ui::SupplementaryEntry> {
+    let core_ids: BTreeSet<&str> = Screen::all().iter().map(|tab| tab.key()).collect();
+    let core_hrefs: BTreeSet<String> = Screen::all()
+        .iter()
+        .map(|tab| format!("/apps/{slug}/{}", tab.key()))
+        .collect();
+    let mut entries = Vec::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let mut hrefs: BTreeSet<String> = BTreeSet::new();
+    for page in pages {
+        if !page.approved {
+            continue;
+        }
+        let id = format!("{}:{}", page.menu_id, page.id);
+        let route = page.route.trim_start_matches('/');
+        if route.is_empty() {
+            continue;
+        }
+        let href = format!("/holdings/{slug}/{route}");
+        if id.trim() != id
+            || id.chars().count() > 128
+            || id.chars().any(char::is_control)
+            || page.title.trim() != page.title.as_str()
+            || page.title.trim().is_empty()
+            || page.title.chars().count() > 128
+            || page.title.chars().any(char::is_control)
+            || !erpx_ui::safe_nav_href(&href)
+            || authority_param_present(&href)
+            || core_ids.contains(id.as_str())
+            || core_hrefs.contains(&href)
+            || entry_for(slug, Some(href.clone())) != Entry::Nav
+            || ids.contains(id.as_str())
+            || hrefs.contains(&href)
+        {
+            continue;
+        }
+        ids.insert(id.clone());
+        hrefs.insert(href.clone());
+        entries.push(erpx_ui::SupplementaryEntry::new(
+            id,
+            page.title.clone(),
+            href,
+            page.approved,
+            None,
+        ));
+    }
+    entries
+}
+
+fn extra_still_shown(
+    item: &erpx_ui::NavItem,
+    scope: &Option<erpx_ui::NavScope>,
+    grant: &erpx_ui::NavGrant,
+    slug: &str,
+    pages: &[erpx_apps_product_ui::port::PublishedWorkspacePage],
+    now_ms: i64,
+) -> bool {
+    let entries = supplementary_entries(slug, pages);
+    let (_, extra) = shown_screens(scope, grant, slug, now_ms, entries);
+    extra
+        .iter()
+        .any(|shown| shown.id() == item.id() && shown.href() == item.href())
 }
 
 fn return_to() -> Option<String> {
@@ -1740,7 +1876,66 @@ pub fn AppsStandalone() -> Element {
     if seen_entry.read().clone() != entry {
         nav_effect.mark_dirty();
     }
-    let shown_tabs = shown_screens(&nav_scope, &nav_grant, &slug, now_ms);
+    let pages_key = (Some(scope.clone()), nav_scope.clone(), nav_grant.clone());
+    let mut pages_seen = use_signal({
+        let key = pages_key.clone();
+        move || key
+    });
+    let mut pages_epoch = use_signal(|| 0u64);
+    let mut pages_now = use_signal({
+        let key = pages_key.clone();
+        move || (key, Vec::<erpx_apps_product_ui::port::PublishedWorkspacePage>::new())
+    });
+    if pages_seen.read().clone() != pages_key {
+        pages_seen.set(pages_key.clone());
+        let next = pages_epoch.read().wrapping_add(1);
+        pages_epoch.set(next);
+    }
+    let pages_port = port.clone();
+    let pages_live = nav_live && nav_scope.is_some();
+    let pages_stamp = pages_key.clone();
+    let published_pages = use_resource(move || {
+        let p = pages_port.clone();
+        let live = pages_live;
+        let stamp = pages_stamp.clone();
+        let _seen_ports = ports_memo.read().clone();
+        let _seen_epoch = pages_epoch.read();
+        async move {
+            let mut pages = Vec::new();
+            if !live {
+                return (stamp, pages);
+            }
+            let mut cursor: Option<String> = None;
+            for _ in 0..10 {
+                let page = match p.list_published_menus(cursor.as_deref()).await {
+                    Ok(page) => page,
+                    Err(_) => break,
+                };
+                for menu in &page.items {
+                    if let Ok(menu_pages) = p.published_workspace_pages(&menu.id).await {
+                        pages.extend(menu_pages);
+                    }
+                }
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+            (stamp, pages)
+        }
+    });
+    let fetched_pages: Vec<erpx_apps_product_ui::port::PublishedWorkspacePage> =
+        match published_pages.read().clone() {
+            Some((stamp, pages)) if stamp == pages_key => pages,
+            _ => Vec::new(),
+        };
+    let current_pages_now = (pages_key.clone(), fetched_pages.clone());
+    if pages_now.read().clone() != current_pages_now {
+        pages_now.set(current_pages_now);
+    }
+    let supplementary = supplementary_entries(&slug, &fetched_pages);
+    let (shown_tabs, shown_extra) =
+        shown_screens(&nav_scope, &nav_grant, &slug, now_ms, supplementary);
     let active_raw = *screen.read();
     let active = if shown_tabs.contains(&active_raw) {
         active_raw
@@ -2041,6 +2236,50 @@ pub fn AppsStandalone() -> Element {
                     "{tab.label()}"
                 }
             }
+            for item in &shown_extra {
+                {
+                    let target = item.clone();
+                    let click_slug = slug.clone();
+                    let click_context = (*nav_context).clone();
+                    let click_proven = branch_proven;
+                    rsx! {
+                        a {
+                            key: "{item.id()}",
+                            class: "app-btn app-btn-ghost",
+                            href: "{item.href()}",
+                            onclick: move |evt| {
+                                let now = erpx_client::now_ms().unwrap_or(i64::MAX);
+                                let fresh_work = work_memo.read().clone();
+                                let (fresh_scope, fresh_grant) = live_nav_proven(
+                                    fresh_work.as_ref(),
+                                    &click_context,
+                                    click_proven,
+                                    now,
+                                );
+                                let fresh_stamp = (
+                                    ports_memo.read().clone().0,
+                                    fresh_scope.clone(),
+                                    fresh_grant.clone(),
+                                );
+                                let (stamp, pages) = pages_now.read().clone();
+                                if stamp != fresh_stamp
+                                    || !extra_still_shown(
+                                        &target,
+                                        &fresh_scope,
+                                        &fresh_grant,
+                                        &click_slug,
+                                        &pages,
+                                        now,
+                                    )
+                                {
+                                    evt.prevent_default();
+                                }
+                            },
+                            "{item.label()}"
+                        }
+                    }
+                }
+            }
         }
         { body }
     }
@@ -2052,7 +2291,7 @@ mod screen_tests {
         Entry, Gate, Link, Screen, account_login_href, authority_param_present, clean_id,
         entry_for, follow, gate, id_ok, link_screen, live_done, live_nav, live_nav_proven,
         login_expired, login_next, login_path, pick_current, port_scope, preview_role_key,
-        role_key, role_scope_key, shown_screens,
+        extra_still_shown, role_key, role_scope_key, shown_screens, supplementary_entries,
     };
 
     #[test]
@@ -3325,19 +3564,215 @@ mod screen_tests {
             .expect("scope");
         let remedy = vec![Screen::Home, Screen::RoleChoice, Screen::WorkspaceChoice];
         assert_eq!(
-            shown_screens(&None, &erpx_ui::NavGrant::dead(), "acme", 1000),
-            remedy
+            shown_screens(&None, &erpx_ui::NavGrant::dead(), "acme", 1000, Vec::new()),
+            (remedy.clone(), Vec::<erpx_ui::NavItem>::new())
         );
         let expired = erpx_ui::NavGrant::new(Vec::new(), true, Some(999));
         assert_eq!(
-            shown_screens(&Some(scope.clone()), &expired, "acme", 1000),
-            remedy
+            shown_screens(&Some(scope.clone()), &expired, "acme", 1000, Vec::new()),
+            (remedy.clone(), Vec::<erpx_ui::NavItem>::new())
         );
         let live = erpx_ui::NavGrant::live(Vec::new());
-        let shown = shown_screens(&Some(scope), &live, "acme", 1000);
+        let (shown, extra) = shown_screens(&Some(scope), &live, "acme", 1000, Vec::new());
         assert_eq!(shown.len(), 39);
         assert!(shown.contains(&Screen::WorkspaceChoice));
         assert!(shown.contains(&Screen::RoleChoice));
+        assert!(extra.is_empty());
+    }
+
+    #[test]
+    fn shown_screens_merge_only_authorized_supplementary_pages() {
+        let entry = || {
+            erpx_ui::SupplementaryEntry::new(
+                "shift-record",
+                "Shift record",
+                "/holdings/acme/ext/shift-record",
+                true,
+                None,
+            )
+            .with_roles(vec!["manager".to_owned()])
+        };
+        let scope = erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "manager")
+            .expect("scope");
+        let live = erpx_ui::NavGrant::live(Vec::new());
+        let (shown, extra) =
+            shown_screens(&Some(scope.clone()), &live, "acme", 1000, vec![entry()]);
+        assert_eq!(shown.len(), 39);
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].id(), "shift-record");
+        assert_eq!(extra[0].href(), "/holdings/acme/ext/shift-record");
+        let other = erpx_ui::NavScope::new("u-2", "co-acme", Some("bangkok".to_owned()), "viewer")
+            .expect("other scope");
+        let (shown, extra) = shown_screens(&Some(other), &live, "acme", 1000, vec![entry()]);
+        assert_eq!(shown.len(), 39);
+        assert!(extra.is_empty());
+    }
+
+    #[test]
+    fn supplementary_entries_carry_published_approval_without_invented_roles() {
+        let page = |menu_id: &str, id: &str, title: &str, route: &str| {
+            erpx_apps_product_ui::port::PublishedWorkspacePage {
+                menu_id: menu_id.to_owned(),
+                id: id.to_owned(),
+                title: title.to_owned(),
+                route: route.to_owned(),
+                approved: true,
+            }
+        };
+        let pages = vec![
+            page("shift-record", "page-main", "Main", "ext/shift-record"),
+            page("shift-record", "page-extra", "Extra", "/ext/shift-extra"),
+            page("leave-record", "page-main", "Leave", "ext/leave-record"),
+        ];
+        let entries = supplementary_entries("acme", &pages);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].id(), "shift-record:page-main");
+        assert_eq!(entries[0].label(), "Main");
+        assert_eq!(entries[0].href(), "/holdings/acme/ext/shift-record");
+        assert!(entries[0].roles().is_empty());
+        assert!(entries[0].permission().is_none());
+        assert!(entries[0].approved());
+        assert_eq!(entries[1].href(), "/holdings/acme/ext/shift-extra");
+        assert_eq!(entries[2].id(), "leave-record:page-main");
+        let live = erpx_ui::NavGrant::live(Vec::new());
+        for role in ["manager", "viewer"] {
+            let scope =
+                erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), role)
+                    .expect("scope");
+            let (shown, extra) =
+                shown_screens(&Some(scope), &live, "acme", 1000, supplementary_entries("acme", &pages));
+            assert_eq!(shown.len(), 39);
+            assert_eq!(extra.len(), 3);
+            assert_eq!(extra[0].href(), "/holdings/acme/ext/shift-record");
+        }
+    }
+
+    #[test]
+    fn supplementary_entries_skip_unapproved_colliding_and_authority_pages() {
+        let page = |menu_id: &str, id: &str, title: &str, route: &str, approved: bool| {
+            erpx_apps_product_ui::port::PublishedWorkspacePage {
+                menu_id: menu_id.to_owned(),
+                id: id.to_owned(),
+                title: title.to_owned(),
+                route: route.to_owned(),
+                approved,
+            }
+        };
+        let pages = vec![
+            page("shift-record", "page-main", "Main", "ext/shift-record", true),
+            page("other-record", "page-main", "Copy", "ext/shift-record", true),
+            page("shift-record", "page-main", "Again", "ext/other-route", true),
+            page("secret-record", "page-main", "Secret", "../secret", true),
+            page("posts-record", "page-main", "Posts", "posts", true),
+            page("post-record", "page-main", "Post", "posts/post-9", true),
+            page("evil-record", "page-main", "Evil", "ext/evil?company=other", true),
+            page("draft-record", "page-main", "Draft", "ext/draft", false),
+            page("blank-record", "page-main", "  ", "ext/blank", true),
+            page("padded-record", "page-main", " Padded", "ext/padded", true),
+            page("long-record", "page-main", &"x".repeat(129), "ext/long", true),
+        ];
+        let entries = supplementary_entries("acme", &pages);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id(), "shift-record:page-main");
+        assert_eq!(entries[0].href(), "/holdings/acme/ext/shift-record");
+        assert!(supplementary_entries("acme", &[]).is_empty());
+        assert!(supplementary_entries("", &pages).is_empty());
+    }
+
+    #[test]
+    fn shown_screens_reject_colliding_extras_individually() {
+        let entry = |id: &str, label: &str, href: &str, approved: bool, expires: Option<i64>| {
+            erpx_ui::SupplementaryEntry::new(id, label, href, approved, expires)
+        };
+        let scope = erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "manager")
+            .expect("scope");
+        let live = erpx_ui::NavGrant::live(Vec::new());
+        let (shown, extra) = shown_screens(
+            &Some(scope),
+            &live,
+            "acme",
+            1000,
+            vec![
+                entry("apps-home", "Copy home", "/holdings/acme/ext/copy", true, None),
+                entry("core-href", "Core href", "/apps/acme/apps-home", true, None),
+                entry("draft", "Draft", "/holdings/acme/ext/draft", false, None),
+                entry("stale", "Stale", "/holdings/acme/ext/stale", true, Some(999)),
+                entry("unsafe", "Unsafe", "/holdings/acme/ext/a b", true, None),
+                entry(
+                    "shift-record:page-main",
+                    "Main",
+                    "/holdings/acme/ext/shift-record",
+                    true,
+                    None,
+                ),
+                entry(
+                    "shift-record:page-copy",
+                    "Copy",
+                    "/holdings/acme/ext/shift-record",
+                    true,
+                    None,
+                ),
+            ],
+        );
+        assert_eq!(shown.len(), 39);
+        assert!(shown.contains(&Screen::Home));
+        assert!(shown.contains(&Screen::Posts));
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0].id(), "shift-record:page-main");
+        assert_eq!(extra[0].href(), "/holdings/acme/ext/shift-record");
+    }
+
+    #[test]
+    fn extra_still_shown_revalidates_scope_grant_and_pages() {
+        let page = erpx_apps_product_ui::port::PublishedWorkspacePage {
+            menu_id: "shift-record".to_owned(),
+            id: "page-main".to_owned(),
+            title: "Main".to_owned(),
+            route: "ext/shift-record".to_owned(),
+            approved: true,
+        };
+        let item = erpx_ui::NavItem::new(
+            "shift-record:page-main",
+            "Main",
+            "/holdings/acme/ext/shift-record",
+        );
+        let scope = erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "manager")
+            .expect("scope");
+        let live = erpx_ui::NavGrant::live(Vec::new());
+        assert!(extra_still_shown(&item, &Some(scope.clone()), &live, "acme", &[page.clone()], 1000));
+        assert!(!extra_still_shown(&item, &Some(scope.clone()), &erpx_ui::NavGrant::dead(), "acme", &[page.clone()], 1000));
+        let expired = erpx_ui::NavGrant::new(Vec::new(), true, Some(999));
+        assert!(!extra_still_shown(&item, &Some(scope.clone()), &expired, "acme", &[page.clone()], 1000));
+        assert!(!extra_still_shown(&item, &None, &live, "acme", &[page.clone()], 1000));
+        assert!(!extra_still_shown(&item, &Some(scope.clone()), &live, "acme", &[], 1000));
+        let moved = erpx_ui::NavItem::new(
+            "shift-record:page-main",
+            "Main",
+            "/holdings/acme/ext/changed",
+        );
+        assert!(!extra_still_shown(&moved, &Some(scope), &live, "acme", &[page], 1000));
+    }
+
+    #[test]
+    fn extras_refresh_stamp_and_click_guard_are_wired() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let pages_key = (Some(scope.clone()), nav_scope.clone(), nav_grant.clone());"));
+        assert!(mount.contains("let _seen_epoch = pages_epoch.read();"));
+        assert!(mount.contains("Some((stamp, pages)) if stamp == pages_key => pages"));
+        assert!(mount.contains("supplementary_entries(&slug, &fetched_pages)"));
+        assert!(mount.contains("evt.prevent_default();"));
+        assert!(mount.contains("stamp != fresh_stamp"));
+        assert!(mount.contains("extra_still_shown("));
+        let entries_at = source.find("fn supplementary_entries(").expect("entries");
+        let entries_end = entries_at + source[entries_at..].find("fn extra_still_shown(").expect("click helper");
+        let entries_src = &source[entries_at..entries_end];
+        assert!(entries_src.contains("page.approved"));
+        assert!(!entries_src.contains("with_roles"));
+        assert!(!entries_src.contains("scope.role()"));
     }
 
     #[test]

@@ -1565,6 +1565,34 @@ mod tests {
     }
 
     #[test]
+    fn published_supplementary_page_shows_only_to_authorized_role() {
+        let entry = || {
+            supp("shift-record", "Shift record", "/holdings/acme/ext/shift-record")
+                .with_permission("shift.read")
+                .with_roles(vec!["payroll_approver".to_owned()])
+        };
+        let held = grant(&["shift.read"]);
+        let items =
+            supplementary_items(&[home()], vec![entry()], &scope(), &held, NOW).unwrap();
+        assert_eq!(ids(&items), vec!["home", "shift-record"]);
+        let nav = NavState::new(scope(), items, held.clone(), None, NOW).unwrap();
+        assert!(nav.is_visible("shift-record", NOW));
+        let other = NavScope::new(
+            "us-2",
+            "co-acme",
+            Some("bangkok".to_owned()),
+            "reviewer",
+        )
+        .unwrap();
+        let denied =
+            supplementary_items(&[home()], vec![entry()], &other, &held, NOW).unwrap();
+        assert_eq!(ids(&denied), vec!["home"]);
+        let unheld = supplementary_items(&[home()], vec![entry()], &scope(), &grant(&[]), NOW)
+            .unwrap();
+        assert_eq!(ids(&unheld), vec!["home"]);
+    }
+
+    #[test]
     fn supplementary_conversion_rejects_unapproved_expired_and_core_override() {
         let core = [home()];
         let live = grant(&[]);

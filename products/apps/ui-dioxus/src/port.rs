@@ -366,6 +366,15 @@ pub struct PublishedMenuPage {
     pub next_cursor: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedWorkspacePage {
+    pub menu_id: String,
+    pub id: String,
+    pub title: String,
+    pub route: String,
+    pub approved: bool,
+}
+
 pub const HANDBOOK_MAX_VERSION: i64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1331,6 +1340,17 @@ pub trait AppsPort: Send + Sync {
     fn get_published_menu<'a>(&'a self, menu_id: &'a str) -> Fut<'a, Option<PublishedMenu>>;
 
     fn list_published_menus<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, PublishedMenuPage>;
+
+    fn published_workspace_pages<'a>(
+        &'a self,
+        _menu_id: &'a str,
+    ) -> Fut<'a, Vec<PublishedWorkspacePage>> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "published workspace is unavailable".to_owned(),
+            ))
+        })
+    }
 
     fn submit_menu<'a>(
         &'a self,
@@ -2705,6 +2725,123 @@ fn summary_of(row: &Value) -> Option<PublishedMenuSummary> {
         title: title.to_owned(),
         version,
     })
+}
+
+fn page_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= 180
+        && !value.chars().any(char::is_control)
+}
+
+fn page_title_ok(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.trim() == value
+        && value.chars().count() <= 180
+        && !value.chars().any(char::is_control)
+}
+
+fn decoded_segment(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let pair = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            out.push(u8::from_str_radix(pair, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn encoded_traversal(route: &str) -> bool {
+    route.split('/').any(|segment| {
+        if !segment.contains('%') {
+            return false;
+        }
+        match decoded_segment(segment) {
+            None => true,
+            Some(decoded) => {
+                decoded == ".."
+                    || decoded.contains('/')
+                    || decoded.contains('\\')
+                    || decoded.contains('%')
+                    || decoded
+                        .chars()
+                        .any(|ch| ch.is_control() || ch.is_whitespace())
+            }
+        }
+    })
+}
+
+fn page_route_ok(route: &str) -> bool {
+    route.chars().count() <= 500
+        && !route.is_empty()
+        && !route.contains("//")
+        && !route.contains('\\')
+        && !route.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        && route.split('/').all(|segment| segment != "..")
+        && !encoded_traversal(route)
+        && route.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'-' | b'.' | b'_' | b'~' | b'/' | b'?' | b'&' | b'=' | b'#' | b'+' | b',' | b':'
+                        | b';'
+                )
+        })
+}
+
+fn workspace_pages_of(data: &Value, menu_id: &str) -> Option<Vec<PublishedWorkspacePage>> {
+    if data.get("menuVersion")?.as_i64()? < 1 {
+        return None;
+    }
+    let page_id = data.get("pageId")?.as_str()?;
+    if !page_id_ok(page_id) {
+        return None;
+    }
+    let document = data.get("document")?;
+    if document.get("version")?.as_i64()? < 1
+        || !page_id_ok(document.get("id")?.as_str()?)
+        || !page_title_ok(document.get("title")?.as_str()?)
+    {
+        return None;
+    }
+    let rows = document.get("pages")?.as_array()?;
+    if rows.is_empty() || rows.len() > 64 {
+        return None;
+    }
+    let mut pages: Vec<PublishedWorkspacePage> = Vec::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let mut routes: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let id = row.get("id")?.as_str()?;
+        let title = row.get("title")?.as_str()?;
+        let route = row.get("route")?.as_str()?;
+        if !page_id_ok(id)
+            || !page_title_ok(title)
+            || !page_route_ok(route)
+            || !ids.insert(id.to_owned())
+            || !routes.insert(route.to_owned())
+        {
+            return None;
+        }
+        pages.push(PublishedWorkspacePage {
+            menu_id: menu_id.to_owned(),
+            id: id.to_owned(),
+            title: title.to_owned(),
+            route: route.to_owned(),
+            approved: true,
+        });
+    }
+    if !pages.iter().any(|page| page.id == page_id) {
+        return None;
+    }
+    Some(pages)
 }
 
 fn menu_cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
@@ -6380,6 +6517,29 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         })
     }
 
+    fn published_workspace_pages<'a>(
+        &'a self,
+        menu_id: &'a str,
+    ) -> Fut<'a, Vec<PublishedWorkspacePage>> {
+        Box::pin(async move {
+            check_menu_ref(&self.slug, menu_id)?;
+            let suffix = format!(
+                "/agent/supplementary-menus/{}/published/workspace",
+                escape(menu_id)
+            );
+            let reply = self.get(&suffix)?;
+            if reply.body.len() > 1_000_000 {
+                return Err(AppsError::Unavailable(
+                    "malformed published workspace".into(),
+                ));
+            }
+            let data = data_of(&reply.body)?;
+            workspace_pages_of(&data, menu_id).ok_or_else(|| {
+                AppsError::Unavailable("malformed published workspace".into())
+            })
+        })
+    }
+
     fn list_handbook<'a>(
         &'a self,
         query: Option<&'a str>,
@@ -8383,6 +8543,93 @@ mod menu_tests {
             Err(AppsError::Invalid("holding slug is required".into()))
         );
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn published_workspace_pages_parse_pages_and_reject_malformed() {
+        let body = r#"{"data":{"menuVersion":2,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[]},{"id":"page-extra","title":"Extra","route":"ext/shift-extra","nodes":[]}]}}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let pages = run(port.published_workspace_pages("shift-record"))
+            .expect("published workspace pages");
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].menu_id, "shift-record");
+        assert_eq!(pages[0].id, "page-main");
+        assert_eq!(pages[0].title, "Main");
+        assert_eq!(pages[0].route, "ext/shift-record");
+        assert!(pages[0].approved);
+        assert_eq!(pages[1].id, "page-extra");
+        assert_eq!(pages[1].route, "ext/shift-extra");
+        assert!(pages[1].approved);
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/shift-record/published/workspace"
+        );
+        drop(logged);
+        let malformed = AppsError::Unavailable("malformed published workspace".into());
+        let missing_page = r#"{"data":{"menuVersion":2,"pageId":"page-gone","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[]}]}}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, missing_page)]),
+        );
+        assert_eq!(run(port.published_workspace_pages("shift-record")), Err(malformed.clone()));
+        let traversal = r#"{"data":{"menuVersion":1,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"../secret","nodes":[]}]}}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, traversal)]),
+        );
+        assert_eq!(run(port.published_workspace_pages("shift-record")), Err(malformed));
+        let hidden = Stub::new(vec![reply(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], hidden);
+        assert_eq!(
+            run(port.published_workspace_pages("shift-record")),
+            Err(AppsError::NotFound)
+        );
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
+        assert_eq!(
+            run(port.published_workspace_pages("bad\nref")),
+            Err(AppsError::Invalid("menu reference is required".into()))
+        );
+    }
+
+    #[test]
+    fn published_workspace_pages_reject_malformed_rows_and_keep_supported_routes() {
+        let malformed = AppsError::Unavailable("malformed published workspace".into());
+        let fetch = |body: &str| {
+            let port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                Stub::new(vec![reply(200, body)]),
+            );
+            run(port.published_workspace_pages("shift-record"))
+        };
+        let padded = r#"{"data":{"menuVersion":1,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":" Main","route":"ext/shift-record","nodes":[]}]}}}"#;
+        assert_eq!(fetch(padded), Err(malformed.clone()));
+        let double_slash = r#"{"data":{"menuVersion":1,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext//shift-record","nodes":[]}]}}}"#;
+        assert_eq!(fetch(double_slash), Err(malformed.clone()));
+        let encoded = r#"{"data":{"menuVersion":1,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/%2e%2e/secret","nodes":[]}]}}}"#;
+        assert_eq!(fetch(encoded), Err(malformed.clone()));
+        let stale_doc = r#"{"data":{"menuVersion":1,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":0,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[]}]}}}"#;
+        assert_eq!(fetch(stale_doc), Err(malformed.clone()));
+        let query_route = r#"{"data":{"menuVersion":1,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record?tab=main","nodes":[]}]}}}"#;
+        let pages = fetch(query_route).expect("query route stays supported");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].route, "ext/shift-record?tab=main");
+        assert!(pages[0].approved);
+        let leading = r#"{"data":{"menuVersion":1,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"/ext/shift-record","nodes":[]}]}}}"#;
+        let pages = fetch(leading).expect("leading slash route stays supported");
+        assert_eq!(pages[0].route, "/ext/shift-record");
     }
 
     #[test]

@@ -50,7 +50,8 @@ pub use workspace_grid::{
 };
 pub use workspace_navigation::{
     MAX_NAV_HREF, MAX_NAV_ITEMS, MAX_NAV_TEXT, NavError, NavGrant, NavItem, NavPreference,
-    NavScope, NavState, RefreshReport, WorkspaceNavigation, safe_nav_href,
+    NavScope, NavState, RefreshReport, SupplementaryEntry, WorkspaceNavigation, safe_nav_href,
+    supplementary_items,
 };
 pub use workspace_renderer::{
     WorkspaceRenderContext,
