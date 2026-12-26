@@ -756,6 +756,500 @@ async fn set_selection(
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tok {
+    L,
+    R,
+    Word,
+    Str,
+    Ident,
+    Num,
+    Other,
+}
+
+fn bool_flat(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut toks: Vec<(Tok, String)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '(' {
+            toks.push((Tok::L, "(".to_owned()));
+            i += 1;
+        } else if c == ')' {
+            toks.push((Tok::R, ")".to_owned()));
+            i += 1;
+        } else if c == '\'' || c == '"' {
+            let quoted = c == '"';
+            let start = i;
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == c {
+                    if i + 1 < chars.len() && chars[i + 1] == c {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            toks.push((
+                if quoted { Tok::Ident } else { Tok::Str },
+                chars[start..i].iter().collect(),
+            ));
+        } else if c.is_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$')
+            {
+                i += 1;
+            }
+            let text: String = chars[start..i].iter().collect();
+            if (text == "E" || text == "e") && i < chars.len() && chars[i] == '\'' {
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\\' {
+                        i += 2;
+                    } else if chars[i] == '\'' {
+                        if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                            i += 2;
+                        } else {
+                            i += 1;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                toks.push((Tok::Str, chars[start..i].iter().collect::<String>()));
+            } else {
+                toks.push((Tok::Word, text));
+            }
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_alphanumeric() || chars[i] == '.' || chars[i] == '_')
+            {
+                i += 1;
+            }
+            toks.push((Tok::Num, chars[start..i].iter().collect()));
+        } else if "+-*/<>=~!@#%^&|:?".contains(c) {
+            let start = i;
+            while i < chars.len() && "+-*/<>=~!@#%^&|:?".contains(chars[i]) {
+                i += 1;
+            }
+            toks.push((Tok::Other, chars[start..i].iter().collect()));
+        } else if c == '$' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
+                i += 1;
+            }
+            toks.push((Tok::Other, chars[start..i].iter().collect()));
+        } else {
+            toks.push((Tok::Other, c.to_string()));
+            i += 1;
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for (idx, (kind, _)) in toks.iter().enumerate() {
+        match kind {
+            Tok::L => stack.push(idx),
+            Tok::R => {
+                let Some(open) = stack.pop() else {
+                    return s.to_owned();
+                };
+                pairs.push((open, idx));
+            }
+            _ => {}
+        }
+    }
+    if !stack.is_empty() {
+        return s.to_owned();
+    }
+    let top_op = |open: usize, close: usize| -> u8 {
+        let mut depth = 0i32;
+        let mut case = 0i32;
+        let mut between = 0i32;
+        let mut and = false;
+        let mut or = false;
+        let mut comma = false;
+        for (kind, text) in &toks[open + 1..close] {
+            match kind {
+                Tok::L => depth += 1,
+                Tok::R => depth -= 1,
+                Tok::Word if text.eq_ignore_ascii_case("case") => case += 1,
+                Tok::Word if text.eq_ignore_ascii_case("end") => case = (case - 1).max(0),
+                Tok::Word if depth == 0 && case == 0 => {
+                    if text.eq_ignore_ascii_case("between") {
+                        between += 1;
+                    } else if text.eq_ignore_ascii_case("and") {
+                        if between > 0 {
+                            between -= 1;
+                        } else {
+                            and = true;
+                        }
+                    } else if text.eq_ignore_ascii_case("or") {
+                        or = true;
+                    }
+                }
+                Tok::Other if text == "," && depth == 0 && case == 0 => comma = true,
+                _ => {}
+            }
+        }
+        if comma || (and && or) {
+            0
+        } else if or {
+            2
+        } else if and {
+            1
+        } else {
+            0
+        }
+    };
+    let ctx_at = |idx: usize| -> (i32, i32) {
+        let mut depth = 0i32;
+        let mut case = 0i32;
+        for (kind, text) in &toks[..idx] {
+            match kind {
+                Tok::L => depth += 1,
+                Tok::R => depth -= 1,
+                Tok::Word if text.eq_ignore_ascii_case("case") => case += 1,
+                Tok::Word if text.eq_ignore_ascii_case("end") => {
+                    case = (case - 1).max(0)
+                }
+                _ => {}
+            }
+        }
+        (depth, case)
+    };
+    let between_at = |idx: usize| -> bool {
+        let (at_depth, at_case) = ctx_at(idx);
+        let mut depth = 0i32;
+        let mut case = 0i32;
+        let mut pending = 0i32;
+        for (kind, text) in &toks[..idx] {
+            match kind {
+                Tok::L => depth += 1,
+                Tok::R => depth -= 1,
+                Tok::Word if text.eq_ignore_ascii_case("case") => case += 1,
+                Tok::Word if text.eq_ignore_ascii_case("end") => {
+                    case = (case - 1).max(0)
+                }
+                Tok::Word if depth == at_depth && case == at_case => {
+                    if text.eq_ignore_ascii_case("between") {
+                        pending += 1;
+                    } else if text.eq_ignore_ascii_case("and") && pending > 0 {
+                        pending -= 1;
+                    }
+                }
+                Tok::Other if text == "," && depth == at_depth && case == at_case => {
+                    pending = 0;
+                }
+                _ => {}
+            }
+        }
+        pending > 0
+    };
+    let prev_ok = |open: usize, op: u8| -> bool {
+        if open == 0 {
+            return true;
+        }
+        let (kind, text) = &toks[open - 1];
+        match kind {
+            Tok::L => true,
+            Tok::Other => text == "," || text == "[",
+            Tok::Word => {
+                if ["case", "when", "then", "else"]
+                    .iter()
+                    .any(|w| text.eq_ignore_ascii_case(*w))
+                {
+                    true
+                } else if text.eq_ignore_ascii_case("and") {
+                    op == 1 && !between_at(open - 1)
+                } else if text.eq_ignore_ascii_case("or") {
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    };
+    let next_ok = |close: usize, op: u8| -> bool {
+        let idx = close + 1;
+        let Some((kind, text)) = toks.get(idx) else {
+            return true;
+        };
+        match kind {
+            Tok::R => true,
+            Tok::Other => text == "," || text == "]",
+            Tok::Word => {
+                if ["when", "then", "else", "end"]
+                    .iter()
+                    .any(|w| text.eq_ignore_ascii_case(*w))
+                {
+                    true
+                } else if text.eq_ignore_ascii_case("and") {
+                    op == 1 && !between_at(idx)
+                } else if text.eq_ignore_ascii_case("or") {
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    };
+    let mut drop = vec![false; toks.len()];
+    for (open, close) in pairs {
+        let op = top_op(open, close);
+        if op == 0 {
+            continue;
+        }
+        if prev_ok(open, op) && next_ok(close, op) {
+            drop[open] = true;
+            drop[close] = true;
+        }
+    }
+    let mut out = String::new();
+    let mut prev: Option<Tok> = None;
+    for (idx, (kind, text)) in toks.iter().enumerate() {
+        if drop[idx] {
+            continue;
+        }
+        if let Some(p) = prev {
+            let pword = matches!(p, Tok::Word | Tok::Num | Tok::Str | Tok::Ident);
+            let wordlike = matches!(kind, Tok::Word | Tok::Num | Tok::Str | Tok::Ident);
+            if (pword && wordlike)
+                || (p == Tok::Word && *kind == Tok::L)
+                || (p == Tok::R && wordlike)
+            {
+                out.push(' ');
+            }
+        }
+        out.push_str(text);
+        prev = Some(*kind);
+    }
+    out
+}
+
+#[test]
+fn bool_flat_cases() {
+    let keep = [
+        "active AND (a AND b) IS TRUE",
+        "(a AND b) IS TRUE",
+        "x AND (a OR b) IS FALSE",
+        "(a AND b)=flag",
+        "flag=(a AND b)",
+        "x OR (a OR b) AND y",
+        "x AND (a OR b) OR c",
+        "(a OR b) AND c",
+        "x AND (a OR b)",
+        "x AND (a OR b AND c)",
+        "(a AND b OR c) AND d",
+        "NOT (a AND b)",
+        "x AND NOT (a OR b)",
+        "(a AND b)::bool",
+        "(a AND b)[1]",
+        "v BETWEEN lo AND (a AND b)",
+        "v BETWEEN (a AND b) AND hi",
+        "x AND (a AND b,c)",
+        "CASE WHEN (a OR b) AND c THEN d ELSE e END",
+        "CASE WHEN x THEN (a OR b) AND d ELSE e END",
+        "(CASE WHEN a THEN b ELSE c END) AND d",
+        "f (v BETWEEN lo AND (a AND b))",
+    ];
+    for input in keep {
+        assert_eq!(bool_flat(input), input, "must keep grouping: {input}");
+    }
+    let flat = [
+        ("a AND (b AND c)", "a AND b AND c"),
+        ("(a AND b) AND c", "a AND b AND c"),
+        ("a AND (b AND c) AND d", "a AND b AND c AND d"),
+        ("a OR (b OR c)", "a OR b OR c"),
+        ("(a OR b) OR c", "a OR b OR c"),
+        ("x OR (a AND b)", "x OR a AND b"),
+        ("x OR (a AND b) AND y", "x OR a AND b AND y"),
+        ("(a AND b) OR c", "a AND b OR c"),
+        ("x AND (a AND b) OR c", "x AND a AND b OR c"),
+        ("(a AND b) AND (c AND d)", "a AND b AND c AND d"),
+        ("((a AND b))", "(a AND b)"),
+        ("CHECK ((a AND b) AND c)", "CHECK (a AND b AND c)"),
+        (
+            "candidate AND (band AND brand)",
+            "candidate AND band AND brand",
+        ),
+        ("x AND ((a AND b) AND c)", "x AND a AND b AND c"),
+        (
+            "CASE WHEN (a AND b) THEN c ELSE d END",
+            "CASE WHEN a AND b THEN c ELSE d END",
+        ),
+        (
+            "CASE WHEN x THEN (a AND b) ELSE c END",
+            "CASE WHEN x THEN a AND b ELSE c END",
+        ),
+        (
+            "x AND (CASE WHEN a THEN b OR c END AND d)",
+            "x AND CASE WHEN a THEN b OR c END AND d",
+        ),
+        ("arr[(a AND b)]", "arr[a AND b]"),
+        ("ARRAY[(a OR b), c]", "ARRAY[a OR b,c]"),
+        ("f((a AND b))", "f (a AND b)"),
+        (
+            "v BETWEEN lo AND ((a AND b))",
+            "v BETWEEN lo AND (a AND b)",
+        ),
+        (
+            "x AND ('(a AND b)' = y AND z)",
+            "x AND '(a AND b)'=y AND z",
+        ),
+        (
+            "CASE (a AND b) WHEN TRUE THEN c END",
+            "CASE a AND b WHEN TRUE THEN c END",
+        ),
+        (
+            "x BETWEEN lo AND hi AND (a AND b)",
+            "x BETWEEN lo AND hi AND a AND b",
+        ),
+        ("a AND (b AND c IS TRUE)", "a AND b AND c IS TRUE"),
+    ];
+    for (input, want) in flat {
+        assert_eq!(bool_flat(input), want, "must flatten safely: {input}");
+    }
+}
+
+async fn integrity_digest(pool: &DatabasePool) -> (usize, i64, String, Vec<String>) {
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT schemaname,tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') ORDER BY 1,2",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe user tables must be readable");
+    let mut lines: Vec<String> = Vec::new();
+    let mut rows: i64 = 0;
+    for (schema, table) in &tables {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT count(*) AS n,md5(coalesce(string_agg(md5(t::text),'' ORDER BY md5(t::text)),'<empty>')) AS h FROM {}.{} t",
+            qident(schema),
+            qident(table)
+        )))
+        .fetch_one(pool.raw())
+        .await
+        .expect("probe table digest must be readable");
+        let count: i64 = row.get::<i64, _>("n");
+        rows += count;
+        lines.push(format!(
+            "{schema}.{table}|{count}|{}",
+            row.get::<String, _>("h")
+        ));
+    }
+    let cols: Vec<(
+        String,
+        String,
+        String,
+        i32,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    )> = sqlx::query_as(
+        "SELECT table_schema,table_name,column_name,ordinal_position,data_type,udt_schema,udt_name,is_nullable,coalesce(column_default,'<none>'),coalesce(character_maximum_length::text,'<null>'),coalesce(character_octet_length::text,'<null>'),coalesce(numeric_precision::text,'<null>'),coalesce(numeric_scale::text,'<null>'),coalesce(datetime_precision::text,'<null>') FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2,4",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe column fingerprint must be readable");
+    for (schema, table, col, pos, kind, udt_schema, udt, nullable, default, maxlen, octlen, prec, scale, dtprec) in &cols {
+        lines.push(format!(
+            "col|{schema}.{table}|{col}|{pos}|{kind}|{udt_schema}.{udt}|{nullable}|{default}|{maxlen}|{octlen}|{prec}|{scale}|{dtprec}"
+        ));
+    }
+    let cons: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT constraint_schema,table_schema,table_name,constraint_name,constraint_type FROM information_schema.table_constraints WHERE constraint_schema NOT IN ('pg_catalog','information_schema') AND table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2,3,4,5",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe constraint fingerprint must be readable");
+    for (cschema, schema, table, name, kind) in &cons {
+        lines.push(format!("con|{cschema}.{schema}.{table}|{name}|{kind}"));
+    }
+    let kcu: Vec<(String, String, String, String, String, i32)> = sqlx::query_as(
+        "SELECT constraint_schema,constraint_name,table_schema,table_name,column_name,ordinal_position FROM information_schema.key_column_usage WHERE constraint_schema NOT IN ('pg_catalog','information_schema') AND table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2,3,4,6,5",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe key column fingerprint must be readable");
+    for (cschema, name, schema, table, col, pos) in &kcu {
+        lines.push(format!("kcu|{cschema}.{name}|{schema}.{table}|{col}|{pos}"));
+    }
+    let ccu: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT constraint_schema,constraint_name,table_schema,table_name,column_name FROM information_schema.constraint_column_usage WHERE constraint_schema NOT IN ('pg_catalog','information_schema') AND table_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2,3,4,5",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe constraint column fingerprint must be readable");
+    for (cschema, name, schema, table, col) in &ccu {
+        lines.push(format!("ccu|{cschema}.{name}|{schema}.{table}|{col}"));
+    }
+    let chk: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT n.nspname,c.conname,pg_get_constraintdef(c.oid) FROM pg_catalog.pg_constraint c LEFT JOIN pg_catalog.pg_class t ON t.oid=c.conrelid LEFT JOIN pg_catalog.pg_type ty ON ty.oid=c.contypid JOIN pg_catalog.pg_namespace n ON n.oid=coalesce(t.relnamespace,ty.typnamespace) WHERE c.contype='c' AND n.nspname NOT IN ('pg_catalog','information_schema') ORDER BY 1,2",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe check constraint fingerprint must be readable");
+    for (cschema, name, clause) in &chk {
+        lines.push(format!("chk|{cschema}.{name}|{}", bool_flat(clause)));
+    }
+    let idx: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog','information_schema') ORDER BY 1,2,3",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe index fingerprint must be readable");
+    for (schema, table, name, def) in &idx {
+        lines.push(format!("idx|{schema}.{table}|{name}|{def}"));
+    }
+    let seqs: Vec<(String, String, String, String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT s.sequence_schema,s.sequence_name,s.data_type,coalesce(s.start_value::text,'<null>'),coalesce(s.minimum_value::text,'<null>'),coalesce(s.maximum_value::text,'<null>'),coalesce(s.increment::text,'<null>'),coalesce(ps.seqcache::text,'<null>'),s.cycle_option FROM information_schema.sequences s JOIN pg_catalog.pg_class c ON c.relname=s.sequence_name AND c.relkind='S' JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace AND n.nspname=s.sequence_schema JOIN pg_catalog.pg_sequence ps ON ps.seqrelid=c.oid WHERE s.sequence_schema NOT IN ('pg_catalog','information_schema') ORDER BY 1,2",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .expect("probe sequence metadata must be readable");
+    for (schema, seq, kind, start, min, max, inc, cache, cycle) in &seqs {
+        let state = sqlx::query(AssertSqlSafe(format!(
+            "SELECT last_value::text AS lv,is_called AS ic FROM {}.{}",
+            qident(schema),
+            qident(seq)
+        )))
+        .fetch_one(pool.raw())
+        .await
+        .expect("probe sequence state must be readable");
+        lines.push(format!(
+            "seq|{schema}.{seq}|{}|{}|{kind}|{start}|{min}|{max}|{inc}|{cache}|{cycle}",
+            state.get::<String, _>("lv"),
+            state.get::<bool, _>("ic")
+        ));
+    }
+    let digest: String = sqlx::query_scalar(
+        "SELECT md5(coalesce(string_agg(line,'' ORDER BY line),'<none>')) FROM unnest($1::text[]) AS line",
+    )
+    .bind(&lines)
+    .fetch_one(pool.raw())
+    .await
+    .expect("probe integrity digest must be computed");
+    (tables.len(), rows, digest, lines)
+}
+
 fn assert_scope(fixture: &Fixture, product: &str) {
     let raw = std::fs::read_to_string(scope_path(&fixture.registry))
         .expect("registry scope must be written");
@@ -902,7 +1396,7 @@ async fn probe_product(
     files: &[MigrationFile],
     cluster: &ClusterSnapshot,
     first: bool,
-) {
+) -> usize {
     let roots = canonical_product_modules(product).expect("canonical product roots");
     let dir = std::env::temp_dir().join(format!("erpx-product-probe-{product}-{token}"));
     let registry_path = dir.join("registry.json");
@@ -1168,7 +1662,27 @@ async fn probe_product(
     );
     assert_active_at(&clone_path, product, Version::new(2, 0, 0));
     assert_active_at(&fixture.registry, product, Version::new(2, 0, 0));
+    let sentinel = sqlx::query(
+        "INSERT INTO default_workflow_selections (company_id,product,workflow,version,origin,created_at,updated_at) VALUES ($1,$2,'approve',3,'default',1700000000,1700000000)",
+    )
+    .bind("company-probe-sentinel")
+    .bind(product)
+    .execute(migration_pool.raw())
+    .await
+    .expect("probe sentinel must be inserted before dump");
+    assert_eq!(
+        sentinel.rows_affected(),
+        1,
+        "probe sentinel must insert exactly one row"
+    );
     let snapshot = selection_rows(&app_pool, product).await;
+    let pre_dump = integrity_digest(&migration_pool).await;
+    assert!(
+        pre_dump.0 > 0 && pre_dump.1 >= 2,
+        "probe restore digest must be non-vacuous: tables={} rows={}",
+        pre_dump.0,
+        pre_dump.1
+    );
     let extensions: Vec<(String, String)> =
         sqlx::query_as("SELECT extname,extversion FROM pg_extension ORDER BY extname")
             .fetch_all(migration_pool.raw())
@@ -1268,6 +1782,10 @@ async fn probe_product(
     )
     .await
     .unwrap();
+    retained
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(restore_migration_pool.clone());
     sqlx::raw_sql(AssertSqlSafe(format!(
         "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO {}; ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO {}; GRANT USAGE ON SCHEMA public TO {}",
         qident(MIGRATION),
@@ -1311,6 +1829,32 @@ async fn probe_product(
     )
     .await
     .unwrap();
+    retained
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(restore_app_pool.clone());
+    let restored_digest = integrity_digest(&restore_migration_pool).await;
+    if (restored_digest.0, restored_digest.1, &restored_digest.2)
+        != (pre_dump.0, pre_dump.1, &pre_dump.2)
+    {
+        eprintln!(
+            "DIGEST_DIFF lines pre={} restored={}",
+            pre_dump.3.len(),
+            restored_digest.3.len()
+        );
+        let mut shown = 0;
+        for (before, after) in pre_dump.3.iter().zip(restored_digest.3.iter()) {
+            if before != after && shown < 10 {
+                eprintln!("DIGEST_DIFF pre={before} restored={after}");
+                shown += 1;
+            }
+        }
+    }
+    assert_eq!(
+        (restored_digest.0, restored_digest.1, restored_digest.2),
+        (pre_dump.0, pre_dump.1, pre_dump.2.clone()),
+        "restored integrity digest must match the pre-dump digest"
+    );
     assert_eq!(
         selection_rows(&restore_app_pool, product).await,
         snapshot,
@@ -1325,9 +1869,12 @@ async fn probe_product(
         restored_extensions, extensions,
         "restored extensions must match the pre-dump snapshot"
     );
-    restore_app_pool.close().await;
-    restore_migration_pool.close().await;
-    drop_db(admin, &restored, &restore_lease).await;
+    let source_digest = integrity_digest(&migration_pool).await;
+    assert_eq!(
+        (source_digest.0, source_digest.1, source_digest.2),
+        (pre_dump.0, pre_dump.1, pre_dump.2.clone()),
+        "restore must not mutate the source digest"
+    );
     let good_trust = trust_from_file(&upgrade.trust);
     let scope_before_rollback = file_bytes(&scope_path(&fixture.registry));
     assert!(
@@ -1782,6 +2329,11 @@ async fn probe_product(
     assert_no_pending(&fixture);
     println!("PRODUCT_PROBE_LIFECYCLE product={product} upgraded=2.0.0 rollback=1.0.0 scope_after_rollback={scope_version}");
     println!("PRODUCT_PROBE product={product} db={name} outcome=installed replay=already_default negative=denied real_rollback=1.0.0");
+    println!(
+        "PRODUCT_RESTORE product={product} tables={} rows={} digest={} verdict=match",
+        pre_dump.0, pre_dump.1, pre_dump.2
+    );
+    1
 }
 
 async fn drop_db(admin: &mut PgConnection, name: &str, lease: &str) {
@@ -1888,6 +2440,7 @@ fn inner_probe() {
             exec_ok(&pg_bin.join("pg_restore")),
             "probe pg_restore must be executable before any product runs"
         );
+        let mut restores = 0usize;
         for (index, product) in products.iter().enumerate() {
             let token = token();
             let name = format!("erpx_probe_{product}_{token}");
@@ -1940,7 +2493,7 @@ fn inner_probe() {
                     }
                     std::panic::resume_unwind(panic);
                 }
-                Ok(()) => match restored_cleanup {
+                Ok(found) => match restored_cleanup {
                     Err(panic) => {
                         if let Err(cleanup_panic) = cleanup {
                             eprintln!(
@@ -1954,10 +2507,16 @@ fn inner_probe() {
                         if let Err(panic) = cleanup {
                             std::panic::resume_unwind(panic);
                         }
+                        restores += found;
                     }
                 },
             }
         }
+        assert_eq!(
+            restores,
+            products.len(),
+            "every selected product must complete exactly one confirmed lifecycle restore"
+        );
         println!(
             "PRODUCT_PROBE_DONE products={} count={}",
             products.join(","),
