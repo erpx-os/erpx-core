@@ -1602,8 +1602,8 @@ impl DevelopmentApiConfiguration {
         require_scoped_product_database(selection, tenant, product, &database, &role)
     }
 
-    pub(crate) fn holding_company(&self, holding: &HoldingId) -> Option<String> {
-        let maps = [
+    fn company_maps(&self) -> [&BTreeMap<HoldingId, BTreeSet<CompanyId>>; 8] {
+        [
             &self.finance_journal_reads,
             &self.pos_companies,
             &self.crm_companies,
@@ -1612,12 +1612,20 @@ impl DevelopmentApiConfiguration {
             &self.assets_companies,
             &self.platform_administration_companies,
             &self.maintenance_companies,
-        ];
-        maps.iter().find_map(|map| {
-            map.get(holding)
-                .and_then(|companies| companies.iter().next())
-                .map(|company| company.as_str().to_owned())
-        })
+        ]
+    }
+
+    pub(crate) fn holding_company(&self, holding: &HoldingId) -> Option<String> {
+        primary_company(&self.company_maps(), holding)
+            .map(|company| company.as_str().to_owned())
+    }
+
+    pub(crate) fn is_holding_company(
+        &self,
+        holding: &HoldingId,
+        company: &CompanyId,
+    ) -> bool {
+        primary_company(&self.company_maps(), holding) == Some(company)
     }
 
     pub(crate) fn holding_companies(
@@ -1656,6 +1664,17 @@ impl DevelopmentApiConfiguration {
             .collect()
     }
 }
+
+fn primary_company<'a>(
+    maps: &[&'a BTreeMap<HoldingId, BTreeSet<CompanyId>>],
+    holding: &HoldingId,
+) -> Option<&'a CompanyId> {
+    maps.iter().find_map(|map| {
+        map.get(holding)
+            .and_then(|companies| companies.iter().next())
+    })
+}
+
 impl fmt::Debug for DevelopmentApiConfiguration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("DevelopmentApiConfiguration([REDACTED])")
@@ -17432,6 +17451,14 @@ async fn assemble_checked(
             else {
                 continue;
             };
+            #[cfg(feature = "existing-business")]
+            if !companies.is_empty()
+                && !companies.iter().any(|company| {
+                    config.is_holding_company(&holding.registration.holding_id, company)
+                })
+            {
+                return Err("PRIVATE_API_ORGANIZATION_CONFIGURATION_INVALID");
+            }
             let authorizer = Arc::new(
                 HoldingWorkAuthorizer::new(
                     pools[0].clone(),
@@ -19603,7 +19630,7 @@ async fn assemble_checked(
                     }
                 }
                 #[cfg(feature = "existing-business")]
-                {
+                if config.is_holding_company(&holding.registration.holding_id, &company) {
                     let access_configuration =
                         crate::organization_access::OrganizationAccessConfiguration::new(
                             holding.registration.holding_id.clone(),
@@ -21856,44 +21883,48 @@ async fn assemble_checked(
                 },
             );
                 #[cfg(feature = "existing-business")]
-                organization_setup_targets.push(
-                erpx_organization_server::public::organization_setup_http::OrganizationSetupHttpTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                    origin: format!("https://{}", holding.host),
-                    backend: Arc::new(crate::organization_setup::OrganizationSetupBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::organization_setup::OrganizationSetupService::new(
-                            authorizer.clone(),
-                            crate::organization_setup::OrganizationSetupConfiguration::new(
-                                holding.registration.holding_id.clone(),
-                                company.clone(),
-                            ),
-                            Arc::new(SharedClock(clock.clone())),
-                        )),
-                    )),
-                },
-            );
-                organization_position_targets.push(
-                    erpx_organization_server::public::position::OrganizationPositionHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::organization_position::OrganizationPositionBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::organization_position::OrganizationPositionService::new(
-                                authorizer.clone(),
-                                crate::organization_position::OrganizationPositionConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
+                if config.is_holding_company(&holding.registration.holding_id, &company) {
+                    organization_setup_targets.push(
+                        erpx_organization_server::public::organization_setup_http::OrganizationSetupHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(crate::organization_setup::OrganizationSetupBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                Arc::new(crate::organization_setup::OrganizationSetupService::new(
+                                    authorizer.clone(),
+                                    crate::organization_setup::OrganizationSetupConfiguration::new(
+                                        holding.registration.holding_id.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                )),
                             )),
-                        )),
-                    },
-                );
+                        },
+                    );
+                }
+                if config.is_holding_company(&holding.registration.holding_id, &company) {
+                    organization_position_targets.push(
+                        erpx_organization_server::public::position::OrganizationPositionHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(crate::organization_position::OrganizationPositionBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                Arc::new(crate::organization_position::OrganizationPositionService::new(
+                                    authorizer.clone(),
+                                    crate::organization_position::OrganizationPositionConfiguration::new(
+                                        holding.registration.holding_id.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                )),
+                            )),
+                        },
+                    );
+                }
                 let configuration = if config
                     .field_service_issues
                     .contains(&holding.registration.holding_id)
@@ -49642,5 +49673,86 @@ mod assignment_selection_tests {
         ] {
             assert!(public_assignment_selection(profile));
         }
+    }
+}
+#[cfg(test)]
+mod holding_company_tests {
+    use super::*;
+
+    fn company_set(names: &[&str]) -> BTreeSet<CompanyId> {
+        names
+            .iter()
+            .map(|name| CompanyId::new(*name).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn primary_company_prefers_finance_scope_over_operations_order() {
+        let holding = HoldingId::new("h001").unwrap();
+        let finance =
+            BTreeMap::from([(holding.clone(), company_set(&["zzz-co"]))]);
+        let operations = BTreeMap::from([(
+            holding.clone(),
+            company_set(&["aaa-co", "zzz-co"]),
+        )]);
+        let maps: [&BTreeMap<HoldingId, BTreeSet<CompanyId>>; 2] =
+            [&finance, &operations];
+        let expected = CompanyId::new("zzz-co").unwrap();
+        assert_eq!(primary_company(&maps, &holding), Some(&expected));
+        let matched = operations[&holding]
+            .iter()
+            .filter(|company| primary_company(&maps, &holding) == Some(*company))
+            .count();
+        assert_eq!(matched, 1);
+        assert_eq!(
+            primary_company(&maps, &HoldingId::new("h002").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn primary_company_falls_back_to_first_operations_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let operations = BTreeMap::from([(
+            holding.clone(),
+            company_set(&["aaa-co", "zzz-co"]),
+        )]);
+        let maps: [&BTreeMap<HoldingId, BTreeSet<CompanyId>>; 1] = [&operations];
+        let expected = CompanyId::new("aaa-co").unwrap();
+        assert_eq!(primary_company(&maps, &holding), Some(&expected));
+    }
+
+    #[test]
+    fn primary_company_skips_empty_finance_set() {
+        let holding = HoldingId::new("h001").unwrap();
+        let finance = BTreeMap::from([(holding.clone(), company_set(&[]))]);
+        let operations = BTreeMap::from([(
+            holding.clone(),
+            company_set(&["aaa-co", "zzz-co"]),
+        )]);
+        let maps: [&BTreeMap<HoldingId, BTreeSet<CompanyId>>; 2] =
+            [&finance, &operations];
+        let expected = CompanyId::new("aaa-co").unwrap();
+        assert_eq!(primary_company(&maps, &holding), Some(&expected));
+    }
+
+    #[test]
+    fn holding_gate_matches_no_operations_company_when_primary_is_disjoint() {
+        let holding = HoldingId::new("h001").unwrap();
+        let finance =
+            BTreeMap::from([(holding.clone(), company_set(&["zzz-co"]))]);
+        let operations = BTreeMap::from([(
+            holding.clone(),
+            company_set(&["aaa-co", "bbb-co"]),
+        )]);
+        let maps: [&BTreeMap<HoldingId, BTreeSet<CompanyId>>; 2] =
+            [&finance, &operations];
+        let expected = CompanyId::new("zzz-co").unwrap();
+        assert_eq!(primary_company(&maps, &holding), Some(&expected));
+        let matched = operations[&holding]
+            .iter()
+            .filter(|company| primary_company(&maps, &holding) == Some(*company))
+            .count();
+        assert_eq!(matched, 0);
     }
 }
