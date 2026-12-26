@@ -505,7 +505,20 @@ def pg_tools(spec):
 
 
 def native_root():
-    raw = Path(tempfile.mkdtemp(prefix="erpx-nt-", dir="/tmp"))
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    raw = None
+    for _ in range(100):
+        name = "erpx-nt-" + "".join(secrets.choice(alphabet) for _ in range(8))
+        if not NATIVE_NAME_RE.fullmatch(name):
+            continue
+        try:
+            os.mkdir(Path("/tmp") / name, 0o700)
+        except FileExistsError:
+            continue
+        raw = Path("/tmp") / name
+        break
+    if raw is None:
+        raise ProbeError("native socket directory could not be created")
     try:
         os.chmod(raw, 0o700)
         root = raw.resolve()
