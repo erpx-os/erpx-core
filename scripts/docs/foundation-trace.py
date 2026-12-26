@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 try:
@@ -217,11 +219,36 @@ def source_digest(case, sha):
     return digest(git_blob(sha, case["source_path"]))
 
 
-def load_evidence():
+def _evidence_identity(fd, p):
+    a = os.fstat(fd)
+    try:
+        b = os.lstat(p)
+    except FileNotFoundError:
+        raise ValueError("Evidence log changed during lock: " + str(p)) from None
+    if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino) or not stat.S_ISREG(b.st_mode):
+        raise ValueError("Evidence log changed during lock: " + str(p))
+
+
+def load_evidence(fd=None):
     p = ev_path()
-    if not p.exists():
-        return [], b""
-    raw = p.read_bytes()
+    if fd is not None:
+        _evidence_identity(fd, p)
+        os.lseek(fd, 0, os.SEEK_SET)
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    else:
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            return [], b""
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("Evidence log is not a regular file: " + str(p))
+        raw = p.read_bytes()
     if not raw:
         return [], raw
     if not raw.strip():
@@ -378,50 +405,114 @@ def _fsync_dir(path):
 
 
 def _write_generated(files):
+    OUT.mkdir(parents=True, exist_ok=True)
+    ost = os.lstat(OUT)
+    if stat.S_ISLNK(ost.st_mode) or not stat.S_ISDIR(ost.st_mode):
+        raise ValueError("Generated dir is not a real directory: " + str(OUT))
+    mask = os.umask(0)
+    os.umask(mask)
+    fresh = 0o666 & ~mask
+    plan = []
     for name, data in sorted(files.items()):
-        with (OUT / name).open("wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+        if not name or name in (".", "..") or name != Path(name).name:
+            raise ValueError("Bad generated file name: " + repr(name))
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("Generated data for " + name + " must be bytes")
+        target = OUT / name
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            mode = fresh
+        else:
+            if stat.S_ISLNK(st.st_mode):
+                mode = fresh
+            elif stat.S_ISREG(st.st_mode):
+                mode = stat.S_IMODE(st.st_mode)
+            else:
+                raise ValueError(
+                    "Generated target is not a regular file: " + str(target)
+                )
+        plan.append((name, bytes(data), target, mode))
+    tmps = []
+    fd = None
+    try:
+        for name, data, target, mode in plan:
+            fd, tmp = tempfile.mkstemp(
+                dir=str(OUT), prefix="." + name + ".", suffix=".tmp"
+            )
+            tmps.append([tmp, target, False])
+            stream = os.fdopen(fd, "wb")
+            fd = None
+            with stream:
+                os.fchmod(stream.fileno(), mode)
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        for item in tmps:
+            os.replace(item[0], item[1])
+            item[2] = True
+            _fsync_dir(OUT)
+    except BaseException:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        for tmp, _target, done in tmps:
+            if not done:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+        raise
 
 
 @contextlib.contextmanager
-def evidence_lock():
+def evidence_lock(create=True):
     if fcntl is None:
-        raise ValueError("fcntl unavailable; refusing evidence append")
+        raise ValueError("fcntl unavailable; refusing evidence access")
     p = ev_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    lock_file = open(p, "a+", encoding="utf-8")
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    if create:
+        flags |= os.O_CREAT | os.O_APPEND
     try:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        yield
+        fd = os.open(p, flags, 0o666)
+    except FileNotFoundError:
+        raise ValueError("Missing evidence log: " + str(p)) from None
+    except OSError as e:
+        raise ValueError("Cannot open evidence log " + str(p) + ": " + str(e)) from e
+    locked = False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Evidence log is not a regular file: " + str(p))
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        locked = True
+        _evidence_identity(fd, p)
+        yield fd
     finally:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        finally:
-            lock_file.close()
+        if locked:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def append_evidence(base):
-    with evidence_lock():
+    with evidence_lock() as fd:
         _, _, owners, _, cases, _, _ = build()
         review_intents(cases)
         folders = {o["owner_folder"] for o in owners}
         by_id = {c["case_id"]: c for c in cases}
-        existing, raw = load_evidence()
+        existing, raw = load_evidence(fd)
         if raw and not raw.endswith(b"\n"):
             raise ValueError("Evidence log missing trailing newline; refusing append")
         validate_evidence(existing, by_id, folders)
         rec = make_record(base, cases, existing)
         validate_evidence(existing + [rec], by_id, folders)
         p = ev_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with p.open("a", encoding="utf-8") as f:
-            f.write(canon(rec).decode("utf-8") + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        _evidence_identity(fd, p)
+        view = memoryview(canon(rec) + b"\n")
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
         _fsync_dir(p.parent)
-        files, _ = render()
+        files, _ = render(fd)
         _write_generated(files)
         return rec
 
@@ -885,12 +976,12 @@ def route_cases_by_path(cases):
     return by_path
 
 
-def render():
+def render(fd=None):
     routes, bg, owners, source, cases, url_groups, mirror_groups = build()
     review_intents(cases)
     if not ev_path().exists():
         raise ValueError("Missing evidence log: " + str(ev_path()))
-    records, ev_bytes = load_evidence()
+    records, ev_bytes = load_evidence(fd)
     folders = {o["owner_folder"] for o in owners}
     validate_evidence(
         records,
@@ -1033,15 +1124,16 @@ def main():
             "Usage: python3 scripts/docs/foundation-trace.py "
             "[--check | --append-evidence <record.json>]"
         )
-    files, summary = render()
     if check:
-        bad = []
-        for name, data in sorted(files.items()):
-            p = OUT / name
-            if not p.exists() or p.read_bytes() != data:
-                bad.append(name)
-        if bad:
-            raise SystemExit("Out of date: " + ", ".join(bad))
+        with evidence_lock(False) as fd:
+            files, summary = render(fd)
+            bad = []
+            for name, data in sorted(files.items()):
+                p = OUT / name
+                if not p.exists() or p.read_bytes() != data:
+                    bad.append(name)
+            if bad:
+                raise SystemExit("Out of date: " + ", ".join(bad))
         print(
             "trace check ok: "
             + str(summary["cases"])
@@ -1050,8 +1142,9 @@ def main():
             + " alias groups"
         )
         return
-    OUT.mkdir(parents=True, exist_ok=True)
-    _write_generated(files)
+    with evidence_lock(False) as fd:
+        files, summary = render(fd)
+        _write_generated(files)
     print(
         "wrote "
         + str(len(files))
