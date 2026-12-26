@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_learn_product_ui::{
     record_section, AssignmentList, AssignmentRecordPaneSection, AssignmentRecordSection,
-    CourseList, CourseRecordSection, HttpLearnPort, LearnGuard, LearnIndex, LearnPort, LearnerRecord,
+    BytesTransport, CourseList, CourseRecordSection, HttpLearnPort, LearnGuard, LearnIndex,
+    LearnPort, LearnerRecord,
     LearnerSettings, MineList,
 };
 
@@ -21,6 +22,120 @@ struct Port(Arc<dyn LearnPort>);
 impl PartialEq for Port {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+struct LearnBytes {
+    base: String,
+}
+
+fn upload_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = char::from(*bytes.get(index + 1)?).to_digit(16)?;
+            let lo = char::from(*bytes.get(index + 2)?).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn upload_segment_ok(segment: &str) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    let mut decoded = segment.to_owned();
+    for _ in 0..8 {
+        if decoded == "." || decoded == ".." {
+            return false;
+        }
+        if decoded.chars().any(|ch| {
+            ch.is_control() || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '@'
+        }) {
+            return false;
+        }
+        let Some(next) = upload_decode(&decoded) else {
+            return false;
+        };
+        if next == decoded {
+            return true;
+        }
+        decoded = next;
+    }
+    false
+}
+
+fn learn_upload_ok(base: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if url.is_empty()
+        || url.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || ch == '\\'
+                || ch == '@'
+                || ch == '?'
+                || ch == '#'
+        })
+    {
+        return false;
+    }
+    let rest = if base.is_empty() {
+        url
+    } else {
+        let Some(rest) = url.strip_prefix(base) else {
+            return false;
+        };
+        rest
+    };
+    rest.starts_with("/api/v1/holdings/")
+        && rest.contains("/uploads/")
+        && rest.ends_with("/content")
+        && rest.split('/').skip(1).all(upload_segment_ok)
+}
+
+fn learn_bytes(base: String) -> Arc<dyn BytesTransport> {
+    Arc::new(LearnBytes { base })
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BytesTransport for LearnBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !learn_upload_ok(&self.base, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        <erpx_client::Browser as BytesTransport>::put_bytes(
+            &erpx_client::Browser,
+            url,
+            headers,
+            body,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BytesTransport for LearnBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        _headers: &[(String, String)],
+        _body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !learn_upload_ok(&self.base, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        Err("document upload unavailable on this client".to_owned())
     }
 }
 
@@ -1402,7 +1517,8 @@ pub fn LearnStandalone() -> Element {
             stand.headers.clone(),
             erpx_ui::live_transport(),
         )
-        .with_context(context);
+        .with_context(context)
+        .with_document_transport(learn_bytes(stand.base.clone()));
         let role_http = HttpRolePort::new(
             stand.base.clone(),
             slug.clone(),
@@ -1944,7 +2060,8 @@ pub fn LearnStandalone() -> Element {
 mod tests {
     use super::{
         assignment_section, clean_id, entry_for, follow, gate, holding_slug, launch_company,
-        launch_params, launch_recovery, login_path, path_slug, port_key, role_choice_key,
+        launch_params, launch_recovery, learn_bytes, learn_upload_ok, login_path, path_slug,
+        port_key, role_choice_key,
         role_row_key, route_action, slug_ok, slug_switched, view_key, Entry, Gate, Link,
         RoleEntry, RouteAction, Screen,
     };
@@ -2144,6 +2261,7 @@ mod tests {
         let derived = mount.find("holding_slug").expect("derived slug");
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpLearnPort::new").expect("port");
+        assert!(mount.contains(".with_document_transport(learn_bytes(stand.base.clone()))"));
         assert!(login_at < derived && login_at < gate_at && gate_at < port);
         assert_eq!(mount.matches("return sign_in_required();").count(), 2);
         assert!(source.contains("erpx_ui::Login"));
@@ -2233,6 +2351,11 @@ mod tests {
         let view = mount.find("HomeView").expect("view");
         assert!(boot < gate_at && gate_at < port && port < view);
         assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_document_transport(learn_bytes(stand.base.clone()))"));
+        assert_eq!(
+            mount.matches(".with_document_transport(learn_bytes(stand.base.clone()))").count(),
+            1
+        );
         assert!(mount.contains("Sign in required"));
         assert!(source.contains("products/learn/ui-dioxus/src/learn.css"));
         assert_eq!(mount.matches("style { \"{CSS}\" }").count(), 7);
@@ -2249,6 +2372,94 @@ mod tests {
         assert!(mount.contains("disagree"));
         assert!(mount.contains("Workspace unavailable"));
         assert!(mount.contains("Configuration unavailable"));
+    }
+
+    #[test]
+    fn learn_upload_guard_allows_only_same_base_upload_content_paths() {
+        let base = "https://acme.example.test";
+        let good = "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content";
+        assert!(learn_upload_ok(base, good));
+        assert!(learn_upload_ok("https://acme.example.test/", good));
+        assert!(learn_upload_ok(
+            "",
+            "/api/v1/holdings/acme/uploads/intent-1/content"
+        ));
+        for denied in [
+            "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+            "https://acme.example.test.evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+            "https://acme.example.test@evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+            "//evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+            "https://acme.example.test/api/v1/holdings/acme/learning/courses",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content?x=1",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content#x",
+            "https://acme.example.test\\api\\v1\\holdings\\acme\\uploads\\intent-1\\content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent 1/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent@evil/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/../../evil/content",
+            "https://acme.example.test/api/v1/holdings/../uploads/intent-1/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/./content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/.%2E/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/%2e./content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%2f..%2f..%2fevil/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%5c..%5c..%5cevil/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/%252e%252e/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%252f..%252fevil/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads//intent-1/content",
+            "https://acme.example.test/api/v1/holdings/acme%2f..%2fvictim/uploads/intent-1/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e%5cevil/content",
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%09/content",
+            "",
+        ] {
+            assert!(!learn_upload_ok(base, denied), "{denied}");
+        }
+        assert!(!learn_upload_ok(
+            "",
+            "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+        ));
+        assert!(!learn_upload_ok(
+            "",
+            "/api/v1/holdings/acme/uploads/../evil/content"
+        ));
+        assert!(!learn_upload_ok(
+            "",
+            "/api/v1/holdings/acme/uploads/%2e%2e%2fevil/content"
+        ));
+        use erpx_learn_product_ui::BytesTransport as _;
+        let bytes = learn_bytes(base.to_owned());
+        assert_eq!(
+            bytes
+                .put_bytes(
+                    "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+                    &[],
+                    b"%PDF-1.7",
+                )
+                .err(),
+            Some("document upload URL refused".to_owned())
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn learn_bytes_scoped_put_is_typed_unavailable_on_native() {
+        use erpx_learn_product_ui::BytesTransport as _;
+        let base = "https://acme.example.test";
+        let good = "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content";
+        let bytes = learn_bytes(base.to_owned());
+        assert_eq!(
+            bytes.put_bytes(good, &[], b"%PDF-1.7").err(),
+            Some("document upload unavailable on this client".to_owned())
+        );
+        assert_eq!(
+            bytes
+                .put_bytes(
+                    "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e/content",
+                    &[],
+                    b"%PDF-1.7",
+                )
+                .err(),
+            Some("document upload URL refused".to_owned())
+        );
     }
 
     #[test]
@@ -3586,6 +3797,7 @@ mod tests {
         assert!(mount.contains("current.2 != proof"));
         assert!(mount.contains("memoized learn port"));
         assert_eq!(mount.matches("Arc::new(http)").count(), 1);
+        assert!(mount.contains(".with_document_transport(learn_bytes(stand.base.clone()))"));
         assert!(!mount.contains("let port: Arc<dyn LearnPort> = Arc::new(http)"));
     }
 
@@ -3639,7 +3851,9 @@ mod tests {
         );
         let source = include_str!("learn.rs");
         let prod = &source[..source.find("#[cfg(test)]").expect("tests")];
-        assert!(prod.contains("LearnIndex, LearnPort"));
+        assert!(prod.contains("LearnIndex"));
+        assert!(prod.contains("LearnPort"));
+        assert!(prod.contains("BytesTransport"));
         assert!(prod.contains("LearnIndex(port.0, slug)"));
         assert!(!prod.contains("LearnHome(port.0, slug)"));
         assert!(prod.contains("CourseList(port.0, slug)"));

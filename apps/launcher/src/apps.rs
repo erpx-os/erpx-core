@@ -18,8 +18,8 @@ use erpx_apps_product_ui::{
     ExecutiveList, ExecutiveRecord, HandbookCompose, HandbookEditorList, HandbookList,
     HandbookRecord, HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList, NoticeRecord,
     NotificationList, PeopleList, PostActions, PostComments, PostCompose, PostList, PostRecord,
-    RoomCompose, StaffTaskList, StoryCompose, StoryList, TeamCompose, TeamScreen, TopicFollowForm,
-    valid_plan_date,
+    RoomCompose, StaffTaskList, StaffTaskRecord, StoryCompose, StoryList, TeamCompose, TeamScreen,
+    TopicFollowForm, valid_plan_date,
 };
 
 #[derive(Clone)]
@@ -97,10 +97,11 @@ enum Screen {
     RoleConfirm,
     WorkspaceChoice,
     StaffTasks,
+    StaffTaskRecord,
 }
 
 impl Screen {
-    fn all() -> [Screen; 39] {
+    fn all() -> [Screen; 40] {
         [
             Screen::Home,
             Screen::Posts,
@@ -141,6 +142,7 @@ impl Screen {
             Screen::RoleConfirm,
             Screen::WorkspaceChoice,
             Screen::StaffTasks,
+            Screen::StaffTaskRecord,
         ]
     }
 
@@ -185,6 +187,7 @@ impl Screen {
             Screen::RoleConfirm => "apps-role-confirm",
             Screen::WorkspaceChoice => "apps-workspace-choice",
             Screen::StaffTasks => "apps-staff-tasks",
+            Screen::StaffTaskRecord => "apps-staff-task-record",
         }
     }
 
@@ -229,6 +232,7 @@ impl Screen {
             Screen::RoleConfirm => "Confirm role",
             Screen::WorkspaceChoice => "Workspace",
             Screen::StaffTasks => "Staff tasks",
+            Screen::StaffTaskRecord => "Staff task",
         }
     }
 }
@@ -264,6 +268,7 @@ enum Link {
     Handbook(String),
     Executive(String, &'static str),
     Plan(String),
+    StaffTask(String),
 }
 
 const EXECUTIVE_SECTION: &str = "overview";
@@ -336,6 +341,132 @@ fn authority_param_present(raw: &str) -> bool {
     })
 }
 
+fn staff_pct_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = hex_value(*bytes.get(index + 1)?)?;
+            let lo = hex_value(*bytes.get(index + 2)?)?;
+            out.push(hi * 16 + lo);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn staff_task_secret_present(raw: &str) -> bool {
+    fn secret_in(params: &str) -> bool {
+        params
+            .split(|ch| ch == '&' || ch == ';')
+            .filter(|pair| !pair.is_empty())
+            .any(|pair| {
+                let key = pair.split('=').next().unwrap_or(pair);
+                staff_pct_decode(&key.replace('+', " ")).is_some_and(|decoded| {
+                    let name = decoded.trim().trim_start_matches('?');
+                    name.eq_ignore_ascii_case("token") || name.eq_ignore_ascii_case("error")
+                })
+            })
+    }
+    let (path, fragment) = match raw.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment)),
+        None => (raw, None),
+    };
+    if let Some((_, query)) = path.split_once('?') {
+        if secret_in(query) {
+            return true;
+        }
+    }
+    if let Some(fragment) = fragment {
+        let params = match fragment.split_once('?') {
+            Some((_, query)) => query,
+            None => fragment.strip_prefix('/').unwrap_or(fragment),
+        };
+        if secret_in(params) {
+            return true;
+        }
+    }
+    false
+}
+
+fn staff_task_entry(slug: &str, raw: &str) -> Entry {
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4 || parts[1] != "holdings" || parts[3] != "projects-routines" {
+        return Entry::Nav;
+    }
+    if slug.is_empty() || staff_pct_decode(parts[2]).as_deref() != Some(slug) {
+        return Entry::Unavailable;
+    }
+    if authority_param_present(raw) {
+        return Entry::Unavailable;
+    }
+    if parts.len() == 4
+        || staff_pct_decode(parts[4]).as_deref() != Some("tasks")
+        || parts.len() == 5
+    {
+        return Entry::Nav;
+    }
+    if parts.len() > 7 || !erpx_ui::valid_return_path(raw) || staff_task_secret_present(raw) {
+        return Entry::Unavailable;
+    }
+    let Some(id) = staff_pct_decode(parts[5]) else {
+        return Entry::Unavailable;
+    };
+    if id == "new"
+        || id.is_empty()
+        || id.trim() != id
+        || id == "."
+        || id == ".."
+        || id.chars().count() > 180
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains('%')
+        || id
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Entry::Unavailable;
+    }
+    if parts.len() == 7 && staff_pct_decode(parts[6]).as_deref() != Some("overview") {
+        return Entry::Unavailable;
+    }
+    let mut seen = false;
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let Some(key) = staff_pct_decode(raw_key) else {
+                return Entry::Unavailable;
+            };
+            if key != "recordSection" && key != "section" {
+                continue;
+            }
+            if seen {
+                return Entry::Unavailable;
+            }
+            seen = true;
+            let Some(value) = staff_pct_decode(raw_value) else {
+                return Entry::Unavailable;
+            };
+            if value != "overview" && value != "record" {
+                return Entry::Unavailable;
+            }
+        }
+    }
+    Entry::Link(Link::StaffTask(id))
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -363,6 +494,11 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             return Entry::Unavailable;
         }
         return Entry::Link(Link::Post(id.to_owned()));
+    }
+    if holding_parts.get(1) == Some(&"holdings")
+        && holding_parts.get(3) == Some(&"projects-routines")
+    {
+        return staff_task_entry(slug, &raw);
     }
     if !path.starts_with("/apps/") {
         return Entry::Nav;
@@ -425,6 +561,7 @@ fn link_screen(link: &Link) -> Screen {
         Link::Handbook(_) => Screen::HandbookRecord,
         Link::Executive(..) => Screen::ExecutiveRecord,
         Link::Plan(_) => Screen::DailyPlan,
+        Link::StaffTask(_) => Screen::StaffTaskRecord,
     }
 }
 
@@ -500,6 +637,11 @@ fn synthesized_route(slug: &str) -> Option<String> {
                 .map(|section| format!("/apps/{slug}/executive/{id}/{section}")),
             None => Some(format!("/apps/{slug}/executive/{id}")),
         };
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_APPS_STAFF_TASK_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/holdings/{slug}/projects-routines/tasks/{id}"));
     }
     crate::select::setting("ERPX_APPS_PLAN_DATE").and_then(|value| {
         let value = value.trim();
@@ -780,6 +922,11 @@ fn ExecutiveRecordView(port: Port, slug: String, id: String) -> Element {
 #[component]
 fn StaffTasksView(port: Port, slug: String) -> Element {
     StaffTaskList(port.0, slug)
+}
+
+#[component]
+fn StaffTaskRecordView(port: Port, slug: String, id: String) -> Element {
+    StaffTaskRecord(port.0, slug, id)
 }
 
 fn role_key(company: &str, option: &RoleOption) -> String {
@@ -1303,6 +1450,7 @@ fn shown_screens(
                 .is_some_and(|permission| !printable_ok(permission, 256))
             || entry.roles().iter().any(|role| !printable_ok(role, 256))
             || !erpx_ui::safe_nav_href(entry.href())
+            || authority_param_present(entry.href())
             || seen_ids.len() >= erpx_ui::MAX_NAV_ITEMS
             || seen_ids.contains(entry.id())
             || seen_hrefs.contains(entry.href())
@@ -1359,6 +1507,7 @@ fn supplementary_entries(
             continue;
         }
         let href = format!("/holdings/{slug}/{route}");
+        let entry = entry_for(slug, Some(href.clone()));
         if id.trim() != id
             || id.chars().count() > 128
             || id.chars().any(char::is_control)
@@ -1370,7 +1519,7 @@ fn supplementary_entries(
             || authority_param_present(&href)
             || core_ids.contains(id.as_str())
             || core_hrefs.contains(&href)
-            || entry_for(slug, Some(href.clone())) != Entry::Nav
+            || !matches!(entry, Entry::Nav | Entry::Link(Link::StaffTask(_)))
             || ids.contains(id.as_str())
             || hrefs.contains(&href)
         {
@@ -1728,6 +1877,7 @@ pub fn AppsStandalone() -> Element {
         Entry::Link(Link::Handbook(_)) => Screen::HandbookRecord,
         Entry::Link(Link::Executive(..)) => Screen::ExecutiveRecord,
         Entry::Link(Link::Plan(_)) => Screen::DailyPlan,
+        Entry::Link(Link::StaffTask(_)) => Screen::StaffTaskRecord,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_post = match &entry {
@@ -1766,6 +1916,10 @@ pub fn AppsStandalone() -> Element {
         Entry::Link(Link::Executive(id, section)) => Some((id.clone(), *section)),
         _ => None,
     };
+    let linked_staff_task = match &entry {
+        Entry::Link(Link::StaffTask(id)) => Some(id.clone()),
+        _ => None,
+    };
     let start_screen = match &entry {
         Entry::Link(_) => linked_screen,
         _ if choice_open => Screen::WorkspaceChoice,
@@ -1797,6 +1951,8 @@ pub fn AppsStandalone() -> Element {
     let mut executive_id = use_signal(|| linked_executive.clone().map(|(id, _)| id));
     let mut executive_open_section =
         use_signal(|| linked_executive.clone().map(|(_, section)| section));
+    let mut staff_task_text = use_signal(|| linked_staff_task.clone().unwrap_or_default());
+    let mut staff_task_id = use_signal(|| linked_staff_task.clone());
     let role_pick = use_signal(|| None::<RoleOption>);
     let role_revision = use_signal(|| 0i64);
     let role_epoch = use_signal(|| 0u64);
@@ -1866,6 +2022,10 @@ pub fn AppsStandalone() -> Element {
                     Some(Link::Plan(id)) => {
                         plan_text.set(id.clone());
                         plan_date.set(Some(id));
+                    }
+                    Some(Link::StaffTask(id)) => {
+                        staff_task_text.set(id.clone());
+                        staff_task_id.set(Some(id));
                     }
                     Some(Link::Posts) => {}
                     None => {}
@@ -1952,6 +2112,7 @@ pub fn AppsStandalone() -> Element {
     let open_handbook = handbook_id.read().clone();
     let open_executive = executive_id.read().clone();
     let open_executive_section = executive_open_section.read().clone();
+    let open_staff_task = staff_task_id.read().clone();
     let plan_value = plan_text.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
@@ -2211,6 +2372,14 @@ pub fn AppsStandalone() -> Element {
                 StaffTasksView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::StaffTaskRecord => rsx! {
+            { lookup("Staff task", "Task ID", staff_task_text, staff_task_id) }
+            if let Some(id) = &open_staff_task {
+                div { key: "apps-staff-task-record-{id}",
+                    StaffTaskRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
     };
     rsx! {
         div { class: "app-scope-row", aria_label: "Current workspace",
@@ -2297,7 +2466,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 39);
+        assert_eq!(all.len(), 40);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -3156,6 +3325,200 @@ mod screen_tests {
     }
 
     #[test]
+    fn standalone_mounts_staff_task_record_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("StaffTaskRecordView").expect("mounted view");
+        assert!(
+            gate_at < at,
+            "StaffTaskRecordView must mount behind the gate"
+        );
+        assert!(mount.contains("Screen::StaffTaskRecord"));
+        assert!(mount.contains("Link::StaffTask(id)"));
+        assert_eq!(Screen::StaffTaskRecord.key(), "apps-staff-task-record");
+        assert_eq!(Screen::StaffTaskRecord.label(), "Staff task");
+        let view_at = source.find("fn StaffTaskRecordView").expect("view");
+        let next_at = source.find("fn role_key").expect("next");
+        let view = &source[view_at..next_at];
+        assert!(view.contains("StaffTaskRecord(port.0, slug, id)"));
+        assert!(source.contains("ERPX_APPS_STAFF_TASK_ID"));
+        assert!(source.contains("/holdings/{slug}/projects-routines/tasks/{id}"));
+    }
+
+    #[test]
+    fn entry_opens_staff_task_record_from_canonical_holdings_links() {
+        let base = "/holdings/acme/projects-routines/tasks/t1";
+        for raw in [
+            base.to_owned(),
+            format!("{base}/overview"),
+            format!("{base}?recordSection=overview"),
+            format!("{base}?recordSection=record"),
+            format!("{base}?section=overview"),
+            format!("{base}?section=record"),
+            format!("{base}/overview?recordSection=overview"),
+            "/holdings/%61cme/projects-routines/%74asks/t1/over%76iew".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Link(Link::StaffTask("t1".to_owned())),
+                "canonical staff task link must open the record: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/tasks/a%3Fb".to_owned())
+            ),
+            Entry::Link(Link::StaffTask("a?b".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/tasks/a%23b".to_owned())
+            ),
+            Entry::Link(Link::StaffTask("a#b".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/tasks/caf%C3%A9".to_owned())
+            ),
+            Entry::Link(Link::StaffTask("café".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/tasks/t%401".to_owned())
+            ),
+            Entry::Link(Link::StaffTask("t@1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/tasks/a%3FcompanyId%3Dx".to_owned())
+            ),
+            Entry::Link(Link::StaffTask("a?companyId=x".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/projects-routines/tasks/a%3Fb?recordSection=overview".to_owned())
+            ),
+            Entry::Link(Link::StaffTask("a?b".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/projects-routines/tasks/{}",
+                    "x".repeat(180)
+                ))
+            ),
+            Entry::Link(Link::StaffTask("x".repeat(180)))
+        );
+        for raw in [
+            "/holdings/acme/finance/journals",
+            "/holdings/acme/projects-routines",
+            "/holdings/acme/projects-routines/tasks",
+            "/holdings/acme/projects-routines/operations/op1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Nav,
+                "{raw}"
+            );
+        }
+        assert_eq!(link_screen(&Link::StaffTask("t1".to_owned())), Screen::StaffTaskRecord);
+        assert_eq!(
+            follow(&Entry::Nav, &Entry::Link(Link::StaffTask("t1".to_owned()))),
+            Some((Screen::StaffTaskRecord, Some(Link::StaffTask("t1".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn entry_staff_task_links_fail_closed_without_nav_bypass() {
+        let base = "/holdings/acme/projects-routines/tasks/t1";
+        for raw in [
+            "/holdings/other/projects-routines/tasks/t1".to_owned(),
+            "/holdings/%6fther/projects-routines/tasks/t1".to_owned(),
+            "/holdings//projects-routines/tasks/t1".to_owned(),
+            format!("{base}/"),
+            "/holdings/acme/projects-routines/tasks/new".to_owned(),
+            "/holdings/acme/projects-routines/tasks/%6eew".to_owned(),
+            format!("{base}/new"),
+            format!("{base}/history"),
+            format!("{base}/Overview"),
+            format!("{base}/overview/extra"),
+            "/holdings/acme/projects-routines/tasks/has space".to_owned(),
+            "/holdings/acme/projects-routines/tasks/a%2Fb".to_owned(),
+            "/holdings/acme/projects-routines/tasks/%zz".to_owned(),
+            format!("/holdings/acme/projects-routines/tasks/{}", "x".repeat(181)),
+            format!("{base}?recordSection=bogus"),
+            format!("{base}?recordSection=tasks"),
+            format!("{base}?recordSection=%zz"),
+            format!("{base}/overview?recordSection=tasks"),
+            format!("{base}?recordSection=overview&recordSection=overview"),
+            format!("{base}?section=bogus"),
+            format!("{base}?section=tasks"),
+            format!("{base}?section=%zz"),
+            format!("{base}?%73ection=bogus"),
+            format!("{base}?recordSection=overview&section=overview"),
+            format!("{base}?section=overview&recordSection=overview"),
+            format!("{base}?token=x"),
+            format!("{base}?error=x"),
+            format!("{base}?x=1;token=SECRET"),
+            format!("{base}?%20token=SECRET"),
+            format!("{base}?token+=SECRET"),
+            format!("{base}?companyId=co-other"),
+            format!("{base}?company=co-other"),
+            format!("{base}?company_id=co-other"),
+            format!("{base}?userId=u2"),
+            format!("{base}?user_id=u2"),
+            format!("{base}?actorId=a1"),
+            format!("{base}?role=manager"),
+            format!("{base}?assignmentId=as1"),
+            format!("{base}?principalId=p1"),
+            format!("{base}?subject=s1"),
+            format!("{base}?tenantId=t1"),
+            format!("{base}?tenant=t1"),
+            format!("{base}?COMPANYID=co-other"),
+            format!("{base}?%63ompanyId=co-other"),
+            format!("{base}?company%49d=co-other"),
+            format!("{base}?recordSection=overview&companyId=co-other"),
+            format!("{base}?section=record&role=manager"),
+            format!("{base}?x=1;companyId=co-other"),
+            format!("{base}/overview?companyId=co-other"),
+            format!("{base}#companyId=co-other"),
+            format!("{base}#?companyId=co-other"),
+            "/holdings/acme/projects-routines/tasks/a%3Fb?companyId=co-other".to_owned(),
+            "/holdings/acme/projects-routines/tasks?companyId=co-other".to_owned(),
+            "/holdings/acme/projects-routines?companyId=co-other".to_owned(),
+            "/holdings/acme/projects-routines/tasks/a%25b".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "denied staff task link must fail closed, never Nav: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/holdings/acme/projects-routines/tasks/t1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("", Some("/holdings/acme/projects-routines/tasks/t1".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
     fn standalone_chrome_shows_gated_scope_before_the_tabs() {
         let source = include_str!("apps.rs");
         let start = source.find("pub fn AppsStandalone").expect("mount");
@@ -3574,7 +3937,7 @@ mod screen_tests {
         );
         let live = erpx_ui::NavGrant::live(Vec::new());
         let (shown, extra) = shown_screens(&Some(scope), &live, "acme", 1000, Vec::new());
-        assert_eq!(shown.len(), 39);
+        assert_eq!(shown.len(), 40);
         assert!(shown.contains(&Screen::WorkspaceChoice));
         assert!(shown.contains(&Screen::RoleChoice));
         assert!(extra.is_empty());
@@ -3597,14 +3960,14 @@ mod screen_tests {
         let live = erpx_ui::NavGrant::live(Vec::new());
         let (shown, extra) =
             shown_screens(&Some(scope.clone()), &live, "acme", 1000, vec![entry()]);
-        assert_eq!(shown.len(), 39);
+        assert_eq!(shown.len(), 40);
         assert_eq!(extra.len(), 1);
         assert_eq!(extra[0].id(), "shift-record");
         assert_eq!(extra[0].href(), "/holdings/acme/ext/shift-record");
         let other = erpx_ui::NavScope::new("u-2", "co-acme", Some("bangkok".to_owned()), "viewer")
             .expect("other scope");
         let (shown, extra) = shown_screens(&Some(other), &live, "acme", 1000, vec![entry()]);
-        assert_eq!(shown.len(), 39);
+        assert_eq!(shown.len(), 40);
         assert!(extra.is_empty());
     }
 
@@ -3641,7 +4004,7 @@ mod screen_tests {
                     .expect("scope");
             let (shown, extra) =
                 shown_screens(&Some(scope), &live, "acme", 1000, supplementary_entries("acme", &pages));
-            assert_eq!(shown.len(), 39);
+            assert_eq!(shown.len(), 40);
             assert_eq!(extra.len(), 3);
             assert_eq!(extra[0].href(), "/holdings/acme/ext/shift-record");
         }
@@ -3680,6 +4043,147 @@ mod screen_tests {
     }
 
     #[test]
+    fn supplementary_entries_keep_valid_staff_task_record_links() {
+        let page = |menu_id: &str, id: &str, title: &str, route: &str, approved: bool| {
+            erpx_apps_product_ui::port::PublishedWorkspacePage {
+                menu_id: menu_id.to_owned(),
+                id: id.to_owned(),
+                title: title.to_owned(),
+                route: route.to_owned(),
+                approved,
+            }
+        };
+        let pages = vec![
+            page("staff-task", "page-main", "Task", "projects-routines/tasks/t1", true),
+            page(
+                "staff-task",
+                "page-overview",
+                "Task overview",
+                "projects-routines/tasks/t1/overview",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-section",
+                "Task section",
+                "projects-routines/tasks/t2?recordSection=overview",
+                true,
+            ),
+            page("ext-record", "page-main", "Ext", "ext/shift-record", true),
+        ];
+        let entries = supplementary_entries("acme", &pages);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].id(), "staff-task:page-main");
+        assert_eq!(
+            entries[0].href(),
+            "/holdings/acme/projects-routines/tasks/t1"
+        );
+        assert_eq!(
+            entries[1].href(),
+            "/holdings/acme/projects-routines/tasks/t1/overview"
+        );
+        assert_eq!(
+            entries[2].href(),
+            "/holdings/acme/projects-routines/tasks/t2?recordSection=overview"
+        );
+        let scope = erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "manager")
+            .expect("scope");
+        let live = erpx_ui::NavGrant::live(Vec::new());
+        let (shown, extra) = shown_screens(
+            &Some(scope.clone()),
+            &live,
+            "acme",
+            1000,
+            supplementary_entries("acme", &pages),
+        );
+        assert_eq!(shown.len(), 40);
+        assert_eq!(extra.len(), 4);
+        assert!(extra
+            .iter()
+            .any(|item| item.href() == "/holdings/acme/projects-routines/tasks/t1"));
+        assert!(extra
+            .iter()
+            .any(|item| item.href() == "/holdings/acme/projects-routines/tasks/t1/overview"));
+        let (_, extra) = shown_screens(
+            &Some(scope.clone()),
+            &erpx_ui::NavGrant::dead(),
+            "acme",
+            1000,
+            supplementary_entries("acme", &pages),
+        );
+        assert!(extra.is_empty());
+        let denied = erpx_ui::SupplementaryEntry::new(
+            "staff-task:page-main",
+            "Task",
+            "/holdings/acme/projects-routines/tasks/t1?companyId=co-other",
+            true,
+            None,
+        );
+        let (_, extra) = shown_screens(&Some(scope), &live, "acme", 1000, vec![denied]);
+        assert!(extra.is_empty());
+        let invalid = vec![
+            page("staff-task", "page-new", "New", "projects-routines/tasks/new", true),
+            page(
+                "staff-task",
+                "page-history",
+                "History",
+                "projects-routines/tasks/t1/history",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-subpath",
+                "Subpath",
+                "projects-routines/tasks/t1/new",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-extra",
+                "Extra",
+                "projects-routines/tasks/t1/overview/extra",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-authority",
+                "Authority",
+                "projects-routines/tasks/t1?companyId=co-other",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-token",
+                "Token",
+                "projects-routines/tasks/t1?token=x",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-slash",
+                "Slash",
+                "projects-routines/tasks/a%2Fb",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-pct",
+                "Pct",
+                "projects-routines/tasks/a%25b",
+                true,
+            ),
+            page(
+                "staff-task",
+                "page-draft",
+                "Draft",
+                "projects-routines/tasks/t1",
+                false,
+            ),
+        ];
+        assert!(supplementary_entries("acme", &invalid).is_empty());
+    }
+
+    #[test]
     fn shown_screens_reject_colliding_extras_individually() {
         let entry = |id: &str, label: &str, href: &str, approved: bool, expires: Option<i64>| {
             erpx_ui::SupplementaryEntry::new(id, label, href, approved, expires)
@@ -3714,7 +4218,7 @@ mod screen_tests {
                 ),
             ],
         );
-        assert_eq!(shown.len(), 39);
+        assert_eq!(shown.len(), 40);
         assert!(shown.contains(&Screen::Home));
         assert!(shown.contains(&Screen::Posts));
         assert_eq!(extra.len(), 1);
