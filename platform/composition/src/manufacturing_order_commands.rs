@@ -37,12 +37,17 @@ use erpx_manufacturing_server::public::lots::{
     OutputLotRequest, PgManufacturingLots, TrackingMode, plan_material_lots, plan_output_lots,
     post_material_lots, post_output_lots, scaled_amount,
 };
+use erpx_manufacturing_server::public::production_order_command::{
+    ProductionOrderActor, ProductionOrderPostingFuture, ProductionOrderReportPostingPort,
+    ReportPostingPrepared, ReportPostingRequest,
+};
 use erpx_records_server::public::business_evidence::{
     BusinessEvidenceRequest, prepare_business_evidence,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    IdentifierSource, RecordId, TimestampMillis, UserId,
 };
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandDisposition, CommandJson, CommandOutcome, PgCommandAuthority,
@@ -588,6 +593,8 @@ struct ApprovedProfile {
     chart_id: String,
     inventory_account_id: String,
     wip_account_id: String,
+    labor_account_id: String,
+    overhead_account_id: String,
     scrap_account_id: String,
     version: i64,
     currency: String,
@@ -615,6 +622,8 @@ async fn read_approved_profile(
             chart_id: row.try_get("chart_id")?,
             inventory_account_id: row.try_get("inventory_account_id")?,
             wip_account_id: row.try_get("wip_account_id")?,
+            labor_account_id: row.try_get("labor_account_id")?,
+            overhead_account_id: row.try_get("overhead_account_id")?,
             scrap_account_id: row.try_get("scrap_account_id")?,
             version: row.try_get("version")?,
             currency: row.try_get("currency")?,
@@ -1957,6 +1966,323 @@ async fn prepare_order_journal<C: Clock + Sync>(
     .map_err(journal_error)
 }
 
+struct ReportPostingClock(Arc<dyn Clock + Send + Sync>);
+
+impl Clock for ReportPostingClock {
+    fn now(&self) -> TimestampMillis {
+        self.0.now()
+    }
+}
+
+fn report_journal_lines(
+    profile: &ApprovedProfile,
+    labor: i64,
+    overhead: i64,
+    total: i64,
+) -> Vec<erpx_finance_server::public::JournalLineInput> {
+    let mut lines = Vec::new();
+    fn add(
+        lines: &mut Vec<erpx_finance_server::public::JournalLineInput>,
+        account: &str,
+        debit: i64,
+        credit: i64,
+        description: &str,
+    ) {
+        if debit != 0 || credit != 0 {
+            lines.push(erpx_finance_server::public::JournalLineInput {
+                account_id: account.to_owned(),
+                description: Some(description.to_owned()),
+                debit: decimal_minor(debit),
+                credit: decimal_minor(credit),
+                dimensions: None,
+            });
+        }
+    }
+    add(
+        &mut lines,
+        &profile.wip_account_id,
+        total,
+        0,
+        "Production work in progress",
+    );
+    add(
+        &mut lines,
+        &profile.labor_account_id,
+        0,
+        labor,
+        "Actual labor clearing",
+    );
+    add(
+        &mut lines,
+        &profile.overhead_account_id,
+        0,
+        overhead,
+        "Actual overhead clearing",
+    );
+    lines
+}
+
+const REPORT_PERIOD_SQL: &str = "SELECT id FROM finance_periods WHERE company_id=$1 AND state='open' AND start_date<=$2 AND end_date>=$2 ORDER BY start_date DESC,id LIMIT 1";
+
+async fn read_report_period(
+    c: &mut PgConnection,
+    company: &str,
+    entry_date: &str,
+) -> Result<String, Error> {
+    let period: Option<String> = sqlx::query_scalar(REPORT_PERIOD_SQL)
+    .bind(company)
+    .bind(entry_date)
+    .fetch_optional(&mut *c)
+    .await?;
+    match period {
+        Some(period) => Ok(period),
+        None => Err(invalid(
+            "MANUFACTURING_PERIOD_REQUIRED",
+            "Open a Finance period covering the production entry date.",
+        )
+        .into()),
+    }
+}
+
+fn report_workflow_request(request: &ReportPostingRequest) -> Result<WorkflowRequest, Error> {
+    Ok(WorkflowRequest {
+        key: request.key.clone(),
+        operation: "manufacturing.order.report".to_owned(),
+        record_id: request.order_id.clone(),
+        input: CommandJson::from_serializable(&json!({
+            "orderId": request.order_id,
+            "orderVersion": request.order_version,
+        }))?,
+    })
+}
+
+pub struct ManufacturingReportPostingPort {
+    holding_id: HoldingId,
+    clock: ReportPostingClock,
+}
+
+impl ManufacturingReportPostingPort {
+    pub fn new(holding_id: HoldingId, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        Self {
+            holding_id,
+            clock: ReportPostingClock(clock),
+        }
+    }
+
+    fn finance_actor(
+        &self,
+        actor: &ProductionOrderActor,
+        assignment_id: &str,
+    ) -> Result<FinanceActor, Error> {
+        let binding = || {
+            conflict(
+                "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                "The production Finance posting is unavailable.",
+            )
+        };
+        Ok(FinanceActor {
+            holding_id: self.holding_id.clone(),
+            company_id: actor.company_id.clone(),
+            user_id: UserId::new(actor.user_id.clone()).map_err(|_| binding())?,
+            assignment_id: AssignmentId::new(assignment_id.to_owned())
+                .map_err(|_| binding())?,
+        })
+    }
+}
+
+impl ProductionOrderReportPostingPort for ManufacturingReportPostingPort {
+    fn prepare_report<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a ProductionOrderActor,
+        assignment_id: &'a str,
+        request: &'a ReportPostingRequest,
+    ) -> ProductionOrderPostingFuture<'a, Option<ReportPostingPrepared>> {
+        Box::pin(async move {
+            let total = request.total().ok_or_else(|| {
+                invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+            })?;
+            if request.labor_minor < 0 || request.overhead_minor < 0 {
+                return Err(invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+                .into());
+            }
+            if total == 0 {
+                return Ok(None);
+            }
+            let profile = read_approved_profile(connection, actor.company_id.as_str()).await?;
+            let period =
+                read_report_period(connection, actor.company_id.as_str(), &request.entry_date)
+                    .await?;
+            let finance_actor = self.finance_actor(actor, assignment_id)?;
+            let workflow_request = report_workflow_request(request)?;
+            let lines = report_journal_lines(
+                &profile,
+                request.labor_minor,
+                request.overhead_minor,
+                total,
+            );
+            let prepared = prepare_order_journal(
+                connection,
+                &finance_actor,
+                &self.clock,
+                &workflow_request,
+                &request.entry_date,
+                &period,
+                &profile,
+                "report",
+                request.order_version,
+                lines,
+            )
+            .await?;
+            Ok(Some(ReportPostingPrepared {
+                journal_id: prepared.journal_id().to_owned(),
+                request: request.clone(),
+            }))
+        })
+    }
+
+    fn persist_report<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a ProductionOrderActor,
+        assignment_id: &'a str,
+        prepared: &'a ReportPostingPrepared,
+    ) -> ProductionOrderPostingFuture<'a, ()> {
+        Box::pin(async move {
+            let request = &prepared.request;
+            let total = request.total().ok_or_else(|| {
+                invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+            })?;
+            if total <= 0 || request.labor_minor < 0 || request.overhead_minor < 0 {
+                return Err(invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+                .into());
+            }
+            lock_money_snapshot_sources(connection).await?;
+            let profile = read_approved_profile(connection, actor.company_id.as_str()).await?;
+            let period =
+                read_report_period(connection, actor.company_id.as_str(), &request.entry_date)
+                    .await?;
+            let finance_actor = self.finance_actor(actor, assignment_id)?;
+            let workflow_request = report_workflow_request(request)?;
+            let lines = report_journal_lines(
+                &profile,
+                request.labor_minor,
+                request.overhead_minor,
+                total,
+            );
+            let journal = prepare_order_journal(
+                connection,
+                &finance_actor,
+                &self.clock,
+                &workflow_request,
+                &request.entry_date,
+                &period,
+                &profile,
+                "report",
+                request.order_version,
+                lines,
+            )
+            .await?;
+            if journal.journal_id() != prepared.journal_id.as_str() {
+                return Err(conflict(
+                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                    "The production Finance posting is unavailable.",
+                )
+                .into());
+            }
+            PgJournalStore::new(self.holding_id.clone(), actor.company_id.clone(), connection)
+                .persist(&journal)
+                .await
+                .map_err(journal_error)?;
+            let now = self.clock.now().get();
+            sqlx::query(
+                "INSERT INTO manufacturing_order_postings(id,company_id,order_id,source_order_version,phase,profile_id,profile_version,journal_id,currency,amount_minor,account_snapshot_json,created_by,created_at) VALUES($1,$2,$3,$4,'report',$5,$6,$7,$8,$9,$10,$11,$12)",
+            )
+            .bind(format!("mfg-posting-{}", request.key))
+            .bind(actor.company_id.as_str())
+            .bind(&request.order_id)
+            .bind(request.order_version)
+            .bind(&profile.id)
+            .bind(profile.version)
+            .bind(prepared.journal_id.as_str())
+            .bind(&profile.currency)
+            .bind(total)
+            .bind(&profile.account_snapshot)
+            .bind(&actor.user_id)
+            .bind(now)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| {
+                tracing::error!(
+                    order_id = request.order_id.as_str(),
+                    phase = "report",
+                    sqlstate = ?error.as_database_error().and_then(|db| db.code()),
+                    error = %error,
+                    "production posting insert failed"
+                );
+                conflict(
+                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                    "The production posting could not be recorded.",
+                )
+            })?;
+            for (n, (kind, amount)) in [
+                ("labor", request.labor_minor),
+                ("overhead", request.overhead_minor),
+            ]
+            .into_iter()
+            .filter(|(_, amount)| *amount > 0)
+            .enumerate()
+            {
+                let movement_id = format!("mfg-movement-{}-{n}", request.key);
+                sqlx::query(
+                    "INSERT INTO manufacturing_cost_movements(id,company_id,order_id,movement_kind,quantity_milli,amount_minor,journal_id,source_type,source_id,occurred_on,version,created_by,created_at) VALUES($1,$2,$3,$4,0,$5,$6,'production_event',$7,$8,1,$9,$10)",
+                )
+                .bind(&movement_id)
+                .bind(actor.company_id.as_str())
+                .bind(&request.order_id)
+                .bind(kind)
+                .bind(amount)
+                .bind(prepared.journal_id.as_str())
+                .bind(format!("mfg-event-{}", request.key))
+                .bind(&request.entry_date)
+                .bind(&actor.user_id)
+                .bind(now)
+                .execute(&mut *connection)
+                .await?;
+                let snapshot = prepare_money_snapshot(
+                    connection,
+                    &actor.company_id,
+                    MoneySnapshotInput {
+                        source_type: "manufacturing_cost_movement".to_owned(),
+                        source_id: movement_id,
+                        amount_kind: kind.to_owned(),
+                        transaction_date: request.entry_date.clone(),
+                        currency: profile.currency.clone(),
+                        currency_scale: Some(2),
+                        amount_units: amount,
+                    },
+                    &self.clock,
+                )
+                .await?;
+                snapshot.persist(&mut *connection).await?;
+            }
+            Ok(())
+        })
+    }
+}
+
 struct Ids;
 
 impl IdentifierSource for Ids {
@@ -2108,7 +2434,7 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingOrderCommand<C> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ManufacturingOrderAction, issue_stock_version, utc_date, valid_date};
+    use super::{ManufacturingOrderAction, REPORT_PERIOD_SQL, issue_stock_version, utc_date, valid_date};
 
     #[test]
     fn cancel_action_uses_the_native_owner_contract() {
@@ -2309,5 +2635,13 @@ mod tests {
         assert!(!valid_date("2026-13-13"));
         assert!(!valid_date("2026-11-3"));
         assert!(!valid_date("13/11/2026"));
+    }
+
+    #[test]
+    fn report_period_sql_has_two_params() {
+        assert!(REPORT_PERIOD_SQL.contains("$1"));
+        assert!(REPORT_PERIOD_SQL.contains("$2"));
+        assert!(!REPORT_PERIOD_SQL.contains("$3"));
+        assert_eq!(REPORT_PERIOD_SQL.matches('$').count(), 3);
     }
 }

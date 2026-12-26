@@ -21,10 +21,13 @@
 //! the retained application plan (`change_manufacturing_order`) plus the
 //! exact owner-write SQL texts (`kind_sql`) and frozen guard plans (`?`
 //! converted to `$n`) in TS step order. `report` runs its routing,
-//! profile and currency guards and output-report write at zero posting
-//! total; a positive total fails closed in `prepare` (posting slice S3)
-//! and attachment binding fails closed there too (S4); native-owned
-//! actions fail closed in the application plan, exactly as retained TS.
+//! profile and currency guards and output-report write; a positive
+//! posting total goes through the composition-owned
+//! `ProductionOrderReportPostingPort` (journal prepared in `prepare`,
+//! posting/movement/money rows persisted in `apply`, inside this same
+//! transaction), and attachment binding fails closed there too (S4);
+//! native-owned actions fail closed in the application plan, exactly as
+//! retained TS.
 
 use crate::adapters::owner_write_wave3_postgres::kind_sql;
 use crate::adapters::production_order_command_http::{
@@ -68,9 +71,10 @@ pub type ExecError = PgTransactionError<BusinessError>;
 pub type ProductionOrderGateFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), ExecError>> + Send + 'a>>;
 
-/// S2 source fence: every table `prepare`/`apply` touches for the retained
-/// non-report actions. Report posting tables join with the S3 slice.
-pub const LOCK_SOURCES_SQL: &str = "LOCK TABLE manufacturing_orders,manufacturing_order_events,manufacturing_operation_events,manufacturing_material_reservations,manufacturing_specification_lines,manufacturing_specification_operations,commerce_stock,inventory_active_reservations IN SHARE ROW EXCLUSIVE MODE";
+/// Source fence: every table `prepare`/`apply` touches, including the
+/// report posting tables and the Finance journal sources the posting
+/// port reads and persists.
+pub const LOCK_SOURCES_SQL: &str = "LOCK TABLE manufacturing_orders,manufacturing_order_events,manufacturing_operation_events,manufacturing_material_reservations,manufacturing_specification_lines,manufacturing_specification_operations,commerce_stock,inventory_active_reservations,manufacturing_accounting_profiles,manufacturing_order_postings,manufacturing_cost_movements,finance_journals,finance_journal_lines,finance_periods,finance_accounts,finance_charts IN SHARE ROW EXCLUSIVE MODE";
 
 /// `LOCK_ORDER` plan (`SELECT id FROM manufacturing_orders WHERE id=? FOR
 /// UPDATE`) with `$n` binds.
@@ -303,6 +307,70 @@ pub trait ProductionOrderPurchaseGate: Send + Sync {
         command: &'a OrderCommand,
         disposition: ProductionOrderDisposition,
     ) -> ProductionOrderGateFuture<'a>;
+}
+
+pub type ProductionOrderPostingFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, ExecError>> + Send + 'a>>;
+
+/// Facts for the retained report posting (TS `prepareManufacturingPosting`
+/// phase `report`): the delta labor/overhead minor amounts of one order
+/// version under one command key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportPostingRequest {
+    pub key: String,
+    pub order_id: String,
+    pub order_version: i64,
+    pub entry_date: String,
+    pub labor_minor: i64,
+    pub overhead_minor: i64,
+}
+
+impl ReportPostingRequest {
+    pub fn total(&self) -> Option<i64> {
+        self.labor_minor.checked_add(self.overhead_minor)
+    }
+}
+
+/// Checked report delta total screened before the posting port is
+/// reached: a negative component fails closed here instead of summing
+/// to `<= 0` and skipping the journal silently.
+fn checked_posting_total(labor_minor: i64, overhead_minor: i64) -> Option<i64> {
+    if labor_minor < 0 || overhead_minor < 0 {
+        return None;
+    }
+    labor_minor.checked_add(overhead_minor)
+}
+
+/// Journal binding prepared in `prepare` and persisted in `apply`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReportPostingPrepared {
+    pub journal_id: String,
+    pub request: ReportPostingRequest,
+}
+
+/// Composition-owned report posting port. `prepare_report` validates the
+/// posting facts and prepares the Finance journal on the caller's
+/// connection without persisting it; `persist_report` persists the
+/// journal together with the posting, cost-movement and money-snapshot
+/// rows on the same connection. Both run inside the executor's one
+/// serializable transaction, so any later failure rolls every row back.
+/// A zero total never reaches this port; an unbound (deny) port refuses
+/// every positive total fail-closed.
+pub trait ProductionOrderReportPostingPort: Send + Sync {
+    fn prepare_report<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a ProductionOrderActor,
+        assignment_id: &'a str,
+        request: &'a ReportPostingRequest,
+    ) -> ProductionOrderPostingFuture<'a, Option<ReportPostingPrepared>>;
+    fn persist_report<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a ProductionOrderActor,
+        assignment_id: &'a str,
+        prepared: &'a ReportPostingPrepared,
+    ) -> ProductionOrderPostingFuture<'a, ()>;
 }
 
 /// Presence of an optional command-actor field, retained independently
@@ -591,6 +659,8 @@ pub struct AccountingProfileFacts {
 /// re-asserting the written status/version before commit.
 pub struct ProductionOrderEffects {
     actor: ProductionOrderActor,
+    assignment_id: String,
+    posting: Arc<dyn ProductionOrderReportPostingPort>,
     command: OrderCommand,
     order_id: String,
     key: String,
@@ -600,18 +670,23 @@ pub struct ProductionOrderEffects {
     specification_id: Option<String>,
     row_status: String,
     profile: Option<AccountingProfileFacts>,
+    prepared_posting: Option<ReportPostingPrepared>,
 }
 
 impl ProductionOrderEffects {
     pub fn new(
         actor: ProductionOrderActor,
+        assignment_id: &str,
         command: OrderCommand,
         order_id: &str,
         key: &str,
         now: TimestampMillis,
+        posting: Arc<dyn ProductionOrderReportPostingPort>,
     ) -> Self {
         Self {
             actor,
+            assignment_id: assignment_id.to_owned(),
+            posting,
             command,
             order_id: order_id.to_owned(),
             key: key.to_owned(),
@@ -621,6 +696,7 @@ impl ProductionOrderEffects {
             specification_id: None,
             row_status: String::new(),
             profile: None,
+            prepared_posting: None,
         }
     }
 
@@ -636,15 +712,16 @@ impl ProductionOrderEffects {
     /// re-read the scoped order on the same connection to capture the
     /// warehouse/specification/status facts `apply` binds (the plan drops
     /// them). For `report`, read the approved accounting profile (a
-    /// missing profile fails 422 exactly as retained TS) and fail closed
-    /// when the posting total is positive: journal/posting/movement/money
-    /// writes belong to the S3 posting slice, so no partial report
-    /// commits here. Attachment-bearing plans fail closed for the S4
+    /// missing profile fails 422 exactly as retained TS); when the posting
+    /// total is positive, the composition posting port prepares the Finance
+    /// journal on this connection (its writes persist in `apply`, inside
+    /// the same transaction) and the prepared journal id joins the plan
+    /// result. Attachment-bearing plans fail closed for the S4
     /// evidence slice. Native-owned actions already fail closed inside
     /// the plan.
     pub async fn prepare(&mut self, connection: &mut PgConnection) -> Result<(), ExecError> {
         ready(connection).await?;
-        let plan = {
+        let mut plan = {
             let mut repo = PgProductionOrderRead::new(connection);
             change_manufacturing_order(
                 &self.actor,
@@ -656,7 +733,10 @@ impl ProductionOrderEffects {
             )
             .await?
         };
-        if let Some(posting) = &plan.posting {
+        if plan.posting.is_some() != plan.output_report.is_some() {
+            return Err(unavailable().into());
+        }
+        if let Some(posting) = plan.posting.clone() {
             let row = sqlx::query(PROFILE_APPROVED_SQL)
                 .bind(self.actor.company_id.as_str())
                 .fetch_optional(&mut *connection)
@@ -670,12 +750,29 @@ impl ProductionOrderEffects {
                 chart_id: row.try_get("chart_id")?,
                 inventory_account_id: row.try_get("inventory_account_id")?,
             });
-            let total = posting
-                .labor_minor
-                .checked_add(posting.overhead_minor)
+            let total = checked_posting_total(posting.labor_minor, posting.overhead_minor)
                 .ok_or_else(|| ExecError::from(money_overflow()))?;
             if total > 0 {
-                return Err(unavailable().into());
+                let request = ReportPostingRequest {
+                    key: self.key.clone(),
+                    order_id: self.order_id.clone(),
+                    order_version: posting.order_version,
+                    entry_date: posting.entry_date.clone(),
+                    labor_minor: posting.labor_minor,
+                    overhead_minor: posting.overhead_minor,
+                };
+                let prepared = self
+                    .posting
+                    .prepare_report(
+                        &mut *connection,
+                        &self.actor,
+                        &self.assignment_id,
+                        &request,
+                    )
+                    .await?
+                    .ok_or_else(|| ExecError::from(unavailable()))?;
+                plan.journal_id = Some(prepared.journal_id.clone());
+                self.prepared_posting = Some(prepared);
             }
         }
         if plan.attachment.is_some() {
@@ -857,6 +954,16 @@ impl ProductionOrderEffects {
                 .bind(&self.order_id)
                 .execute(&mut *connection)
                 .await?;
+            if let Some(prepared) = self.prepared_posting.clone() {
+                self.posting
+                    .persist_report(
+                        &mut *connection,
+                        &self.actor,
+                        &self.assignment_id,
+                        &prepared,
+                    )
+                    .await?;
+            }
         }
         sqlx::query(kind_sql("order_transition"))
             .bind(plan.status)
@@ -903,8 +1010,9 @@ impl ProductionOrderEffects {
         Ok(())
     }
 
-    /// Retained `{id,status,version,journalId}` result (`journalId` null
-    /// until the S3 posting slice prepares a journal).
+    /// Retained `{id,status,version,journalId}` result. `journalId` is
+    /// the report posting port's prepared journal, or null for zero-cost
+    /// reports and non-report actions.
     pub fn result_value(&self) -> Result<Value, ExecError> {
         match &self.plan {
             Some(plan) => Ok(plan.result_value()),
@@ -970,6 +1078,7 @@ pub struct PgProductionOrderBackend {
     company: CompanyId,
     actors: Arc<dyn ProductionOrderActorSource>,
     gate: Arc<dyn ProductionOrderPurchaseGate>,
+    posting: Arc<dyn ProductionOrderReportPostingPort>,
     clock: Arc<dyn Clock + Send + Sync>,
 }
 
@@ -979,6 +1088,7 @@ impl PgProductionOrderBackend {
         company: CompanyId,
         actors: Arc<dyn ProductionOrderActorSource>,
         gate: Arc<dyn ProductionOrderPurchaseGate>,
+        posting: Arc<dyn ProductionOrderReportPostingPort>,
         clock: Arc<dyn Clock + Send + Sync>,
     ) -> Self {
         Self {
@@ -986,6 +1096,7 @@ impl PgProductionOrderBackend {
             company,
             actors,
             gate,
+            posting,
             clock,
         }
     }
@@ -1008,6 +1119,7 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
             let operation = command_owned.operation();
             let wire = command_owned.canonical_wire();
             let gate = self.gate.clone();
+            let posting = self.posting.clone();
             let actors = self.actors.clone();
             let company = self.company.clone();
             let host = request.host.to_owned();
@@ -1020,6 +1132,7 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
                 let actors = actors.clone();
                 let command_owned = command_owned.clone();
                 let gate = gate.clone();
+                let posting = posting.clone();
                 let company = company.clone();
                 let host = host.clone();
                 let slug = slug.clone();
@@ -1102,10 +1215,12 @@ impl ProductionOrderHttpBackend for PgProductionOrderBackend {
                     require_same(&*actors, &probe, &command_owned, &company, &current).await?;
                     let mut effects = ProductionOrderEffects::new(
                         current.production.clone(),
+                        current.assignment_id.as_str(),
                         command_owned.clone(),
                         &order_id,
                         &key_owned,
                         now,
+                        posting,
                     );
                     effects.prepare(&mut *connection).await?;
                     let plan = effects.plan().cloned().ok_or_else(|| {
@@ -1232,6 +1347,39 @@ pub fn purchase_purpose(
             "new-work" => CapabilityPurpose::NewWork,
             _ => CapabilityPurpose::SettleExisting,
         },
+    }
+}
+
+/// Fail-closed report posting port: no configured Finance posting port,
+/// no positive report posting. A zero total never reaches this port
+/// through the executor; it still admits nothing here.
+pub struct DenyProductionOrderReportPostingPort;
+
+impl ProductionOrderReportPostingPort for DenyProductionOrderReportPostingPort {
+    fn prepare_report<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a ProductionOrderActor,
+        _: &'a str,
+        request: &'a ReportPostingRequest,
+    ) -> ProductionOrderPostingFuture<'a, Option<ReportPostingPrepared>> {
+        Box::pin(async move {
+            if request.total() == Some(0) {
+                Ok(None)
+            } else {
+                Err(unavailable().into())
+            }
+        })
+    }
+
+    fn persist_report<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a ProductionOrderActor,
+        _: &'a str,
+        _: &'a ReportPostingPrepared,
+    ) -> ProductionOrderPostingFuture<'a, ()> {
+        Box::pin(async move { Err(unavailable().into()) })
     }
 }
 
@@ -1956,10 +2104,12 @@ mod tests {
             .unwrap();
         let mut refreshed = ProductionOrderEffects::new(
             resolved().production,
+            "asg-1",
             reserve(2),
             "order-lapsed",
             "fleet756-refresh-key",
             now,
+            Arc::new(DenyProductionOrderReportPostingPort),
         );
         refreshed.prepare(&mut tx).await.unwrap();
         assert!(refreshed.plan().unwrap().refresh_reservations);
@@ -1982,10 +2132,12 @@ mod tests {
         for (order_id, expected) in [("order-current", 2), ("order-consumed", 2)] {
             let mut rejected = ProductionOrderEffects::new(
                 resolved().production,
+                "asg-1",
                 reserve(expected),
                 order_id,
                 "fleet756-reject-key",
                 now,
+                Arc::new(DenyProductionOrderReportPostingPort),
             );
             match rejected.prepare(&mut tx).await.unwrap_err() {
                 PgTransactionError::Business(error) => {
@@ -2008,10 +2160,12 @@ mod tests {
         assert_eq!(current_expiry, 1_800_000_060_000);
         let mut planned = ProductionOrderEffects::new(
             resolved().production,
+            "asg-1",
             reserve(1),
             "order-planned",
             "fleet756-planned-key",
             now,
+            Arc::new(DenyProductionOrderReportPostingPort),
         );
         planned.prepare(&mut tx).await.unwrap();
         assert!(!planned.plan().unwrap().refresh_reservations);
@@ -2311,5 +2465,120 @@ mod tests {
             "order-1",
             Some(&rescoped_authority),
         ));
+    }
+
+    #[test]
+    fn report_posting_request_total_is_checked() {
+        let request = |labor_minor: i64, overhead_minor: i64| ReportPostingRequest {
+            key: "key-1".into(),
+            order_id: "order-1".into(),
+            order_version: 3,
+            entry_date: "2027-01-15".into(),
+            labor_minor,
+            overhead_minor,
+        };
+        assert_eq!(request(0, 0).total(), Some(0));
+        assert_eq!(request(1_000, 500).total(), Some(1_500));
+        assert_eq!(request(i64::MAX, 1).total(), None);
+        assert_eq!(checked_posting_total(0, 0), Some(0));
+        assert_eq!(checked_posting_total(1_000, 500), Some(1_500));
+        assert_eq!(checked_posting_total(i64::MAX, 1), None);
+        assert_eq!(checked_posting_total(-1, 1), None);
+        assert_eq!(checked_posting_total(1, -1), None);
+        assert_eq!(checked_posting_total(-5, -5), None);
+    }
+
+    #[tokio::test]
+    async fn report_positive_total_denied_without_posting_port_and_zero_cost_skips_posting() {
+        let Ok(url) = std::env::var("ERPX_MANUFACTURING_TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let database: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            database.contains("mfgposting57"),
+            "refusing stub schema on non-disposable database {database}"
+        );
+        sqlx::raw_sql(
+            "DROP TABLE IF EXISTS manufacturing_order_events,manufacturing_orders,manufacturing_specification_operations,manufacturing_accounting_profiles,commerce_settings,finance_charts,manufacturing_specifications,commerce_products CASCADE; \
+             CREATE TABLE commerce_products(id TEXT PRIMARY KEY,tracking_mode TEXT NOT NULL); \
+             CREATE TABLE manufacturing_specifications(id TEXT PRIMARY KEY,output_product_id TEXT NOT NULL,batch_quantity_milli BIGINT NOT NULL); \
+             CREATE TABLE manufacturing_orders(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,branch_id TEXT,warehouse_id TEXT,specification_id TEXT,planned_quantity_milli BIGINT NOT NULL,reported_output_milli BIGINT NOT NULL DEFAULT 0,reported_scrap_milli BIGINT NOT NULL DEFAULT 0,labor_cost_minor BIGINT NOT NULL DEFAULT 0,overhead_cost_minor BIGINT NOT NULL DEFAULT 0,status TEXT NOT NULL,version BIGINT NOT NULL,updated_at BIGINT NOT NULL DEFAULT 0); \
+             CREATE TABLE manufacturing_order_events(id TEXT PRIMARY KEY,order_id TEXT NOT NULL,version BIGINT NOT NULL,action TEXT NOT NULL,actor_id TEXT NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL,created_at BIGINT NOT NULL); \
+             CREATE TABLE manufacturing_specification_operations(id TEXT PRIMARY KEY,specification_id TEXT,ordinal BIGINT); \
+             CREATE TABLE manufacturing_accounting_profiles(id TEXT PRIMARY KEY,company_id TEXT NOT NULL,status TEXT NOT NULL,version BIGINT NOT NULL,chart_id TEXT NOT NULL,inventory_account_id TEXT NOT NULL); \
+             CREATE TABLE finance_charts(id TEXT PRIMARY KEY,base_currency TEXT NOT NULL); \
+             CREATE TABLE commerce_settings(company_id TEXT PRIMARY KEY,chart_id TEXT NOT NULL,inventory_account_id TEXT NOT NULL); \
+             INSERT INTO commerce_products VALUES('out-1','batch'); \
+             INSERT INTO manufacturing_specifications VALUES('spec-1','out-1',10000); \
+             INSERT INTO manufacturing_orders(id,company_id,branch_id,warehouse_id,specification_id,planned_quantity_milli,status,version) VALUES('order-report','company-1','branch-1','wh-1','spec-1',10000,'in_progress',2); \
+             INSERT INTO manufacturing_accounting_profiles VALUES('profile-1','company-1','approved',2,'chart-1','acct-inv'); \
+             INSERT INTO finance_charts VALUES('chart-1','THB'); \
+             INSERT INTO commerce_settings VALUES('company-1','chart-1','acct-inv')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let now = TimestampMillis::new(1_800_000_000_000);
+        let report = |labor: &str, overhead: &str| {
+            parse_order_command(&serde_json::json!({
+                "action": "report", "expectedVersion": 2, "outputQuantity": "2",
+                "scrapQuantity": "0", "laborCost": labor, "overheadCost": overhead,
+                "entryDate": "2027-01-15", "reason": "report output"
+            }))
+            .unwrap()
+        };
+        let mut connection = pool.acquire().await.unwrap();
+        let mut tx = connection
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let mut denied = ProductionOrderEffects::new(
+            resolved().production,
+            "asg-1",
+            report("10", "5"),
+            "order-report",
+            "mfgposting57-deny-key",
+            now,
+            Arc::new(DenyProductionOrderReportPostingPort),
+        );
+        match denied.prepare(&mut tx).await.unwrap_err() {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "PRODUCTION_ORDER_UNAVAILABLE");
+                assert_eq!(error.kind, FailureKind::Unavailable);
+            }
+            other => panic!("expected business 503, got {other:?}"),
+        }
+        let unchanged: (String, i64, i64, i64) = sqlx::query_as(
+            "SELECT status,version,labor_cost_minor,overhead_cost_minor FROM manufacturing_orders WHERE id='order-report'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(unchanged, ("in_progress".into(), 2, 0, 0));
+        let mut zero = ProductionOrderEffects::new(
+            resolved().production,
+            "asg-1",
+            report("0", "0"),
+            "order-report",
+            "mfgposting57-zero-key",
+            now,
+            Arc::new(DenyProductionOrderReportPostingPort),
+        );
+        zero.prepare(&mut tx).await.unwrap();
+        assert_eq!(zero.plan().unwrap().journal_id, None);
+        zero.apply(&mut tx).await.unwrap();
+        zero.retain(&mut tx).await.unwrap();
+        let reported: (String, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT status,version,reported_output_milli,labor_cost_minor,overhead_cost_minor FROM manufacturing_orders WHERE id='order-report'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(reported, ("awaiting_qc".into(), 3, 2000, 0, 0));
+        tx.rollback().await.unwrap();
     }
 }

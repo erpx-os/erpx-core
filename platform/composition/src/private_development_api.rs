@@ -18481,6 +18481,12 @@ async fn assemble_checked(
                             company.clone(),
                             actors,
                             gate,
+                            Arc::new(
+                                crate::manufacturing_order_commands::ManufacturingReportPostingPort::new(
+                                    holding.registration.holding_id.clone(),
+                                    clock.clone(),
+                                ),
+                            ),
                             Arc::new(SharedClock(clock.clone())),
                         ),
                     );

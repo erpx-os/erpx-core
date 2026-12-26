@@ -195,6 +195,13 @@ fn required_milli(line_quantity_milli: i64, planned_milli: i64, batch_milli: i64
     required.clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
+fn money_overflow() -> BusinessError {
+    BusinessError::invalid(
+        "MONEY_OVERFLOW",
+        "Production costs exceed ledger precision.",
+    )
+}
+
 /// Validate and plan one production order command. Replay and commit are
 /// composition ports invoked around this function with `key`; this function
 /// never writes.
@@ -282,8 +289,14 @@ pub async fn change_manufacturing_order<R: ProductionOrderRepository>(
             output_report = Some(OutputReportPlan {
                 output_milli: report.output_milli,
                 scrap_milli: report.scrap_milli,
-                labor_cost_minor_total: row.labor_cost_minor + report.labor_minor,
-                overhead_cost_minor_total: row.overhead_cost_minor + report.overhead_minor,
+                labor_cost_minor_total: row
+                    .labor_cost_minor
+                    .checked_add(report.labor_minor)
+                    .ok_or_else(money_overflow)?,
+                overhead_cost_minor_total: row
+                    .overhead_cost_minor
+                    .checked_add(report.overhead_minor)
+                    .ok_or_else(money_overflow)?,
             });
             posting = Some(PostingPlan {
                 phase: "report",
@@ -720,6 +733,73 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "SERIAL_QUANTITY_INVALID");
+    }
+
+    #[tokio::test]
+    async fn report_cumulative_cost_overflow_fails_with_money_overflow() {
+        let command = parsed(json!({
+            "action": "report", "expectedVersion": 2, "outputQuantity": "4",
+            "scrapQuantity": "0", "laborCost": "0.20", "overheadCost": "0",
+            "reason": "report the finished output"
+        }));
+        let mut labor = order("in_progress");
+        labor.labor_cost_minor = i64::MAX - 10;
+        let mut repo = Repo {
+            order: Some(labor),
+            ..Repo::default()
+        };
+        let error =
+            change_manufacturing_order(&actor_now(), &mut repo, "order-1", &command, "key-1", NOW)
+                .await
+                .unwrap_err();
+        assert_eq!(error.code, "MONEY_OVERFLOW");
+
+        let mut overhead = order("in_progress");
+        overhead.labor_cost_minor = 0;
+        overhead.overhead_cost_minor = i64::MAX - 10;
+        let overhead_command = parsed(json!({
+            "action": "report", "expectedVersion": 2, "outputQuantity": "4",
+            "scrapQuantity": "0", "laborCost": "0", "overheadCost": "0.20",
+            "reason": "report the finished output"
+        }));
+        let mut repo = Repo {
+            order: Some(overhead),
+            ..Repo::default()
+        };
+        let error = change_manufacturing_order(
+            &actor_now(),
+            &mut repo,
+            "order-1",
+            &overhead_command,
+            "key-1",
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MONEY_OVERFLOW");
+
+        let exact_command = parsed(json!({
+            "action": "report", "expectedVersion": 2, "outputQuantity": "4",
+            "scrapQuantity": "0", "laborCost": "0.10", "overheadCost": "0",
+            "reason": "report the finished output"
+        }));
+        let mut exact = order("in_progress");
+        exact.labor_cost_minor = i64::MAX - 10;
+        let mut repo = Repo {
+            order: Some(exact),
+            ..Repo::default()
+        };
+        let plan = change_manufacturing_order(
+            &actor_now(),
+            &mut repo,
+            "order-1",
+            &exact_command,
+            "key-1",
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.output_report.unwrap().labor_cost_minor_total, i64::MAX);
     }
 
     #[tokio::test]
