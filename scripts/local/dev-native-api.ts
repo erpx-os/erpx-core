@@ -5,6 +5,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
+import { derivedFinanceJournalLists } from "./dev-native-api-config";
 
 if (Bun.version !== "1.4.3") throw new Error("Development requires Bun 1.4.3.");
 const root = resolve(import.meta.dirname, "../..");
@@ -62,6 +63,7 @@ delete env.ERPX_BROWSER_SIMULATION_RUN_ID;
 const directory = resolve(root, ".scratch/dev");
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 let accountSso = false;
+let activeFields: Record<string, unknown> = {};
 {
   let document: unknown;
   try {
@@ -72,10 +74,12 @@ let accountSso = false;
   if (!document || typeof document !== "object" || Array.isArray(document))
     throw new Error(`DEV_NATIVE_API_CONFIG_INVALID:${config}`);
   const fields = document as Record<string, unknown>;
+  activeFields = fields;
   accountSso = fields.accountBootstrap === true;
   const hasOpsCompanies =
     Array.isArray(fields.operationsCompanies) && fields.operationsCompanies.length > 0;
-  if (!accountSso || !hasOpsCompanies) {
+  const financeLists = derivedFinanceJournalLists(fields);
+  if (!accountSso || !hasOpsCompanies || Object.keys(financeLists).length > 0) {
     const hasReadTarget = ["financeJournalReads", "fieldServiceReads"].some(
       (name) => Array.isArray(fields[name]) && (fields[name] as unknown[]).length > 0,
     );
@@ -103,18 +107,27 @@ let accountSso = false;
     )
       financeJournalReads.push(beaconRead);
     const derived = resolve(directory, "pda-config.sso.json");
-    writeFileSync(
-      derived,
-      JSON.stringify({
-        ...fields,
-        accountBootstrap: true,
-        operationsCompanies: opsCompanies,
-        financeJournalReads,
-      }),
-      { mode: 0o600 },
-    );
+    activeFields = {
+      ...fields,
+      accountBootstrap: true,
+      operationsCompanies: opsCompanies,
+      financeJournalReads,
+      ...derivedFinanceJournalLists({ ...fields, financeJournalReads }),
+    };
+    writeFileSync(derived, JSON.stringify(activeFields), { mode: 0o600 });
     config = derived;
     accountSso = true;
+  }
+  const webBundleDir = process.env.ERPX_DEV_WEB_BUNDLE_DIR;
+  if (webBundleDir) {
+    if (!isAbsolute(webBundleDir) || !existsSync(webBundleDir))
+      throw new Error(`DEV_WEB_BUNDLE_DIR_INVALID:${webBundleDir}`);
+    if (activeFields.webBundleDir !== webBundleDir) {
+      const derived = resolve(directory, "pda-config.sso.json");
+      activeFields = { ...activeFields, webBundleDir };
+      writeFileSync(derived, JSON.stringify(activeFields), { mode: 0o600 });
+      config = derived;
+    }
   }
   if (!env.ERPX_NATIVE_LEGAL_PORTAL_CONFIG && env.BETTER_AUTH_SECRET && Array.isArray(fields.holdings) && typeof fields.listen === "string" && /^127\.0\.0\.1:\d+$/.test(fields.listen)) {
     const holdings = (fields.holdings as Record<string, unknown>[]).flatMap((holding) =>
@@ -152,6 +165,7 @@ try {
     `AI_ENV_${missing.length ? "PARTIAL" : "CONFIGURED"}:${AI_ENV_NAMES.filter((name) => name in picked).join(",")}\n`,
   );
   writeFileSync(fd, `ACCOUNT_SSO_${accountSso ? "ENABLED" : "DISABLED"}:${config}\n`);
+  writeFileSync(fd, `WEB_BUNDLE_${typeof activeFields.webBundleDir === "string" ? activeFields.webBundleDir : "NONE"}\n`);
   child.unref();
   console.log(`DEV_NATIVE_API_STARTED:${child.pid}`);
 } finally {

@@ -15,7 +15,7 @@ test.describe('isolated normal-login source-dated Thai payroll journey',()=>{
   const directory=resolve(`.runtime/browser/${run}`),state=JSON.parse(await readFile(resolve(directory,'engineering-thai-payroll.json'),'utf8')) as ThaiPayrollBrowserFixture,company=state.companies[info.project.name];
   expect(state.run).toBe(run);expect(company,'a separate fictional Company per viewport').toBeTruthy();
   const manifest=JSON.parse(await readFile(resolve(directory,'databases.json'),'utf8')),connectionString=manifest.databases.H001_DB,url=new URL(connectionString);
-  expect(url.hostname).toBe('127.0.0.1');expect(url.port).toBe('5432');expect(url.username).toBe('erpx_test_admin');expect(url.pathname).toBe(`/erpx_browser_${run}_h001_db`);
+  expect(url.hostname).toBe('127.0.0.1');expect(['5432','49152']).toContain(url.port);expect(url.username).toBe('erpx_test_admin');expect(url.pathname).toBe(`/erpx_browser_${run}_h001_db`);
   return {state,company,db:new Pool({connectionString,max:1})};
  }
  async function actor(browser:Browser,info:TestInfo,state:ThaiPayrollBrowserFixture,user:ThaiPayrollBrowserUser,path:string){

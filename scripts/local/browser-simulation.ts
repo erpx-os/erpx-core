@@ -756,8 +756,8 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
   template.listen=`127.0.0.1:${servicePort}`;
   template.accountHost='account.erpxbrowser.test:3102';
   template.holdings=[0,1,2].map((i:number)=>({...template.holdings[Math.min(i,template.holdings.length-1)],
-   holdingId:`h00${i+1}`,slug:i===0?'acme':i===1?'northstar':'erpx',
-   host:i===0?'holding.erpxbrowser.test:3102':i===1?'holding2.erpxbrowser.test:3104':'holding3.erpxbrowser.test:3105',
+   holdingId:`h00${i+1}`,slug:i===0?'simulation':i===1?'riverside-lantern':'erpx',
+   host:i===0?'holding.erpxbrowser.test':i===1?'holding2.erpxbrowser.test':'holding3.erpxbrowser.test',
    writeBinding:`H00${i+1}_DB`,readBinding:`H00${i+1}_READ_DB`,filesBinding:`H00${i+1}_FILES`,
    database:{url:databases[`H00${i+1}_DB`],browser:true},
    readDatabase:{url:databases[`H00${i+1}_READ_DB`],browser:true}}));

@@ -151556,6 +151556,7 @@
       "files": [
         "tests/unit/shared.testing/workspace-graph.test.ts",
         "tests/unit/shared.testing/app-artifact-cache.test.ts",
+        "tests/unit/shared.testing/dev-native-api-config.test.ts",
         "tests/unit/shared.testing/browser-workspace-modules.test.ts"
       ],
       "fixture": "none",
