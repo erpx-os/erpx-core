@@ -19005,20 +19005,43 @@ fn PaymentListBodyView(port: AppPort, holding_slug: String) -> Element {
     PaymentListBody(port.0, holding_slug)
 }
 
+#[component]
+fn PaymentCreateChildView(
+    port: PayPort,
+    access: Access,
+    invoices: Vec<Invoice>,
+    payments: Vec<Payment>,
+    done: Callback<()>,
+) -> Element {
+    PaymentCreateView(port.0, access, invoices, payments, done)
+}
+
 #[allow(non_snake_case)]
 fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope_now = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    let mut live_scope = use_signal(|| scope_now.clone());
+    let mut picked = use_signal(|| None::<String>);
+    if *live_scope.read() != scope_now {
+        live_scope.set(scope_now.clone());
+        picked.set(None);
+    }
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_payments().await }
+        async move {
+            let stamp = live_scope.read().clone();
+            (stamp, p.list_payments().await)
+        }
     });
-    let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
             match picked.read().clone() {
-                Some(id) => Some((id.clone(), p.get_payment_detail(&id).await)),
+                Some(id) => {
+                    let stamp = live_scope.read().clone();
+                    Some((format!("{stamp}\u{1f}{id}"), p.get_payment_detail(&id).await))
+                }
                 None => None,
             }
         }
@@ -19026,10 +19049,14 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let third = port.clone();
     let invoices = use_resource(move || {
         let p = third.clone();
-        async move { p.list_invoices(None).await }
+        async move {
+            let stamp = live_scope.read().clone();
+            (stamp, p.list_invoices(None).await)
+        }
     });
     let got = list.read();
-    let (rows, list_error, denied) = match view((*got).as_ref()) {
+    let current = fresh(&*got, &scope_now);
+    let (rows, list_error, denied) = match view(current) {
         View::Ready(page) => {
             let (rows, denied) = payment_list_rows(page);
             (rows, None, denied)
@@ -19037,16 +19064,18 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         View::Fail(error) => (Vec::new(), Some(error.clone()), None),
         View::Wait => (Vec::new(), None, None),
     };
-    let page_data: Option<PaymentPage> = match view((*got).as_ref()) {
+    let page_data: Option<PaymentPage> = match view(current) {
         View::Ready(page) if denied.is_none() => Some(page.clone()),
         View::Ready(_) | View::Fail(_) | View::Wait => None,
     };
-    let invoice_items: Vec<Invoice> = match view((*invoices.read()).as_ref()) {
-        View::Ready(page) => page.items.clone(),
-        View::Fail(_) | View::Wait => Vec::new(),
+    let got_invoices = invoices.read();
+    let invoice_items: Vec<Invoice> = match view(fresh(&*got_invoices, &scope_now)) {
+        View::Ready(page) if denied.is_none() => page.items.clone(),
+        View::Ready(_) | View::Fail(_) | View::Wait => Vec::new(),
     };
-    let waiting = (*got).is_none();
+    let waiting = current.is_none();
     let want = picked.read().clone();
+    let want_key = want.as_ref().map(|id| format!("{scope_now}\u{1f}{id}"));
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -19102,7 +19131,7 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             if let Some(id) = &want {
                 section { class: "fin-card", aria_label: "Payment record",
                     h2 { class: "fin-h2", "Payment {id}" }
-                    match (*got_record).as_ref().and_then(|came| fresh(came, id)) {
+                    match (*got_record).as_ref().and_then(|came| want_key.as_deref().and_then(|key| fresh(came, key))) {
                         None => rsx! { p { class: "fin-muted", "Loading…" } },
                         Some(Err(error)) => fail_block(error, retry_record),
                         Some(Ok(Some(detail))) => rsx! {
@@ -19130,7 +19159,9 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             if let Some(page) = &page_data {
                 section { class: "fin-card", aria_label: "New payment",
                     h2 { class: "fin-h2", "New payment" }
-                    {PaymentCreateView(port.clone(), page.access.clone(), invoice_items.clone(), page.items.clone(), refreshed)}
+                    div { key: "{scope_now}",
+                        PaymentCreateChildView { port: PayPort(port.clone()), access: page.access.clone(), invoices: invoice_items.clone(), payments: page.items.clone(), done: refreshed }
+                    }
                 }
             }
         }

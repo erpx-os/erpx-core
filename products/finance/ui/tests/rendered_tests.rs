@@ -1104,6 +1104,22 @@ fn switch_root(props: SwitchProps) -> Element {
     TodayScreen(current.port.0, current.holding_slug)
 }
 
+#[derive(Clone)]
+struct PaymentSwitchProps {
+    current: Arc<std::sync::Mutex<RootProps>>,
+}
+
+impl PartialEq for PaymentSwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.current, &other.current)
+    }
+}
+
+fn payment_switch_root(props: PaymentSwitchProps) -> Element {
+    let current = props.current.lock().expect("payment switch props").clone();
+    PaymentList(current.port.0, current.holding_slug)
+}
+
 fn settle(dom: &mut VirtualDom, tree: &mut Tree) -> Rendered {
     let mut out = Rendered::default();
     for _ in 0..48 {
@@ -2902,6 +2918,286 @@ fn invoice_other_tenant_port_hides_acme_list_and_record() {
     assert_lacks(&rendered, "INV-902");
     assert_lacks(&rendered, "Acme Co");
     assert_lacks(&rendered, "1,864.00 THB");
+}
+
+#[test]
+fn payment_list_stale_rows_cleared_after_tenant_and_denial_port_switch() {
+    install_converter();
+    let old_port: Arc<dyn FinancePort> = Arc::new(Fake::sample());
+    let shared = Arc::new(std::sync::Mutex::new(RootProps {
+        port: Port(old_port.clone()),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    }));
+    let mut dom = VirtualDom::new_with_props(
+        payment_switch_root,
+        PaymentSwitchProps {
+            current: shared.clone(),
+        },
+    );
+    let mut tree = Tree::new();
+    let mut leg = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut leg, &mutations);
+    tree.apply(mutations);
+    leg.texts.extend(settle(&mut dom, &mut tree).texts);
+    assert_has(&leg, "Finance · acme");
+    assert_has(&leg, "PAY-901");
+    assert_has(&leg, "750.00 THB");
+    assert!(tree.text_of(0).contains("PAY-901"));
+    fn live_nodes(tree: &Tree) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(tree, 0, &mut live);
+        live
+    }
+    fn attrs_text(tree: &Tree) -> String {
+        live_nodes(tree)
+            .into_iter()
+            .flat_map(|idx| {
+                tree.els[idx]
+                    .attrs
+                    .iter()
+                    .map(|(_, value)| value.clone())
+                    .collect::<Vec<String>>()
+            })
+            .collect::<Vec<String>>()
+            .join("\n")
+    }
+    fn field_value(tree: &Tree, html_id: &str) -> Option<String> {
+        live_nodes(tree)
+            .into_iter()
+            .find(|idx| {
+                tree.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == html_id)
+            })
+            .and_then(|idx| {
+                tree.els[idx]
+                    .attrs
+                    .iter()
+                    .find(|(key, _)| key == "value")
+                    .map(|(_, value)| value.clone())
+            })
+    }
+    fn drive(
+        dom: &mut VirtualDom,
+        tree: &mut Tree,
+        name: &str,
+        id: ElementId,
+        data: Rc<dyn Any>,
+    ) -> Rendered {
+        dom.runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, Event::new(data, true), id);
+        settle(dom, tree)
+    }
+    let row_node = (0..tree.els.len())
+        .find(|idx| tree.els[*idx].tag == "button" && tree.text_of(*idx).contains("PAY-901"))
+        .expect("payment row button");
+    let row_id = tree
+        .by_id
+        .iter()
+        .find(|(_, found)| **found == row_node)
+        .map(|(raw, _)| ElementId::from_raw(*raw))
+        .expect("payment row button id");
+    let picked_leg = drive(
+        &mut dom,
+        &mut tree,
+        "click",
+        row_id,
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+    );
+    assert_has(&picked_leg, "Payment pay1");
+    assert!(tree.text_of(0).contains("Payment pay1"));
+    assert!(tree.text_of(0).contains("KBANK 123"));
+    let number_id = tree.field_id("fin-pay-number");
+    let typed_number = drive(
+        &mut dom,
+        &mut tree,
+        "input",
+        number_id,
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: "PAY-DRAFT-LEAK-9".to_owned(),
+        }))) as Rc<dyn Any>,
+    );
+    assert_has(&typed_number, "PAY-DRAFT-LEAK-9");
+    let party_id = tree.field_id("fin-pay-party");
+    let typed_party = drive(
+        &mut dom,
+        &mut tree,
+        "input",
+        party_id,
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: "party-leak-9".to_owned(),
+        }))) as Rc<dyn Any>,
+    );
+    assert_has(&typed_party, "party-leak-9");
+    let settlement_id = tree.field_id("fin-pay-settlement");
+    drive(
+        &mut dom,
+        &mut tree,
+        "change",
+        settlement_id,
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: "inv1".to_owned(),
+        }))) as Rc<dyn Any>,
+    );
+    let correction_id = tree.field_id("fin-pay-correction");
+    drive(
+        &mut dom,
+        &mut tree,
+        "change",
+        correction_id,
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: "pay1".to_owned(),
+        }))) as Rc<dyn Any>,
+    );
+    assert_eq!(
+        field_value(&tree, "fin-pay-number").as_deref(),
+        Some("PAY-DRAFT-LEAK-9")
+    );
+    assert_eq!(
+        field_value(&tree, "fin-pay-party").as_deref(),
+        Some("party-leak-9")
+    );
+    assert_eq!(
+        field_value(&tree, "fin-pay-settlement").as_deref(),
+        Some("inv1")
+    );
+    assert_eq!(
+        field_value(&tree, "fin-pay-correction").as_deref(),
+        Some("pay1")
+    );
+    assert!(tree.text_of(0).contains("INV-902"));
+    assert!(attrs_text(&tree).contains("PAY-DRAFT-LEAK-9"));
+    let other_port: Arc<dyn FinancePort> = Arc::new(Fake::empty());
+    *shared.lock().expect("payment switch props") = RootProps {
+        port: Port(other_port.clone()),
+        holding_slug: "northstar".to_owned(),
+        id: String::new(),
+    };
+    dom.mark_all_dirty();
+    let switched = settle(&mut dom, &mut tree);
+    assert_has(&switched, "Finance · northstar");
+    assert_has(&switched, "No payments yet");
+    assert_lacks(&switched, "PAY-901");
+    assert_lacks(&switched, "750.00 THB");
+    assert_lacks(&switched, "Finance · acme");
+    assert!(tree.text_of(0).contains("Finance · northstar"));
+    assert!(tree.text_of(0).contains("No payments yet"));
+    assert!(!tree.text_of(0).contains("PAY-901"));
+    assert!(!tree.text_of(0).contains("750.00 THB"));
+    assert!(!tree.text_of(0).contains("Finance · acme"));
+    assert_lacks(&switched, "Payment pay1");
+    assert_lacks(&switched, "PAY-DRAFT-LEAK-9");
+    assert_lacks(&switched, "party-leak-9");
+    assert_lacks(&switched, "INV-901");
+    assert_lacks(&switched, "INV-902");
+    assert_lacks(&switched, "KBANK 123");
+    assert!(!tree.text_of(0).contains("Payment pay1"));
+    assert!(!tree.text_of(0).contains("INV-901"));
+    assert!(!tree.text_of(0).contains("INV-902"));
+    assert!(!tree.text_of(0).contains("KBANK 123"));
+    assert!(!attrs_text(&tree).contains("PAY-DRAFT-LEAK-9"));
+    assert!(!attrs_text(&tree).contains("party-leak-9"));
+    assert!(!attrs_text(&tree).contains("inv1"));
+    assert!(!attrs_text(&tree).contains("pay1"));
+    assert_eq!(
+        field_value(&tree, "fin-pay-number").as_deref(),
+        Some("")
+    );
+    assert_eq!(field_value(&tree, "fin-pay-party").as_deref(), Some(""));
+    assert_ne!(
+        field_value(&tree, "fin-pay-settlement").as_deref(),
+        Some("inv1")
+    );
+    assert_ne!(
+        field_value(&tree, "fin-pay-correction").as_deref(),
+        Some("pay1")
+    );
+    let mut denied = Fake::sample();
+    denied.access = Access {
+        read: false,
+        write: true,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    denied.payments[0].number = "PAY-PRIVATE-9".to_owned();
+    denied.payments[0].counterparty = "PrivateCo".to_owned();
+    let denied_port: Arc<dyn FinancePort> = Arc::new(denied);
+    *shared.lock().expect("payment switch props") = RootProps {
+        port: Port(denied_port.clone()),
+        holding_slug: "northstar".to_owned(),
+        id: String::new(),
+    };
+    dom.mark_all_dirty();
+    let denied_leg = settle(&mut dom, &mut tree);
+    assert_has(&denied_leg, "Your role cannot view this payment.");
+    assert_lacks(&denied_leg, "PAY-901");
+    assert_lacks(&denied_leg, "PAY-PRIVATE-9");
+    assert_lacks(&denied_leg, "PrivateCo");
+    assert_lacks(&denied_leg, "No payments yet");
+    assert!(tree.text_of(0).contains("Your role cannot view this payment."));
+    assert!(!tree.text_of(0).contains("PAY-901"));
+    assert!(!tree.text_of(0).contains("PAY-PRIVATE-9"));
+    assert!(!tree.text_of(0).contains("PrivateCo"));
+    assert!(!tree.text_of(0).contains("750.00 THB"));
+    assert!(!tree.text_of(0).contains("No payments yet"));
+    assert!(!tree.text_of(0).contains("New payment"));
+    assert_lacks(&denied_leg, "Payment pay1");
+    assert_lacks(&denied_leg, "PAY-DRAFT-LEAK-9");
+    assert_lacks(&denied_leg, "party-leak-9");
+    assert_lacks(&denied_leg, "INV-901");
+    assert_lacks(&denied_leg, "INV-902");
+    assert_lacks(&denied_leg, "KBANK 123");
+    assert!(!tree.text_of(0).contains("Payment pay1"));
+    assert!(!tree.text_of(0).contains("INV-901"));
+    assert!(!tree.text_of(0).contains("INV-902"));
+    assert!(!tree.text_of(0).contains("KBANK 123"));
+    assert!(!attrs_text(&tree).contains("PAY-DRAFT-LEAK-9"));
+    assert!(!attrs_text(&tree).contains("party-leak-9"));
+    assert!(!attrs_text(&tree).contains("inv1"));
+    assert!(!attrs_text(&tree).contains("pay1"));
+    *shared.lock().expect("payment switch props") = props(Fake::sample(), "");
+    dom.mark_all_dirty();
+    let recovered = settle(&mut dom, &mut tree);
+    assert_has(&recovered, "PAY-901");
+    assert_lacks(&recovered, "Your role cannot view this payment.");
+    assert_lacks(&recovered, "PAY-PRIVATE-9");
+    assert!(tree.text_of(0).contains("PAY-901"));
+    assert!(tree.text_of(0).contains("Finance · acme"));
+    assert!(!tree.text_of(0).contains("Your role cannot view this payment."));
+    assert!(!tree.text_of(0).contains("Finance · northstar"));
+    assert_has(&recovered, "INV-902");
+    assert_lacks(&recovered, "Payment pay1");
+    assert_lacks(&recovered, "PAY-DRAFT-LEAK-9");
+    assert_lacks(&recovered, "party-leak-9");
+    assert!(tree.text_of(0).contains("INV-902"));
+    assert!(!tree.text_of(0).contains("Payment pay1"));
+    assert!(!attrs_text(&tree).contains("PAY-DRAFT-LEAK-9"));
+    assert!(!attrs_text(&tree).contains("party-leak-9"));
+    assert_ne!(
+        field_value(&tree, "fin-pay-number").as_deref(),
+        Some("PAY-DRAFT-LEAK-9")
+    );
+    assert_ne!(
+        field_value(&tree, "fin-pay-settlement").as_deref(),
+        Some("inv1")
+    );
+    assert_ne!(
+        field_value(&tree, "fin-pay-correction").as_deref(),
+        Some("pay1")
+    );
+    drop(old_port);
+    drop(other_port);
+    drop(denied_port);
 }
 
 #[test]
