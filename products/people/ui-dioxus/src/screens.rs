@@ -18,7 +18,8 @@ use crate::port::{
     HrTopicData, HrTopicRow, LEAVE_DECIDE_ACTIONS,
     LeaveAdminData, LeaveCalendar, LeaveCalendarCreate, LeaveCancel, LeaveCommand, LeaveCreate,
     LeaveDetail, LeaveHolidayCreate, LeaveItem, LeavePreview,
-    LeavePreviewRequest, LeaveSummary, LifecycleClearanceOwners, LifecycleData, LifecycleInput,
+    LeavePreviewRequest, LeaveSettingsData, LeaveSummary, LeaveType, LeaveTypeCreate,
+    LifecycleClearanceOwners, LifecycleData, LifecycleInput,
     LifecyclePreview, LifecycleTask, LIFECYCLE_DEPARTURE_REASONS, LIFECYCLE_KINDS,
     LIFECYCLE_PLACEMENT_KINDS, NamedRow, ORG_DRAFT_SAVE_ACTIONS,
     OrgDraft, OrgDraftContinue, OrgDraftItem, OrgDraftPreview, OrgDraftPreviewRequest,
@@ -197,6 +198,17 @@ pub fn profile_scoped_view<'a>(
     scope: usize,
     id: &str,
 ) -> Option<&'a Result<PersonProfile, PeopleError>> {
+    match paired {
+        Some((tag, snap_id, result)) if *tag == scope && snap_id.as_str() == id => Some(result),
+        _ => None,
+    }
+}
+
+pub fn person_record_scoped_view<'a>(
+    paired: &'a Option<(usize, String, Result<Option<Person>, PeopleError>)>,
+    scope: usize,
+    id: &str,
+) -> Option<&'a Result<Option<Person>, PeopleError>> {
     match paired {
         Some((tag, snap_id, result)) if *tag == scope && snap_id.as_str() == id => Some(result),
         _ => None,
@@ -760,8 +772,11 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let fetched = *scope_sig.read();
             let want = picked.read().clone();
             match want {
-                Some(id) => (fetched, p.get_person(&id).await),
-                None => (fetched, Ok(None)),
+                Some(id) => {
+                    let result = p.get_person(&id).await;
+                    (fetched, id, result)
+                }
+                None => (fetched, String::new(), Ok(None)),
             }
         }
     });
@@ -852,8 +867,14 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         want.as_deref().unwrap_or(""),
     )
     .cloned();
-    let profile_ready = match (&want, scoped_view((*got_record).as_ref(), scope_now)) {
-        (Some(pid), View::Ready(Some(person))) => selected_person(person, pid),
+    let record_paired = person_record_scoped_view(
+        &*got_record,
+        scope_now,
+        want.as_deref().unwrap_or(""),
+    )
+    .cloned();
+    let profile_ready = match (&want, &record_paired) {
+        (Some(pid), Some(Ok(Some(person)))) => selected_person(person, pid),
         _ => false,
     };
     let refresh_list = {
@@ -1002,7 +1023,7 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             "Close"
                         }
                     }
-                    match scoped_view((*got_record).as_ref(), scope_now) {
+                    match view(record_paired.as_ref()) {
                         View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(person)) => {
@@ -15948,6 +15969,50 @@ mod tests {
         assert!(profile_scoped_view(&none, 9, "person-1").is_none());
     }
 
+    #[test]
+    fn person_record_scoped_view_hides_stale_scope_and_pick() {
+        let person = Person {
+            id: "person-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.com".to_owned(),
+            job_title: "Engineer".to_owned(),
+            branch: "Bangkok".to_owned(),
+            state: "active".to_owned(),
+        };
+        let fresh_missing = Some((9usize, "person-1".to_owned(), Ok(None)));
+        assert!(matches!(
+            person_record_scoped_view(&fresh_missing, 9, "person-1"),
+            Some(Ok(None))
+        ));
+        let stale_pick_missing = Some((9usize, "person-2".to_owned(), Ok(None)));
+        assert!(person_record_scoped_view(&stale_pick_missing, 9, "person-1").is_none());
+        let stale_scope_missing = Some((7usize, "person-1".to_owned(), Ok(None)));
+        assert!(person_record_scoped_view(&stale_scope_missing, 9, "person-1").is_none());
+        let fresh = Some((9usize, "person-1".to_owned(), Ok(Some(person.clone()))));
+        assert!(
+            matches!(person_record_scoped_view(&fresh, 9, "person-1"), Some(Ok(Some(found))) if found.id == "person-1")
+        );
+        let stale_pick = Some((9usize, "person-2".to_owned(), Ok(Some(person.clone()))));
+        assert!(person_record_scoped_view(&stale_pick, 9, "person-1").is_none());
+        let fresh_fail = Some((
+            9usize,
+            "person-1".to_owned(),
+            Err(PeopleError::NotFound),
+        ));
+        assert!(matches!(
+            person_record_scoped_view(&fresh_fail, 9, "person-1"),
+            Some(Err(PeopleError::NotFound))
+        ));
+        let stale_fail = Some((
+            9usize,
+            "person-2".to_owned(),
+            Err(PeopleError::NotFound),
+        ));
+        assert!(person_record_scoped_view(&stale_fail, 9, "person-1").is_none());
+        let none: Option<(usize, String, Result<Option<Person>, PeopleError>)> = None;
+        assert!(person_record_scoped_view(&none, 9, "person-1").is_none());
+    }
+
     struct ScopePort;
 
     impl PeoplePort for ScopePort {
@@ -16187,7 +16252,7 @@ mod tests {
             Some(("a".to_owned(), Err(PeopleError::NotFound)));
         assert!(!submit_blocked(&missing, &held, true));
         assert!(!submit_unsettled::<String, String>(&None, &None));
-        assert!(submit_unsettled(&None, &held));
+        assert!(submit_unsettled::<String, String>(&None, &held));
         assert!(submit_unsettled(&unknown, &held));
         assert!(!submit_unsettled(&invalid, &held));
         assert!(!submit_unsettled(&expired, &held));
@@ -16195,7 +16260,7 @@ mod tests {
         assert!(submit_unsettled(&stale, &held));
         assert!(!submit_unsettled(&missing, &held));
         assert!(!submit_unknown::<String, String>(&None, &None));
-        assert!(!submit_unknown(&None, &held));
+        assert!(!submit_unknown::<String, String>(&None, &held));
         assert!(submit_unknown(&unknown, &held));
         assert!(!submit_unknown(&invalid, &held));
         assert!(!submit_unknown(&done, &held));
@@ -16211,11 +16276,14 @@ mod tests {
     fn sibling_blocked_in_flight_and_unknown_outcome() {
         assert!(!sibling_blocked::<String>(false, &None));
         assert!(sibling_blocked::<String>(true, &None));
-        let unknown = Some(Err(PeopleError::Unavailable("x".to_owned())));
+        let unknown: Option<Result<String, PeopleError>> =
+            Some(Err(PeopleError::Unavailable("x".to_owned())));
         assert!(sibling_blocked(true, &unknown));
-        let invalid = Some(Err(PeopleError::Invalid("x".to_owned())));
+        let invalid: Option<Result<String, PeopleError>> =
+            Some(Err(PeopleError::Invalid("x".to_owned())));
         assert!(!sibling_blocked(true, &invalid));
-        let expired = Some(Err(PeopleError::Unauthorized));
+        let expired: Option<Result<String, PeopleError>> =
+            Some(Err(PeopleError::Unauthorized));
         assert!(!sibling_blocked(true, &expired));
         let done = Some(Ok("done".to_owned()));
         assert!(!sibling_blocked(true, &done));
@@ -17218,14 +17286,23 @@ pub fn can_request_advance(workspace: &AdvanceWorkspace, engagement_id: &str) ->
     advance_option(workspace, engagement_id).is_some()
 }
 
-pub fn can_decide_advance(_workspace: &AdvanceWorkspace, item: &AdvanceItem, action: &str) -> bool {
+pub fn can_decide_advance(workspace: &AdvanceWorkspace, item: &AdvanceItem, action: &str) -> bool {
     if item.status != "pending" || !ADVANCE_DECIDE_ACTIONS.contains(&action.trim()) {
         return false;
     }
-    if item.requested_by.trim().is_empty() {
+    if item.requested_by.trim().is_empty()
+        || workspace.actor_id.trim().is_empty()
+        || workspace.actor_id.trim() != workspace.actor_id
+    {
         return false;
     }
-    false
+    let own = workspace.actor_id == item.requested_by;
+    let held = |permission: &str| workspace.permissions.iter().any(|held| held == permission);
+    if action.trim() == "cancel" {
+        (held("self.requests") || held("payroll.prepare")) && (own || held("payroll.prepare"))
+    } else {
+        held("payroll.approve") && !own
+    }
 }
 
 pub fn advance_decide_actions(
@@ -17955,6 +18032,17 @@ mod advance_tests {
 
     fn workspace() -> AdvanceWorkspace {
         AdvanceWorkspace {
+            actor_id: String::new(),
+            permissions: Vec::new(),
+            items: Vec::new(),
+            options: Vec::new(),
+        }
+    }
+
+    fn actor_workspace(actor_id: &str, permissions: &[&str]) -> AdvanceWorkspace {
+        AdvanceWorkspace {
+            actor_id: actor_id.to_owned(),
+            permissions: permissions.iter().map(|p| p.to_string()).collect(),
             items: Vec::new(),
             options: Vec::new(),
         }
@@ -17975,6 +18063,66 @@ mod advance_tests {
 
         let settled = item("approved", "requester-1");
         assert!(advance_decide_actions(&found, &settled).is_empty());
+    }
+
+    #[test]
+    fn decide_mirrors_server_policy_with_actor_evidence() {
+        let pending = item("pending", "requester-1");
+        let approver = actor_workspace("approver-1", &["payroll.approve"]);
+        assert!(can_decide_advance(&approver, &pending, "approve"));
+        assert!(can_decide_advance(&approver, &pending, "reject"));
+        assert!(!can_decide_advance(&approver, &pending, "cancel"));
+        assert!(!can_decide_advance(&approver, &pending, "hold"));
+        assert_eq!(
+            advance_decide_actions(&approver, &pending),
+            vec!["approve", "reject"]
+        );
+
+        let self_approver = actor_workspace("requester-1", &["payroll.approve"]);
+        assert!(!can_decide_advance(&self_approver, &pending, "approve"));
+        assert!(!can_decide_advance(&self_approver, &pending, "reject"));
+        assert!(!can_decide_advance(&self_approver, &pending, "cancel"));
+
+        let owner = actor_workspace("requester-1", &["payroll.approve", "self.requests"]);
+        assert!(!can_decide_advance(&owner, &pending, "approve"));
+        assert!(!can_decide_advance(&owner, &pending, "reject"));
+        assert!(can_decide_advance(&owner, &pending, "cancel"));
+        assert_eq!(advance_decide_actions(&owner, &pending), vec!["cancel"]);
+
+        let prepare = actor_workspace("payroll-1", &["payroll.prepare"]);
+        assert!(!can_decide_advance(&prepare, &pending, "approve"));
+        assert!(can_decide_advance(&prepare, &pending, "cancel"));
+
+        let reader = actor_workspace("reader-1", &[]);
+        assert!(advance_decide_actions(&reader, &pending).is_empty());
+
+        let settled = item("approved", "requester-1");
+        assert!(advance_decide_actions(&approver, &settled).is_empty());
+        let unrequested = item("pending", "");
+        assert!(advance_decide_actions(&approver, &unrequested).is_empty());
+    }
+
+    #[test]
+    fn decide_form_allows_approver_and_owner_cancel_with_actor_evidence() {
+        let pending = item("pending", "requester-1");
+        let approver = actor_workspace("approver-1", &["payroll.approve"]);
+        let form = AdvanceDecideForm {
+            action: "approve".to_owned(),
+            reason: "Checked confirmed pay".to_owned(),
+        };
+        assert!(form.error(&approver, &pending).is_none());
+        assert!(form.request(&approver, &pending).is_some());
+        assert!(plan_advance_decide(&None, &approver, &pending, &form).is_some());
+
+        let owner = actor_workspace("requester-1", &["self.requests"]);
+        let cancel = AdvanceDecideForm {
+            action: "cancel".to_owned(),
+            reason: "Withdrawn before review".to_owned(),
+        };
+        assert!(cancel.error(&owner, &pending).is_none());
+        assert!(cancel.request(&owner, &pending).is_some());
+        assert!(cancel.error(&approver, &pending).is_some());
+        assert!(form.error(&owner, &pending).is_some());
     }
 
     #[test]
@@ -20828,6 +20976,122 @@ pub fn plan_leave_holiday_create(
     Some(LeaveHolidayDraft { req, key })
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveTypeForm {
+    pub code: String,
+    pub name: String,
+    pub description: String,
+    pub tracked: bool,
+    pub evidence_after_units: String,
+    pub evidence_note: String,
+}
+
+impl Default for LeaveTypeForm {
+    fn default() -> Self {
+        Self {
+            code: String::new(),
+            name: String::new(),
+            description: String::new(),
+            tracked: true,
+            evidence_after_units: String::new(),
+            evidence_note: String::new(),
+        }
+    }
+}
+
+impl LeaveTypeForm {
+    pub fn error(&self) -> Option<String> {
+        if !(1..=40).contains(&self.code.trim().chars().count()) {
+            return Some("Enter a leave type code between 1 and 40 characters.".to_owned());
+        }
+        if !(1..=100).contains(&self.name.trim().chars().count()) {
+            return Some("Enter a leave type name between 1 and 100 characters.".to_owned());
+        }
+        if self.description.chars().count() > 500 {
+            return Some("Keep the description within 500 characters.".to_owned());
+        }
+        if self.evidence_note.chars().count() > 500 {
+            return Some("Keep the evidence guidance within 500 characters.".to_owned());
+        }
+        let raw = self.evidence_after_units.trim();
+        if !raw.is_empty() {
+            match raw.parse::<f64>() {
+                Ok(units) if units.is_finite() && units > 0.0 => {}
+                _ => {
+                    return Some(
+                        "Evidence must be required after a positive number of days.".to_owned(),
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self) -> Option<LeaveTypeCreate> {
+        if !self.ok() {
+            return None;
+        }
+        let raw = self.evidence_after_units.trim();
+        Some(LeaveTypeCreate {
+            code: self.code.trim().to_owned(),
+            name: self.name.trim().to_owned(),
+            description: self.description.trim().to_owned(),
+            tracked: self.tracked,
+            evidence_after_units: if raw.is_empty() {
+                None
+            } else {
+                raw.parse::<f64>().ok()
+            },
+            evidence_note: self.evidence_note.trim().to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveTypeDraft {
+    pub req: LeaveTypeCreate,
+    pub key: String,
+}
+
+pub fn plan_leave_type_create(
+    current: &Option<LeaveTypeDraft>,
+    form: &LeaveTypeForm,
+) -> Option<LeaveTypeDraft> {
+    let req = form.request()?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-leave-type")?;
+    Some(LeaveTypeDraft { req, key })
+}
+
+pub fn leave_type_rows(data: &LeaveSettingsData) -> Vec<Row> {
+    data.types
+        .iter()
+        .map(|kind| Row {
+            id: kind.id.clone(),
+            title: kind.name.clone(),
+            sub: if kind.tracked {
+                "Tracked".to_owned()
+            } else {
+                "Untracked".to_owned()
+            },
+            amount: kind.id.clone(),
+        })
+        .collect()
+}
+
+pub fn leave_type_created_found(data: &LeaveSettingsData, id: &str) -> bool {
+    let wanted = id.trim();
+    !wanted.is_empty() && data.types.iter().any(|kind| kind.id == wanted)
+}
+
 #[allow(non_snake_case)]
 pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut scope_sig = use_signal(|| port_scope(&port));
@@ -20848,13 +21112,34 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut h_name = use_signal(String::new);
     let mut h_held = use_signal(|| None::<LeaveHolidayDraft>);
     let mut h_note = use_signal(String::new);
+    let mut t_code = use_signal(String::new);
+    let mut t_name = use_signal(String::new);
+    let mut t_description = use_signal(String::new);
+    let mut t_tracked = use_signal(|| true);
+    let mut t_evidence = use_signal(String::new);
+    let mut t_evidence_note = use_signal(String::new);
+    let mut t_held = use_signal(|| None::<LeaveTypeDraft>);
+    let mut t_note = use_signal(String::new);
+    let mut t_reload = use_signal(|| 0usize);
+    let mut t_seen = use_signal(String::new);
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now);
         query.set(String::new());
         page_no.set(0);
         c_held.set(None);
         h_held.set(None);
+        t_held.set(None);
+        t_seen.set(String::new());
     }
+    let settings_port = port.clone();
+    let settings_loaded = use_resource(move || {
+        let p = settings_port.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let _ = *t_reload.read();
+            (fetched, p.get_leave_settings().await)
+        }
+    });
     let second = port.clone();
     let c_sent = use_resource(move || {
         let p = second.clone();
@@ -20877,6 +21162,20 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             match h_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_leave_holiday(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let t_sent = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match t_held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_leave_type(&draft.req, &draft.key).await;
                     Some((draft, result))
                 }
                 None => None,
@@ -20949,6 +21248,60 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         Some(Err(error)) => Some(error_line(error)),
         _ => None,
     };
+    let t_held_now = t_held.read().clone();
+    let t_paired = (*t_sent.read()).clone().flatten();
+    let t_result = match (&t_paired, &t_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    if let Some(Ok(created)) = &t_result {
+        if *t_seen.read() != created.id {
+            t_seen.set(created.id.clone());
+            let next = *t_reload.read() + 1;
+            t_reload.set(next);
+        }
+    }
+    let settings_got = settings_loaded.read();
+    let settings_now = match scoped_view((*settings_got).as_ref(), scope_now) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let settings_failed = matches!(
+        scoped_view((*settings_got).as_ref(), scope_now),
+        View::Fail(_)
+    );
+    let t_created = match &t_result {
+        Some(Ok(created)) => Some(created.clone()),
+        _ => None,
+    };
+    let t_found = match (&t_created, &settings_now) {
+        (Some(created), Some(found)) => leave_type_created_found(found, &created.id),
+        _ => false,
+    };
+    let t_busy = t_held_now.is_some() && t_result.is_none();
+    let t_verifying = t_created.is_some() && settings_now.is_none() && !settings_failed;
+    let t_done = match (&t_created, &t_held_now, t_found) {
+        (Some(created), Some(held_draft), true) => Some(format!(
+            "Leave type created · {} · {}",
+            created.id, held_draft.req.code
+        )),
+        _ => None,
+    };
+    let t_missing = match (&t_created, &settings_now, t_found) {
+        (Some(created), Some(_), false) => Some(format!(
+            "Leave type {} was created but is not listed in leave settings yet.",
+            created.id
+        )),
+        _ => None,
+    };
+    let t_error = match &t_result {
+        Some(Err(error)) => Some(error_line(error)),
+        _ => None,
+    };
+    let retry_settings = Callback::new(move |_: ()| {
+        let mut r = settings_loaded;
+        r.restart();
+    });
     let submit_calendar = {
         let sent_res = c_sent;
         Callback::new(move |_: ()| {
@@ -21022,6 +21375,44 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             }
         })
     };
+    let submit_type = {
+        let sent_res = t_sent;
+        Callback::new(move |_: ()| {
+            if t_held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            t_note.set(String::new());
+            let form = LeaveTypeForm {
+                code: t_code.read().clone(),
+                name: t_name.read().clone(),
+                description: t_description.read().clone(),
+                tracked: *t_tracked.read(),
+                evidence_after_units: t_evidence.read().clone(),
+                evidence_note: t_evidence_note.read().clone(),
+            };
+            let held_now = t_held.read().clone();
+            match plan_leave_type_create(&held_now, &form) {
+                Some(draft) => {
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        t_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    t_note.set(
+                        form.error()
+                            .unwrap_or_else(|| "Review this leave type and try again.".to_owned()),
+                    );
+                }
+            }
+        })
+    };
     let c_name_text = c_name.read().clone();
     let c_timezone_text = c_timezone.read().clone();
     let c_note_text = c_note.read().clone();
@@ -21029,13 +21420,130 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let h_date_text = h_date.read().clone();
     let h_name_text = h_name.read().clone();
     let h_note_text = h_note.read().clone();
+    let t_code_text = t_code.read().clone();
+    let t_name_text = t_name.read().clone();
+    let t_description_text = t_description.read().clone();
+    let t_tracked_text = *t_tracked.read();
+    let t_evidence_text = t_evidence.read().clone();
+    let t_evidence_note_text = t_evidence_note.read().clone();
+    let t_note_text = t_note.read().clone();
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
             {head("Leave administration", &holding_slug)}
             section { class: "ppl-card", aria_label: "Leave administration",
                 h2 { class: "ppl-h2", "Leave administration" }
-                p { class: "ppl-muted", "Holiday calendars shape leave balances and working days. Managing them requires the leave administration permission for your role." }
+                p { class: "ppl-muted", "Leave types and holiday calendars shape leave balances and working days. Managing them requires the leave administration permission for your role." }
+                match scoped_view((*settings_got).as_ref(), scope_now) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading leave types…" } },
+                    View::Fail(error) => fail_block(error, retry_settings),
+                    View::Ready(found) => rsx! {
+                        h3 { class: "ppl-h2", "Leave types" }
+                        if found.types.is_empty() {
+                            div { class: "ppl-empty",
+                                p { class: "ppl-empty-title", "No leave types yet" }
+                                p { class: "ppl-muted", "Create the first leave type below; leave policies can then reference it." }
+                            }
+                        }
+                        if !found.types.is_empty() {
+                            div { class: "ppl-rows",
+                                for row in leave_type_rows(found) {
+                                    div { key: "{row.id}", class: "ppl-row",
+                                        span {
+                                            span { class: "ppl-row-title", "{row.title}" }
+                                            span { class: "ppl-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "ppl-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+                h3 { class: "ppl-h2", "Create a leave type" }
+                div { class: "ppl-filters",
+                    div { class: "ppl-filter",
+                        label { class: "ppl-label", r#for: "ppl-leave-type-code", "Code" }
+                        input {
+                            id: "ppl-leave-type-code",
+                            class: "ppl-input",
+                            r#type: "text",
+                            value: "{t_code_text}",
+                            oninput: move |event| t_code.set(event.value()),
+                        }
+                    }
+                    div { class: "ppl-filter",
+                        label { class: "ppl-label", r#for: "ppl-leave-type-name", "Name" }
+                        input {
+                            id: "ppl-leave-type-name",
+                            class: "ppl-input",
+                            r#type: "text",
+                            value: "{t_name_text}",
+                            oninput: move |event| t_name.set(event.value()),
+                        }
+                    }
+                    div { class: "ppl-filter",
+                        label { class: "ppl-label", r#for: "ppl-leave-type-description", "Description" }
+                        input {
+                            id: "ppl-leave-type-description",
+                            class: "ppl-input",
+                            r#type: "text",
+                            value: "{t_description_text}",
+                            oninput: move |event| t_description.set(event.value()),
+                        }
+                    }
+                    div { class: "ppl-filter",
+                        label { class: "ppl-label", r#for: "ppl-leave-type-tracked", "Track entitlement" }
+                        input {
+                            id: "ppl-leave-type-tracked",
+                            class: "ppl-input",
+                            r#type: "checkbox",
+                            checked: t_tracked_text,
+                            onchange: move |event| t_tracked.set(event.checked()),
+                        }
+                    }
+                    div { class: "ppl-filter",
+                        label { class: "ppl-label", r#for: "ppl-leave-type-evidence", "Evidence required after (days)" }
+                        input {
+                            id: "ppl-leave-type-evidence",
+                            class: "ppl-input",
+                            r#type: "text",
+                            placeholder: "Optional",
+                            value: "{t_evidence_text}",
+                            oninput: move |event| t_evidence.set(event.value()),
+                        }
+                    }
+                    div { class: "ppl-filter",
+                        label { class: "ppl-label", r#for: "ppl-leave-type-evidence-note", "Evidence guidance" }
+                        input {
+                            id: "ppl-leave-type-evidence-note",
+                            class: "ppl-input",
+                            r#type: "text",
+                            value: "{t_evidence_note_text}",
+                            oninput: move |event| t_evidence_note.set(event.value()),
+                        }
+                    }
+                }
+                if !t_note_text.is_empty() {
+                    p { class: "ppl-error", role: "alert", "{t_note_text}" }
+                }
+                if let Some(text) = t_done {
+                    p { class: "ppl-muted", role: "status", "{text}" }
+                }
+                if let Some(text) = t_missing {
+                    p { class: "ppl-error", role: "alert", "{text}" }
+                }
+                if let Some(text) = t_error {
+                    p { class: "ppl-error", role: "alert", "{text}" }
+                }
+                div { class: "ppl-form-actions",
+                    button {
+                        class: "ppl-btn",
+                        disabled: t_busy || t_verifying,
+                        onclick: move |_| submit_type.call(()),
+                        if t_busy || t_verifying { "Creating…" } else { "Create leave type" }
+                    }
+                }
                 match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
@@ -21350,6 +21858,141 @@ mod leave_admin_tests {
         assert!(selected_leave_calendar(&found, "cal-9").is_none());
         let empty = LeaveAdminData { calendars: Vec::new() };
         assert!(!can_add_leave_holiday(&empty, "cal-1"));
+    }
+
+    fn settings() -> LeaveSettingsData {
+        LeaveSettingsData {
+            types: vec![LeaveType {
+                id: "leave-type-1".to_owned(),
+                name: "Annual leave".to_owned(),
+                tracked: true,
+            }],
+            policies: Vec::new(),
+            calendars: Vec::new(),
+            engagements: Vec::new(),
+            assignments: Vec::new(),
+            eligibilities: Vec::new(),
+            holidays: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn leave_type_form_bounds_match_server() {
+        let empty = LeaveTypeForm::default();
+        assert!(empty.tracked);
+        assert_eq!(
+            empty.error().as_deref(),
+            Some("Enter a leave type code between 1 and 40 characters.")
+        );
+        assert!(!empty.ok());
+        assert!(empty.request().is_none());
+
+        let long_code = LeaveTypeForm {
+            code: "x".repeat(41),
+            name: "Annual leave".to_owned(),
+            ..LeaveTypeForm::default()
+        };
+        assert!(long_code.error().is_some());
+        assert!(long_code.request().is_none());
+
+        let long_name = LeaveTypeForm {
+            code: "ANN".to_owned(),
+            name: "x".repeat(101),
+            ..LeaveTypeForm::default()
+        };
+        assert_eq!(
+            long_name.error().as_deref(),
+            Some("Enter a leave type name between 1 and 100 characters.")
+        );
+
+        let long_description = LeaveTypeForm {
+            code: "ANN".to_owned(),
+            name: "Annual leave".to_owned(),
+            description: "x".repeat(501),
+            ..LeaveTypeForm::default()
+        };
+        assert!(long_description.error().is_some());
+
+        let long_note = LeaveTypeForm {
+            code: "ANN".to_owned(),
+            name: "Annual leave".to_owned(),
+            evidence_note: "x".repeat(501),
+            ..LeaveTypeForm::default()
+        };
+        assert!(long_note.error().is_some());
+
+        for bad in ["0", "-2", "abc"] {
+            let form = LeaveTypeForm {
+                code: "ANN".to_owned(),
+                name: "Annual leave".to_owned(),
+                evidence_after_units: bad.to_owned(),
+                ..LeaveTypeForm::default()
+            };
+            assert_eq!(
+                form.error().as_deref(),
+                Some("Evidence must be required after a positive number of days.")
+            );
+            assert!(form.request().is_none());
+        }
+
+        let valid = LeaveTypeForm {
+            code: " ANN ".to_owned(),
+            name: " Annual leave ".to_owned(),
+            description: " Yearly rest ".to_owned(),
+            tracked: false,
+            evidence_after_units: "2.5".to_owned(),
+            evidence_note: " Clinic note ".to_owned(),
+        };
+        assert!(valid.ok());
+        let req = valid.request().expect("request");
+        assert_eq!(req.code, "ANN");
+        assert_eq!(req.name, "Annual leave");
+        assert_eq!(req.description, "Yearly rest");
+        assert!(!req.tracked);
+        assert_eq!(req.evidence_after_units, Some(2.5));
+        assert_eq!(req.evidence_note, "Clinic note");
+
+        let no_evidence = LeaveTypeForm {
+            code: "ANN".to_owned(),
+            name: "Annual leave".to_owned(),
+            ..LeaveTypeForm::default()
+        };
+        let req = no_evidence.request().expect("request");
+        assert_eq!(req.evidence_after_units, None);
+        assert!(req.tracked);
+    }
+
+    #[test]
+    fn plan_leave_type_create_reuses_key_until_input_changes() {
+        let form = LeaveTypeForm {
+            code: "ANN".to_owned(),
+            name: "Annual leave".to_owned(),
+            ..LeaveTypeForm::default()
+        };
+        let first = plan_leave_type_create(&None, &form).expect("draft");
+        assert!(key_ok(&first.key));
+        let again = plan_leave_type_create(&Some(first.clone()), &form).expect("draft");
+        assert_eq!(again.key, first.key);
+        let mut changed = form.clone();
+        changed.name = "Sick leave".to_owned();
+        let reminted = plan_leave_type_create(&Some(first.clone()), &changed).expect("draft");
+        assert_ne!(reminted.key, first.key);
+        let invalid = LeaveTypeForm::default();
+        assert!(plan_leave_type_create(&None, &invalid).is_none());
+    }
+
+    #[test]
+    fn leave_type_rows_and_created_lookup() {
+        let found = settings();
+        let rows = leave_type_rows(&found);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Annual leave");
+        assert_eq!(rows[0].sub, "Tracked");
+        assert_eq!(rows[0].amount, "leave-type-1");
+        assert!(leave_type_created_found(&found, "leave-type-1"));
+        assert!(leave_type_created_found(&found, " leave-type-1 "));
+        assert!(!leave_type_created_found(&found, "leave-type-9"));
+        assert!(!leave_type_created_found(&found, ""));
     }
 }
 
@@ -39167,6 +39810,22 @@ mod exit_screen_tests {
             let page = self.page.clone();
             Box::pin(async move { page })
         }
+
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
     }
 
     #[derive(Clone)]
@@ -39861,6 +40520,20 @@ mod exit_screen_tests {
                 reads.fetch_add(1, Ordering::SeqCst);
                 Ok(LeaveAdminData {
                     calendars: Vec::new(),
+                })
+            })
+        }
+
+        fn get_leave_settings<'a>(&'a self) -> Fut<'a, LeaveSettingsData> {
+            Box::pin(async {
+                Ok(LeaveSettingsData {
+                    types: Vec::new(),
+                    policies: Vec::new(),
+                    calendars: Vec::new(),
+                    engagements: Vec::new(),
+                    assignments: Vec::new(),
+                    eligibilities: Vec::new(),
+                    holidays: Vec::new(),
                 })
             })
         }
@@ -40744,6 +41417,80 @@ mod exit_screen_tests {
         }
     }
 
+    struct Click;
+
+    impl dioxus::html::InteractionLocation for Click {
+        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+            dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+        }
+
+        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+            dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+        }
+
+        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+            dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::InteractionElementOffset for Click {
+        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::ModifiersInteraction for Click {
+        fn modifiers(&self) -> dioxus::html::Modifiers {
+            dioxus::html::Modifiers::empty()
+        }
+    }
+
+    impl dioxus::html::PointerInteraction for Click {
+        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+            None
+        }
+
+        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+            dioxus::html::input_data::MouseButtonSet::empty()
+        }
+    }
+
+    impl dioxus::html::HasMouseData for Click {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct Conv;
+
+    impl dioxus::html::HtmlEventConverter for Conv {
+        fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+        fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+        fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+        fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+        fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+        fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+        fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+        fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+        fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+        fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+        fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+        fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+            let _ = e.downcast::<Click>().expect("click events carry click data");
+            dioxus::html::MouseData::new(Click)
+        }
+        fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+        fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+        fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+        fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+        fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+        fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+        fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+        fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+        fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+    }
+
     fn my_benefits_mismatch_texts(
         port: Arc<dyn PeoplePort>,
         detail_reads: &Arc<AtomicUsize>,
@@ -40767,9 +41514,8 @@ mod exit_screen_tests {
             }
         }
 
-        dioxus::html::set_event_converter(Box::new(
-            dioxus::html::SerializedHtmlEventConverter,
-        ));
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
         let props = BenefitSectionProps {
             port,
             slug: "acme".to_owned(),
@@ -40791,9 +41537,8 @@ mod exit_screen_tests {
         out.clear();
         for raw in 0..512 {
             let event = Event::new(
-                Rc::new(dioxus::html::PlatformEventData::new(Box::<
-                    dioxus::html::SerializedMouseData,
-                >::default())) as Rc<dyn std::any::Any>,
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click)))
+                    as Rc<dyn std::any::Any>,
                 true,
             );
             dom.runtime()
@@ -41815,7 +42560,7 @@ mod lifecycle_writes_tests {
 
     #[test]
     fn scoped_view_error_and_waiting_follow_scope() {
-        let failed = Some((
+        let failed: Option<(usize, Result<Vec<String>, PeopleError>)> = Some((
             3usize,
             Err(PeopleError::Unavailable("topics down".to_owned())),
         ));

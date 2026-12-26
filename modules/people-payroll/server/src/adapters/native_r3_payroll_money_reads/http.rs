@@ -370,7 +370,9 @@ async fn advances(
         let options = reader
             .advance_options(&who.company_id, &who.user_id, privileged)
             .await?;
-        Ok::<_, BusinessError>(json!({"items": items, "options": options}))
+        Ok::<_, BusinessError>(
+            json!({"items": items, "options": options, "actor": advance_actor(&who)}),
+        )
     }
     .await;
     match result {
@@ -378,6 +380,14 @@ async fn advances(
         Ok(data) => ok(data, false),
         Err(error) => error_response(error),
     }
+}
+
+fn advance_actor(who: &MoneyActor) -> Value {
+    let permissions: Vec<&str> = ["payroll.approve", "payroll.prepare", "self.requests"]
+        .into_iter()
+        .filter(|&permission| who.has(permission))
+        .collect();
+    json!({"userId": who.user_id, "permissions": permissions})
 }
 
 fn recovery_policy() -> Result<Value, BusinessError> {
@@ -801,6 +811,35 @@ mod tests {
         )
         .await;
         assert_eq!(run_slips.0, 200, "{}", run_slips.2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn advances_actor_context_carries_only_applicable_permissions() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let base = "/api/v1/holdings/acme/people/payroll/advances";
+
+        let reader = http(addr, get(base, "payroll.read")).await;
+        assert_eq!(reader.0, 200, "{}", reader.2);
+        let reader_json: Value = serde_json::from_str(&reader.2).unwrap();
+        assert_eq!(reader_json["data"]["actor"]["userId"], "user-1");
+        assert_eq!(reader_json["data"]["actor"]["permissions"], json!([]));
+
+        let actor = http(
+            addr,
+            get(
+                base,
+                "people.view,self.requests,payroll.read,payroll.prepare,payroll.approve",
+            ),
+        )
+        .await;
+        assert_eq!(actor.0, 200, "{}", actor.2);
+        let actor_json: Value = serde_json::from_str(&actor.2).unwrap();
+        assert_eq!(
+            actor_json["data"]["actor"],
+            json!({"userId": "user-1", "permissions": ["payroll.approve", "payroll.prepare", "self.requests"]})
+        );
         server.abort();
     }
 

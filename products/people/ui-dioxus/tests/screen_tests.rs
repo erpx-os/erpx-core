@@ -12,8 +12,9 @@ use erpx_people_product_ui::port::{
     AccessEntry, BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail,
     BenefitDetailElection,
     BenefitElection, BenefitElectionCreate, BenefitEvent, BenefitPayrollInput, BenefitPlan,
-    BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut, HttpPeoplePort, LeaveCancel,
-    LeaveCommand, LeaveCreate, LeaveDay, LeaveDetail, LeavePreview, LeavePreviewRequest,
+    BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut, HttpPeoplePort, LeaveAdminCreated,
+    LeaveCancel, LeaveCommand, LeaveCreate, LeaveDay, LeaveDetail, LeavePreview,
+    LeavePreviewRequest, LeaveSettingsData, LeaveType, LeaveTypeCreate,
     ORG_DRAFT_SAVE_ACTIONS, ORG_MOVE_STATUSES, ORG_MOVE_TARGET_KINDS, OrgDraft, OrgDraftContinue,
     OrgDraftDefinition, OrgDraftItem, OrgDraftPreview, OrgDraftPreviewRequest, OrgDraftSave,
     OrgDraftSubmit, OrgLegacyCase, OrgMove, OrgMoveCancel, OrgMoveInput, OrgMoveManager,
@@ -54,7 +55,8 @@ use erpx_people_product_ui::screens::{
     payslip_row,
     payslip_rows, person_rows, plan_actions, plan_benefit_dependent, plan_benefit_election,
     plan_benefit_election_action, plan_benefit_record_action, plan_cancel, plan_leave,
-    plan_leave_decide, plan_org_draft_continue, plan_org_draft_preview, plan_org_draft_save,
+    plan_leave_decide, plan_leave_type_create, LeaveTypeForm, leave_type_created_found,
+    leave_type_rows, plan_org_draft_continue, plan_org_draft_preview, plan_org_draft_save,
     plan_org_draft_submit, plan_org_move_cancel, plan_org_move_preview, plan_org_move_submit,
     plan_org_open, plan_overtime_command, plan_overtime_create, plan_relationship_apply,
     plan_relationship_preview, plan_roster_request_create, plan_roster_request_decide,
@@ -86,7 +88,8 @@ use erpx_people_product_ui::screens::{
 };
 use erpx_people_product_ui::screens::{
     BenefitPlanRecordPane, BenefitPlanRecordPaneSection, BenefitRecord, BenefitRecordPane,
-    BenefitRecordSection, ClearanceRecordPane, ClearanceRecordPaneSection, PayrollMonthRecord,
+    BenefitRecordPaneSection, BenefitRecordSection, ClearanceRecordPane,
+    ClearanceRecordPaneSection, PayrollMonthRecord,
     PayrollMonthRecordSection, PayslipRecord, PayslipRecordPane, PayslipRecordSection,
     PersonRecordSection, RunRecord, RunRecordSection,
     benefit_plan_list_path, benefit_plan_record_section_ok, benefit_record_list_path,
@@ -192,7 +195,21 @@ struct Mock {
     benefits: BenefitWorkspace,
     benefit_detail: BenefitDetail,
     moves: Vec<OrgMove>,
+    leave_settings: Arc<Mutex<LeaveSettingsData>>,
+    leave_type_calls: Arc<Mutex<Vec<(LeaveTypeCreate, String)>>>,
     fail: Option<PeopleError>,
+}
+
+fn sample_leave_settings() -> LeaveSettingsData {
+    LeaveSettingsData {
+        types: Vec::new(),
+        policies: Vec::new(),
+        calendars: Vec::new(),
+        engagements: Vec::new(),
+        assignments: Vec::new(),
+        eligibilities: Vec::new(),
+        holidays: Vec::new(),
+    }
 }
 
 fn sample_plan(created_by: &str, status: &str) -> BenefitPlan {
@@ -539,6 +556,8 @@ impl Mock {
                 second.id = "position-move-2".to_owned();
                 vec![sample_org_move("scheduled", 1), second]
             },
+            leave_settings: Arc::new(Mutex::new(sample_leave_settings())),
+            leave_type_calls: Arc::new(Mutex::new(Vec::new())),
             fail: None,
         }
     }
@@ -709,6 +728,48 @@ impl PeoplePort for Mock {
             }
         })
     }
+
+    fn get_leave_settings<'a>(&'a self) -> Fut<'a, LeaveSettingsData> {
+        let found = self
+            .leave_settings
+            .lock()
+            .expect("leave settings lock")
+            .clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
+    fn create_leave_type<'a>(
+        &'a self,
+        req: &'a LeaveTypeCreate,
+        key: &'a str,
+    ) -> Fut<'a, LeaveAdminCreated> {
+        let id = {
+            let mut calls = self.leave_type_calls.lock().expect("leave type calls lock");
+            calls.push((req.clone(), key.to_owned()));
+            format!("leave-type-{}", calls.len())
+        };
+        {
+            let mut settings = self.leave_settings.lock().expect("leave settings lock");
+            settings.types.push(LeaveType {
+                id: id.clone(),
+                name: req.name.clone(),
+                tracked: req.tracked,
+            });
+        }
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(LeaveAdminCreated { id }),
+            }
+        })
+    }
 }
 
 #[test]
@@ -795,6 +856,36 @@ fn mock_failure_surfaces_error() {
     mock.fail = Some(PeopleError::Unavailable("down".to_owned()));
     let err = run(mock.list_people()).expect_err("page must fail");
     assert_eq!(err, PeopleError::Unavailable("down".to_owned()));
+}
+
+#[test]
+fn mock_leave_type_create_records_request_and_key() {
+    let mock = Mock::sample();
+    let req = LeaveTypeCreate {
+        code: "ANN".to_owned(),
+        name: "Annual leave".to_owned(),
+        description: "Yearly rest".to_owned(),
+        tracked: true,
+        evidence_after_units: Some(3.0),
+        evidence_note: "Clinic note".to_owned(),
+    };
+    let created = run(mock.create_leave_type(&req, "people-leave-type:test"))
+        .expect("type created");
+    assert_eq!(created.id, "leave-type-1");
+    let calls = mock
+        .leave_type_calls
+        .lock()
+        .expect("leave type calls lock")
+        .clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, req);
+    assert_eq!(calls[0].1, "people-leave-type:test");
+    let settings = run(mock.get_leave_settings()).expect("leave settings");
+    assert!(leave_type_created_found(&settings, &created.id));
+    let rows = leave_type_rows(&settings);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Annual leave");
+    assert!(plan_leave_type_create(&None, &LeaveTypeForm::default()).is_none());
 }
 
 fn ctx() -> Context {
@@ -996,7 +1087,7 @@ fn http_unauthorized_maps_to_error() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
     ));
     let err = run(port.get_run("run-1")).expect_err("must be unauthorized");
-    assert_eq!(err, PeopleError::Unauthorized);
+    assert_eq!(err, PeopleError::Forbidden("No access".to_owned()));
 }
 
 #[test]
@@ -1237,7 +1328,7 @@ fn http_detail_denied_is_unauthorized_not_none() {
     ));
     assert_eq!(
         run(port.get_person("person-1")).expect_err("denied must fail"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("Open the Holding directory.".to_owned())
     );
     let port = http(Rec::new(
         403,
@@ -1245,7 +1336,7 @@ fn http_detail_denied_is_unauthorized_not_none() {
     ));
     assert_eq!(
         run(port.get_run("run-1")).expect_err("denied must fail"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
     let port = http(Rec::new(
         403,
@@ -1253,7 +1344,7 @@ fn http_detail_denied_is_unauthorized_not_none() {
     ));
     assert_eq!(
         run(port.list_people()).expect_err("denied list must fail"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
 }
 
@@ -1431,7 +1522,7 @@ fn http_get_person_profile_denied_and_malformed_legs() {
     let port = http(rec.clone());
     assert_eq!(
         run(port.get_person_profile("person-1")).expect_err("leg1 denied"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("Open the Holding directory.".to_owned())
     );
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::queued(vec![
@@ -1444,7 +1535,7 @@ fn http_get_person_profile_denied_and_malformed_legs() {
     let port = http(rec);
     assert_eq!(
         run(port.get_person_profile("person-1")).expect_err("leg2 denied"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No section.".to_owned())
     );
     let no_engagement =
         PERSON_FULL.replace(r#""engagement_id":"eng-1","engagement_version":3,"#, "");
@@ -1861,7 +1952,7 @@ fn http_get_leave_errors() {
     ));
     assert_eq!(
         run(port.get_leave("leave-1")).expect_err("denied"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
     for body in [
         LEAVE_DETAIL.replace(r#""version":2"#, r#""version":0"#),
@@ -2318,7 +2409,7 @@ fn http_decide_leave_errors() {
     ));
     assert_eq!(
         run(port.decide_leave(&req, "cmd-key-9")).expect_err("denied decision"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -2456,7 +2547,7 @@ fn http_record_reads_preserve_error_semantics() {
     ));
     assert_eq!(
         run(port.get_person("person-1")).expect_err("denied person"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("Open the Holding directory.".to_owned())
     );
     let port = http(Rec::new(
         403,
@@ -2464,7 +2555,7 @@ fn http_record_reads_preserve_error_semantics() {
     ));
     assert_eq!(
         run(port.get_run("run-1")).expect_err("denied run"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
     let port = http(Rec::new(
         403,
@@ -2472,7 +2563,7 @@ fn http_record_reads_preserve_error_semantics() {
     ));
     assert_eq!(
         run(port.get_leave("leave-1")).expect_err("denied leave"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
     let port = http(Rec::down("connection refused"));
     assert_eq!(
@@ -2620,7 +2711,7 @@ fn http_overtime_errors() {
     ));
     assert_eq!(
         run(port.list_overtime()).expect_err("denied overtime"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
     let port = http_ot(Rec::down("connection refused"));
     assert_eq!(
@@ -2806,7 +2897,7 @@ fn http_command_overtime_errors() {
     ));
     assert_eq!(
         run(port.command_overtime(&req, "cmd-key-9")).expect_err("denied command"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
     let port = http_ot(Rec::down("connection refused"));
     assert_eq!(
@@ -3263,7 +3354,7 @@ fn http_employee_switch_stale_detail_and_denied_payslip() {
     assert!(!can_export(&ada_detail, "payslip-2"));
     assert_eq!(
         run(port.get_payslip("payslip-2")).expect_err("denied payslip"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access to this payslip.".to_owned())
     );
     assert!(!selected_payslip(&ada_detail, "payslip-2"));
     let calls = rec.calls();
@@ -3562,7 +3653,7 @@ fn http_benefits_errors_map_honestly() {
     let port = http(Rec::new(403, denied));
     assert_eq!(
         run(port.get_benefits(false)).expect_err("denied"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("no".to_owned())
     );
     let missing = r#"{"error":{"code":"NOT_FOUND","message":"gone"}}"#;
     let port = http(Rec::new(404, missing));
@@ -3855,7 +3946,10 @@ fn leave_detail(state: &str, permitted: Vec<&str>) -> LeaveDetail {
 
 #[test]
 fn http_create_leave_forbidden_and_server_validation() {
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
@@ -3863,7 +3957,7 @@ fn http_create_leave_forbidden_and_server_validation() {
         assert_eq!(
             run(port.create_leave(&create_request(true), "cmd-key-1"))
                 .expect_err("forbidden create"),
-            PeopleError::Unauthorized
+            want
         );
     }
     let port = http(Rec::new(
@@ -4026,14 +4120,17 @@ fn http_cancel_leave_forbidden_and_server_validation() {
         reason: "plans changed".to_owned(),
         expected_version: 2,
     };
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
         ));
         assert_eq!(
             run(port.cancel_leave(&req, "cmd-key-9")).expect_err("forbidden cancel"),
-            PeopleError::Unauthorized
+            want
         );
     }
     let port = http(Rec::new(
@@ -4196,7 +4293,10 @@ fn leave_decide_plan_changed_input_remints_key() {
 
 #[test]
 fn http_create_overtime_forbidden_unknown_and_validation() {
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http_ot(Rec::new(
             status,
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
@@ -4204,7 +4304,7 @@ fn http_create_overtime_forbidden_unknown_and_validation() {
         assert_eq!(
             run(port.create_overtime(&overtime_details(), "cmd-key-1"))
                 .expect_err("forbidden overtime create"),
-            PeopleError::Unauthorized
+            want
         );
     }
     let port = http_ot(Rec::new(
@@ -4518,14 +4618,17 @@ fn http_create_run_errors() {
     let err = run(port.create_run(&run_create_req(), "bad key")).expect_err("bad key");
     assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
     assert!(rec.calls().is_empty());
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
         ));
         assert_eq!(
             run(port.create_run(&run_create_req(), "cmd-key-1")).expect_err("denied create"),
-            PeopleError::Unauthorized
+            want
         );
     }
 }
@@ -4590,14 +4693,17 @@ fn http_approve_run_errors() {
     let err = run(port.approve_run(&no_id, "cmd-key-9")).expect_err("no id");
     assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
     assert!(rec.calls().is_empty());
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
         ));
         assert_eq!(
             run(port.approve_run(&run_approve_req(), "cmd-key-9")).expect_err("denied approve"),
-            PeopleError::Unauthorized
+            want
         );
     }
 }
@@ -4677,7 +4783,10 @@ fn http_create_benefit_election_errors() {
         run(port.create_benefit_election(&election_create_req(), "bad key")).expect_err("bad key");
     assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
     assert!(rec.calls().is_empty());
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"BENEFITS_PERMISSION_REQUIRED","message":"No access"}}"#,
@@ -4685,7 +4794,7 @@ fn http_create_benefit_election_errors() {
         assert_eq!(
             run(port.create_benefit_election(&election_create_req(), "cmd-key-1"))
                 .expect_err("denied election"),
-            PeopleError::Unauthorized
+            want
         );
     }
 }
@@ -4747,7 +4856,10 @@ fn http_create_benefit_dependent_errors() {
         assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
         assert!(rec.calls().is_empty());
     }
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"BENEFITS_PERMISSION_REQUIRED","message":"No access"}}"#,
@@ -4755,7 +4867,7 @@ fn http_create_benefit_dependent_errors() {
         assert_eq!(
             run(port.create_benefit_dependent(&dependent_create_req(), "cmd-key-1"))
                 .expect_err("denied dependent"),
-            PeopleError::Unauthorized
+            want
         );
     }
 }
@@ -4850,14 +4962,17 @@ fn http_command_benefit_errors() {
     let err = run(port.command_benefit(&benefit_cmd_req(), "bad key")).expect_err("bad key");
     assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
     assert!(rec.calls().is_empty());
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"BENEFITS_REVIEW_REQUIRED","message":"No access"}}"#,
         ));
         assert_eq!(
             run(port.command_benefit(&benefit_cmd_req(), "cmd-key-9")).expect_err("denied command"),
-            PeopleError::Unauthorized
+            want
         );
     }
 }
@@ -5444,7 +5559,7 @@ fn http_save_org_draft_shape_and_parse() {
 fn http_preview_org_draft_shape_and_parse() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"staleSources":[],"ready":true,"token":"tok-1","version":2,"diff":[],"blockers":[],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{}}}"#,
+        r#"{"data":{"staleSources":[],"ready":true,"token":"tok-1","version":2,"diff":[],"blockers":[],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{"added":1,"removed":0,"retained":2}}}"#,
     );
     let port = http(rec.clone());
     let req = OrgDraftPreviewRequest {
@@ -5455,6 +5570,14 @@ fn http_preview_org_draft_shape_and_parse() {
     assert!(preview.ready);
     assert_eq!(preview.token, "tok-1");
     assert_eq!(preview.version, 2);
+    assert_eq!(
+        (
+            preview.policy_impact.added,
+            preview.policy_impact.removed,
+            preview.policy_impact.retained
+        ),
+        (1, 0, 2)
+    );
     let calls = rec.calls();
     assert!(
         calls[0]
@@ -5467,14 +5590,14 @@ fn http_preview_org_draft_shape_and_parse() {
     );
     let port = http(Rec::new(
         200,
-        r#"{"data":{"staleSources":["person:eng-1"],"ready":false,"token":"tok-2","version":2,"diff":[],"blockers":["Stale"],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{}}}"#,
+        r#"{"data":{"staleSources":["person:eng-1"],"ready":false,"token":"tok-2","version":2,"diff":[],"blockers":["Stale"],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{"added":1,"removed":0,"retained":2}}}"#,
     ));
     let preview = run(port.preview_org_draft(&req, "cmd-key-6")).expect("blocked preview");
     assert!(!preview.ready);
     assert_eq!(preview.blockers, vec!["Stale".to_owned()]);
     let port = http(Rec::new(
         200,
-        r#"{"data":{"staleSources":[],"ready":true,"token":"tok-1","version":9,"diff":[],"blockers":[],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{}}}"#,
+        r#"{"data":{"staleSources":[],"ready":true,"token":"tok-1","version":9,"diff":[],"blockers":[],"legacy":[],"affectedPeople":[],"leaveImpact":[],"policyImpact":{"added":1,"removed":0,"retained":2}}}"#,
     ));
     let err = run(port.preview_org_draft(&req, "cmd-key-6")).expect_err("stale version");
     assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
@@ -5615,7 +5738,7 @@ fn http_org_draft_errors_map_honestly() {
     ));
     assert_eq!(
         run(port.get_org_draft("cmd-key-1")).expect_err("forbidden"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No.".to_owned())
     );
     let port = http(Rec::new(
         404,
@@ -6113,14 +6236,17 @@ fn http_org_move_validation_stays_local() {
 
 #[test]
 fn http_org_move_errors_map_honestly() {
-    for status in [401, 403] {
+    for (status, want) in [
+        (401, PeopleError::Unauthorized),
+        (403, PeopleError::Forbidden("No access".to_owned())),
+    ] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access"}}"#,
         ));
         assert_eq!(
             run(port.list_org_moves()).expect_err("denied list"),
-            PeopleError::Unauthorized
+            want.clone()
         );
         let port = http(Rec::new(
             status,
@@ -6128,7 +6254,7 @@ fn http_org_move_errors_map_honestly() {
         ));
         assert_eq!(
             run(port.preview_org_move(&org_move_input())).expect_err("denied preview"),
-            PeopleError::Unauthorized
+            want.clone()
         );
         let port = http(Rec::new(
             status,
@@ -6137,7 +6263,7 @@ fn http_org_move_errors_map_honestly() {
         assert_eq!(
             run(port.submit_org_move(&org_move_submit_req(), "cmd-key-4"))
                 .expect_err("denied submit"),
-            PeopleError::Unauthorized
+            want.clone()
         );
         let port = http(Rec::new(
             status,
@@ -6149,7 +6275,7 @@ fn http_org_move_errors_map_honestly() {
         };
         assert_eq!(
             run(port.cancel_org_move(&cancel, "cmd-key-4")).expect_err("denied cancel"),
-            PeopleError::Unauthorized
+            want
         );
     }
     let port = http(Rec::new(
@@ -6605,7 +6731,7 @@ fn http_get_roster_validation_stays_local() {
 fn http_roster_errors_map_honestly() {
     for (status, want) in [
         (401, "unauthorized"),
-        (403, "unauthorized"),
+        (403, "forbidden"),
         (404, "notfound"),
     ] {
         let body = r#"{"error":{"code":"ROSTER_SCOPE","message":"no"}}"#;
@@ -6613,6 +6739,7 @@ fn http_roster_errors_map_honestly() {
         let err = run(port.get_roster("dept-1", "")).expect_err("error maps");
         match want {
             "unauthorized" => assert!(matches!(err, PeopleError::Unauthorized), "gave {err:?}"),
+            "forbidden" => assert_eq!(err, PeopleError::Forbidden("no".to_owned())),
             _ => assert!(matches!(err, PeopleError::NotFound), "gave {err:?}"),
         }
     }
@@ -7081,7 +7208,7 @@ fn http_roster_command_errors_and_receipts_fail_closed() {
     ));
     let err = run(forbidden.command_roster(&roster_template_req(), "roster-err-1"))
         .expect_err("forbidden");
-    assert!(matches!(err, PeopleError::Unauthorized), "gave {err:?}");
+    assert_eq!(err, PeopleError::Forbidden("no".to_owned()));
     let invalid = http(Rec::new(
         422,
         r#"{"error":{"code":"VALIDATION_FAILED","message":"Invalid roster command."}}"#,
@@ -7498,14 +7625,23 @@ fn rel_subject_change() -> RelationshipChange {
     }
 }
 
-fn rel_preview_body(operation: &str, name: &str, expected: i64, id: &str) -> String {
+fn rel_preview_body(
+    operation: &str,
+    name: &str,
+    expected: i64,
+    id: &str,
+    kind: &str,
+    reason: &str,
+) -> String {
     format!(
-        r#"{{"data":{{"token":"{tok}","summary":"{op}: {name}","change":{{"operation":"{op}","id":"{id}","name":"{name}","expectedVersion":{expected}}},"affected":[],"expiresAt":1800000000000}},"context":{{}}}}"#,
+        r#"{{"data":{{"token":"{tok}","summary":"{op}: {name}","change":{{"operation":"{op}","id":"{id}","name":"{name}","expectedVersion":{expected},"kind":"{kind}","reason":"{reason}"}},"affected":[],"expiresAt":1800000000000}},"context":{{}}}}"#,
         tok = rel_token(),
         op = operation,
         name = name,
         id = id,
         expected = expected,
+        kind = kind,
+        reason = reason,
     )
 }
 
@@ -7670,7 +7806,7 @@ fn http_get_relationships_parse_and_shape() {
 fn http_get_relationships_errors_map_honestly() {
     let cases: Vec<(u16, &str, fn(&PeopleError) -> bool)> = vec![
         (403, "forbidden", |error| {
-            matches!(error, PeopleError::Unauthorized)
+            matches!(error, PeopleError::Forbidden(message) if message.as_str() == "http 403")
         }),
         (401, "unauthorized", |error| {
             matches!(error, PeopleError::Unauthorized)
@@ -7706,7 +7842,14 @@ fn http_get_relationships_errors_map_honestly() {
 
 #[test]
 fn http_preview_relationship_shape_and_parse() {
-    let body = rel_preview_body("organization", "Partner Co", 2, "org-1");
+    let body = rel_preview_body(
+        "organization",
+        "Partner Co",
+        2,
+        "org-1",
+        "independent",
+        "Record a new relationship",
+    );
     let rec = Rec::new(200, &body);
     let port = http(rec.clone());
     let preview = run(port.preview_relationship(&rel_org_change())).expect("preview");
@@ -7738,7 +7881,14 @@ fn http_preview_relationship_shape_and_parse() {
     assert!(sent["change"].get("email").is_none());
     let mismatch = http(Rec::new(
         200,
-        &rel_preview_body("organization", "Other Co", 2, "org-1"),
+        &rel_preview_body(
+            "organization",
+            "Other Co",
+            2,
+            "org-1",
+            "independent",
+            "Record a new relationship",
+        ),
     ));
     let error = run(mismatch.preview_relationship(&rel_org_change())).expect_err("mismatch");
     assert!(matches!(error, PeopleError::Unavailable(_)), "{error:?}");
@@ -7753,7 +7903,7 @@ fn http_preview_relationship_shape_and_parse() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"no"}}"#,
     ));
     let error = run(denied.preview_relationship(&rel_org_change())).expect_err("denied preview");
-    assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+    assert_eq!(error, PeopleError::Forbidden("no".to_owned()));
 }
 
 #[test]
@@ -7853,7 +8003,7 @@ fn http_apply_relationship_errors_and_receipts_fail_closed() {
         r#"{"error":{"code":"PERMISSION_REQUIRED","message":"no"}}"#,
     ));
     let error = run(denied.apply_relationship(&rel_apply_req(), key)).expect_err("denied apply");
-    assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+    assert_eq!(error, PeopleError::Forbidden("no".to_owned()));
     let conflict = http(Rec::new(
         409,
         r#"{"error":{"code":"ACCESS_OBJECT_CHANGED","message":"changed"}}"#,
@@ -8604,7 +8754,7 @@ fn http_payroll_month_record_pins_month_and_tenant() {
     ));
     assert_eq!(
         run(port.get_payroll_month("2026-01")).expect_err("foreign tenant must not open"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
 }
 
@@ -9013,7 +9163,7 @@ fn http_save_level_leave_default_scoped_receipt_and_denials() {
     ));
     assert_eq!(
         run(port.save_level_leave_default(&req(), "wire-key-1")).expect_err("denied save"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
 }
 
@@ -9521,7 +9671,7 @@ fn http_hr_settings_pay_groups_allowed_record_and_denials() {
     ));
     assert_eq!(
         run(port.get_hr_topic("pay-groups")).expect_err("foreign tenant must not open"),
-        PeopleError::Unauthorized
+        PeopleError::Forbidden("No access".to_owned())
     );
 }
 
@@ -10750,10 +10900,8 @@ fn retirement_clearance_list_shows_only_retirement_cases_and_fails_closed() {
         departure_reason: Some("retirement".to_owned()),
         cutoff_effective: false,
     });
-    let cases: Vec<&str> = retirement_cases(&data)
-        .iter()
-        .map(|case| case.id.as_str())
-        .collect();
+    let retired = retirement_cases(&data);
+    let cases: Vec<&str> = retired.iter().map(|case| case.id.as_str()).collect();
     assert_eq!(cases, vec!["case-1"]);
     let reads = Arc::new(AtomicUsize::new(0));
     let mut sample = RecordPanePort::sample(Arc::clone(&reads));
@@ -11227,40 +11375,47 @@ fn payroll_settings_access_denies_only_when_both_sources_unauthorized() {
     let down = PeopleError::Unavailable("down".to_owned());
     let ready_a = 1;
     let ready_b = 2;
+    let ready_a_view: View<i32> = View::Ready(&ready_a);
+    let ready_b_view: View<i32> = View::Ready(&ready_b);
+    let denied_view: View<i32> = View::Fail(&denied);
+    let down_view: View<i32> = View::Fail(&down);
+    let missing = PeopleError::NotFound;
+    let missing_view: View<i32> = View::Fail(&missing);
+    let waiting_view: View<i32> = View::Wait;
     assert_eq!(
-        payroll_settings_access(&View::Ready(&ready_a), &View::Ready(&ready_b)),
+        payroll_settings_access(&ready_a_view, &ready_b_view),
         (false, false, false)
     );
     assert_eq!(
-        payroll_settings_access(&View::Fail(&denied), &View::Fail(&denied)),
+        payroll_settings_access(&denied_view, &denied_view),
         (true, true, true)
     );
     assert_eq!(
-        payroll_settings_access(&View::Fail(&denied), &View::Ready(&ready_b)),
+        payroll_settings_access(&denied_view, &ready_b_view),
         (false, true, false)
     );
     assert_eq!(
-        payroll_settings_access(&View::Ready(&ready_a), &View::Fail(&denied)),
+        payroll_settings_access(&ready_a_view, &denied_view),
         (false, false, true)
     );
     assert_eq!(
-        payroll_settings_access(&View::Fail(&down), &View::Fail(&down)),
+        payroll_settings_access(&down_view, &down_view),
         (false, false, false)
     );
     assert_eq!(
-        payroll_settings_access(&View::Fail(&PeopleError::NotFound), &View::Ready(&ready_b)),
+        payroll_settings_access(&missing_view, &ready_b_view),
         (false, false, false)
     );
     assert_eq!(
-        payroll_settings_access(&View::Wait, &View::Ready(&ready_b)),
+        payroll_settings_access(&waiting_view, &ready_b_view),
         (false, false, false)
     );
     assert_eq!(
-        payroll_settings_access(&View::Ready(&ready_a), &View::Wait),
+        payroll_settings_access(&ready_a_view, &waiting_view),
         (false, false, false)
     );
     assert_eq!(
-        payroll_settings_access(&View::Wait, &View::Fail(&denied)),
+        payroll_settings_access(&waiting_view, &denied_view),
         (false, false, false)
     );
 }

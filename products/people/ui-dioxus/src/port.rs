@@ -2070,6 +2070,8 @@ pub struct AdvanceOption {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdvanceWorkspace {
+    pub actor_id: String,
+    pub permissions: Vec<String>,
     pub items: Vec<AdvanceItem>,
     pub options: Vec<AdvanceOption>,
 }
@@ -11516,9 +11518,36 @@ fn advance_option_of(row: &Value) -> Option<AdvanceOption> {
 }
 
 fn advance_workspace_of(data: &Value) -> Option<AdvanceWorkspace> {
+    let items = benefit_rows(data, "items", 1000, advance_item_of)?;
+    let options = benefit_rows(data, "options", 500, advance_option_of)?;
+    let Some(actor) = data.get("actor") else {
+        return Some(AdvanceWorkspace {
+            actor_id: String::new(),
+            permissions: Vec::new(),
+            items,
+            options: Vec::new(),
+        });
+    };
+    let actor_id = word_of(actor, "userId")?;
+    if !record_id_ok(&actor_id) {
+        return None;
+    }
+    let raw_permissions = actor.get("permissions")?.as_array()?;
+    let mut permissions = Vec::with_capacity(raw_permissions.len());
+    for entry in raw_permissions {
+        let permission = entry.as_str()?;
+        if !["payroll.approve", "payroll.prepare", "self.requests"].contains(&permission)
+            || permissions.iter().any(|held| held == permission)
+        {
+            return None;
+        }
+        permissions.push(permission.to_owned());
+    }
     Some(AdvanceWorkspace {
-        items: benefit_rows(data, "items", 1000, advance_item_of)?,
-        options: benefit_rows(data, "options", 500, advance_option_of)?,
+        actor_id,
+        permissions,
+        items,
+        options,
     })
 }
 
@@ -19592,6 +19621,91 @@ mod tests {
         assert_eq!(err, PeopleError::Unauthorized);
     }
 
+    #[test]
+    fn advance_workspace_requires_authoritative_actor() {
+        let valid = serde_json::json!({
+            "items": [],
+            "options": [],
+            "actor": {"userId": "approver-1", "permissions": ["payroll.approve"]}
+        });
+        let found = advance_workspace_of(&valid).expect("workspace");
+        assert_eq!(found.actor_id, "approver-1");
+        assert_eq!(found.permissions, vec!["payroll.approve".to_owned()]);
+
+        let empty_permissions = serde_json::json!({
+            "items": [],
+            "options": [],
+            "actor": {"userId": "reader-1", "permissions": []}
+        });
+        let found = advance_workspace_of(&empty_permissions).expect("workspace");
+        assert_eq!(found.actor_id, "reader-1");
+        assert!(found.permissions.is_empty());
+
+        for bad in [
+            serde_json::json!({"items": [], "options": [], "actor": null}),
+            serde_json::json!({"items": [], "options": [], "actor": {"permissions": []}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "", "permissions": []}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": " approver-1 ", "permissions": []}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1"}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1", "permissions": "payroll.approve"}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1", "permissions": [1]}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1", "permissions": ["payroll.read"]}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1", "permissions": ["payroll.approve", "payroll.approve"]}}),
+        ] {
+            assert!(advance_workspace_of(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn advance_workspace_legacy_missing_actor_is_read_only() {
+        let legacy = serde_json::json!({
+            "items": [{
+                "id": "advance-1",
+                "engagement_id": "engagement-1",
+                "person_id": "person-1",
+                "status": "pending",
+                "version": 1,
+                "amount_minor": 10000,
+                "installment_count": 3,
+                "first_deduction_period": "2026-02-01",
+                "currency": "THB",
+                "reason": "Medical advance",
+                "requested_by": "requester-1",
+                "legal_name": "Ada Lovelace",
+                "job_title": "Cashier",
+                "pay_group_id": "group-1"
+            }],
+            "options": [{
+                "engagement_id": "engagement-1",
+                "legal_name": "Ada Lovelace",
+                "currency": "THB",
+                "pay_group_id": "group-1"
+            }]
+        });
+        let found = advance_workspace_of(&legacy).expect("legacy workspace");
+        assert_eq!(found.actor_id, "");
+        assert!(found.permissions.is_empty());
+        assert_eq!(found.items.len(), 1);
+        assert_eq!(found.items[0].id, "advance-1");
+        assert!(found.options.is_empty());
+
+        let empty = serde_json::json!({"items": [], "options": []});
+        let found = advance_workspace_of(&empty).expect("legacy workspace");
+        assert!(found.actor_id.is_empty());
+        assert!(found.permissions.is_empty());
+        assert!(found.items.is_empty());
+        assert!(found.options.is_empty());
+
+        for bad in [
+            serde_json::json!({"items": [], "options": [], "actor": null}),
+            serde_json::json!({"items": [], "options": [], "actor": "approver-1"}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1"}}),
+            serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1", "permissions": ["payroll.read"]}}),
+        ] {
+            assert!(advance_workspace_of(&bad).is_none());
+        }
+    }
+
     pub(crate) fn run<T>(future: impl Future<Output = T>) -> T {
         let mut future = Box::pin(future);
         let waker = Waker::noop();
@@ -19606,8 +19720,8 @@ mod tests {
 
     #[derive(Clone)]
     pub(crate) struct Rec {
-        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
-        replies: Arc<Mutex<VecDeque<Result<(u16, String), String>>>>,
+        pub(crate) log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        pub(crate) replies: Arc<Mutex<VecDeque<Result<(u16, String), String>>>>,
     }
 
     impl Rec {
@@ -19690,7 +19804,7 @@ mod tests {
         .with_context(context)
     }
 
-    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    pub(crate) fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
         headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -26108,8 +26222,9 @@ mod tests {
 
 #[cfg(test)]
 mod exit_tests {
-    use super::tests::{Rec, http, run};
+    use super::tests::{Rec, header, http, run};
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     fn graph_data() -> Value {
         serde_json::json!({
@@ -27072,7 +27187,7 @@ mod exit_tests {
         assert_eq!(err, PeopleError::Invalid("bad token".into()));
         let rec = org_review_rec(vec![Ok((
             409,
-            r#"{"error":{"code":"ORGANIZATION_DRAFT_CHANGED","message":"Reload the latest draft."}}"#,
+            r#"{"error":{"code":"ORGANIZATION_DRAFT_CHANGED","message":"Reload the latest draft."}}"#.to_owned(),
         ))]);
         let port = http(rec.clone());
         let err = run(port.submit_org_draft(&org_submit(), "people-org-submit:abc123"))
@@ -27081,7 +27196,7 @@ mod exit_tests {
         assert_eq!(rec.calls().len(), 1);
         let rec = org_review_rec(vec![Ok((
             403,
-            r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This work requires its purchased capability."}}"#,
+            r#"{"error":{"code":"PACKAGE_REQUIRED","message":"This work requires its purchased capability."}}"#.to_owned(),
         ))]);
         let port = http(rec.clone());
         let err = run(port.submit_org_draft(&org_submit(), "people-org-submit:abc123"))

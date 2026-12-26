@@ -15,8 +15,10 @@ use erpx_people_product_ui::port::{
     BenefitDetail, BenefitDetailElection, BenefitElection, BenefitEvent,
     BenefitPlan, BenefitWindow, BenefitWorkspace, ExplorerDetail, Fut, HrTopicData, HrTopicRow,
     LeaveBalance,
-    LeaveCancel, LeaveCancelled, LeaveCommand, LeaveCommanded, LeaveDetail, LeaveHoliday,
-    LeaveItem, LeaveSummary, LifecycleCase, LifecycleData, LifecycleNode, LifecycleOwner,
+    LeaveAdminCreated, LeaveAdminData, LeaveCalendar, LeaveCancel, LeaveCancelled,
+    LeaveCommand, LeaveCommanded, LeaveDetail, LeaveHoliday,
+    LeaveItem, LeaveSettingsData, LeaveSummary, LeaveType, LeaveTypeCreate,
+    LifecycleCase, LifecycleData, LifecycleNode, LifecycleOwner,
     LifecycleSettings, LifecycleTask, NamedRow, OrgDraft, OrgDraftDefinition, OrgDraftItem,
     OrgDraftRequest, OrgDraftView, OrgRecentDraft, OvertimeDetails, OvertimeItem, OvertimePage,
     PayrollMonthRow,
@@ -29,7 +31,7 @@ use erpx_people_product_ui::port::{
 use erpx_people_product_ui::screens::{
     AdvanceList, AdvanceRecord, BenefitPlanRecordSection, BenefitRecord, BenefitRecordSection,
     BenefitsList, ClearanceRecord,
-    ExplorerList, HrSettingsList, LeaveList, MoveReview, MyBenefitsList, OrgDraftList,
+    ExplorerList, HrSettingsList, LeaveAdmin, LeaveList, MoveReview, MyBenefitsList, OrgDraftList,
     OvertimeList, PayslipList, PayslipRecord, PayrollDashboard, PayrollMonthRecord,
     PayrollSettings, PeopleHome, PersonCreate, PersonList, PersonRecord, PersonRecordSection,
     RecoveryList,
@@ -432,15 +434,13 @@ fn sample_advance() -> AdvanceItem {
         legal_name: "Ada Lovelace".to_owned(),
         job_title: "Cashier".to_owned(),
         pay_group_id: Some("group-1".to_owned()),
-        review_reason: None,
     }
 }
 
-fn sample_advances(actor: &str, can_approve: bool, can_cancel: bool, offered: bool) -> AdvanceWorkspace {
+fn sample_advances(actor: &str, permissions: &[&str], offered: bool) -> AdvanceWorkspace {
     AdvanceWorkspace {
-        actor_user_id: actor.to_owned(),
-        can_approve,
-        can_cancel,
+        actor_id: actor.to_owned(),
+        permissions: permissions.iter().map(|p| p.to_string()).collect(),
         items: vec![sample_advance()],
         options: if offered {
             vec![AdvanceOption {
@@ -908,6 +908,10 @@ struct Fake {
     advances: AdvanceWorkspace,
     advances_calls: Arc<AtomicUsize>,
     run_calls: Arc<AtomicUsize>,
+    leave_settings: Arc<Mutex<LeaveSettingsData>>,
+    leave_settings_calls: Arc<AtomicUsize>,
+    leave_type_calls: Arc<Mutex<Vec<(LeaveTypeCreate, String)>>>,
+    leave_admin: LeaveAdminData,
 }
 
 impl Fake {
@@ -1047,9 +1051,30 @@ impl Fake {
             access_list_calls: Arc::new(AtomicUsize::new(0)),
             org_view: None,
             org_calls: Arc::new(AtomicUsize::new(0)),
-            advances: sample_advances("approver-1", true, false, true),
+            advances: sample_advances("approver-1", &["payroll.approve"], true),
             advances_calls: Arc::new(AtomicUsize::new(0)),
             run_calls: Arc::new(AtomicUsize::new(0)),
+            leave_settings: Arc::new(Mutex::new(LeaveSettingsData {
+                types: vec![LeaveType {
+                    id: "leave-type-sick".to_owned(),
+                    name: "Sick leave".to_owned(),
+                    tracked: true,
+                }],
+                policies: Vec::new(),
+                calendars: Vec::new(),
+                engagements: Vec::new(),
+                assignments: Vec::new(),
+                eligibilities: Vec::new(),
+                holidays: Vec::new(),
+            })),
+            leave_settings_calls: Arc::new(AtomicUsize::new(0)),
+            leave_type_calls: Arc::new(Mutex::new(Vec::new())),
+            leave_admin: LeaveAdminData {
+                calendars: vec![LeaveCalendar {
+                    id: "cal-1".to_owned(),
+                    name: "Thailand holidays".to_owned(),
+                }],
+            },
         }
     }
 
@@ -1532,6 +1557,43 @@ impl PeoplePort for Fake {
         }
     }
 
+    fn get_leave_admin<'a>(&'a self) -> Fut<'a, LeaveAdminData> {
+        self.ready(self.leave_admin.clone())
+    }
+
+    fn get_leave_settings<'a>(&'a self) -> Fut<'a, LeaveSettingsData> {
+        self.leave_settings_calls.fetch_add(1, Ordering::SeqCst);
+        let found = self
+            .leave_settings
+            .lock()
+            .expect("leave settings lock")
+            .clone();
+        self.ready(found)
+    }
+
+    fn create_leave_type<'a>(
+        &'a self,
+        req: &'a LeaveTypeCreate,
+        key: &'a str,
+    ) -> Fut<'a, LeaveAdminCreated> {
+        self.leave_type_calls
+            .lock()
+            .expect("leave type calls lock")
+            .push((req.clone(), key.to_owned()));
+        self.leave_settings
+            .lock()
+            .expect("leave settings lock")
+            .types
+            .push(LeaveType {
+                id: "leave-type-new".to_owned(),
+                name: req.name.clone(),
+                tracked: req.tracked,
+            });
+        self.ready(LeaveAdminCreated {
+            id: "leave-type-new".to_owned(),
+        })
+    }
+
     fn create_person<'a>(&'a self, _req: &'a PersonSave, _key: &'a str) -> Fut<'a, PersonSaved> {
         self.create_calls.fetch_add(1, Ordering::SeqCst);
         match self.create_outcome {
@@ -1919,10 +1981,17 @@ fn benefits_list_renders_workspace() {
 fn my_benefits_list_renders_title_and_rows() {
     let rendered = render(my_benefits, lp(Fake::sample()));
     assert_has(&rendered, "My benefits");
-    assert_has(&rendered, "Benefit plans");
-    assert_has(&rendered, "Health Plus");
     assert_has(&rendered, "Elections");
+    assert_has(&rendered, "Ada Lovelace · elected · 2026-02-01");
+    assert_has(&rendered, "Ada Lovelace · submitted · 2026-02-01");
     assert_has(&rendered, "2 of 2 elections");
+    assert_lacks(&rendered, "Benefit plans");
+    assert_lacks(&rendered, "Acme Insurance · family · published · 2026-01-01");
+    assert_lacks(&rendered, "2026 enrollment");
+    assert_lacks(&rendered, "Ada Junior");
+    assert_lacks(&rendered, "Record actions");
+    assert_lacks(&rendered, "Enrollment windows");
+    assert_lacks(&rendered, "Dependents");
 }
 
 #[test]
@@ -3363,19 +3432,26 @@ fn payroll_settings_mixed_denial_hides_only_denied_section() {
     assert!(posting_calls.load(Ordering::SeqCst) >= 1);
     assert!(thai_calls.load(Ordering::SeqCst) >= 1);
     assert_has(&rendered, "Payroll settings");
-    assert_has(&rendered, "Posting options");
     assert_has(&rendered, "Main Chart");
-    assert_lacks(&rendered, "Thai payroll configuration");
+    assert_has(&rendered, "Charts · 1");
     assert_lacks(&rendered, "No Thai profiles yet");
+    assert_lacks(
+        &rendered,
+        "No THB employees are listed for statutory evidence.",
+    );
     assert_lacks(&rendered, "Sign-in required");
     let mut posting_denied = Fake::sample();
     posting_denied.posting_fail = Some(PeopleError::Unauthorized);
     let rendered = render(payroll_settings, lp(posting_denied));
     assert_has(&rendered, "Payroll settings");
-    assert_has(&rendered, "Thai payroll configuration");
     assert_has(&rendered, "No Thai profiles yet");
-    assert_lacks(&rendered, "Posting options");
+    assert_has(
+        &rendered,
+        "No THB employees are listed for statutory evidence.",
+    );
     assert_lacks(&rendered, "Main Chart");
+    assert_lacks(&rendered, "Charts · 1");
+    assert_lacks(&rendered, "None configured.");
     assert_lacks(&rendered, "Sign-in required");
 }
 
@@ -3831,16 +3907,22 @@ fn my_benefits_list_renders_allowed_workspace_and_denies_wrong_tenant() {
     let allowed = render(my_benefits, lp(allowed_fake));
     assert!(calls.load(Ordering::SeqCst) >= 1);
     assert_has(&allowed, "My benefits");
-    assert_has(
+    assert_has(&allowed, "Elections");
+    assert_has(&allowed, "Ada Lovelace · elected · 2026-02-01");
+    assert_has(&allowed, "Ada Lovelace · submitted · 2026-02-01");
+    assert_has(&allowed, "2 of 2 elections");
+    assert_lacks(&allowed, "Benefit plans");
+    assert_lacks(
         &allowed,
         "Acme Insurance · family · published · 2026-01-01",
     );
-    assert_has(&allowed, "500.00 THB");
-    assert_has(&allowed, "2026 enrollment");
-    assert_has(&allowed, "2026-01-01 · 2026-01-31 · open");
-    assert_has(&allowed, "Ada Lovelace · elected · 2026-02-01");
-    assert_has(&allowed, "Ada Junior");
-    assert_has(&allowed, "child · 2020-05-01 · pending");
+    assert_lacks(&allowed, "2026 enrollment");
+    assert_lacks(&allowed, "2026-01-01 · 2026-01-31 · open");
+    assert_lacks(&allowed, "Ada Junior");
+    assert_lacks(&allowed, "child · 2020-05-01 · pending");
+    assert_lacks(&allowed, "Record actions");
+    assert_lacks(&allowed, "Enrollment windows");
+    assert_lacks(&allowed, "Dependents");
     assert_lacks(&allowed, "Sign-in required");
     assert_lacks(&allowed, "That record was not found.");
     let denied_fake = Fake::failing(PeopleError::Unauthorized);
@@ -3967,14 +4049,15 @@ fn move_review_renders_allowed_source_and_denies_wrong_id_pair_and_tenant() {
     let pair_calls = Arc::new(AtomicUsize::new(0));
     let mut pair_fake = Fake::sample();
     pair_fake.explorer_calls = pair_calls.clone();
-    let wrong_pair = render(move_review, mp(pair_fake, "person", "pos-1", "position", "pos-2"));
+    let wrong_pair = render(move_review, mp(pair_fake, "person", "person-1", "level", "level-2"));
     assert_eq!(pair_calls.load(Ordering::SeqCst), 0);
     assert_has(&wrong_pair, "Move review");
     assert_has(
         &wrong_pair,
         "It may belong to another workspace, or it may no longer exist.",
     );
-    assert_lacks(&wrong_pair, "position pos-1");
+    assert_lacks(&wrong_pair, "person person-1");
+    assert_lacks(&wrong_pair, "level level-2");
     assert_lacks(&wrong_pair, "Expected version");
     let denied_fake = Fake::failing(PeopleError::Unauthorized);
     let denied_calls = denied_fake.explorer_calls.clone();
@@ -4466,7 +4549,7 @@ fn advance_record_revoked_grants_hide_decide_actions_after_navigation() {
     let before = calls.load(Ordering::SeqCst);
     let mut revoked_fake = Fake::sample();
     revoked_fake.advances_calls = calls.clone();
-    revoked_fake.advances = sample_advances("approver-1", false, false, true);
+    revoked_fake.advances = sample_advances("approver-1", &[], true);
     let revoked = render(advance, rp(revoked_fake, "advance-1"));
     assert!(calls.load(Ordering::SeqCst) > before);
     assert_has(&revoked, "Ada Lovelace");
@@ -4483,12 +4566,13 @@ fn advance_list_revoked_option_hides_request_form_after_navigation() {
     let offered = render(advances, lp(offered_fake));
     assert!(calls.load(Ordering::SeqCst) >= 1);
     assert_has(&offered, "Ada Lovelace");
-    assert_has(&offered, "Request an advance");
     assert_has(&offered, "Request advance");
+    assert_has(&offered, "Choose employee");
+    assert_has(&offered, "First deduction");
     let before = calls.load(Ordering::SeqCst);
     let mut revoked_fake = Fake::sample();
     revoked_fake.advances_calls = calls.clone();
-    revoked_fake.advances = sample_advances("approver-1", false, false, false);
+    revoked_fake.advances = sample_advances("approver-1", &["payroll.approve"], false);
     let revoked = render(advances, lp(revoked_fake));
     assert!(calls.load(Ordering::SeqCst) > before);
     assert_has(&revoked, "Ada Lovelace");
@@ -4496,6 +4580,105 @@ fn advance_list_revoked_option_hides_request_form_after_navigation() {
         &revoked,
         "No active pay-group engagement is available for an advance.",
     );
-    assert_lacks(&revoked, "Request an advance");
     assert_lacks(&revoked, "Request advance");
+    assert_lacks(&revoked, "Choose employee");
+    assert_lacks(&revoked, "First deduction");
+}
+
+fn leave_admin_root(p: P) -> Element {
+    LeaveAdmin(p.port, p.slug)
+}
+
+struct LeaveAdminLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl LeaveAdminLive {
+    fn start(props: P) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(leave_admin_root, props),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        install_converter();
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click(&mut self, needle: &str) {
+        let id = self.tree.button_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn type_into(&mut self, attr: &str, value: &str) {
+        let id = self.tree.input_id(attr);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+#[test]
+fn leave_admin_create_type_submits_once_and_shows_created_after_reload() {
+    let mut fake = Fake::sample();
+    let type_calls = Arc::new(Mutex::new(Vec::new()));
+    fake.leave_type_calls = type_calls.clone();
+    let settings_calls = fake.leave_settings_calls.clone();
+    let mut live = LeaveAdminLive::start(lp(fake));
+    assert!(live.showing("Leave types"));
+    assert!(live.showing("Sick leave"));
+    assert!(live.showing("Create a leave type"));
+    live.type_into("ppl-leave-type-code", " ANN ");
+    live.type_into("ppl-leave-type-name", "Annual leave");
+    live.type_into("ppl-leave-type-description", "Yearly rest");
+    live.type_into("ppl-leave-type-evidence", "3");
+    live.type_into("ppl-leave-type-evidence-note", "Clinic note");
+    let before = settings_calls.load(Ordering::SeqCst);
+    live.click("Create leave type");
+    let calls = type_calls.lock().expect("leave type calls lock").clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.code, "ANN");
+    assert_eq!(calls[0].0.name, "Annual leave");
+    assert_eq!(calls[0].0.description, "Yearly rest");
+    assert!(calls[0].0.tracked);
+    assert_eq!(calls[0].0.evidence_after_units, Some(3.0));
+    assert_eq!(calls[0].0.evidence_note, "Clinic note");
+    assert!(calls[0].1.starts_with("people-leave-type:"));
+    assert!(settings_calls.load(Ordering::SeqCst) > before);
+    assert!(live.showing("Leave type created · leave-type-new · ANN"));
+    assert!(live.showing("Annual leave"));
 }
