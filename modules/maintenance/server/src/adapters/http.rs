@@ -535,6 +535,12 @@ fn public_maintenance_error(error: BusinessError) -> BusinessError {
         FailureKind::Unauthenticated => BusinessError::new(
             error.kind, "UNAUTHENTICATED", "Sign in to continue.",
         ),
+        FailureKind::NotFound if error.code == "MAINTENANCE_WORK_NOT_FOUND" => BusinessError::new(
+            error.kind, "MAINTENANCE_WORK_NOT_FOUND", "Maintenance record not found in this scope.",
+        ),
+        FailureKind::NotFound if error.code == "MAINTENANCE_PLAN_NOT_FOUND" => BusinessError::new(
+            error.kind, "MAINTENANCE_PLAN_NOT_FOUND", "Maintenance record not found in this scope.",
+        ),
         FailureKind::NotFound if error.code != "ASSETS_SOURCE_NOT_FOUND" => BusinessError::new(
             error.kind, "NOT_FOUND", "Maintenance record not found in this scope.",
         ),
@@ -543,6 +549,13 @@ fn public_maintenance_error(error: BusinessError) -> BusinessError {
         {
             BusinessError::new(error.kind, "NATIVE_MAINTENANCE_UNAVAILABLE",
                 "The native Maintenance service is unavailable.")
+        }
+        _ if matches!(error.code, "MAINTENANCE_WORK_NOT_FOUND" | "MAINTENANCE_PLAN_NOT_FOUND") => {
+            BusinessError::new(
+                error.kind,
+                error.code,
+                "Maintenance record not found in this scope.",
+            )
         }
         _ => error,
     }
@@ -1325,6 +1338,193 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    #[test]
+    fn public_error_preserves_detail_not_found_codes_with_generic_message() {
+        for code in ["MAINTENANCE_WORK_NOT_FOUND", "MAINTENANCE_PLAN_NOT_FOUND"] {
+            let kept = public_maintenance_error(BusinessError::new(
+                FailureKind::NotFound,
+                code,
+                "Synthetic detail.",
+            ));
+            assert_eq!(kept.kind, FailureKind::NotFound);
+            assert_eq!(kept.code, code);
+            assert_eq!(kept.message, "Maintenance record not found in this scope.");
+        }
+        let generic = public_maintenance_error(BusinessError::new(
+            FailureKind::NotFound,
+            "SYNTHETIC_NOT_FOUND",
+            "Synthetic detail.",
+        ));
+        assert_eq!(generic.code, "NOT_FOUND");
+        assert_eq!(generic.message, "Maintenance record not found in this scope.");
+        let source = public_maintenance_error(BusinessError::new(
+            FailureKind::NotFound,
+            "ASSETS_SOURCE_NOT_FOUND",
+            "Synthetic source.",
+        ));
+        assert_eq!(source.code, "ASSETS_SOURCE_NOT_FOUND");
+        assert_eq!(source.message, "Synthetic source.");
+        for code in ["MAINTENANCE_WORK_NOT_FOUND", "MAINTENANCE_PLAN_NOT_FOUND"] {
+            let wrong_kind = public_maintenance_error(BusinessError::new(
+                FailureKind::Conflict,
+                code,
+                "Synthetic detail leak.",
+            ));
+            assert_eq!(wrong_kind.kind, FailureKind::Conflict);
+            assert_eq!(wrong_kind.code, code);
+            assert_eq!(
+                wrong_kind.message,
+                "Maintenance record not found in this scope."
+            );
+        }
+    }
+
+    struct TypedMissing {
+        detail: BusinessError,
+        plan: BusinessError,
+        generic: BusinessError,
+        command: BusinessError,
+    }
+
+    impl MaintenanceHttpBackend for TypedMissing {
+        fn read<'a>(
+            &'a self,
+            request: MaintenanceHttpReadRequest<'a>,
+        ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+            let error = match &request.kind {
+                MaintenanceHttpReadKind::Detail(_) => self.detail.clone(),
+                MaintenanceHttpReadKind::PlanDetail(_) => self.plan.clone(),
+                _ => self.generic.clone(),
+            };
+            Box::pin(async move { Err(error) })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _: MaintenanceHttpCommandRequest<'a>,
+        ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
+            let error = self.command.clone();
+            Box::pin(async move { Err(error) })
+        }
+    }
+
+    #[tokio::test]
+    async fn public_missing_work_and_plan_reads_and_commands_are_sanitized_private_passthrough() {
+        let typed = |kind: FailureKind| TypedMissing {
+            detail: BusinessError::new(kind, "MAINTENANCE_WORK_NOT_FOUND", "Synthetic work detail leak."),
+            plan: BusinessError::new(kind, "MAINTENANCE_PLAN_NOT_FOUND", "Synthetic plan detail leak."),
+            generic: BusinessError::new(kind, "SYNTHETIC_NOT_FOUND", "Synthetic generic detail leak."),
+            command: BusinessError::new(kind, "MAINTENANCE_WORK_NOT_FOUND", "Synthetic command detail leak."),
+        };
+        let target = |host: &str, slug: &str, backend: TypedMissing| MaintenanceHttpTarget {
+            host: host.into(),
+            holding_slug: slug.into(),
+            origin: format!("https://{host}"),
+            backend: std::sync::Arc::new(backend),
+        };
+        let router = maintenance_router(vec![
+            target("acme.example.test", "acme", typed(FailureKind::NotFound)),
+            target("wrong.example.test", "wrong", typed(FailureKind::Conflict)),
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let transport = |public: bool| {
+            if public {
+                "x-erpx-api-transport: public\r\n"
+            } else {
+                ""
+            }
+        };
+        let get = |host: &str, slug: &str, path: &str, public: bool| {
+            format!(
+                "GET /api/v1/holdings/{slug}/maintenance{path} HTTP/1.1\r\nHost: {host}\r\n{}Connection: close\r\n\r\n",
+                transport(public)
+            )
+        };
+        let change = r#"{"id":"missing-work","action":"complete","expectedVersion":1,"resultingCondition":"good","evidence":"Repaired","reason":"Completed repairs"}"#;
+        let post = |host: &str, slug: &str, public: bool| {
+            format!(
+                "POST /api/v1/holdings/{slug}/maintenance HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nIdempotency-Key: maintenance-missing-key\r\nContent-Type: application/json\r\n{}Connection: close\r\nContent-Length: {}\r\n\r\n{change}",
+                transport(public),
+                change.len()
+            )
+        };
+        let work_sanitized = serde_json::json!({
+            "error": {"code": "MAINTENANCE_WORK_NOT_FOUND", "message": "Maintenance record not found in this scope."}
+        });
+        for raw in [
+            get("acme.example.test", "acme", "?id=missing-work", true),
+            post("acme.example.test", "acme", true),
+        ] {
+            let (status, body) = http(addr, raw).await;
+            assert_eq!(status, 404);
+            assert_eq!(body, work_sanitized);
+            assert!(!body.to_string().contains("Synthetic"), "{body}");
+        }
+        let (status, body) = http(
+            addr,
+            get("acme.example.test", "acme", "?id=missing-work", false),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_WORK_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic work detail leak.");
+        let (status, body) = http(addr, post("acme.example.test", "acme", false)).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_WORK_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic command detail leak.");
+        let (status, body) = http(
+            addr,
+            get("acme.example.test", "acme", "/plans?id=missing-plan", true),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": {"code": "MAINTENANCE_PLAN_NOT_FOUND", "message": "Maintenance record not found in this scope."}
+            })
+        );
+        let (status, body) = http(
+            addr,
+            get("acme.example.test", "acme", "/plans?id=missing-plan", false),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_PLAN_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic plan detail leak.");
+        let (status, body) = http(addr, get("acme.example.test", "acme", "", true)).await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": {"code": "NOT_FOUND", "message": "Maintenance record not found in this scope."}
+            })
+        );
+        for raw in [
+            get("wrong.example.test", "wrong", "?id=missing-work", true),
+            post("wrong.example.test", "wrong", true),
+        ] {
+            let (status, body) = http(addr, raw).await;
+            assert_eq!(status, 409);
+            assert_eq!(body, work_sanitized);
+            assert!(!body.to_string().contains("Synthetic"), "{body}");
+        }
+        let (status, body) = http(
+            addr,
+            get("wrong.example.test", "wrong", "?id=missing-work", false),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_WORK_NOT_FOUND");
+        assert_eq!(body["error"]["message"], "Synthetic work detail leak.");
+        server.abort();
     }
 
     struct Noop;
