@@ -220,6 +220,13 @@ describe('recorded attachment-set identity threading', () => {
     expect(adapter).toContain('if (matches.length === 0 || new Set(matches.map(entry => ');
   });
 
+  it('trustedScanActor pins one company while trustedHoldingScope pins only the holding', () => {
+    const holdingScope = adapter.slice(adapter.indexOf('function trustedHoldingScope'), adapter.indexOf('function trustedScanActor'));
+    const scanActor = adapter.slice(adapter.indexOf('function trustedScanActor'), adapter.indexOf('export async function scanAttachmentNow'));
+    expect(holdingScope).not.toContain('entry.companyId');
+    expect(scanActor).toContain('entry.companyId');
+  });
+
   it('cleanupGuardContext falls back to systemActor only for the trusted system unit', () => {
     expect(adapter).toContain('if (!systemHolding || currentActor || ctx.userId || ctx.assignmentId || !validGuardId(ctx.holdingId) || !validGuardId(ctx.holdingSlug) || ctx.holdingId !== systemHolding.holdingId || ctx.holdingSlug !== systemHolding.holdingSlug) throw offlineActorError();');
     expect(adapter).not.toContain('holdingId: ctx.holdingId, holdingSlug: ctx.holdingSlug } as { systemActor: boolean;');
@@ -231,7 +238,9 @@ describe('recorded attachment-set identity threading', () => {
   });
 
   it('offline scan drain stamps a system unit instead of trusting scan facts', () => {
-    expect(adapter).toContain('if (options.offlineMigration) { const holding = trustedScanActor(options); options = { ...options, holdingId: holding.holdingId, holdingSlug: holding.holdingSlug }; return service.drainAttachmentScans(systemUnitFor(db, options), byteStore(files), attachmentId, options); }');
+    expect(adapter).toContain('if (options.offlineMigration) { const holding = trustedHoldingScope(options); options = { ...options, holdingId: holding.holdingId, holdingSlug: holding.holdingSlug }; return service.drainAttachmentScans(systemUnitFor(db, holding), byteStore(files), attachmentId, options); }');
+    expect(adapter).not.toContain('if (options.offlineMigration) { const holding = trustedScanActor(options);');
+    expect(adapter).toContain('const effective = actor !== undefined ? actor : trustedScanActor(options);');
     expect(adapter).toContain('if (options.holdingId || options.holdingSlug) { const holding = trustedHoldingScope(options); options = { ...options, holdingId: holding.holdingId, holdingSlug: holding.holdingSlug }; return service.drainAttachmentScans(systemUnitFor(db, holding), byteStore(files), attachmentId, options); }');
     expect(adapter).toContain('return service.drainAttachmentScans(unit(db), byteStore(files), attachmentId, options); }');
     expect(repository).not.toContain('facts.systemActor ? undefined : unitCompany');
