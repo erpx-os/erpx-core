@@ -1813,6 +1813,165 @@ fn workspace_revision_rollback_approvals_and_malformed_sql_document() {
 }
 
 #[test]
+fn workspace_revision_rollback_to_missing_schema_denied_pointer_unchanged() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            ws_seed_principals(&pool).await;
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, true),
+                    MenuHumanDecision::SentForReview,
+                    Some("author-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, true),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    true,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+
+            let doc1 = ws_document(1, "Shift workspace", "ext/shift-record", false, "published");
+            let doc2 = ws_document(2, "Shift boards", "ext/shift-record", false, "published");
+            ws_insert(&pool, ws_record(doc1.clone())).await.unwrap();
+            ws_insert(&pool, ws_record(doc2.clone())).await.unwrap();
+            ws_publish_doc(&pool, &doc1, &doc1, 0, "approver-1", 1_700_000_100).await;
+            ws_publish_doc(&pool, &doc1, &doc2, 1, "approver-1", 1_700_000_200).await;
+            let pointer = ws_active(&pool).await.unwrap().unwrap();
+            assert_eq!(pointer.version, 2);
+            assert_eq!(pointer.pointer_version, 2);
+
+            let original_definition: Value = sqlx::query_scalar(
+                "SELECT definition_json FROM public.supplementary_menu_published WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            let grants_before: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM public.workspace_document_activation_grants WHERE company_id=$1 AND workspace_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(WS)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            let assessments_before = assessment_count(&pool, MENU).await;
+
+            sqlx::query(
+                "UPDATE public.supplementary_menu_published \
+                 SET definition_json=jsonb_set(definition_json,'{fields}',(SELECT COALESCE(jsonb_agg(elem),'[]'::jsonb) FROM jsonb_array_elements(definition_json->'fields') AS elem WHERE elem->>'name'<>'note')) \
+                 WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let narrowed = reread_published(&pool).await.unwrap();
+            let narrowed_names: Vec<&str> =
+                narrowed.fields.iter().map(|field| field.name.as_str()).collect();
+            assert_eq!(narrowed_names, ["extra"]);
+
+            let rollback_assessment = ws_assessment(&pool, &doc2, &doc1).await;
+            assert!(rollback_assessment.contains(WorkspaceImpactReason::VersionNotAdvancing));
+            assert!(
+                rollback_assessment
+                    .routes
+                    .iter()
+                    .any(|route| route.kind == ApprovalRouteKind::Organization)
+            );
+            let rollback_decision = rollback_assessment.decide(
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+            );
+            let err = ws_rollback(
+                &pool,
+                ws_request(COMPANY, 1, 2, rollback_decision, "approver-1", 1_700_000_300),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(ws_code(&err), "WORKSPACE_DOCUMENT_UNKNOWN_FIELD");
+            let pointer = ws_active(&pool).await.unwrap().unwrap();
+            assert_eq!(pointer.version, 2);
+            assert_eq!(pointer.pointer_version, 2);
+            let grants_after: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM public.workspace_document_activation_grants WHERE company_id=$1 AND workspace_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(WS)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(grants_after, grants_before);
+            assert_eq!(assessment_count(&pool, MENU).await, assessments_before);
+
+            let original_json = serde_json::to_string(&original_definition).unwrap();
+            sqlx::query(
+                "UPDATE public.supplementary_menu_published SET definition_json=$3::jsonb WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .bind(&original_json)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let restored = reread_published(&pool).await.unwrap();
+            let restored_names: Vec<&str> =
+                restored.fields.iter().map(|field| field.name.as_str()).collect();
+            assert!(restored_names.contains(&"note"));
+
+            let rollback_decision = ws_assessment(&pool, &doc2, &doc1)
+                .await
+                .decide(
+                    MenuHumanDecision::PublishApproved,
+                    Some("approver-1".to_owned()),
+                );
+            let applied = ws_rollback(
+                &pool,
+                ws_request(
+                    COMPANY,
+                    1,
+                    2,
+                    rollback_decision,
+                    "approver-1",
+                    1_700_000_400,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(applied.decision, MenuHumanDecision::PublishApproved);
+            assert_eq!(applied.assessment.baseline_version, 2);
+            assert_eq!(applied.assessment.candidate_version, 1);
+            let pointer = ws_active(&pool).await.unwrap().unwrap();
+            assert_eq!(pointer.version, 1);
+            assert_eq!(pointer.pointer_version, 3);
+        })
+    });
+}
+
+#[test]
 fn workspace_revision_same_actor_forged_actor_unknown_principal_and_sql_bypass_denied() {
     with_database(|pool| {
         Box::pin(async move {
