@@ -58,16 +58,66 @@ const ciImpact = (mode: ImpactResult["mode"], suites: Suite[] = [], changed: Imp
 
 it("retains the declared complete recovery fixture through catalogue regeneration without widening ordinary suites",()=>{
   const slots=['CONTROL_DB','CONTROL_READ_DB','H001_DB','H001_READ_DB','H002_DB','H002_READ_DB','H003_DB','H003_READ_DB'];
+  const h001=['CONTROL_DB','H001_DB','H001_READ_DB'];
   const source=`export const postgresFixtureSlots=${JSON.stringify(slots)} as const; const db=env.H001_DB; Object.entries(env);`;
   expect(inferPostgresProfile(['tests/integration/shared.evidence/engineering-recovery.test.ts'],[source]))
     .toEqual({mode:'raw',slots,migratedSlots:[]});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],['applyMigrations(env.H001_DB,env.STAFF_TEST_MIGRATIONS);']))
+    .toEqual({mode:'template',slots:h001,migratedSlots:['H001_DB']});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],['const db=env.H001_DB; applyMigrations(db,env.STAFF_TEST_MIGRATIONS);']))
+    .toEqual({mode:'template',slots:h001,migratedSlots:['H001_DB']});
   expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],['env.H001_DB; STAFF_TEST_MIGRATIONS']))
-    .toEqual({mode:'template',slots:['CONTROL_DB','H001_DB','H001_READ_DB'],migratedSlots:['H001_DB']});
+    .toEqual({mode:'raw',slots:h001,migratedSlots:[]});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],['env.H001_DB; applyMigrations(db,env.STAFF_TEST_MIGRATIONS);']))
+    .toEqual({mode:'raw',slots:h001,migratedSlots:[]});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],['db=env.H001_DB; db=env.H002_DB; applyMigrations(db,env.STAFF_TEST_MIGRATIONS);']))
+    .toEqual({mode:'raw',slots:['CONTROL_DB','H001_DB','H001_READ_DB','H002_DB','H002_READ_DB'],migratedSlots:[]});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],['env.H001_DB; env.H002_DB; applyMigrations(env.H001_DB,env.STAFF_TEST_MIGRATIONS);']))
+    .toEqual({mode:'template',slots:['CONTROL_DB','H001_DB','H001_READ_DB','H002_DB','H002_READ_DB'],migratedSlots:['H001_DB']});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],['applyMigrations(env.H001_DB,env.STAFF_TEST_MIGRATIONS); DROP TABLE IF EXISTS hr_payroll_runs; CREATE TABLE hr_payroll_runs(id TEXT);']))
+    .toEqual({mode:'raw',slots:h001,migratedSlots:[]});
+  for(const dynamic of ['({...env});','Object.entries(env);','env[slotName];'])
+    expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],[`env.H001_DB; applyMigrations(env.H001_DB,env.STAFF_TEST_MIGRATIONS); ${dynamic}`]))
+      .toEqual({mode:'template',slots,migratedSlots:['H001_DB']});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],[`export const postgresFixtureSlots=${JSON.stringify(['CONTROL_DB','H001_DB'])} as const; {...env}; applyMigrations(env.H001_DB,env.STAFF_TEST_MIGRATIONS);`]))
+    .toEqual({mode:'template',slots:h001,migratedSlots:['H001_DB']});
   for(const declared of [['CONTROL_DB','LIVE_DB'],['H001_DB','H001_DB'],[]])
     expect(()=>inferPostgresProfile(['recovery.test.ts'],[`export const postgresFixtureSlots=${JSON.stringify(declared)} as const;`]))
       .toThrow('INVALID_DECLARED_POSTGRES_FIXTURE_SLOTS');
   expect(()=>inferPostgresProfile(['recovery.test.ts'],['export const postgresFixtureSlots=unknownRuntimeSlots(); env.H001_DB;']))
     .toThrow('INVALID_DECLARED_POSTGRES_FIXTURE_SLOTS');
+});
+
+it("resolves actual fixture migration bindings without crediting unbound or ambiguous aliases",()=>{
+  const h001=['CONTROL_DB','H001_DB','H001_READ_DB'];
+  expect(inferPostgresProfile(['tests/integration/organization/member-directory.test.ts'],['await applyMigrations(env.CONTROL_DB, env.CONTROL_TEST_MIGRATIONS); await applyMigrations(env.H001_DB, env.STAFF_TEST_MIGRATIONS);']))
+    .toEqual({mode:'template',slots:h001,migratedSlots:['CONTROL_DB','H001_DB']});
+  expect(inferPostgresProfile(['tests/integration/organization/organization-access.test.ts'],[
+    `import { expenseDb as db } from "../../support/helpers/expense-fixture"; beforeAll(async () => { await applyMigrations(db, env.STAFF_TEST_MIGRATIONS); });`,
+    `export const expenseDb = env.H001_DB, key = () => crypto.randomUUID();`,
+  ])).toEqual({mode:'template',slots:h001,migratedSlots:['H001_DB']});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],[
+    `import { expenseDb as db } from "../../support/helpers/expense-fixture"; applyMigrations(db, env.STAFF_TEST_MIGRATIONS);`,
+    `export const expenseDb = env.H001_DB;`,
+    `export const expenseDb = env.H002_DB;`,
+  ])).toEqual({mode:'raw',slots:['CONTROL_DB','H001_DB','H001_READ_DB','H002_DB','H002_READ_DB'],migratedSlots:[]});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],[
+    `import { expenseDb as db } from "../../support/helpers/expense-fixture"; applyMigrations(db, env.STAFF_TEST_MIGRATIONS);`,
+    `const expenseDb = env.H001_DB;`,
+  ])).toEqual({mode:'raw',slots:h001,migratedSlots:[]});
+  expect(inferPostgresProfile(['tests/integration/operations/staff-task-alerts.test.ts'],[`const db = env.H001_DB; await applyMigrations(db, (env as typeof env & { STAFF_TEST_MIGRATIONS: TestMigration[] }).STAFF_TEST_MIGRATIONS);`]))
+    .toEqual({mode:'template',slots:h001,migratedSlots:['H001_DB']});
+  const socialBeta=`const db = env.H001_DB,\n  control = env.CONTROL_DB;\nawait applyMigrations(db, env.STAFF_TEST_MIGRATIONS as TestMigration[]);\nawait applyMigrations(\n  env.H002_DB,\n  env.STAFF_TEST_MIGRATIONS as TestMigration[],\n);\nawait applyMigrations(\n  control,\n  env.CONTROL_TEST_MIGRATIONS as TestMigration[],\n);`;
+  expect(inferPostgresProfile(['tests/integration/collaboration/social-beta.test.ts'],[socialBeta]))
+    .toEqual({mode:'template',slots:['CONTROL_DB','H001_DB','H001_READ_DB','H002_DB','H002_READ_DB'],migratedSlots:['CONTROL_DB','H001_DB','H002_DB']});
+  expect(inferPostgresProfile(['tests/integration/shared.commands/business-commands.test.ts'],[
+    `await applyMigrations(env.H001_DB, env.STAFF_TEST_MIGRATIONS);`,
+    `await db.exec("CREATE TABLE business_fixture(id TEXT PRIMARY KEY,version BIGINT,amount BIGINT)");`,
+  ])).toEqual({mode:'raw',slots:h001,migratedSlots:[]});
+  expect(inferPostgresProfile(['tests/integration/finance/finance-close-reconciliation.test.ts'],[`const db=env.H001_DB; await applyMigrations(db,[...env.STAFF_TEST_MIGRATIONS,{name:"0254_finance_close_reconciliations",track:"holding-write"}]);`]))
+    .toEqual({mode:'template',slots:h001,migratedSlots:['H001_DB']});
+  expect(inferPostgresProfile(['tests/integration/ordinary.test.ts'],[`const db=env.H001_DB; await applyMigrations(db,[{name:"0001_baseline",track:"holding-write"}]);`]))
+    .toEqual({mode:'raw',slots:h001,migratedSlots:[]});
 });
 
 it("kills and reaps an owned timed-out operator group including its real descendant",async()=>{
@@ -449,7 +499,9 @@ describe("test selection contracts", () => {
   });
   it("discovers and validates the complete checked-in catalogue", () => {
     const actual = loadCatalogue();
-    expect(actual.modules).toHaveLength(33);
+    const registered=(JSON.parse(readFileSync(join(repositoryRoot,"platform/catalogue/src/module-registry.json"),"utf8")) as {id:string}[]).map(module=>module.id).sort();
+    expect([...actual.modules].sort()).toEqual(registered);
+    expect(new Set(actual.modules).size).toBe(actual.modules.length);
     const malformed = {...actual,suites:[{...actual.suites[0],files:undefined}]} as unknown as Catalogue;
     expect(() => validateCatalogue(malformed)).toThrow(`INVALID_TEST_SUITE:${actual.suites[0].id}`);
     expect(actual.suites.filter(suite => suite.lane === "provider").every(suite => !!suite.provider?.required.length)).toBe(true);
