@@ -2336,6 +2336,176 @@ async fn probe_product(
     1
 }
 
+async fn verify_reciprocal_product_roles(admin: &mut PgConnection, socket: &Path, port: u16) {
+    let pair = [
+        ("finance", "erpx_probe_finance_app"),
+        ("crm", "erpx_probe_crm_app"),
+    ];
+    for (product, role) in pair {
+        assert!(
+            canonical_product_modules(product).is_some(),
+            "reciprocal role {role} must be a canonical product"
+        );
+    }
+    let roles: Vec<String> = pair.iter().map(|(_, role)| (*role).to_owned()).collect();
+    let found = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pg_roles WHERE rolname = ANY($1) AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolbypassrls",
+    )
+    .bind(roles)
+    .fetch_one(&mut *admin)
+    .await
+    .expect("reciprocal product roles must be queryable");
+    assert_eq!(
+        found, 2,
+        "both existing reciprocal product roles must be provisioned login roles"
+    );
+    let token = token();
+    let mut names = Vec::new();
+    let mut leases = Vec::new();
+    for (slot, (_, role)) in pair.iter().enumerate() {
+        let suffix = if slot == 0 { "a" } else { "b" };
+        let name = format!("erpx_probe_roles_{suffix}_{token}");
+        assert!(
+            name.len() <= 63,
+            "reciprocal database name must fit identifier limits"
+        );
+        let lease = format!("erpx-product-probe-roles:{token}:{suffix}");
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE DATABASE {} OWNER {} TEMPLATE template0",
+            qident(&name),
+            qident(MIGRATION)
+        )))
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "REVOKE CONNECT ON DATABASE {} FROM PUBLIC; GRANT CONNECT,TEMPORARY ON DATABASE {} TO {}; COMMENT ON DATABASE {} IS {}",
+            qident(&name),
+            qident(&name),
+            qident(*role),
+            qident(&name),
+            qlit(&lease)
+        )))
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        names.push(name);
+        leases.push(lease);
+    }
+    let mut migration_pools = Vec::new();
+    for ((product, role), name) in pair.iter().zip(&names) {
+        let pool = connect_pool(
+            &DatabaseConfig::from_options(options(socket, port, MIGRATION, name)).unwrap(),
+            PoolLimits {
+                max_connections: 2,
+                acquire_timeout: Duration::from_secs(10),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE arch03_role_sentinel (label text NOT NULL)")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO arch03_role_sentinel VALUES ($1)")
+            .bind(format!("arch03-{product}-sentinel"))
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "REVOKE ALL ON TABLE arch03_role_sentinel FROM PUBLIC; GRANT USAGE ON SCHEMA public TO {}; GRANT SELECT ON TABLE arch03_role_sentinel TO {}",
+            qident(*role),
+            qident(*role)
+        )))
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        migration_pools.push(pool);
+    }
+    for (role, name, want) in [
+        (pair[0].1, &names[0], true),
+        (pair[1].1, &names[0], false),
+        (pair[0].1, &names[1], false),
+        (pair[1].1, &names[1], true),
+    ] {
+        let can: bool = sqlx::query_scalar::<_, bool>(
+            "SELECT has_database_privilege($1, $2, 'CONNECT')",
+        )
+        .bind(role)
+        .bind(name)
+        .fetch_one(&mut *admin)
+        .await
+        .expect("reciprocal database privilege must be queryable");
+        assert_eq!(
+            can, want,
+            "reciprocal CONNECT privilege for {role} on {name} must be {want}"
+        );
+    }
+    for (index, pool) in migration_pools.iter().enumerate() {
+        for (role, want) in [(pair[0].1, index == 0), (pair[1].1, index == 1)] {
+            let can: bool = sqlx::query_scalar::<_, bool>(
+                "SELECT has_table_privilege($1, 'arch03_role_sentinel', 'SELECT')",
+            )
+            .bind(role)
+            .fetch_one(pool.raw())
+            .await
+            .expect("reciprocal table privilege must be queryable");
+            assert_eq!(
+                can, want,
+                "reciprocal SELECT privilege for {role} on {} must be {want}",
+                names[index]
+            );
+        }
+    }
+    let mut app_pools = Vec::new();
+    for ((product, role), name) in pair.iter().zip(&names) {
+        let pool = connect_pool(
+            &DatabaseConfig::from_options(options(socket, port, *role, name)).unwrap(),
+            PoolLimits {
+                max_connections: 2,
+                acquire_timeout: Duration::from_secs(10),
+            },
+        )
+        .await
+        .unwrap();
+        let label: String = sqlx::query_scalar::<_, String>("SELECT label FROM arch03_role_sentinel")
+            .fetch_one(pool.raw())
+            .await
+            .expect("own reciprocal sentinel must be readable");
+        assert_eq!(
+            label,
+            format!("arch03-{product}-sentinel"),
+            "own reciprocal sentinel must match {product}"
+        );
+        app_pools.push(pool);
+    }
+    for index in 0..2 {
+        let cross_role = pair[index].1;
+        let cross_name = &names[1 - index];
+        match PgConnection::connect_with(&options(socket, port, cross_role, cross_name)).await {
+            Ok(_) => panic!("reciprocal role {cross_role} must not connect to {cross_name}"),
+            Err(error) => {
+                assert!(
+                    error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501")
+                        || error.to_string().contains("permission denied"),
+                    "reciprocal cross connect {cross_role} to {cross_name} must be denied: {error:?}"
+                );
+            }
+        }
+    }
+    for pool in app_pools {
+        pool.close().await;
+    }
+    for pool in migration_pools {
+        pool.close().await;
+    }
+    drop_db(&mut *admin, &names[0], &leases[0]).await;
+    drop_db(&mut *admin, &names[1], &leases[1]).await;
+    println!(
+        "PRODUCT_ROLES_RECIPROCAL products=finance,crm own=ok cross_connect=denied cross_table=denied"
+    );
+}
+
 async fn drop_db(admin: &mut PgConnection, name: &str, lease: &str) {
     let ownership = sqlx::query(
         "SELECT pg_get_userbyid(datdba)::text AS owner,shobj_description(oid,'pg_database') AS lease FROM pg_database WHERE datname=$1",
@@ -2517,6 +2687,7 @@ fn inner_probe() {
             products.len(),
             "every selected product must complete exactly one confirmed lifecycle restore"
         );
+        verify_reciprocal_product_roles(&mut admin, &socket, port).await;
         println!(
             "PRODUCT_PROBE_DONE products={} count={}",
             products.join(","),

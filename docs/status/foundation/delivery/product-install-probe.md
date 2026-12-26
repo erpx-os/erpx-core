@@ -462,3 +462,399 @@ included.
   working-tree evidence over `cea822666c..0cdd32b443` (209.24s
   unattributed to any committed SHA, per above), pending that
   fingerprint-bound rerun.
+
+### ARCH03 isolation contract (decision recorded; not a pass)
+
+Appended decision record only; all previous evidence above is
+preserved unchanged. Basis: `.scratch/dev/v41/close734/role-proof.md`
+(ARCH-03 #92 `.1`/`.2` inventory at HEAD
+`ee2c5f43367b83fc40b4a6e89c913adabb4ce856`). Recording HEAD is
+`0fbf5b66a92eed04776784332bc5c000bc793db2`; the role-proof lines were
+not re-verified at this HEAD for this documentation task. No Cargo,
+database, service, test, board, Git, or GitHub command was invoked
+to record this subsection (read-only file reads and `git rev-parse`/
+`git status` for the granted path only). No pass is claimed here.
+
+Explicit decision — two separate trust rules, neither substitutes
+for the other:
+
+- Signed-manifest service (`platform/composition/src/product_service.rs`):
+  when `--database-manifest` is supplied, startup must verify the
+  live database role and identity, not only the manifest text.
+  The expected pair is derived from the manifest (`product_role`
+  from the `databases[<holding>_<company>_<product>_DB]` URL);
+  `verify_startup_database` connects and proves the live session
+  (`current_database`/`current_user`, rejecting privileged
+  principals) via `session_isolated`, failing with
+  `PRODUCT_API_DATABASE_IDENTITY_MISMATCH` on any mismatch, and a
+  missing own key fails with
+  `PRODUCT_API_PRODUCT_DATABASE_REQUIRED` rather than borrowing
+  the holding database. With no manifest there is no data pool:
+  the service starts unready with no database pool (readiness
+  unavailable), never a silent shared/holding pool.
+- Private-development composition
+  (`platform/composition/src/private_development_api.rs` ->
+  `platform/composition/src/runtime_database.rs`): a separate,
+  config-time trusted-resolution policy. Database and role names
+  are derived (`erpx_dev_<holding>_<product>` and
+  `<database>_app`), never taken from the entry, and the exact
+  loopback policy applies (host `127.0.0.1`, port `5432`, exact
+  userinfo/path, no query/fragment or encoded credentials).
+  This is a local trusted-names/loopback policy only; it has no
+  live-session privileged/identity proof and must not be read as
+  the signed-service live check, nor vice versa.
+- Isolated mode must fail closed in both: an unconfigured product
+  in isolated mode is an error
+  (`SCOPED_PRODUCT_DATABASE_REQUIRED`), never a fallback to the
+  shared holding pool (`Ok(legacy)`/`Ok(None)`), and an empty
+  `product_databases` document is rejected in that mode. Per
+  role-proof at its HEAD this fail-closed isolated wiring did
+  not yet exist (no isolated switch; unconfigured products fell
+  back silently; the dirty WIP resolver was unwired
+  `dead_code`), so this contract is recorded as the required
+  decision, not as implemented proof. Live provisioned private-dev
+  product databases also did not exist in that inventory
+  (synthetic-URL proof only).
+
+Real pending checks (none run for this record; run at the final
+integrated SHA and attach literal results before any ARCH-03
+`.1`/`.2` tick):
+
+- Lib: `cargo test -p erpx-platform-composition --lib scoped_product`,
+  `--lib require_scoped_product_database`, and with
+  `--features private-development-api`: `selected_product_pool`,
+  `selected_scoped_product_pool`,
+  `scoped_pos_pms_databases_require_direct_development_bindings`,
+  `crm_finance_pos_pools_select_product_databases`,
+  `people_payroll_pool_selects_people_not_finance`,
+  `finance_owner_write_pool_selects_finance_database`,
+  `test_profile_accepts_exact_pos_product_database_and_local_health`.
+- Bin: `cargo test -p erpx-platform-composition --bin erpx-server
+  startup_db`, `install_db`, `product_db_key`,
+  `startup_session_requires_exact_database_role_and_unprivileged_principal`,
+  `install_session_uses_exact_product_role_and_rejects_privileged_owner`,
+  `hyphen_boundary_cannot_reuse_canonical_product_database`,
+  `ambiguous_company_encodings_never_reuse_another_companys_database`.
+- WIP-only, after wiring/commit:
+  `cargo test -p erpx-platform-composition --lib
+  resolve_scoped_product_database_fails_closed_in_isolated_mode`.
+- Re-verify role-proof line inventory at the integrated HEAD,
+  refresh live #92 before any status transition, and keep
+  ARCH-03.3 (cross-role table-read proof) separate. Until the
+  isolated wiring passes these checks, ARCH-03.2 is not closable
+  and no acceptance, release, deployment, or board-closure
+  credit is claimed by this subsection.
+
+Next action: lead to dispatch the isolated-flag wiring through
+`resolve_product_pool`/`selected_product_pool`/
+`selected_scoped_product_pool` (rejecting empty
+`product_databases` in isolated mode), then run the exact checks
+above at the integrated SHA.
+
+### ARCH03 #92 closure evidence (1384af7665, 2026-12-27)
+
+Appended closure record; all previous evidence and the decision
+record above are preserved unchanged as dated history. The stale
+pending text in that decision record — isolated wiring not yet
+present, checks not run, ARCH-03.2 not closable, next action to
+dispatch the wiring — is superseded by this section: the wiring
+is committed at the binding SHA below and the listed checks have
+run, with results recorded here. No Cargo, database, service,
+test, board, or Git/GitHub mutation was invoked to record this
+subsection; only read-only file reads, read-only `git show` /
+`git grep` / `git diff` at the binding SHA, and SHA-256 re-reads
+were used. Only this granted file was written. No secrets,
+private hosts, customer data, or raw logs are included.
+
+Binding implementation verified at
+`1384af766506388f58aa8f29e8f7d9709f4a1012` (`[skip ci] Fail closed
+for isolated product database bindings`, 2026-12-27 00:49:30
++0700; HEAD at recording). Against
+`9f4c10303b132b30bc79a5c7b57c67914f082f51` it changes exactly
+three paths (708 insertions, 83 deletions combined):
+
+- `platform/composition/src/runtime_database.rs`
+- `platform/composition/src/private_development_api.rs`
+- `platform/composition/src/native_lane_mounts.rs`
+
+Exact explicit config (private-development composition):
+
+- Flag: per-holding `product_databases_isolated: Option<bool>`
+  (`private_development_api.rs:259` at the binding SHA).
+  `is_isolated()` (line 1456) returns the explicit value, or
+  `!product_databases.is_empty()` when unset, so configured
+  bindings imply isolated mode.
+- Parse validation rejects isolated-with-empty-bindings and
+  explicit-false-with-bindings with
+  `SCOPED_PRODUCT_DATABASE_INVALID`, and rejects any
+  `product_databases` outside Development/Test profiles.
+- Resolution: `resolved_scoped_product_database` (binding SHA
+  line 1607) derives `erpx_dev_<tenant>_<product>` and
+  `<database>_app` — never taken from the entry — finds the
+  explicit binding by product scope in `product_databases`,
+  and calls `resolve_scoped_product_database(selection,
+  configured.is_isolated(), tenant, product, &database, &role)`.
+- `resolve_scoped_product_database` (`runtime_database.rs:552`):
+  isolated mode delegates to the exact requirement (missing
+  selection → `SCOPED_PRODUCT_DATABASE_REQUIRED`); non-isolated
+  missing selection returns `Ok(None)` (legacy path), while a
+  present selection must still match exactly.
+- `require_scoped_product_database` (`runtime_database.rs:525`):
+  scope must equal `configured(tenant, product, database, role)`
+  and the durable identity must match exactly (database, role,
+  `database_name`), else `SCOPED_PRODUCT_DATABASE_MISMATCH`.
+- Explicit bindings parse only through exact loopback URLs
+  (the decision-record policy: host `127.0.0.1`, port `5432`,
+  exact userinfo/path, no query/fragment or encoded
+  credentials). Test-profile bindings stay a separate
+  `ResolvedScopedProductDatabase::Test` variant.
+
+Signed service vs local policy (distinction unchanged; both
+rules are now implemented, neither substitutes for the other):
+
+- Signed-manifest service (`product_service.rs`): with
+  `--database-manifest`, startup/install verify the live
+  session (`current_database`/`current_user`, privileged
+  principals rejected) via `session_isolated`; mismatch →
+  `PRODUCT_API_DATABASE_IDENTITY_MISMATCH`; missing own key →
+  `PRODUCT_API_PRODUCT_DATABASE_REQUIRED`, never borrowing the
+  holding database; no manifest → unready with no data pool.
+- Local policy above is config-time trusted resolution only:
+  derived names, exact explicit bindings, isolated fail-closed.
+  It has no live-session proof and must not be read as the
+  signed-service live check, nor vice versa.
+
+Hash binding (SHA-256, re-read at recording):
+
+- `runtime_database.rs`: committed blob at the binding SHA is
+  `159e09d4632736fecead047fd8c0e6bcca57f8e542f0dff0f945387737882738`,
+  byte-identical to the focused-test stable snapshot.
+- `product_service.rs`
+  (`18faf79ab7fba493e8e19e9c13ef7e180395c2ecc265f8f58d7f6f74966b2945`)
+  and `main.rs`
+  (`f08c774b1430d9c5dec9fd9f36983215eed958eedcc2ebbca7b28c7195e90539`)
+  are identical in the stable snapshot and at the binding SHA.
+- `private_development_api.rs`: tested working-tree snapshot
+  `5e4fc190933a60fc80611deebcff693d0815e2deab050a84eaf71d8941e574d4`
+  vs committed blob at the binding SHA
+  `95afb9011d06c665037c180b98815345f1353227c7970c09994f1b5150a9fa9a`.
+  The working-tree delta over the binding SHA is only the
+  test-profile system-notification registration (doc comment
+  plus preregistered-company pairs); no binding-resolution
+  code differs. `Cargo.lock` likewise differs by one
+  unrelated `erpx-planning-server` dependency line (tested
+  `2317d8dbf3273a10180a61d6f400c44be9354250ae39432e30b29c45f1681ac9`,
+  committed
+  `baf0bf5176157442df55252ae3decd85f6cda7e624eba88db1b979716472c897`).
+  Binding code tested is binding code committed; the deltas
+  are concurrent unrelated WIP, recorded here so the lead
+  re-confirms hashes at integration.
+
+Focused tests (ARCH03.1/.2, DB-free; `DATABASE_URL`,
+`PGDATABASE`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` unset,
+no live database contacted; run with an exclusive
+`CARGO_TARGET_DIR`, omitted here — the default target directory
+reproduces the same selection):
+
+```bash
+RUSTC_WRAPPER= cargo test --offline --locked -j2 \
+  -p erpx-platform-composition --features private-development-api \
+  --lib -- runtime_database:: development_binding_tests \
+  selected_pools scoped_product selected_product_pool \
+  selected_scoped_product_pool
+RUSTC_WRAPPER= cargo test --offline --locked -j2 \
+  -p erpx-platform-composition --features private-development-api \
+  --bin erpx-server -- startup_db install_db product_db_key \
+  startup_session_requires_exact_database_role_and_unprivileged_principal \
+  install_session_uses_exact_product_role_and_rejects_privileged_owner \
+  hyphen_boundary_cannot_reuse_canonical_product_database \
+  ambiguous_company_encodings_never_reuse_another_companys_database
+```
+
+Stable-snapshot results: lib 50 passed, 0 failed, 1 ignored
+(3204 filtered out); bin 11 passed, 0 failed, 0 ignored
+(89 filtered out); combined selected 61 passed, 0 failed.
+Attempt-1 lib exit 101 was a transient concurrent-edit compile
+failure (missing `resolve_scoped_product_database` plus two
+missing `product_databases_isolated` initializers), fixed
+in-window and superseded by the stable snapshot; attempt-1 bin
+also passed 11/11 on the mixed snapshot. No test failed in any
+run. HEAD advanced during the window; the snapshot fingerprints
+above pin exactly what was tested.
+
+Trusted isolation failure cases proven (grouped by test):
+
+- Fail-closed isolated: `resolve_scoped_product_database_fails_closed_in_isolated_mode`;
+  `require_isolated_database_fails_closed_on_missing_or_mismatch`
+  and `_rejects_forged_underlying_identity`;
+  `selected_pools_fail_closed_when_holding_isolated`;
+  `explicit_product_databases_isolated_requires_matching_bindings`;
+  `unknown_holding_fails_closed_through_selected_pools`;
+  `finance_derivative_pool_aborts_when_isolated_without_finance`;
+  `pms_pos_fails_closed_when_holding_isolated`.
+- Exactness rejection: `require_scoped_product_database_rejects_cross_binding`;
+  `scoped_product_binding_rejects_shared_fallback`;
+  `scoped_product_scope_rejects_role_mismatch_and_unknown_product`,
+  `_rejects_noncanonical_tenant`, `_rejects_identifier_overflow`,
+  `_rejects_reassigned_identical_dsn`;
+  `binding_new_rejects_configuration_username_mismatch`,
+  `_rejects_leased_database`, `_rejects_non_files_product_identity`,
+  `_requires_matching_durable_identity`;
+  `binding_require_distinct_from_rejects_alias_collisions`,
+  `_rejects_same_database`; `distinctness_rejects_truncation_collisions`;
+  `durable_session_matches_rejects_forged_owner_role`;
+  `durable_connect_rejects_identity_configuration_mismatch`;
+  `from_exact_url_rejects_alias_collisions`,
+  `_rejects_non_files_product_binding`,
+  `_rejects_options_and_encoded_credentials` (canonical scheme
+  accepted); `isolated_files_identity_rejects_non_files_database_binding`;
+  `swapped_direct_databases_are_rejected`;
+  `slotted_browser_databases_parse_and_swaps_are_rejected`;
+  `scoped_product_databases_require_direct_development_bindings`
+  and the POS/PMS variant.
+- Signed-service bin cases: startup/install sessions require
+  the exact database+role and reject privileged principals;
+  `product_db_key` normalizes holding/company/product and
+  rejects case/hyphen/underscore collisions; install rejects an
+  unknown holding even with an explicit binding, prefers the
+  explicit product database, and keeps the holding database
+  only without an explicit binding (non-isolated path);
+  startup requires a verified explicit product database, never
+  borrows another product's database when the own key is
+  missing, and hyphen-boundary / ambiguous company encodings
+  never reuse another company's database.
+- Positive exact selection: `scoped_product_binding_accepts_two_products`,
+  `_accepts_longest_valid_identity`,
+  `crm_finance_pos_pools_select_product_databases`,
+  `finance_owner_write_pool_selects_finance_database`,
+  `selected_product_pool_never_falls_back_when_configured`,
+  `same_pool_distinguishes_shared_from_independent`, leased-slot
+  binding cases, and test-profile exact POS acceptance with
+  fail-closed test bindings.
+
+Reciprocal own read, denied connect, and catalog table matrix
+(disposable-probe proof; pair finance ↔ crm):
+
+Setup inside the disposable cluster: `erpx_probe_finance_app`
+owns `erpx_probe_roles_a_<token>` and `erpx_probe_crm_app`
+owns `erpx_probe_roles_b_<token>` (`REVOKE CONNECT ... FROM
+PUBLIC`, `GRANT CONNECT,TEMPORARY` to the own role only);
+each database holds sentinel `arch03_role_sentinel(label)`
+with `REVOKE ALL ... FROM PUBLIC` and `GRANT USAGE` +
+`SELECT` to its own role only. The probe fix corrected the
+cross-connect mapping to `cross_role=pair[index].1`,
+`cross_name=names[1-index]` (previously both coordinates came
+from `1-index`, i.e. each role against its own database,
+mislabelled as a cross denial); `Ok(_)` still panics and
+`Err` is accepted only on SQLSTATE `42501` or
+`permission denied` — no check weakened, ignored, or skipped.
+
+| Role | CONNECT a / b (catalog) | SELECT own / cross (catalog) | Live own SELECT | Live cross CONNECT |
+|---|---|---|---|---|
+| `erpx_probe_finance_app` | true / false | true / false | ok (`arch03-finance-sentinel`) | denied, SQLSTATE `42501` or `permission denied` (b) |
+| `erpx_probe_crm_app` | false / true | true / false | ok (`arch03-crm-sentinel`) | denied, SQLSTATE `42501` or `permission denied` (a) |
+
+Catalog rows behind the matrix: `pg_roles` count = 2, both
+LOGIN and not superuser/createdb/createrole/bypassrls;
+`has_database_privilege(role, db, 'CONNECT')` own=true /
+cross=false in both directions;
+`has_table_privilege(role, 'arch03_role_sentinel', 'SELECT')`
+own=true / cross=false on each sentinel. Cross-table denial
+is catalog-evidenced by `has_table_privilege`; the live cross
+attempt is at CONNECT level (any success panics before table
+access). Live own reads go through real app pools in both
+directions. Completion prints
+`PRODUCT_ROLES_RECIPROCAL products=finance,crm own=ok
+cross_connect=denied cross_table=denied` unconditionally at
+the end of the check.
+
+18-family real restore (same probe run):
+
+```bash
+RUSTC_WRAPPER= cargo test --locked -j2 \
+  -p erpx-platform-composition --features existing-business \
+  --test product_install_postgres product_install_via_probe \
+  -- --nocapture
+```
+
+Run outside sandbox, PostgreSQL 18.7 bin first on `PATH`,
+`CARGO_TARGET_DIR` unset, `RUSTC_WRAPPER=` empty, all `ERPX_*`
+probe variables at count 0, private socket-only disposable
+cluster, no shared database or service touched. Exit 0:
+`1 passed; 0 failed; 0 ignored; 1 filtered out` (inner
+181.95s; elapsed 333s including 2m31s compile). HEAD moved
+during the run (`9f4c10303b...` → binding SHA above); the
+fingerprints below prove the fixed working-tree test source
+was tested with unchanged harness and migrations. Inner
+asserts `restores == products.len()` (18 selected), where
+each family returns 1 only after per-family upgrade to
+`2.0.0`, real rollback to `1.0.0` with negative, stale,
+wrong-holding, pending, and reuse denials, and restore
+integrity asserts — restored tuple equals pre-dump tuple,
+selection rows, `pg_extension` list, post-restore source
+tuple equals pre-dump tuple — all executed 18/18 before the
+reciprocal check ran. Evidence-form limit: on success the
+harness captures inner stdout, asserts exactly one
+`product install probe: PASS` line and the 18-product run
+line, then drops it, so per-family lines/digests and the
+literal cross-connect SQLSTATE are evidenced by exit 0 plus
+the in-code asserts, not by quoted log lines. Cleanup was
+verified empty before and after (no disposable cluster,
+socket, or fixture remnant).
+
+Test source hash (SHA-256, probe run): test
+`tests/integration/shared.runtime/rust-product-install-postgres.test.rs`
+after the reciprocal fix
+`c4285a37560cc55d7331bd1bd0bc0aafbfaa49ca887f28fafab6673479872d94`
+(before
+`cf035bd45add9b2d71990b3d22011f8c4d5ceebcc914d080e67228b01c7707dd`);
+harness `scripts/testing/foundation/product_install_probe.py`
+unchanged
+`9ebc73186d8a2bf017502e9350a5c4d2164db5b30d3de685fa4179bcf407cbda`;
+`migrations/` aggregate (565 files, sorted-hash)
+`6f8cc85f731e1c2330100564fdde89a69a0a86d443a91d5619ab6b4cef190937`.
+The binding commit does not include the test file: the
+reciprocal function and fix are working-tree test source over
+the binding SHA, to be integrated by the lead through the
+serialized queue.
+
+Ignored legacy fixture (distinct, not counted): the focused
+lib run's single ignored test,
+`arch03_restore_fixture_principals_reciprocal_access`, requires
+`ERPX_TEST_ADMIN_URL` with `erpx_test_restore_src` /
+`erpx_test_restore_dst` fixture roles by design and was not
+run in the DB-free runs. It is excluded from the 61-pass
+claim and is not the reciprocal proof above, which ran live
+in the disposable probe cluster. The legacy fixture remains
+unverified by this evidence until a DB-fixture grant runs it.
+
+Rollback risks (carried, still blocking broader claims):
+
+- Library rollback persists `1.0.0` while scope intentionally
+  remains `2.0.0` (only a full product-install rollback writes
+  scope); this asymmetry blocks any full
+  rollback-consistency claim from this evidence.
+- Restore `integrity_digest` covers selected catalog/data
+  metadata (non-system table row counts and data hashes,
+  columns, constraints, indexes, sequences) plus separate
+  selection-row and `pg_extension` asserts — not full
+  schema/data/ACL byte identity (see the working-tree digest
+  section above). Disposable-fixture restore does not prove
+  fidelity for pre-existing real product data on a clean
+  target.
+- Working-tree deltas over the binding SHA (test-profile
+  notification hunk, one lockfile line, and the reciprocal
+  test source) plus HEAD movement during both runs mean the
+  lead must re-confirm the recorded hashes at integration or
+  re-run the two reproducible commands above.
+
+Credit and next action: this section records ARCH03 #92
+closure evidence at lead direction — binding implementation
+at `1384af7665`, 61 focused passes, reciprocal own-read /
+denied-connect matrix, and 18/18 real restore. It claims no
+release acceptance, deployment, migration acceptance,
+CI-gate pass, or board change by itself; the binding commit
+is `[skip ci]` and broad/deferred checks remain deferred.
+Next: lead integrates the fingerprinted test source through
+the serialized queue, re-confirms hashes, and the authorized
+GitHub worker transitions #92 after remote-SHA verification.
