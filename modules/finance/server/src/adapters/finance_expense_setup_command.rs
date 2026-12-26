@@ -1482,6 +1482,9 @@ pub async fn create_expense_prerequisite(
         if kind == ExpenseSetupKind::Rate {
             let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
             let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+            repository
+                .set_actor(&actor.user_id, &actor.assignment_id)
+                .map_err(Error::from)?;
             {
                 let envelope_row = repository.envelope_mut();
                 envelope_row.operation = Some(operation.to_owned());
@@ -1506,7 +1509,6 @@ pub async fn create_expense_prerequisite(
                     json!("command"),
                     json!("receipt"),
                     json!(command.as_str()),
-                    json!(""),
                 ],
                 command.as_str(),
                 now,
