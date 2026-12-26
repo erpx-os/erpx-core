@@ -355,3 +355,11 @@ Grounds, strictly from the records above: `-02` and `-03` are integrated with st
 #### Standalone browser drive (lane 526, 2026-12-21)
 
 Lane 526 drove Finance standalone on the lane 517 bundles: all legs PASS with 0 pageerrors — home tiles (Invoices 30, Journals 50, Payments 69) with all five finance reads `200`, Journals/Bank/Invoices tabs render their lists, Finance app → Accounts renders chart rows; signed-out and post-sign-out fresh profiles denied (`401`/`403`, no data). Witnessed `-04` slices: authorized-allowed + signed-out-denied for home/journals/bank/invoices/chart reads. Still owed: J16/J17 record matrix and remaining lists, Payment/Refund tab drives, write round-trips, wrong-holding/under-privileged/revoked denials, live PostgreSQL round-trip, Blitz/viewport matrix, candidate rerun. Evidence: `.scratch/dev/ember-native/lane526/REPORT.md`.
+
+#### Verified evidence append (2026-12-26, corrected scope)
+
+Supersession scope for the entries below: the starter and invoice/payment leased-PostgreSQL evidence is real leased-database round-trip evidence; its actors are injected test actors and are not live authentication proof. The remaining adapters cited here are unit/router-level only and are not database round-trip proof. No status change is made by this append.
+
+- `8f6196d5db` — starter: real leased PostgreSQL evidence.
+- `8eb5e13b6d` — invoice/payment: real leased PostgreSQL replay and cross-company negatives. Injected actors only; live allowed/denied auth against the real gateway (signed-out, wrong-holding, under-privileged, revoked) remains unproven by this entry.
+- `c441a966dc` and `f752867ff2` — other adapters, unit/router only. Executed command form: `RUSTC_WRAPPER= cargo test --locked -p erpx-finance-server --lib` run per filter with permitted loopback; executed counts: `finance_ai_command` 7, `finance_expense_setup_command` 5, `finance_thai_document_command` 10, `finance_withholding_command` 9, `finance_refund_command` 9, `finance_consolidation_command` 9 (49 total). These counts do not establish leased PostgreSQL round-trip or live-auth proof for those adapters.
