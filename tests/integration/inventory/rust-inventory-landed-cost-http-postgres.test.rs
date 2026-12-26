@@ -8,9 +8,18 @@ use axum::{
     http::{Request, StatusCode},
 };
 use erpx_commercial_server::public::purchases::current_package_catalogue;
+use erpx_inventory_server::public::native_landed_cost_detail::{
+    LandedCostDetailTarget, router as landed_cost_detail_http_router,
+};
+use erpx_inventory_server::public::native_landed_options::{
+    LandedOptionsTarget, router as landed_options_http_router,
+};
 use erpx_platform_composition::{
     field_service_reservation_read_http::FieldServiceReadScopeHeaders,
-    inventory_landed_cost_commands::InventoryLandedCostCommand,
+    inventory_landed_cost_commands::{
+        InventoryLandedCostCommand, InventoryLandedCostDetailBackend,
+        InventoryLandedOptionsBackend,
+    },
     inventory_owner_commands_http::{
         InventoryLandedCostHttpTarget, inventory_landed_cost_http_router,
     },
@@ -73,6 +82,39 @@ async fn post(
         .header("idempotency-key", key)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn call(
+    router: &axum::Router,
+    p: &review::Prepared,
+    actor: &str,
+    method: &str,
+    path: &str,
+) -> (StatusCode, serde_json::Value) {
+    let token = if actor == "fixture-a" {
+        &p.maker_token
+    } else {
+        &p.reviewer_token
+    };
+    let request = Request::builder()
+        .method(axum::http::Method::from_bytes(method.as_bytes()).unwrap())
+        .uri(path)
+        .header("host", "acme.example.test")
+        .header("origin", "https://acme.example.test")
+        .header("cookie", format!("__Host-erpx-product={}", token.expose()))
+        .header("x-erpx-context-company", "company")
+        .header("x-erpx-context-assignment", format!("finance-{actor}"))
+        .header("x-erpx-context-revision", "7")
+        .header("x-erpx-context-assignment-version", "3")
+        .body(Body::empty())
         .unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -220,5 +262,106 @@ async fn independent_reviewer_posts_approved_landed_cost_with_journal() {
         assert_eq!(state, ("posted".into(),3,journal_id), "replay reread");
         let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id='spg397-post'").fetch_one(pool.raw()).await.unwrap();
         assert_eq!(receipts, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn mounted_get_detail_options_and_for_order_preserve_post_transition() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        seed_sources(pool, p.system.scenario.clock.now().get()).await;
+        let policy = Arc::new(review::account::fixture::account::policy());
+        let scopes = Arc::new(FieldServiceReadScopeHeaders);
+        let catalogue = Arc::new(current_package_catalogue().unwrap());
+        let holding = HoldingId::new("h001").unwrap();
+        let company = CompanyId::new("company").unwrap();
+        let clock = p.system.scenario.clock.clone();
+        let command = InventoryLandedCostCommand {
+            authorizer: p.authorizer.clone(), holding: holding.clone(),
+            company: company.clone(), catalogue: catalogue.clone(), clock: clock.clone(),
+        };
+        let detail = InventoryLandedCostDetailBackend {
+            policy: policy.clone(), scopes: scopes.clone(),
+            authorizer: p.authorizer.clone(), holding: holding.clone(),
+            company: company.clone(), catalogue: catalogue.clone(), clock: clock.clone(),
+        };
+        let options = InventoryLandedOptionsBackend {
+            policy: policy.clone(), scopes: scopes.clone(),
+            authorizer: p.authorizer.clone(), holding: holding.clone(),
+            companies: vec![company.clone()], catalogue: catalogue.clone(), clock,
+        };
+        let router = inventory_landed_cost_http_router(
+            policy.clone(), scopes.clone(),
+            vec![InventoryLandedCostHttpTarget { host: "acme.example.test".into(), holding_slug: "acme".into(), command: Arc::new(command) }],
+        ).unwrap().merge(
+            landed_cost_detail_http_router(vec![LandedCostDetailTarget { host: "acme.example.test".into(), holding_slug: "acme".into(), backend: Arc::new(detail) }]).unwrap()
+        ).merge(
+            landed_options_http_router(vec![LandedOptionsTarget { host: "acme.example.test".into(), holding_slug: "acme".into(), backend: Arc::new(options) }]).unwrap()
+        );
+        let create_body = r#"{"fulfillmentId":"receipt","costDate":"2026-11-02","description":"Freight invoice","allocationMethod":"quantity","amount":"3.00","creditAccountId":"freight"}"#;
+        let (status, created) = post(&router, &p, "fixture-a", "/api/v1/holdings/acme/landed-costs", "mounted-create", create_body).await;
+        assert_eq!(status, StatusCode::CREATED, "mounted creation: {created}");
+        let id = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["data"], serde_json::json!({"id":id,"status":"submitted","version":1}));
+        for (method, path) in [
+            ("GET", "/api/v1/holdings/acme/landed-costs".to_owned()),
+            ("GET", format!("/api/v1/holdings/acme/landed-costs/{id}/post")),
+            ("POST", format!("/api/v1/holdings/acme/landed-costs/{id}")),
+            ("POST", "/api/v1/holdings/acme/landed-costs/options/receipt".to_owned()),
+            ("POST", "/api/v1/holdings/acme/landed-costs/for-order/purchase".to_owned()),
+        ] {
+            let (status, refused) = call(&router, &p, "fixture-a", method, &path).await;
+            assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}: {refused}");
+        }
+        let state: (String,i64) = sqlx::query_as("SELECT status,version FROM inventory_landed_costs WHERE id=$1").bind(&id).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(state, ("submitted".into(),1), "cross-method refusal must preserve state");
+        let (status, detail) = call(&router, &p, "fixture-a", "GET", &format!("/api/v1/holdings/acme/landed-costs/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "mounted detail: {detail}");
+        assert_eq!(detail["data"]["cost"]["id"], id.as_str());
+        assert_eq!(detail["data"]["cost"]["status"], "submitted");
+        assert_eq!(detail["data"]["cost"]["fulfillment_number"], "GR1");
+        assert_eq!(detail["data"]["cost"]["order_id"], "purchase");
+        assert_eq!(detail["data"]["cost"]["order_number"], "PO1");
+        assert_eq!(detail["data"]["cost"]["warehouse_name"], "Warehouse");
+        assert_eq!(detail["data"]["cost"]["amount_minor"], 300);
+        assert_eq!(detail["data"]["cost"]["credit_account_id"], "freight");
+        assert_eq!(detail["data"]["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["data"]["lines"][0]["product_id"], "product");
+        assert_eq!(detail["data"]["lines"][0]["sku"], "P1");
+        assert_eq!(detail["data"]["lines"][0]["allocated_minor"], 300);
+        assert_eq!(detail["data"]["lots"], serde_json::json!([]));
+        assert_eq!(detail["data"]["events"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["data"]["events"][0]["action"], "submitted");
+        let (status, options) = call(&router, &p, "fixture-a", "GET", "/api/v1/holdings/acme/landed-costs/options/receipt").await;
+        assert_eq!(status, StatusCode::OK, "mounted options: {options}");
+        assert_eq!(options["data"]["fulfillment"]["id"], "receipt");
+        assert_eq!(options["data"]["fulfillment"]["number"], "GR1");
+        assert_eq!(options["data"]["fulfillment"]["order_number"], "PO1");
+        assert_eq!(options["data"]["fulfillment"]["branch_id"], "branch");
+        assert_eq!(options["data"]["fulfillment"]["warehouse_id"], "warehouse");
+        assert_eq!(options["data"]["fulfillment"]["currency"], "THB");
+        assert_eq!(options["data"]["fulfillment"]["chart_id"], "chart");
+        assert_eq!(options["data"]["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(options["data"]["accounts"][0]["id"], "freight");
+        assert_eq!(options["data"]["accounts"][0]["category"], "expense");
+        assert_eq!(options["data"]["blocker"], serde_json::Value::Null);
+        let (status, for_order) = call(&router, &p, "fixture-a", "GET", "/api/v1/holdings/acme/landed-costs/for-order/purchase").await;
+        assert_eq!(status, StatusCode::OK, "mounted for-order: {for_order}");
+        assert_eq!(for_order["data"].as_array().unwrap().len(), 1);
+        assert_eq!(for_order["data"][0]["id"], id.as_str());
+        assert_eq!(for_order["data"][0]["fulfillment_id"], "receipt");
+        assert_eq!(for_order["data"][0]["status"], "submitted");
+        let (status, approved) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/approve"), "mounted-approve", r#"{"expectedVersion":1,"reason":"Independent freight review"}"#).await;
+        assert_eq!(status, StatusCode::OK, "mounted approve: {approved}");
+        assert_eq!(approved["data"], serde_json::json!({"id":id,"status":"approved","version":2,"journalId":null}));
+        let (status, posted) = post(&router, &p, "fixture-b", &format!("/api/v1/holdings/acme/landed-costs/{id}/post"), "mounted-post", r#"{"expectedVersion":2,"reason":"Post reviewed freight"}"#).await;
+        assert_eq!(status, StatusCode::OK, "mounted post: {posted}");
+        let journal_id = posted["data"]["journalId"].as_str().unwrap().to_owned();
+        assert_eq!(posted["data"], serde_json::json!({"id":id,"status":"posted","version":3,"journalId":journal_id}));
+        let (status, detail) = call(&router, &p, "fixture-a", "GET", &format!("/api/v1/holdings/acme/landed-costs/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "mounted detail after post: {detail}");
+        assert_eq!(detail["data"]["cost"]["status"], "posted");
+        assert_eq!(detail["data"]["cost"]["journal_id"], journal_id.as_str());
     }).await;
 }
