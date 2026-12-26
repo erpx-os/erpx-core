@@ -681,4 +681,20 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn orphan_present_probe_is_a_text_executable_read() {
+        let statement =
+            crate::domain::files_wave1b::sql(crate::domain::files_wave1b::RD_FILES_ORPHAN_PRESENT)
+                .expect("owner statement");
+        assert_eq!(
+            statement,
+            "SELECT to_regclass('attachment_orphan_preservations')::text present"
+        );
+        assert!(PgFilesPlanExecutor::executes_read(
+            crate::domain::files_wave1b::RD_FILES_ORPHAN_PRESENT,
+            statement
+        ));
+        assert_eq!(pg_sql(statement, 0).expect("zero binds"), statement);
+    }
 }

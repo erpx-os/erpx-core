@@ -51,8 +51,8 @@ mod tests {
         for (sql, hash, len, selects) in [
             (
                 preservation_present(),
-                "9022c17669f8f302c5338cff0b0ced7b493c81e7e77de316e1fced2f6f7b8a9e",
-                61,
+                "00a8a550623dadae35f685da5b47f32401365183201160d802ce3a6c1a5709dd",
+                67,
                 1,
             ),
             (

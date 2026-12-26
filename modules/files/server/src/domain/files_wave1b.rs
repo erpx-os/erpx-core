@@ -568,7 +568,7 @@ pub const RD_FILES_RECONCILE_STORED_LEDGER: &str = "RD_FILES_RECONCILE_STORED_LE
 const SQL_RD_FILES_RECONCILE_STORED_LEDGER: &str = "SELECT 1 FROM attachment_storage_ledger WHERE company_id=$1 AND attachment_id=$2 AND variant=$3 AND object_key=$4 AND bytes=$5 AND state='stored'"; // binds=5
 pub const RD_FILES_ORPHAN_PRESENT: &str = "RD_FILES_ORPHAN_PRESENT";
 const SQL_RD_FILES_ORPHAN_PRESENT: &str =
-    "SELECT to_regclass('attachment_orphan_preservations') present"; // binds=0
+    "SELECT to_regclass('attachment_orphan_preservations')::text present"; // binds=0
 pub const RD_FILES_ORPHAN_PRESERVED: &str = "RD_FILES_ORPHAN_PRESERVED";
 const SQL_RD_FILES_ORPHAN_PRESERVED: &str = "SELECT p.* FROM attachment_orphan_preservations p WHERE EXISTS(SELECT 1 FROM attachment_orphan_preservation_events e WHERE e.preservation_id=p.id AND e.event_kind='preserved') AND NOT EXISTS(SELECT 1 FROM attachment_orphan_preservation_events e WHERE e.preservation_id=p.id AND e.event_kind='restored')"; // binds=0
 pub const RD_FILES_RECONCILE_PUBLICATION_ROWS: &str = "RD_FILES_RECONCILE_PUBLICATION_ROWS";
