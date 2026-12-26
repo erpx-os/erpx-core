@@ -23,25 +23,39 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {FlowView,FlowStep} from "@erpx/platform-shared-ui/lib/flow";
 import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 const actor:WorkContext={userId:'owner',name:'Owner',email:'owner@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['operations'],assignments:[],workspaces:[]};
+type GuardDescriptor={kind:string;values:readonly unknown[]};
 describe('Workflow authority assertion composition',()=>{
  const db={prepare:()=>({bind:()=>({}) as SqlStatement})} as unknown as SqlDatabase;
- test('requires an explicit assertion port and keeps independently composed callers isolated',()=>{
+ const port=()=>({}) as SqlStatement;
+ test('requires an explicit assertion port and keeps independently composed guard descriptors isolated',()=>{
   expect(()=>createWorkflowCommandGuards(undefined as unknown as WorkflowAssertionPort)).toThrow('WORKFLOW_ASSERTION_PORT_REQUIRED');
-  const a=vi.fn<WorkflowAssertionPort>(()=>({}) as SqlStatement),b=vi.fn<WorkflowAssertionPort>(()=>({}) as SqlStatement),first=createWorkflowCommandGuards(a),second=createWorkflowCommandGuards(b);
-  first.workflowAssignmentGuard(db,actor,'first');second.workflowAssignmentGuard(db,{...actor,userId:'other'},'second');
-  expect(a).toHaveBeenCalledTimes(1);expect(b).toHaveBeenCalledTimes(1);
-  expect(a.mock.calls[0].slice(0,3)).toEqual([db,'first','assignment']);expect(b.mock.calls[0].slice(0,3)).toEqual([db,'second','assignment']);
-  expect(a.mock.calls[0][4]).toEqual(['assignment','owner','holding_owner','company',null,null]);expect(b.mock.calls[0][4]?.[1]).toBe('other');
+  const a=vi.fn<WorkflowAssertionPort>(port),b=vi.fn<WorkflowAssertionPort>(port),first=createWorkflowCommandGuards(a),second=createWorkflowCommandGuards(b);
+  const firstGuard=first.workflowAssignmentGuard(db,actor,'first') as unknown as GuardDescriptor;
+  const secondGuard=second.workflowAssignmentGuard(db,{...actor,userId:'other'},'second') as unknown as GuardDescriptor;
+  expect(a).not.toHaveBeenCalled();expect(b).not.toHaveBeenCalled();
+  expect(firstGuard).not.toBe(secondGuard);
+  expect(firstGuard.kind).toBe('pc_workflow_assignment_guard');expect(secondGuard.kind).toBe('pc_workflow_assignment_guard');
+  expect(firstGuard.values).toEqual(['assignment','owner','holding_owner','company',null,null]);
+  expect(secondGuard.values).toEqual(['assignment','other','holding_owner','company',null,null]);
  });
- test('emits fresh captured session/revision/version guards through the supplied port without retaining actor state',()=>{
-  const assertion=vi.fn<WorkflowAssertionPort>(()=>({}) as SqlStatement),guards=createWorkflowCommandGuards(assertion);
+ test('emits fresh captured session/revision/version guard descriptors without retaining actor state',()=>{
+  const assertion=vi.fn<WorkflowAssertionPort>(port),guards=createWorkflowCommandGuards(assertion);
   expect(guards.workflowWorkContextGuards(db,actor,'legacy')).toEqual([]);expect(assertion).not.toHaveBeenCalled();
   const current={...actor,authority:{sessionId:'session',revision:4,assignmentVersion:7}};
-  expect(guards.workflowWorkContextGuards(db,current,'one')).toHaveLength(4);
-  expect(assertion.mock.calls[0][4]).toEqual(['session','company','owner','assignment',4,7]);
-  expect(assertion.mock.calls[1][3]).toContain('a.revoked_at IS NULL');expect(assertion.mock.calls[1][3]).toContain('clock_timestamp()');
-  guards.workflowWorkContextGuards(db,{...current,authority:{...current.authority,revision:5,assignmentVersion:8}},'two');
-  expect(assertion.mock.calls[2][4]).toEqual(['session','company','owner','assignment',5,8]);expect(assertion.mock.calls[2][1]).toBe('two');
+  const emitted=guards.workflowWorkContextGuards(db,current,'one');
+  expect(emitted).toHaveLength(4);
+  expect(typeof (emitted[0] as unknown as {planStatement:unknown}).planStatement).toBe('function');
+  expect(typeof (emitted[2] as unknown as {planStatement:unknown}).planStatement).toBe('function');
+  const contextGuard=emitted[1] as unknown as GuardDescriptor;
+  const versionGuard=emitted[3] as unknown as GuardDescriptor;
+  expect(contextGuard.kind).toBe('pc_workflow_context_guard');
+  expect(contextGuard.values).toEqual(['session','company','owner','assignment',4,7]);
+  expect(versionGuard.kind).toBe('pc_workflow_assignment_version_guard');
+  expect(versionGuard.values).toEqual(['assignment',7,'owner','holding_owner','company',null,null]);
+  const refreshed=guards.workflowWorkContextGuards(db,{...current,authority:{...current.authority,revision:5,assignmentVersion:8}},'two')[1] as unknown as GuardDescriptor;
+  expect(refreshed).not.toBe(contextGuard);
+  expect(refreshed.values).toEqual(['session','company','owner','assignment',5,8]);
+  expect(contextGuard.values).toEqual(['session','company','owner','assignment',4,7]);
  });
 });
 function administration(overrides:Partial<ApprovalAdministrationPorts>={}) {
