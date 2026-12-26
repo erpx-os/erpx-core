@@ -1079,3 +1079,26 @@ Remaining for `-02`: benefits package fixture (lane 474 traced: Enforced `people
 ### -02 lane 474 trace + lead seed (2026-12-21)
 
 Trace: benefits route hardcodes the Enforced `people.benefits` History inspection (`benefits.rs:152` fetch; `workspace.rs:155` `require_history()`), decided over `company_package_grants`/`company_package_history_rights` (`packages.rs:109`): needs `people-benefits` v1 **plus** dependency `people` v1 (`packages.v1.json`). Synthetic `acme-co` had neither source row; disposable composed-harness proof passes 200 with both grants and denies 403 without. Lead seeded the dev business DB (`erpx_dev_h001_write`) per the lane 474 spec — both grants `active` v1 `starts_at=0` `ends_at NULL` plus matching `company_package_grant_events` (insert-only, pre-checked zero existing rows, reversible by deleting those two grant ids) — then re-probed: benefits `200` len 3839 on **both** PDA-direct and gateway (baseline rerun moments before seeding: `403 PACKAGE_REQUIRED` both paths). Evidence: `.scratch/dev/ember-native/lane474/REPORT.md`, `seed-lead.py`.
+
+### Scoped verification appendix (2026-12-26, tested WIP at `007a39284c`)
+
+Documentation-only appendix. No status changes: this note records executed
+test counts only and changes no task, review, readiness, or release verdict
+in this file or on the board. History above is preserved unchanged.
+
+| Leg | Executed evidence | Verdict |
+| --- | --- | --- |
+| People UI tests | 565 passed on `bce6776cbd` plus WIP, reported at tested WIP `007a39284c`: 297 lib + 77 rendered + 191 screen. | GREEN (executed, WIP scope only) |
+| Payroll money reads (`native_r3_payroll_money_reads`) | 13 passing on permitted loopback. | GREEN (executed, loopback scope only) |
+
+Limits of this evidence:
+
+1. Legacy absence of actor read-only: legacy People carries no actor
+   read-only surface to compare against, so actor-scoped read-only
+   behavior is not evidenced here by legacy parity.
+2. Live authenticated create/reread not proven: neither leg above proves
+   a live authenticated create followed by reread against the native
+   owner. That proof remains owed and is not claimed by this appendix.
+3. Scope is WIP at `007a39284c` (base `bce6776cbd` plus WIP) and the
+   permitted-loopback payroll reads only; no broader suite, browser, or
+   release claim follows from these counts.
