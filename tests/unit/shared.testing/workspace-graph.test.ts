@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import{firstRouteCompile,firstRouteEnsure}from '../../../scripts/performance/route-compile-metrics';
 import{runtimeOwnerCycles}from '../../../scripts/architecture/owner-cycles';
 import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runtimeSourceFingerprint } from '../../../scripts/local/source-fingerprint';
@@ -343,6 +343,38 @@ it('keeps generated app outputs and verification edits outside the global runtim
   await writeFile(join(root,'apps/finance/src/app/page.tsx'),'changed runtime');
   expect(await runtimeSourceFingerprint(root,{NODE_ENV:'test'})).not.toBe(original);
  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+it('binds top-level security and conduct files into the global runtime identity',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'erpx-runtime-legal-'));
+ try{
+  const files=['bun.lock','package.json','next.config.ts','tsconfig.base.json','postcss.config.mjs','ops/macos/install-attachment-runtime.py','ops/macos/attachment-rollout.md','ops/macos/erpxctl.py','ops/macos/offsite.py','ops/macos/recovery_status.py','SECURITY.md','CODE_OF_CONDUCT.md'];
+  for(const file of files){await mkdir(dirname(join(root,file)),{recursive:true});await writeFile(join(root,file),'initial');}
+  await mkdir(join(root,'ops/macos/clamav'),{recursive:true});
+  const original=await runtimeSourceFingerprint(root,{NODE_ENV:'test'});
+  await writeFile(join(root,'SECURITY.md'),'revised');
+  expect(await runtimeSourceFingerprint(root,{NODE_ENV:'test'})).not.toBe(original);
+  await writeFile(join(root,'SECURITY.md'),'initial');await writeFile(join(root,'CODE_OF_CONDUCT.md'),'revised');
+  expect(await runtimeSourceFingerprint(root,{NODE_ENV:'test'})).not.toBe(original);
+ } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+it('copies every fingerprinted configuration file into the prepared browser app',()=>{
+ const root=join(import.meta.dirname,'../../..');
+ const fingerprint=readFileSync(join(root,'scripts/local/source-fingerprint.ts'),'utf8');
+ const simulation=readFileSync(join(root,'scripts/local/browser-simulation.ts'),'utf8');
+ const names=(text:string)=>[...text.matchAll(/'([^']+)'|"([^"]+)"/g)].map(match=>match[1]??match[2]);
+ const candidates=names(fingerprint.match(/for \(const name of \[([^\]]+)\]\)/)![1]);
+ const mandatory=names(fingerprint.match(/const configuration = \[([^\]]+)\]/)![1]);
+ const copyStart=simulation.indexOf('await mkdir(app');
+ const copyEnd=simulation.indexOf('await assertPreparationSource(root,app,sourceFingerprint)',copyStart);
+ const copied=new Set(names(simulation.slice(copyStart,copyEnd)));
+ expect(copied.has('SECURITY.md')).toBe(true);
+ expect(copied.has('CODE_OF_CONDUCT.md')).toBe(true);
+ expect(copied.has('LICENSING.md')).toBe(true);
+ expect(copied.has('GOVERNANCE.md')).toBe(true);
+ const uncovered=[...mandatory,...candidates].filter(name=>existsSync(join(root,name))&&!copied.has(name)&&![...copied].some(entry=>name.startsWith(`${entry}/`)));
+ expect(uncovered).toEqual([]);
 });
 
 import { recoverGatewayApps, inspectProcessIdentity, assertRetiredLeasePortsAvailable, linuxInitStartTime, type GatewayProcessLease, type ProcessIdentity } from '../../../scripts/local/app-process-leases';
