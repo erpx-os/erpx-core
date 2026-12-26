@@ -22,6 +22,8 @@ import {
 import { withdrawSeededAttachment } from "../../support/helpers/attachment-v2";
 
 const db = env.H001_DB;
+const filesEnv = "ERPX_NATIVE_FILES_CONFIG";
+let pristineFiles: string | undefined;
 const key = () => crypto.randomUUID();
 const pdf = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
 let company: string;
@@ -47,6 +49,16 @@ function actor(companyId: string, userId: string): WorkContext {
     assignments: [],
     workspaces: [],
   };
+}
+
+function cleanupSelector() {
+  let slug = requester.holdingSlug;
+  try {
+    const config = JSON.parse(process.env.ERPX_NATIVE_FILES_CONFIG ?? "") as { holdings?: Array<{ holdingId?: unknown; holdingSlug?: unknown }> };
+    const slugs = [...new Set((config.holdings ?? []).flatMap(entry => entry?.holdingId === requester.holdingId && typeof entry.holdingSlug === "string" && entry.holdingSlug ? [entry.holdingSlug] : []))];
+    if (slugs.length === 1) slug = slugs[0]!;
+  } catch { slug = requester.holdingSlug; }
+  return { holdingId: requester.holdingId, holdingSlug: slug };
 }
 
 async function leaveRequest(state = "pending_approval", version = 1) {
@@ -88,12 +100,32 @@ async function waitUntilBlockedBy(blockerPid: number) {
 }
 
 beforeAll(async () => {
+  pristineFiles = process.env[filesEnv];
+  let base = "http://127.0.0.1:3197";
+  let timeout = 10000;
+  try {
+    const config = JSON.parse(pristineFiles ?? "") as { privateBaseUrl?: unknown; timeoutMs?: unknown };
+    if (typeof config.privateBaseUrl === "string") {
+      const url = new URL(config.privateBaseUrl);
+      const port = Number(url.port);
+      const reserved = [3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080].includes(port) || (port >= 3200 && port <= 3299);
+      if (url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname) && url.port && !reserved && !url.username && !url.password && config.privateBaseUrl === url.origin) base = url.origin;
+    }
+    if (Number.isInteger(config.timeoutMs) && Number(config.timeoutMs) >= 250 && Number(config.timeoutMs) <= 30000) timeout = Number(config.timeoutMs);
+  } catch { }
+  process.env[filesEnv] = JSON.stringify({
+    privateBaseUrl: base,
+    timeoutMs: timeout,
+    holdings: [{ origin: "https://acme.jesadakorn.com", holdingSlug: "acme", holdingId: "h001", companyId: "acme-co", systemUserId: "system:attachment-reconciliation", systemAssignmentId: "system:attachment-reconciliation" }],
+  });
   await applyMigrations(db, env.STAFF_TEST_MIGRATIONS);
   process.env.ERPX_ATTACHMENTS_V2 = "true";
   delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;
 });
 
 afterAll(() => {
+  if (pristineFiles === undefined) delete process.env[filesEnv];
+  else process.env[filesEnv] = pristineFiles;
   delete process.env.ERPX_ATTACHMENTS_V2;
   delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;
 });
@@ -247,14 +279,18 @@ describe("Leave attachment serialization", () => {
       ]);
     });
     const blockerPid = await locked;
-    const cleanup = cleanupAttachmentDrafts(db, env.H001_FILES);
+    const cleanup = Promise.resolve()
+      .then(() => cleanupAttachmentDrafts(db, env.H001_FILES, cleanupSelector()))
+      .then(value => ({ value, error: null }), error => ({ value: null, error }));
     try {
       await waitUntilBlockedBy(blockerPid);
     } finally {
       releaseDecision();
     }
     await decision;
-    const result = await cleanup;
+    const outcome = await cleanup;
+    if (!outcome.value) throw outcome.error;
+    const result = outcome.value;
 
     expect(result.expired).toBe(0);
     expect(result.expiredSets).toBe(0);
@@ -270,7 +306,7 @@ describe("Leave attachment serialization", () => {
       db.prepare("UPDATE upload_intents SET expires_at=0 WHERE id=?").bind(reservation.uploadIntentId),
     ]);
 
-    const result = await cleanupAttachmentDrafts(db, env.H001_FILES);
+    const result = await cleanupAttachmentDrafts(db, env.H001_FILES, cleanupSelector());
     expect(result).toMatchObject({ expired: 1, expiredSets: 1 });
     expect(await db.prepare("SELECT state FROM attachment_links WHERE id=?").bind(reservation.attachmentLinkId).first("state")).toBe("expired");
     expect(await db.prepare("SELECT state FROM attachment_sets WHERE id=?").bind(set.id).first("state")).toBe("expired");
