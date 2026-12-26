@@ -173,6 +173,7 @@ export async function nativeGrantSave(
     'content-type': 'application/json',
     'idempotency-key': fields.idempotencyKey,
     'x-erpx-context-user': fields.actorId,
+    'x-erpx-context-company': fields.companyId,
   });
   const body = JSON.stringify({
     companyId: fields.companyId,
