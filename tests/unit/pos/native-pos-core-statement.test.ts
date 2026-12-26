@@ -1847,16 +1847,35 @@ describe('native POS read-tail r34 attachment, image, startup and record stateme
     expect(recordsConsumer).toContain('nativePosRecordSourceSaleGuard');
   });
 
-  it('mounts all 41 kinds in the Rust registry and the owner allow-list', async () => {
+  it('mounts all 43 kinds in the Rust registry and the owner allow-list', async () => {
     const { readFileSync } = await import('node:fs');
     const registry = readFileSync(new URL('../../../modules/pos/server/src/adapters/read_tail_r34_reads.rs', import.meta.url), 'utf8');
     const owner = readFileSync(new URL('../../../modules/pos/server/src/adapters/owner_writes.rs', import.meta.url), 'utf8');
+    const kinds = (text: string) => {
+      const start = text.indexOf('pub const KINDS: &[&str] = &[');
+      return text.slice(start, text.indexOf('];', start));
+    };
     for (const item of [...ownerCases, ...guardCases, ...stepCases])
       expect(registry).toContain(`"${item.sql}"`);
     expect(registry).toContain('pub const KINDS: &[&str] = &[');
-    expect(owner).toContain('assert_eq!(KINDS.len(), 278)');
-    expect(owner).toContain('assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 41)');
+    expect(registry).toContain('assert_eq!(KINDS.len(), 43)');
+    for (const kind of ['"pos_read_startup_entry_isolated_auto_branch"', '"pos_read_startup_entry_isolated_auto_nonbranch"'])
+      expect(registry).toContain(kind);
+    for (const token of ['STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,', 'STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,'])
+      expect(kinds(registry)).toContain(token);
+    expect(owner).toContain('assert_eq!(KINDS.len(), 283)');
+    expect(owner).toContain('assert_eq!(crate::adapters::read_tail_r34_reads::KINDS.len(), 43)');
     expect(owner).toContain('crate::adapters::read_tail_r34_reads::supported(kind)');
+    for (const token of [
+      'crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_BRANCH,',
+      'crate::adapters::read_tail_r34_reads::STARTUP_ENTRY_ISOLATED_AUTO_NONBRANCH,',
+      'CORE_APPROVEACCOUNTING_560,',
+      'CORE_WRITEPOSTABLE_561,',
+      'CORE_READPOSTABLEBYNAME_562,',
+    ])
+      expect(kinds(owner)).toContain(token);
+    for (const kind of ['"core_approveaccounting_560"', '"core_writepostable_561"', '"core_readpostablebyname_562"'])
+      expect(owner).toContain(kind);
     expect(registry).toContain('LOCK TABLE pos_sales,pos_registers');
     expect(registry).toContain('FOR SHARE');
   });
