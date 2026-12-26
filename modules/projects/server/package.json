@@ -70,7 +70,6 @@
     "./domain/staff-projects": "./src/domain/staff-projects.ts",
     "./domain/graph": "./src/domain/graph.ts",
     "./domain/milestones": "./src/domain/milestones.ts",
-    "./adapters/read-tail-r34": "./src/adapters/read-tail-r34.ts",
     "./public/native/graph": "./src/public/native/graph.ts"
   },
   "scripts": {
