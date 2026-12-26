@@ -15,6 +15,10 @@ import type {FileMetadata,StoredFile} from "@erpx/platform-runtime-server/public
 import type {expenseAiSource} from "@erpx/people-payroll-server/public/expense-ai-source";
 import type {LegacySource} from "@erpx/files-server/domain/attachments/migration";
 import type {AttachmentPolicy} from "@erpx/files-server/domain/attachments/types";
+import {createAttachmentFeatures} from "@erpx/files-server/domain/attachments/feature";
+import {detectedAttachmentMediaType} from "@erpx/files-server/domain/attachments/media-signature";
+import {createAttachmentService,type AttachmentServicePorts,type AttachmentServiceUnit} from "@erpx/files-server/application/attachments/service";
+import type {AttachmentByteStore} from "@erpx/files-server/domain/file-object";
 const actor:WorkContext={userId:'owner',name:'Owner',email:'owner@example.test',assignmentId:'assignment',role:'holding_owner',companyId:'company',branchId:null,departmentId:null,holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',scope:{kind:'holding',holdingId:'holding',holdingSlug:'holding',holdingName:'Holding',companyId:'company'},assignmentScope:'holding',inherited:false,modules:['operations'],assignments:[],workspaces:[]};
 function strict<T extends object>(facts:Partial<T>):T{return new Proxy(facts,{get(target,name){if(name==='then')return undefined;if(name in target)return target[name as keyof T];return ()=>{throw Error('Unexpected port: '+String(name));};}}) as T;}
 const input={page:1,pageCount:1,originalChecksum:'original',bytes:new Uint8Array([0xff,0xd8,1]).buffer};
@@ -136,4 +140,91 @@ test('the legacy migration entry routes its source read to the supplied holding'
  test('an active cleanup with malformed or slug-only trusted selectors fails closed before any transport',async()=>{await withEnv({ERPX_ATTACHMENTS_V2:'true',ERPX_ATTACHMENT_UPLOAD_FREEZE:undefined},async()=>{expect(syncError(()=>cleanupAttachmentDrafts(fakeDb(),scanFiles,{holdingSlug:'acme'}))).toMatchObject({status:503,code:'NATIVE_FILES_UNAVAILABLE'});expect(syncError(()=>cleanupAttachmentDrafts(fakeDb(),scanFiles,{holdingId:'bad id',holdingSlug:'acme'}))).toMatchObject({status:503,code:'NATIVE_FILES_UNAVAILABLE'});expect(captured).toHaveLength(0);});});
  test('legacy cleanup ignores garbage trusted selectors entirely',async()=>{await withEnv({ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:undefined},async()=>{await expect(cleanupAttachmentDrafts(fakeDb(),scanFiles,{holdingId:'bad id',holdingSlug:'bad slug'})).resolves.toEqual({expired:0,expiredSets:0,destroyed:0,bytesDeleted:0,deletionFailures:0});await expect(cleanupAttachmentDrafts(fakeDb(),scanFiles,{holdingSlug:'acme'})).resolves.toEqual({expired:0,expiredSets:0,destroyed:0,bytesDeleted:0,deletionFailures:0});expect(captured).toHaveLength(0);});});
  test('frozen cleanup ignores garbage trusted selectors entirely',async()=>{await withEnv({ERPX_ATTACHMENTS_V2:'true',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},async()=>{await expect(cleanupAttachmentDrafts(fakeDb(),scanFiles,{holdingId:'bad id',holdingSlug:'bad slug'})).resolves.toEqual({expired:0,expiredSets:0,destroyed:0,bytesDeleted:0,deletionFailures:0});expect(captured).toHaveLength(0);});});
+});
+describe('attachment scan drain keeps file and scanner I/O outside short atomic phases',()=>{
+ const scanError=(status:number,code:string,message:string)=>Object.assign(new Error(message),{status,code});
+ function scanFixture(options:{clean?:boolean;fileFails?:boolean;staleEffects?:boolean;sourceMissing?:boolean}={}){
+  const order:string[]=[],batches:string[][]=[],ioDepths:number[]=[];
+  let depth=0,phases=0,ids=0;
+  const buffer=new Uint8Array([0xff,0xd8,0xff,0xe0,1,2,0xff,0xd9]).buffer as ArrayBuffer;
+  const effect=(label:string,name:string)=>(facts:Record<string,unknown>)=>`${label}:${name}:${String(facts.lease??facts.id??'')}`;
+  const makeUnit=(label:string):AttachmentServiceUnit<string>=>({
+   atomic:async(run:(unit:AttachmentServiceUnit<string>)=>Promise<unknown>)=>{const phase=++phases;order.push(`atomic${phase}:begin`);depth++;try{return await run(makeUnit(`tx${phase}`));}finally{depth--;order.push(`atomic${phase}:end`);}},
+   batch:async(effects:string[])=>{order.push(`batch@${label}`);batches.push(effects);if(options.staleEffects&&label!=='tx1'&&effects[0]?.startsWith(`${label}:legacyScanGuard`))throw Error('STALE_SCAN_LEASE');return {results:[]};},
+   readAttachmentScanAttempts106:async()=>{order.push(`claim@${label}`);return {id:'job-1',attachment_id:'attachment-1',attempt:1};},
+   readAttachments107:async()=>{order.push(`source@${label}`);return options.sourceMissing?null:{id:'attachment-1',company_id:'company-1',upload_id:'upload-1',object_key:'holding/original',media_type:'image/jpeg',checksum_sha256:'digest-1'};},
+   legacyScanGuard:effect(label,'legacyScanGuard'),
+   legacyScanMark:effect(label,'legacyScanMark'),
+   stepAttachmentScanAttempts109:effect(label,'stepAttachmentScanAttempts109'),
+   stepAttachments110:effect(label,'stepAttachments110'),
+   stepAttachmentEvents111:effect(label,'stepAttachmentEvents111'),
+   stepAttachmentScanAttempts112:effect(label,'stepAttachmentScanAttempts112'),
+   stepAttachments113:effect(label,'stepAttachments113'),
+   stepUploadIntents114:effect(label,'stepUploadIntents114'),
+   stepAttachmentLinks115:effect(label,'stepAttachmentLinks115'),
+   stepAttachmentEvents116:effect(label,'stepAttachmentEvents116'),
+   stepAttachmentStorageLedger117:effect(label,'stepAttachmentStorageLedger117'),
+   stepAttachmentScanAttempts118:effect(label,'stepAttachmentScanAttempts118'),
+   stepAttachments119:effect(label,'stepAttachments119'),
+   stepAttachmentEvents120:effect(label,'stepAttachmentEvents120'),
+   stepAttachmentScanAttempts121:effect(label,'stepAttachmentScanAttempts121'),
+  } as unknown as AttachmentServiceUnit<string>);
+  const features=createAttachmentFeatures(scanError),environment={ERPX_ATTACHMENTS_V2:'true'};
+  const ports:AttachmentServicePorts={nativeWrite:()=>({run:async()=>{},first:async()=>null,all:async()=>({results:[]})}),clock:{now:()=>123456},identifiers:{next:()=>`id-${++ids}`},environment:()=>environment,error:scanError,hash:()=>'a'.repeat(64),digest:async()=>{ioDepths.push(depth);return 'digest-1';},isClientError:()=>false,errorCode:()=>undefined,errorStatus:()=>undefined,reportFailure:()=>{},uploadUrl:(_actor,token)=>`/uploads/${token}`,features:{attachmentUploadsFrozen:(env=environment)=>features.attachmentUploadsFrozen(env),attachmentsV2Enabled:(env=environment)=>features.attachmentsV2Enabled(env),attachmentsV2ReadOnly:(env=environment)=>features.attachmentsV2ReadOnly(env),requireAttachmentsV2:()=>features.requireAttachmentsV2(environment),requireAttachmentsV2Read:()=>features.requireAttachmentsV2Read(environment)},providers:{detectedAttachmentMediaType,attachmentScannerReadiness:async()=>({enabled:true,ready:true,engine:'deterministic',definitionUpdatedAt:123456,error:null}),attachmentPreviewReadiness:async()=>({ready:true,error:null}),scanAttachmentBytes:async()=>{ioDepths.push(depth);order.push('scan');return {clean:options.clean??true,signature:options.clean===false?'Eicar':null,engine:'deterministic',definitionUpdatedAt:123456};},sanitizedAttachmentPreview:async()=>{ioDepths.push(depth);order.push('preview');return {bytes:new Uint8Array([1,2]),mediaType:'image/jpeg' as const};}}};
+  const files:AttachmentByteStore<AttachmentServiceUnit<string>>={get:async()=>{ioDepths.push(depth);order.push('get');if(options.fileFails)throw Error('FILE_GET_FAILED');return {arrayBuffer:async()=>buffer} as never;},put:async()=>{ioDepths.push(depth);order.push('put');return null;},head:async()=>null,delete:async()=>{}};
+  return {service:createAttachmentService<string>(ports),unit:makeUnit('outer'),files,order,batches,ioDepths,get phases(){return phases;}};
+ }
+ test('clean scan claims, guards and marks in the first atomic phase and commits effects in a second, with all byte I/O between them',async()=>{
+  const f=scanFixture();
+  await expect(f.service.drainAttachmentScans(f.unit,f.files,'attachment-1')).resolves.toBe(true);
+  expect(f.phases).toBe(2);expect(f.batches).toHaveLength(2);
+  expect(f.batches[0]).toEqual(['tx1:legacyScanGuard:attachment-scan-lease-id-1','tx1:legacyScanMark:']);
+  expect(f.batches[1]?.[0]).toBe('tx2:legacyScanGuard:attachment-scan-lease-id-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachmentScanAttempts112:attachment-scan-lease-id-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachments113:attachment-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachmentStorageLedger117:attachment-1');
+  expect(f.order.indexOf('claim@tx1')).toBeLessThan(f.order.indexOf('get'));
+  expect(f.order.indexOf('get')).toBeGreaterThan(f.order.indexOf('atomic1:end'));
+  expect(f.order.indexOf('batch@tx2')).toBeGreaterThan(f.order.indexOf('put'));
+  expect(f.ioDepths.length).toBeGreaterThan(0);expect(f.ioDepths.every(d=>d===0)).toBe(true);
+ });
+ test('infected scan commits only the rejection effects in its own guarded atomic phase',async()=>{
+  const f=scanFixture({clean:false});
+  await expect(f.service.drainAttachmentScans(f.unit,f.files,'attachment-1')).resolves.toBe(true);
+  expect(f.phases).toBe(2);expect(f.batches).toHaveLength(2);
+  expect(f.batches[1]?.[0]).toBe('tx2:legacyScanGuard:attachment-scan-lease-id-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachmentScanAttempts109:attachment-scan-lease-id-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachments110:attachment-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachmentEvents111:attachment-1');
+  expect(f.batches[1]?.some(e=>e.includes('stepAttachmentScanAttempts112'))).toBe(false);
+  expect(f.order).not.toContain('preview');expect(f.order).not.toContain('put');
+  expect(f.ioDepths.every(d=>d===0)).toBe(true);
+ });
+ test('file failure records scan.error effects in a separate guarded atomic phase and schedules the retry',async()=>{
+  const f=scanFixture({fileFails:true});
+  await expect(f.service.drainAttachmentScans(f.unit,f.files,'attachment-1')).resolves.toBe(true);
+  expect(f.phases).toBe(2);expect(f.batches).toHaveLength(2);
+  expect(f.batches[1]?.[0]).toBe('tx2:legacyScanGuard:attachment-scan-lease-id-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachmentScanAttempts118:attachment-scan-lease-id-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachments119:attachment-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachmentEvents120:attachment-1');
+  expect(f.batches[1]).toContain('tx2:stepAttachmentScanAttempts121:attachment-1');
+  expect(f.ioDepths.every(d=>d===0)).toBe(true);
+ });
+ test('a stale lease guard on the effects phase rechecks in the error phase and commits nothing',async()=>{
+  const f=scanFixture({staleEffects:true});
+  await expect(f.service.drainAttachmentScans(f.unit,f.files,'attachment-1')).rejects.toThrowError('STALE_SCAN_LEASE');
+  expect(f.batches).toHaveLength(3);
+  expect(f.batches[0]?.[0]).toBe('tx1:legacyScanGuard:attachment-scan-lease-id-1');
+  expect(f.batches[1]?.[0]).toBe('tx2:legacyScanGuard:attachment-scan-lease-id-1');
+  expect(f.batches[2]?.[0]).toBe('tx3:legacyScanGuard:attachment-scan-lease-id-1');
+  expect(f.batches[2]).toContain('tx3:stepAttachmentScanAttempts118:attachment-scan-lease-id-1');
+  expect(f.ioDepths.every(d=>d===0)).toBe(true);
+ });
+ test('a missing claimed source rolls back the claim phase before any file I/O or effects',async()=>{
+  const f=scanFixture({sourceMissing:true});
+  await expect(f.service.drainAttachmentScans(f.unit,f.files,'attachment-1')).rejects.toThrowError('ATTACHMENT_SCAN_SOURCE_MISSING');
+  expect(f.batches).toHaveLength(0);expect(f.ioDepths).toEqual([]);
+  expect(f.order).toContain('claim@tx1');expect(f.order).toContain('source@tx1');expect(f.order).not.toContain('get');
+ });
 });

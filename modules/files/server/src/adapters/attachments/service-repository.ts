@@ -46,8 +46,8 @@ export function repository(db: SqlDatabase, unit?: Readonly<{ companyId?: string
         if ((holdingId || holdingSlug) && !unitCompany) throw scopeError();
         return (holdingId || holdingSlug) ? {holdingId, holdingSlug} : undefined;
     };
-    const scanWrite = (kind: string, values: unknown[], facts: {holdingId?: string; holdingSlug?: string; systemActor?: boolean}) => {
-        if (facts.systemActor) { checkHolding(facts.holdingId, facts.holdingSlug); const options = systemCleanupOptions(); return nativeWrite(kind, values).withContext(options); }
+    const scanWrite = (kind: string, values: unknown[], facts: {holdingId?: string; holdingSlug?: string; systemActor?: boolean; company_id?: unknown}) => {
+        if (facts.systemActor) { checkHolding(facts.holdingId, facts.holdingSlug); const options = systemCleanupOptions(); const companyId = typeof facts.company_id === 'string' && facts.company_id ? facts.company_id : undefined; return nativeWrite(kind, values).withContext(companyId ? {...options, companyId} : options); }
         checkHolding(facts.holdingId, facts.holdingSlug);
         const effect = nativeWrite(kind, values);
         const holdingId = facts.holdingId ?? unit?.holdingId, holdingSlug = facts.holdingSlug ?? unit?.holdingSlug;

@@ -866,10 +866,14 @@ async function drainAttachmentScans(db:AttachmentServiceUnit<Effect>,files:Attac
   const scanContext=options.offlineMigration?{holdingId:options.holdingId,holdingSlug:options.holdingSlug,systemActor:true}:{};
   const scannerEnvironment=!attachmentsV2Enabled()?{...ports.environment(),ERPX_ATTACHMENTS_V2:"true"}:ports.environment();
   await requireScannerReady(scannerEnvironment);const now=ports.clock.now(),lease=`attachment-scan-lease-${ports.identifiers.next()}`;
-  const job=await db.readAttachmentScanAttempts106({now:now,arg2:now+60_000,lease:lease,arg4:attachmentId??null,arg5:attachmentId??null,...scanContext});if(!job)return false;
-  const source=await db.readAttachments107({attachment_id:job.attachment_id,...scanContext});if(!source)throw new Error("ATTACHMENT_SCAN_SOURCE_MISSING");
-  const guard=()=>db.legacyScanGuard({sourceId:String(source.id),jobId:String(job.id),lease,...scanContext});
-  await db.batch([guard(),db.legacyScanMark({sourceId:String(source.id),...scanContext})]);
+  const claimed=await atomic(db,async tx=>{
+    const job=await tx.readAttachmentScanAttempts106({now:now,arg2:now+60_000,lease:lease,arg4:attachmentId??null,arg5:attachmentId??null,...scanContext});if(!job)return null;
+    const source=await tx.readAttachments107({attachment_id:job.attachment_id,...scanContext});if(!source)throw new Error("ATTACHMENT_SCAN_SOURCE_MISSING");
+    await tx.batch([tx.legacyScanGuard({sourceId:String(source.id),jobId:String(job.id),lease,...scanContext}),tx.legacyScanMark({sourceId:String(source.id),...scanContext})]);
+    return {job,source};
+  });if(!claimed)return false;
+  const {job,source}=claimed;
+  const guard=(unit:AttachmentServiceUnit<Effect>)=>unit.legacyScanGuard({sourceId:String(source.id),jobId:String(job.id),lease,...scanContext});
   try{
     const stored=await files.get(String(source.object_key));if(!stored)throw new Error("ATTACHMENT_OBJECT_MISSING");const originalBuffer=await stored.arrayBuffer(),bytes=new Uint8Array(originalBuffer);
     if(bytes.byteLength>10*1024*1024)throw new Error("ATTACHMENT_SCAN_OVERSIZE");
@@ -877,29 +881,31 @@ async function drainAttachmentScans(db:AttachmentServiceUnit<Effect>,files:Attac
     const detected=detectedAttachmentMediaType(bytes,String(source.media_type));
     if(!detected||detected!==source.media_type)throw new Error("ATTACHMENT_MEDIA_MISMATCH");
     const scanned=await scanAttachmentBytes(bytes,scannerEnvironment);
-    if(!scanned.clean){await db.batch([
-      guard(),
-      db.stepAttachmentScanAttempts109({engine:scanned.engine,signature:scanned.signature,definitionUpdatedAt:scanned.definitionUpdatedAt,arg4:ports.clock.now(),id:job.id,lease:lease,...scanContext}),
-      db.stepAttachments110({detected:detected,arg2:ports.clock.now(),definitionUpdatedAt:scanned.definitionUpdatedAt,id:source.id,...scanContext}),
-      db.stepAttachmentEvents111({arg1:`attachment-event-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,arg4:"system:jobs",arg5:"scan.malware_rejected",arg6:safeJson({signature:scanned.signature,engine:scanned.engine}),arg7:ports.clock.now(),...scanContext}),
-    ]);return true;}
+    if(!scanned.clean){await atomic(db,async tx=>{await tx.batch([
+      guard(tx),
+      tx.stepAttachmentScanAttempts109({engine:scanned.engine,signature:scanned.signature,definitionUpdatedAt:scanned.definitionUpdatedAt,arg4:ports.clock.now(),id:job.id,lease:lease,...scanContext}),
+      tx.stepAttachments110({detected:detected,arg2:ports.clock.now(),definitionUpdatedAt:scanned.definitionUpdatedAt,id:source.id,...scanContext}),
+      tx.stepAttachmentEvents111({arg1:`attachment-event-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,arg4:"system:jobs",arg5:"scan.malware_rejected",arg6:safeJson({signature:scanned.signature,engine:scanned.engine}),arg7:ports.clock.now(),...scanContext}),
+    ]);});return true;}
     const preview=await sanitizedAttachmentPreview(bytes,String(source.media_type)),previewBuffer=preview?preview.bytes.slice().buffer:null,previewKey=preview&&previewBuffer?`${String(source.object_key).replace(/\/original$/,"")}/preview-${await ports.digest(previewBuffer)}.${preview.mediaType==="image/webp"?"webp":"jpg"}`:null;
     if(preview&&previewKey)await files.put(previewKey,preview.bytes,{onlyIf:{etagDoesNotMatch:"*"},httpMetadata:{contentType:preview.mediaType,cacheControl:"private, no-store"},customMetadata:{sourceSha256:String(source.checksum_sha256),sanitized:"true"}});
-    const previewChecksum=previewBuffer?await ports.digest(previewBuffer):null,completed=ports.clock.now(),statements:Effect[]=[
-      guard(),
-      db.stepAttachmentScanAttempts112({engine:scanned.engine,definitionUpdatedAt:scanned.definitionUpdatedAt,completed:completed,id:job.id,lease:lease,...scanContext}),
-      db.stepAttachments113({detected:detected,completed:completed,definitionUpdatedAt:scanned.definitionUpdatedAt,previewKey:previewKey,arg5:preview?.mediaType??null,previewChecksum:previewChecksum,arg7:preview?.bytes.byteLength??null,id:source.id,...scanContext}),
-      db.stepUploadIntents114({completed:completed,upload_id:source.upload_id,...scanContext}),
-      db.stepAttachmentLinks115({arg1:completed+ATTACHMENT_DRAFT_MS,upload_id:source.upload_id,...scanContext}),
-      db.stepAttachmentEvents116({arg1:`attachment-event-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,arg4:"system:jobs",arg5:"scan.available",arg6:safeJson({engine:scanned.engine,definitionUpdatedAt:scanned.definitionUpdatedAt,preview:!!preview}),completed:completed,...scanContext}),
-    ];if(preview&&previewKey)statements.push(db.stepAttachmentStorageLedger117({arg1:`attachment-storage-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,previewKey:previewKey,byteLength:preview.bytes.byteLength,completed:completed,...scanContext}));
-    await db.batch(statements);return true;
-  }catch(error){const attempt=Number(job.attempt),completed=ports.clock.now(),code=(error instanceof Error?error.message:"SCAN_ERROR").slice(0,160),steps=[
-    guard(),
-    db.stepAttachmentScanAttempts118({code:code,completed:completed,id:job.id,lease:lease,...scanContext}),
-    db.stepAttachments119({id:source.id,...scanContext}),
-    db.stepAttachmentEvents120({arg1:`attachment-event-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,arg4:"system:jobs",arg5:"scan.error",arg6:safeJson({attempt,code}),completed:completed,...scanContext}),
-  ];if(attempt<6)steps.push(db.stepAttachmentScanAttempts121({arg1:`attachment-scan-${ports.identifiers.next()}`,id:source.id,arg3:attempt+1,arg4:completed+Math.min(60_000,1000*2**attempt),...scanContext}));await db.batch(steps);return true;}
+    const previewChecksum=previewBuffer?await ports.digest(previewBuffer):null,completed=ports.clock.now();
+    await atomic(db,async tx=>{const statements:Effect[]=[
+      guard(tx),
+      tx.stepAttachmentScanAttempts112({engine:scanned.engine,definitionUpdatedAt:scanned.definitionUpdatedAt,completed:completed,id:job.id,lease:lease,...scanContext}),
+      tx.stepAttachments113({detected:detected,completed:completed,definitionUpdatedAt:scanned.definitionUpdatedAt,previewKey:previewKey,arg5:preview?.mediaType??null,previewChecksum:previewChecksum,arg7:preview?.bytes.byteLength??null,id:source.id,...scanContext}),
+      tx.stepUploadIntents114({completed:completed,upload_id:source.upload_id,...scanContext}),
+      tx.stepAttachmentLinks115({arg1:completed+ATTACHMENT_DRAFT_MS,upload_id:source.upload_id,...scanContext}),
+      tx.stepAttachmentEvents116({arg1:`attachment-event-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,arg4:"system:jobs",arg5:"scan.available",arg6:safeJson({engine:scanned.engine,definitionUpdatedAt:scanned.definitionUpdatedAt,preview:!!preview}),completed:completed,...scanContext}),
+    ];if(preview&&previewKey)statements.push(tx.stepAttachmentStorageLedger117({arg1:`attachment-storage-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,previewKey:previewKey,byteLength:preview.bytes.byteLength,completed:completed,...scanContext}));
+    await tx.batch(statements);});return true;
+  }catch(error){const attempt=Number(job.attempt),completed=ports.clock.now(),code=(error instanceof Error?error.message:"SCAN_ERROR").slice(0,160);
+    await atomic(db,async tx=>{const steps=[
+    guard(tx),
+    tx.stepAttachmentScanAttempts118({code:code,completed:completed,id:job.id,lease:lease,...scanContext}),
+    tx.stepAttachments119({id:source.id,...scanContext}),
+    tx.stepAttachmentEvents120({arg1:`attachment-event-${ports.identifiers.next()}`,company_id:source.company_id,id:source.id,arg4:"system:jobs",arg5:"scan.error",arg6:safeJson({attempt,code}),completed:completed,...scanContext}),
+  ];if(attempt<6)steps.push(tx.stepAttachmentScanAttempts121({arg1:`attachment-scan-${ports.identifiers.next()}`,id:source.id,arg3:attempt+1,arg4:completed+Math.min(60_000,1000*2**attempt),...scanContext}));await tx.batch(steps);});return true;}
 }
 
 async function scanAttachmentNow(db:AttachmentServiceUnit<Effect>,files:AttachmentByteStore<AttachmentServiceUnit<Effect>>,attachmentId:string){

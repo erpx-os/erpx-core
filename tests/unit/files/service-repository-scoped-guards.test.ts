@@ -355,20 +355,64 @@ describe('scan writes', () => {
     ['SR_046', 'stepAttachmentScanAttempts121', { arg1: 'attempt-1', id: 'id-1', arg3: 3, arg4: 4 }, ['attempt-1', 'id-1', 3, 4]],
   ];
 
+  const companyWrites = scanWrites.filter(([kind]) => ['SR_036', 'SR_041', 'SR_042', 'SR_045'].includes(kind));
+
   it.each(scanWrites)('%s stamps the system context without db on systemActor passthrough', (kind, method, facts, values) => {
     const repo = repository(db, systemUnit);
     call(repo, method, { ...facts, ...holding, systemActor: true });
     expect(t.write).toHaveBeenCalledWith(kind, values);
     const d = t.descriptors[0]!;
+    const companyId = companyWrites.some(([k]) => k === kind) ? 'company-1' : undefined;
     expect(d.kind).toBe(kind);
-    expect(d.contexts).toEqual([{ systemActor: true, ...holding }]);
-    expect(Object.keys(d.contexts[0]!).sort()).toEqual(['holdingId', 'holdingSlug', 'systemActor']);
+    expect(d.contexts).toEqual([companyId ? { systemActor: true, ...holding, companyId } : { systemActor: true, ...holding }]);
+    expect(Object.keys(d.contexts[0]!).sort()).toEqual(companyId ? ['companyId', 'holdingId', 'holdingSlug', 'systemActor'] : ['holdingId', 'holdingSlug', 'systemActor']);
+    expect(d.contexts[0]).not.toHaveProperty('db');
     expect(d.first).not.toHaveBeenCalled();
     expect(d.run).not.toHaveBeenCalled();
     expect(d.all).not.toHaveBeenCalled();
   });
 
-  const scopedSample = scanWrites.filter(([kind]) => ['SR_033', 'SR_036', 'SR_044', 'SR_046'].includes(kind));
+  it.each(companyWrites)('%s stamps non-default company-2 from company_id without db on the systemActor path', (kind, method, facts, values) => {
+    const repo = repository(db, systemUnit);
+    call(repo, method, { ...facts, company_id: 'company-2', ...holding, systemActor: true });
+    expect(t.write).toHaveBeenCalledWith(kind, values.map((v, i) => i === 1 ? 'company-2' : v));
+    const d = t.descriptors[0]!;
+    expect(d.kind).toBe(kind);
+    expect(d.contexts).toEqual([{ systemActor: true, ...holding, companyId: 'company-2' }]);
+    expect(Object.keys(d.contexts[0]!).sort()).toEqual(['companyId', 'holdingId', 'holdingSlug', 'systemActor']);
+    expect(d.contexts[0]).not.toHaveProperty('db');
+    expect(d.first).not.toHaveBeenCalled();
+    expect(d.run).not.toHaveBeenCalled();
+    expect(d.all).not.toHaveBeenCalled();
+  });
+
+  it.each(companyWrites)('%s omits companyId for an empty company_id on the systemActor path', (kind, method, facts, values) => {
+    const repo = repository(db, systemUnit);
+    call(repo, method, { ...facts, company_id: '', ...holding, systemActor: true });
+    expect(t.write).toHaveBeenCalledWith(kind, values.map((v, i) => i === 1 ? '' : v));
+    const d = t.descriptors[0]!;
+    expect(d.contexts).toEqual([{ systemActor: true, ...holding }]);
+    expect(Object.keys(d.contexts[0]!).sort()).toEqual(['holdingId', 'holdingSlug', 'systemActor']);
+    expect(d.contexts[0]).not.toHaveProperty('db');
+  });
+
+  it('SR_036 omits companyId for a non-string company_id on the systemActor path', () => {
+    const repo = repository(db, systemUnit);
+    call(repo, 'stepAttachmentEvents111', { arg1: 'event-1', company_id: 42, id: 'id-1', arg4: 'system:jobs', arg5: 'scan.malware_rejected', arg6: 'detail-1', arg7: 7, ...holding, systemActor: true });
+    expect(t.write).toHaveBeenCalledWith('SR_036', ['event-1', 42, 'id-1', 'system:jobs', 'scan.malware_rejected', 'detail-1', 7]);
+    const d = t.descriptors[0]!;
+    expect(d.contexts).toEqual([{ systemActor: true, ...holding }]);
+    expect(Object.keys(d.contexts[0]!).sort()).toEqual(['holdingId', 'holdingSlug', 'systemActor']);
+    expect(d.contexts[0]).not.toHaveProperty('db');
+  });
+
+  it.each(companyWrites)('denies a non-unit company_id for %s on a scoped unit before any transport', (kind, method, facts) => {
+    const repo = repository(db, userUnit);
+    throwsScope(() => call(repo, method, { ...facts, company_id: 'company-2' }));
+    expectNoTransport();
+  });
+
+  const scopedSample = scanWrites.filter(([kind]) => ['SR_033', 'SR_036', 'SR_041', 'SR_042', 'SR_044', 'SR_045', 'SR_046'].includes(kind));
   it.each(scopedSample)('%s stamps the scoped unit context on a company+holding user unit', (kind, method, facts, values) => {
     const repo = repository(db, userUnit);
     call(repo, method, facts);
@@ -389,7 +433,7 @@ describe('scan writes', () => {
     expect(Object.keys(d.contexts[0]!).sort()).toEqual(['assignmentId', 'companyId', 'holdingId', 'holdingSlug', 'userId']);
   });
 
-  const denySample = scanWrites.filter(([kind]) => ['SR_033', 'SR_036', 'SR_044'].includes(kind));
+  const denySample = scanWrites.filter(([kind]) => ['SR_033', 'SR_036', 'SR_041', 'SR_042', 'SR_044', 'SR_045'].includes(kind));
   it.each(denySample)('denies holding-without-company %s after lazy creation without a write effect', (kind, method, facts) => {
     const repo = repository(db, systemUnit);
     throwsScope(() => call(repo, method, facts));

@@ -143,9 +143,14 @@ describe('recorded attachment-set identity threading', () => {
     expect(repository).not.toContain('facts.systemActor ? unitActor');
   });
 
-  it('scanWrite gates systemActor, denies scoped writes without company, and contexts unit scope', () => {
-    expect(repository).toContain('const scanWrite = (kind: string, values: unknown[], facts: {holdingId?: string; holdingSlug?: string; systemActor?: boolean}) => {');
-    expect(repository).toContain('if (facts.systemActor) { checkHolding(facts.holdingId, facts.holdingSlug); const options = systemCleanupOptions(); return nativeWrite(kind, values).withContext(options); }');
+  it('scanWrite gates systemActor, stamps trusted nonempty company_id, denies scoped writes without company, and contexts unit scope', () => {
+    const scanWriteBlock = repository.slice(repository.indexOf('const scanWrite'), repository.indexOf('const cleanupWrite'));
+    expect(scanWriteBlock).toContain('company_id?: unknown');
+    expect(scanWriteBlock).toContain('if (facts.systemActor) { checkHolding(facts.holdingId, facts.holdingSlug); const options = systemCleanupOptions();');
+    expect(scanWriteBlock).toMatch(/typeof facts\.company_id === 'string' && facts\.company_id/);
+    expect(scanWriteBlock).toMatch(/companyId:\s*facts\.company_id|companyId\s*[,}]/);
+    expect(scanWriteBlock).toContain('...options');
+    expect(scanWriteBlock).not.toMatch(/[{,]\s*db\s*[,}]/);
     expect(repository).toContain('checkHolding(facts.holdingId, facts.holdingSlug);');
     expect(repository.match(/if \(!unitCompany && \(holdingId \|\| holdingSlug \|\| unitActor\)\) throw scopeError\(\);/g) ?? []).toHaveLength(2);
     expect(repository).toContain('if (!holdingId && !holdingSlug && !unitCompany && !unitActor) return effect;');
@@ -306,9 +311,62 @@ describe('repository system-only scan and cleanup guards (behavioral)', () => {
     repo.stepAttachments119({ id: 'attachment-1', holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
     expect(transport.write).toHaveBeenCalledWith('SR_044', ['attachment-1']);
     expect(transport.contexts).toEqual([{ systemActor: true, holdingId: 'holding-1', holdingSlug: 'holding-1-slug' }]);
+    expect(Object.keys(transport.contexts[0]!).sort()).toEqual(['holdingId', 'holdingSlug', 'systemActor']);
+    expect(transport.contexts[0]).not.toHaveProperty('companyId');
     repo.legacyScanGuard({ sourceId: 'source-1', jobId: 'job-1', lease: 'lease-1', holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
     expect(transport.contexts[1]).toMatchObject({ systemActor: true, holdingId: 'holding-1', holdingSlug: 'holding-1-slug' });
     expect(transport.contexts[1]?.db).toBe(db);
+    transport.contexts.length = 0;
+    repo.legacyScanMark({ sourceId: 'source-1', holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
+    expect(transport.write).toHaveBeenLastCalledWith('SR_033', ['source-1']);
+    expect(transport.contexts).toEqual([{ systemActor: true, holdingId: 'holding-1', holdingSlug: 'holding-1-slug' }]);
+    expect(Object.keys(transport.contexts[0]!).sort()).toEqual(['holdingId', 'holdingSlug', 'systemActor']);
+    expect(transport.contexts[0]).not.toHaveProperty('companyId');
+  });
+
+  it('system unit company-bearing scan writes stamp the trusted nonempty company_id', () => {
+    const repo = repository(db, systemUnit);
+    const stamp = { systemActor: true, holdingId: 'holding-1', holdingSlug: 'holding-1-slug', companyId: 'source-company-9' };
+    repo.stepAttachmentEvents111({ arg1: 'event-1', company_id: 'source-company-9', id: 'attachment-1', arg4: 'system:jobs', arg5: 'scan.malware_rejected', arg6: 'detail-1', arg7: 7, holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
+    expect(transport.write).toHaveBeenLastCalledWith('SR_036', ['event-1', 'source-company-9', 'attachment-1', 'system:jobs', 'scan.malware_rejected', 'detail-1', 7]);
+    expect(transport.contexts).toEqual([stamp]);
+    expect(Object.keys(transport.contexts[0]!).sort()).toEqual(['companyId', 'holdingId', 'holdingSlug', 'systemActor']);
+    expect(transport.contexts[0]).not.toHaveProperty('db');
+    transport.contexts.length = 0;
+    repo.stepAttachmentEvents116({ arg1: 'event-2', company_id: 'source-company-9', id: 'attachment-1', arg4: 'system:jobs', arg5: 'scan.available', arg6: 'detail-2', completed: 20, holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
+    expect(transport.write).toHaveBeenLastCalledWith('SR_041', ['event-2', 'source-company-9', 'attachment-1', 'system:jobs', 'scan.available', 'detail-2', 20]);
+    expect(transport.contexts).toEqual([stamp]);
+    expect(Object.keys(transport.contexts[0]!).sort()).toEqual(['companyId', 'holdingId', 'holdingSlug', 'systemActor']);
+    transport.contexts.length = 0;
+    repo.stepAttachmentStorageLedger117({ arg1: 'ledger-1', company_id: 'source-company-9', id: 'attachment-1', previewKey: 'preview-key', byteLength: 10, completed: 20, holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
+    expect(transport.write).toHaveBeenLastCalledWith('SR_042', ['ledger-1', 'source-company-9', 'attachment-1', 'preview-key', 10, 20]);
+    expect(transport.contexts).toEqual([stamp]);
+    expect(Object.keys(transport.contexts[0]!).sort()).toEqual(['companyId', 'holdingId', 'holdingSlug', 'systemActor']);
+    transport.contexts.length = 0;
+    repo.stepAttachmentEvents120({ arg1: 'event-3', company_id: 'source-company-9', id: 'attachment-1', arg4: 'system:jobs', arg5: 'scan.error', arg6: 'detail-3', completed: 20, holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
+    expect(transport.write).toHaveBeenLastCalledWith('SR_045', ['event-3', 'source-company-9', 'attachment-1', 'system:jobs', 'scan.error', 'detail-3', 20]);
+    expect(transport.contexts).toEqual([stamp]);
+    expect(Object.keys(transport.contexts[0]!).sort()).toEqual(['companyId', 'holdingId', 'holdingSlug', 'systemActor']);
+  });
+
+  it('system unit company-bearing scan writes stay holding-only for empty or non-string company_id', () => {
+    const repo = repository(db, systemUnit);
+    const holdingOnly = { systemActor: true, holdingId: 'holding-1', holdingSlug: 'holding-1-slug' };
+    for (const company_id of ['', 42, null, undefined]) {
+      transport.contexts.length = 0;
+      repo.stepAttachmentEvents111({ arg1: 'event-1', company_id, id: 'attachment-1', arg4: 'system:jobs', arg5: 'scan.malware_rejected', arg6: 'detail-1', arg7: 7, holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true });
+      expect(transport.contexts).toEqual([holdingOnly]);
+      expect(Object.keys(transport.contexts[0]!).sort()).toEqual(['holdingId', 'holdingSlug', 'systemActor']);
+      expect(transport.contexts[0]).not.toHaveProperty('companyId');
+    }
+  });
+
+  it('denies company-bearing system writes on a user unit and on mismatched holding without a native write', () => {
+    const repo = repository(db, userUnit);
+    expect(() => repo.stepAttachmentEvents111({ arg1: 'event-1', company_id: 'source-company-9', id: 'attachment-1', arg4: 'system:jobs', arg5: 'scan.malware_rejected', arg6: 'detail-1', arg7: 7, holdingId: 'holding-1', holdingSlug: 'holding-1-slug', systemActor: true })).toThrowError(denied);
+    expect(() => repository(db, systemUnit).stepAttachmentEvents111({ arg1: 'event-1', company_id: 'source-company-9', id: 'attachment-1', arg4: 'system:jobs', arg5: 'scan.malware_rejected', arg6: 'detail-1', arg7: 7, holdingId: 'holding-1', holdingSlug: 'other-slug', systemActor: true })).toThrowError(denied);
+    expect(transport.write).not.toHaveBeenCalled();
+    expect(transport.contexts).toHaveLength(0);
   });
 
   it('user unit scan reads without systemActor keep the unit actor and holding scope', async () => {
