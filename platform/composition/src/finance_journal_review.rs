@@ -32,6 +32,7 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
     TimestampMillis, UserId,
 };
+#[cfg(feature = "existing-business")]
 use crate::workflow_install::MandatoryWorkflowAdmission;
 use erpx_workflow_server::public::commands::CommandActor;
 use field_service_parts::FieldServicePartsSource;
@@ -151,6 +152,7 @@ pub struct FinanceJournalReviewAdministration<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: FinanceJournalConfiguration,
     clock: Arc<C>,
+    #[cfg(feature = "existing-business")]
     admission: Option<MandatoryWorkflowAdmission>,
 }
 impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
@@ -168,10 +170,12 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
             authorizer,
             configuration,
             clock,
+            #[cfg(feature = "existing-business")]
             admission: None,
         }
     }
 
+    #[cfg(feature = "existing-business")]
     pub fn with_admission(
         mut self,
         admission: Option<MandatoryWorkflowAdmission>,
@@ -235,7 +239,9 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
             + 'static,
     {
         let company = self.configuration.company_id.clone();
+        #[cfg(feature = "existing-business")]
         let admission_company = self.configuration.company_id.clone();
+        #[cfg(feature = "existing-business")]
         let admission = self.admission.clone();
         let workspace = move || {
             let mut workspace = workspace()?;
@@ -263,37 +269,42 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
                     let configuration = configuration.clone();
                     let clock = clock.clone();
                     let prepare = prepare.clone();
+                    #[cfg(feature = "existing-business")]
                     let admission = admission.clone();
+                    #[cfg(feature = "existing-business")]
                     let admission_company = admission_company.clone();
                     Box::pin(async move {
-                        match admission {
-                            Some(admission) => admission
-                                .run_authorized(
-                                    c,
-                                    &admission_company,
-                                    move |connection, _selection| {
-                                        let configuration = configuration.clone();
-                                        let clock = clock.clone();
-                                        let prepare = prepare.clone();
-                                        Box::pin(async move {
-                                            review_journal_body(
-                                                connection,
-                                                current,
-                                                &configuration,
-                                                &clock,
-                                                &prepare,
-                                            )
-                                            .await
-                                        })
-                                    },
-                                )
-                                .await,
-                            None => Err(BusinessError::new(
-                                FailureKind::Unavailable,
-                                "DEFAULT_WORKFLOW_ABSENT",
-                                "No default workflow admission is installed for this Finance review.",
-                            )
-                            .into()),
+                        #[cfg(feature = "existing-business")]
+                        {
+                            match admission {
+                                Some(admission) => admission
+                                    .run_authorized(
+                                        c,
+                                        &admission_company,
+                                        move |connection, _selection| {
+                                            let configuration = configuration.clone();
+                                            let clock = clock.clone();
+                                            let prepare = prepare.clone();
+                                            Box::pin(async move {
+                                                review_journal_body(
+                                                    connection,
+                                                    current,
+                                                    &configuration,
+                                                    &clock,
+                                                    &prepare,
+                                                )
+                                                .await
+                                            })
+                                        },
+                                    )
+                                    .await,
+                                None => Err(workflow_absent_error()),
+                            }
+                        }
+                        #[cfg(not(feature = "existing-business"))]
+                        {
+                            let _ = (c, &current, &configuration, &clock, &prepare);
+                            Err(workflow_absent_error())
                         }
                     })
                 },
@@ -368,6 +379,14 @@ fn scope_error() -> BusinessError {
         "FINANCE_CURRENT_AUTHORITY_REQUIRED",
         "Choose the current authorized Finance workspace.",
     )
+}
+fn workflow_absent_error() -> Error {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "DEFAULT_WORKFLOW_ABSENT",
+        "No default workflow admission is installed for this Finance review.",
+    )
+    .into()
 }
 pub(crate) use crate::finance_journal_actor::{command_actor, finance_actor};
 struct CurrentFinancePolicy<'a> {

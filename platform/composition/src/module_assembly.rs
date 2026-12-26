@@ -1,17 +1,25 @@
 //! Build-time outer assembly: descriptors validate before a router is exposed.
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::Request,
     http::{Method, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::IntoResponse,
     routing::get,
 };
+#[cfg(feature = "existing-business")]
+use axum::extract::State;
+#[cfg(feature = "existing-business")]
+use axum::response::Response;
+#[cfg(feature = "existing-business")]
 use crate::workflow_install::MandatoryWorkflowAdmission;
 use erpx_platform_runtime_server::public::module_contracts::{ModuleCatalog, validate};
+#[cfg(feature = "existing-business")]
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+#[cfg(feature = "existing-business")]
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "existing-business")]
 use std::sync::Arc;
 const MANIFEST: &str = include_str!("../../../contracts/modules/backend-modules.json");
 const CORE: &[&str] = &["erpx-server-shared", "erpx-server-runtime"];
@@ -132,6 +140,18 @@ const PRODUCTS: &[(&str, &[&str])] = &[
     (
         "manufacturing",
         &["erpx-server-manufacturing", "erpx-planning-server"],
+    ),
+    (
+        "customer",
+        &["erpx-server-customer-360", "erpx-server-customer-authority"],
+    ),
+    (
+        "it",
+        &[
+            "erpx-server-identity-access",
+            "erpx-server-organization",
+            "erpx-server-people-payroll",
+        ],
     ),
 ];
 const SHORT: &[(&str, &str)] = &[
@@ -427,6 +447,7 @@ fn assemble_product(
             .route("/api/modules", get(move || async move { Json(info) })),
     ))
 }
+#[cfg(feature = "existing-business")]
 pub fn assemble_product_guarded(
     product_id: &str,
     declared: &[&str],
@@ -441,12 +462,14 @@ pub fn assemble_product_guarded(
     )))
 }
 
+#[cfg(feature = "existing-business")]
 #[derive(Clone)]
 struct AdmissionGuard {
     admission: Arc<MandatoryWorkflowAdmission>,
     pool: DatabasePool,
 }
 
+#[cfg(feature = "existing-business")]
 async fn guard_workflow_admission(
     State(guard): State<AdmissionGuard>,
     request: Request,
@@ -462,6 +485,7 @@ async fn guard_workflow_admission(
     }
 }
 
+#[cfg(feature = "existing-business")]
 fn workflow_admission_unavailable() -> PgTransactionError<BusinessError> {
     PgTransactionError::Business(BusinessError::new(
         FailureKind::Unavailable,
@@ -470,6 +494,7 @@ fn workflow_admission_unavailable() -> PgTransactionError<BusinessError> {
     ))
 }
 
+#[cfg(feature = "existing-business")]
 async fn workflow_admission_probe(
     guard: &AdmissionGuard,
     tenant: &CompanyId,
@@ -503,6 +528,7 @@ async fn workflow_admission_probe(
     }
 }
 
+#[cfg(feature = "existing-business")]
 fn workflow_admission_response(error: PgTransactionError<BusinessError>) -> Response {
     match error {
         PgTransactionError::Business(error) => {
@@ -784,6 +810,151 @@ mod tests {
             Err("PRODUCT_MODULE_MISMATCH")
         );
     }
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn customer_selection_picks_exact_roots_and_excludes_unrelated_peers() {
+        let modules = canonical_product_modules("customer").expect("customer canonical product");
+        assert_eq!(modules.len(), 2);
+        assert!(modules.contains(&"erpx-server-customer-360"));
+        assert!(modules.contains(&"erpx-server-customer-authority"));
+        let sales_modules = canonical_product_modules("sales").expect("sales canonical product");
+        assert!(sales_modules.contains(&"erpx-server-customer-360"));
+        assert!(sales_modules.contains(&"erpx-server-customer-authority"));
+        let support_modules =
+            canonical_product_modules("support").expect("support canonical product");
+        assert_eq!(support_modules.len(), 1);
+        assert!(support_modules.contains(&"erpx-server-support"));
+        let selected =
+            ids("customer", &["customer_360", "customer_authority"]).expect("customer selection");
+        assert!(selected.contains("erpx-server-shared"));
+        assert!(selected.contains("erpx-server-runtime"));
+        assert!(selected.contains("erpx-server-customer-360"));
+        assert!(selected.contains("erpx-server-customer-authority"));
+        let by_id = ids(
+            "customer",
+            &[
+                "erpx-server-customer-360",
+                "erpx-server-customer-authority",
+            ],
+        )
+        .expect("customer full id selection");
+        assert!(by_id.contains("erpx-server-customer-360"));
+        assert!(by_id.contains("erpx-server-customer-authority"));
+        for peer in [
+            "erpx-server-crm",
+            "erpx-server-sales",
+            "erpx-server-marketing",
+            "erpx-server-ecommerce",
+            "erpx-server-support",
+            "erpx-server-finance",
+            "erpx-server-identity-access",
+            "erpx-server-organization",
+            "erpx-server-people-payroll",
+            "erpx-server-legal",
+            "erpx-example",
+        ] {
+            assert!(!selected.contains(peer), "{peer}");
+        }
+        assert_eq!(
+            ids("customer", &["customer_360"]),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+        assert_eq!(
+            ids("customer", &["customer_authority"]),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+        assert_eq!(ids("customer", &[]), Err("PRODUCT_MODULE_MISMATCH"));
+        assert_eq!(
+            ids("customer", &["sales"]),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+        assert_eq!(
+            ids("customer", &["customer_360", "customer_authority", "crm"]),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+    }
+    #[cfg(any(feature = "field-service", feature = "existing-business"))]
+    #[test]
+    fn it_selection_picks_exact_roots_and_excludes_unrelated_peers() {
+        let modules = canonical_product_modules("it").expect("it canonical product");
+        assert_eq!(modules.len(), 3);
+        for root in [
+            "erpx-server-identity-access",
+            "erpx-server-organization",
+            "erpx-server-people-payroll",
+        ] {
+            assert!(modules.contains(&root), "{root}");
+        }
+        let selected = ids("it", &["identity_access", "organization", "people_payroll"])
+            .expect("it selection");
+        assert!(selected.contains("erpx-server-shared"));
+        assert!(selected.contains("erpx-server-runtime"));
+        assert!(selected.contains("erpx-server-identity-access"));
+        assert!(selected.contains("erpx-server-organization"));
+        assert!(selected.contains("erpx-server-people-payroll"));
+        let by_id = ids(
+            "it",
+            &[
+                "erpx-server-identity-access",
+                "erpx-server-organization",
+                "erpx-server-people-payroll",
+            ],
+        )
+        .expect("it full id selection");
+        assert!(by_id.contains("erpx-server-identity-access"));
+        assert!(by_id.contains("erpx-server-organization"));
+        assert!(by_id.contains("erpx-server-people-payroll"));
+        for peer in [
+            "erpx-server-customer-360",
+            "erpx-server-customer-authority",
+            "erpx-server-crm",
+            "erpx-server-sales",
+            "erpx-server-finance",
+            "erpx-server-support",
+            "erpx-server-benefits",
+            "erpx-server-manage-erpx",
+            "erpx-server-workflow",
+            "erpx-server-legal",
+            "erpx-example",
+        ] {
+            assert!(!selected.contains(peer), "{peer}");
+        }
+        assert_eq!(ids("it", &["identity_access"]), Err("PRODUCT_MODULE_MISMATCH"));
+        assert_eq!(
+            ids("it", &["identity_access", "organization"]),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+        assert_eq!(
+            ids("it", &["people_payroll", "benefits"]),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+        assert_eq!(
+            ids(
+                "it",
+                &[
+                    "identity_access",
+                    "organization",
+                    "people_payroll",
+                    "customer_360",
+                ]
+            ),
+            Err("PRODUCT_MODULE_MISMATCH")
+        );
+    }
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn all_canonical_products_select_exact_roots() {
+        assert_eq!(PRODUCTS.len(), 18);
+        for &(product, modules) in PRODUCTS {
+            let mut expected: BTreeSet<String> = CORE.iter().map(|id| id.to_string()).collect();
+            expected.extend(modules.iter().map(|id| id.to_string()));
+            assert_eq!(
+                ids(product, modules).expect("canonical selection"),
+                expected,
+                "{product}"
+            );
+        }
+    }
     #[cfg(any(feature = "field-service", feature = "existing-business"))]
     #[tokio::test]
     async fn product_router_lists_only_selected_product_and_stays_unready() {
@@ -826,6 +997,33 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), status, "{path}");
+        }
+    }
+    #[cfg(any(feature = "field-service", feature = "existing-business"))]
+    #[tokio::test]
+    async fn finance_product_router_exposes_no_journal_routes() {
+        let router = assemble_for_product("finance", &["finance"]).expect("finance router");
+        for (method, path) in [
+            ("GET", "/api/v1/holdings/acme/finance/journals"),
+            ("POST", "/api/v1/holdings/acme/finance/journals"),
+            ("POST", "/api/v1/holdings/acme/finance/journals/batch-post"),
+            (
+                "POST",
+                "/api/v1/holdings/acme/finance/journals/journal-1/edit",
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
         }
     }
     #[cfg(any(feature = "field-service", feature = "existing-business"))]
