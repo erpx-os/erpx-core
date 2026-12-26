@@ -275,13 +275,14 @@ pub trait QualityHttpBackend: Send + Sync {
 pub struct QualityHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin, for example `https://acme.jesadakorn.com`.
     pub origin: String,
     pub backend: Arc<dyn QualityHttpBackend>,
 }
 
 struct QualityHttpState {
-    targets: BTreeMap<(String, String), QualityHttpTarget>,
+    targets: BTreeMap<(String, String, String), QualityHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -366,9 +367,17 @@ pub fn quality_router(targets: Vec<QualityHttpTarget>) -> Result<Router, Busines
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
+            || target.company_id.is_empty()
             || !valid_origin(&target.origin)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(BusinessError::invalid(
@@ -480,10 +489,40 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(
+        headers,
+        HeaderName::from_static("x-erpx-context-company"),
+    )?;
+    if let Some(company) = requested {
+        if let Some(target) =
+            state
+                .targets
+                .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+        {
+            return Ok(target);
+        }
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(if requested.is_some() {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            )
+        } else {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            )
+        });
+    }
+    Ok(target)
 }
 
 /// Exact POST handler for the mounted owner read-plan route. It resolves a
@@ -848,6 +887,7 @@ fn plan_target() -> (Router, Arc<std::sync::Mutex<Vec<String>>>) {
     let router = quality_router(vec![QualityHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "acme-co".into(),
         origin: "https://acme.example.test".into(),
         backend: Arc::new(PlanProbe {
             seen: seen.clone(),
@@ -954,6 +994,69 @@ async fn read_and_lock_plan_routes_return_planned_statements() {
     .await;
     assert_eq!(write_kind.0, 422);
     assert!(seen.lock().unwrap().is_empty());
+    let _ = server.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn company_keyed_targets_resolve_exact_and_deny_ambiguity() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let target = |company: &str, origin: &str| QualityHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        company_id: company.into(),
+        origin: origin.into(),
+        backend: Arc::new(PlanProbe {
+            seen: seen.clone(),
+        }),
+    };
+    let duplicate = match quality_router(vec![
+        target("acme-co", "https://acme.example.test"),
+        target("acme-co", "https://acme.example.test"),
+    ]) {
+        Ok(_) => panic!("duplicate company target must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(duplicate.code, "QUALITY_CONFIGURATION_INVALID");
+    let empty_company = match quality_router(vec![target("", "https://acme.example.test")]) {
+        Ok(_) => panic!("empty company target must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(empty_company.code, "QUALITY_CONFIGURATION_INVALID");
+    let router = quality_router(vec![
+        target("acme-co", "https://acme.example.test"),
+        target("beacon-co", "https://beacon.example.test"),
+    ])
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ =
+            erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+    });
+    let body = r#"{"kind":"quality_rd_legacy_attachment_scope","values":["hold-1"]}"#;
+    let raw = |company: Option<&str>, origin: &str| {
+        let company = company.map_or_else(String::new, |value| {
+            format!("x-erpx-context-company: {value}\r\n")
+        });
+        format!(
+            "POST /api/v1/holdings/acme/quality/read-plan HTTP/1.1\r\nHost: acme.example.test\r\n{company}Origin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let beacon = plan_http(addr, raw(Some("beacon-co"), "https://beacon.example.test")).await;
+    assert_eq!(beacon.0, 200);
+    let acme = plan_http(addr, raw(Some("acme-co"), "https://acme.example.test")).await;
+    assert_eq!(acme.0, 200);
+    let wrong_origin = plan_http(addr, raw(Some("beacon-co"), "https://acme.example.test")).await;
+    assert_eq!(wrong_origin.0, 403);
+    assert_eq!(wrong_origin.1["error"]["code"], "ORIGIN_FORBIDDEN");
+    let unselected = plan_http(addr, raw(None, "https://acme.example.test")).await;
+    assert_eq!(unselected.0, 409);
+    assert_eq!(unselected.1["error"]["code"], "WORK_COMPANY_REQUIRED");
+    let changed = plan_http(addr, raw(Some("unknown-co"), "https://acme.example.test")).await;
+    assert_eq!(changed.0, 409);
+    assert_eq!(changed.1["error"]["code"], "WORK_CONTEXT_CHANGED");
     let _ = server.abort();
 }
 

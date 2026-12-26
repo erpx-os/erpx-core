@@ -602,6 +602,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
 pub struct QualityWorkContextTarget<C> {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     pub origin: String,
     pub service: Arc<QualityWorkContextService<C>>,
 }
@@ -609,7 +610,7 @@ pub struct QualityWorkContextTarget<C> {
 struct QualityWorkContextState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String), QualityWorkContextTarget<C>>,
+    targets: BTreeMap<(String, String, String), QualityWorkContextTarget<C>>,
 }
 
 fn valid_slug(value: &str) -> bool {
@@ -672,6 +673,16 @@ fn bounded(body: Value) -> Response {
     response
 }
 
+fn resolve<'a, C>(
+    state: &'a QualityWorkContextState<C>,
+    host: &str,
+    slug: &str,
+    headers: &HeaderMap,
+) -> Result<&'a QualityWorkContextTarget<C>, BusinessError> {
+    unique(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    crate::http_scope::selected_company_target(&state.targets, host, slug, headers)
+}
+
 fn selection<C>(
     state: &QualityWorkContextState<C>,
     target: &QualityWorkContextTarget<C>,
@@ -714,10 +725,7 @@ async fn work<C: Clock + Send + Sync + 'static>(
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let target = resolve(&state, &host, &slug, request.headers())?;
         let (proof, input) = selection(&state, target, request.headers())?;
         target
             .service
@@ -745,10 +753,7 @@ async fn detail_core<C: Clock + Send + Sync + 'static>(
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let target = resolve(&state, &host, &slug, request.headers())?;
         let (proof, input) = selection(&state, target, request.headers())?;
         target
             .service
@@ -778,9 +783,15 @@ pub fn quality_work_context_router<C: Clock + Send + Sync + 'static>(
             .and_then(|audience| registry.expected_for_audience(&audience).ok())
             .is_some_and(|holding| holding.slug == target.holding_slug);
         if !valid
+            || target.company_id.is_empty()
+            || target.company_id != target.service.configuration.company.as_str()
             || configured
                 .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
                     target,
                 )
                 .is_some()
@@ -839,5 +850,95 @@ mod tests {
         assert_eq!(value["minimumValue"], "2.5");
         assert!(value["maximum"].is_null());
         assert!(value.get("maximumValue").is_some_and(|v| v.is_null()));
+    }
+
+    #[test]
+    fn company_selection_resolves_exact_and_denies_ambiguity() {
+        fn headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            if let Some(company) = company {
+                headers.insert(
+                    "x-erpx-context-company",
+                    HeaderValue::from_str(company).unwrap(),
+                );
+            }
+            headers
+        }
+        let mut targets: BTreeMap<(String, String, String), &'static str> = BTreeMap::new();
+        targets.insert(
+            ("h".into(), "acme".into(), "acme-co".into()),
+            "acme",
+        );
+        targets.insert(
+            ("h".into(), "acme".into(), "beacon-co".into()),
+            "beacon",
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &targets,
+                "h",
+                "acme",
+                &headers(Some("beacon-co"))
+            )
+            .unwrap(),
+            &"beacon"
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &targets,
+                "h",
+                "acme",
+                &headers(Some("acme-co"))
+            )
+            .unwrap(),
+            &"acme"
+        );
+        let unselected =
+            crate::http_scope::selected_company_target(&targets, "h", "acme", &headers(None))
+                .unwrap_err();
+        assert_eq!(unselected.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(unselected.kind, FailureKind::Conflict);
+        let changed = crate::http_scope::selected_company_target(
+            &targets,
+            "h",
+            "acme",
+            &headers(Some("unknown-co")),
+        )
+        .unwrap_err();
+        assert_eq!(changed.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(changed.kind, FailureKind::Conflict);
+        assert_eq!(
+            crate::http_scope::selected_company_target(&targets, "h", "other", &headers(None))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        let mut single: BTreeMap<(String, String, String), &'static str> = BTreeMap::new();
+        single.insert(("h".into(), "acme".into(), "acme-co".into()), "acme");
+        assert_eq!(
+            crate::http_scope::selected_company_target(&single, "h", "acme", &headers(None))
+                .unwrap(),
+            &"acme"
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &single,
+                "h",
+                "acme",
+                &headers(Some("acme-co"))
+            )
+            .unwrap(),
+            &"acme"
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &single,
+                "h",
+                "acme",
+                &headers(Some("unknown-co"))
+            )
+            .unwrap(),
+            &"acme"
+        );
     }
 }

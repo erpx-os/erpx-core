@@ -114,27 +114,80 @@ async fn seed_quality(p: &review::Prepared) {
     .unwrap();
 }
 
-fn prepared_router(p: &review::Prepared) -> axum::Router {
-    let service = QualityService::new(
-        p.authorizer.clone(),
-        QualityConfiguration::new(
-            HoldingId::new("h001").unwrap(),
-            CompanyId::new("company").unwrap(),
-        ),
-        p.system.scenario.clock.clone(),
-    );
-    let backend = QualityBackend::new(
+fn prepared_backend(p: &review::Prepared, company: &str) -> Arc<QualityBackend<review::TestClock>> {
+    Arc::new(QualityBackend::<review::TestClock>::new(
         Arc::new(review::account::fixture::account::policy()),
         Arc::new(FieldServiceReadScopeHeaders),
-        Arc::new(service),
-    );
+        Arc::new(QualityService::<review::TestClock>::new(
+            p.authorizer.clone(),
+            QualityConfiguration::new(
+                HoldingId::new("h001").unwrap(),
+                CompanyId::new(company).unwrap(),
+            ),
+            p.system.scenario.clock.clone(),
+        )),
+    ))
+}
+
+fn prepared_router(p: &review::Prepared) -> axum::Router {
     quality_router(vec![QualityHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "company".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(backend),
+        backend: prepared_backend(p, "company"),
     }])
     .unwrap()
+}
+
+fn prepared_multi_company_router(p: &review::Prepared) -> axum::Router {
+    quality_router(vec![
+        QualityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: "company".into(),
+            origin: "https://acme.example.test".into(),
+            backend: prepared_backend(p, "company"),
+        },
+        QualityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: "beacon-co".into(),
+            origin: "https://beacon.example.test".into(),
+            backend: prepared_backend(p, "beacon-co"),
+        },
+    ])
+    .unwrap()
+}
+
+fn request_for_company(
+    method: &str,
+    path: &str,
+    p: &review::Prepared,
+    company: Option<&str>,
+    key: Option<&str>,
+    body: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "acme.example.test")
+        .header("cookie", cookie(p, false))
+        .header("x-erpx-context-assignment", "finance-fixture-a")
+        .header("x-erpx-context-revision", "7")
+        .header("x-erpx-context-assignment-version", "4");
+    if let Some(company) = company {
+        builder = builder.header("x-erpx-context-company", company);
+    }
+    if let Some(key) = key {
+        builder = builder
+            .header("origin", "https://acme.example.test")
+            .header("idempotency-key", key)
+            .header("content-type", "application/json");
+    }
+    builder
+        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_owned())))
+        .unwrap()
 }
 
 #[tokio::test]
@@ -1952,6 +2005,88 @@ async fn quality_cancellation_settles_the_proven_original_purchase() {
         let allowed = json(allowed).await;
         assert_eq!(status, StatusCode::OK, "{allowed}");
         assert_eq!(allowed["data"]["status"], "cancel_pending");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn quality_command_targets_require_exact_company_selection() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_quality(&p).await;
+        seed_quality(&p).await;
+        let app = prepared_multi_company_router(&p);
+
+        let exact = app
+            .clone()
+            .oneshot(request_for_company(
+                "GET",
+                "/api/v1/holdings/acme/quality",
+                &p,
+                Some("company"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        let status = exact.status();
+        let exact = json(exact).await;
+        assert_eq!(status, StatusCode::OK, "{exact}");
+
+        let unselected = app
+            .clone()
+            .oneshot(request_for_company(
+                "GET",
+                "/api/v1/holdings/acme/quality",
+                &p,
+                None,
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unselected.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            json(unselected).await["error"]["code"],
+            "WORK_COMPANY_REQUIRED"
+        );
+
+        let changed = app
+            .clone()
+            .oneshot(request_for_company(
+                "GET",
+                "/api/v1/holdings/acme/quality",
+                &p,
+                Some("unknown-company"),
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            json(changed).await["error"]["code"],
+            "WORK_CONTEXT_CHANGED"
+        );
+
+        let unselected_command = app
+            .oneshot(request_for_company(
+                "POST",
+                "/api/v1/holdings/acme/quality/cancel-hold/cancel",
+                &p,
+                None,
+                Some("quality-command-company-required"),
+                Some(
+                    r#"{"expectedVersion":1,"action":"request","reason":"The hold was opened against the wrong quality scope."}"#,
+                ),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unselected_command.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            json(unselected_command).await["error"]["code"],
+            "WORK_COMPANY_REQUIRED"
+        );
     })
     .await;
 }

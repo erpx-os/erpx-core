@@ -20061,6 +20061,7 @@ async fn assemble_checked(
                     erpx_quality_server::public::quality_http::QualityHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
+                        company_id: company.as_str().to_owned(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::quality::QualityBackend::new(
                             config.policy.clone(),
@@ -20080,6 +20081,7 @@ async fn assemble_checked(
                     .push(crate::quality_work_context_read::QualityWorkContextTarget {
                     host: holding.host.clone(),
                     holding_slug: holding.registration.slug.clone(),
+                    company_id: company.as_str().to_owned(),
                     origin: format!("https://{}", holding.host),
                     service: Arc::new(
                         crate::quality_work_context_read::QualityWorkContextService::new(
