@@ -111,7 +111,10 @@ async fn call(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Valu
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(raw.as_bytes()).await.unwrap();
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), stream.read_to_end(&mut bytes))
+        .await
+        .expect("read timeout")
+        .expect("read response");
     let text = String::from_utf8_lossy(&bytes).to_string();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let status: u16 = head
@@ -1491,6 +1494,332 @@ async fn crm_get_denial_http_gates_postgres() {
         .await
         .unwrap();
         assert_eq!(stored, ("open".to_owned(), 1));
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        seed(&p).await;
+        let mut document = private_fixture::document(&p.system.control, &p.system.holdings).await;
+        document["crmCompanies"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        document["financeJournalReads"] =
+            serde_json::json!([{"holdingId": "h001", "companyId": "company"}]);
+        let configuration = DevelopmentApiConfiguration::parse(&document.to_string()).unwrap();
+        let runtime = assemble_development_api(
+            configuration,
+            p.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = runtime.router();
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let outcome = tokio::spawn(exercise(p, addr)).await;
+        server.shutdown().await;
+        runtime.close().await;
+        outcome.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn crm_j6_qualify_activity_win_live_http_postgres() {
+    async fn exercise(p: review::Prepared, addr: std::net::SocketAddr) {
+        fn receipt(value: &serde_json::Value) -> &serde_json::Value {
+            if value["data"].is_object() {
+                &value["data"]
+            } else {
+                value
+            }
+        }
+        fn with_user(raw: String, user: &str) -> String {
+            raw.replacen("\r\n\r\n", &format!("\r\nx-erpx-context-user: {user}\r\n\r\n"), 1)
+        }
+        let maker = p.maker_token.expose().to_owned();
+        let reviewer = p.reviewer_token.expose().to_owned();
+        let db = p.system.holdings[0].raw();
+        let other_db = p.system.holdings[1].raw();
+        let now = p.system.scenario.clock.now().get();
+        let expires = now + 3_600_000;
+        sqlx::query("INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES('company','chart','THB','cash','cash','sales','cash','cash','cash','cash','cash','cash') ON CONFLICT DO NOTHING")
+            .execute(db)
+            .await
+            .unwrap();
+        let currency: String = sqlx::query_scalar(
+            "SELECT currency FROM commerce_settings WHERE company_id='company'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,version,created_at,updated_at) VALUES('crmj6-customer','company','customer','C-J6','J6 Customer',$1,'active',1,1,1)")
+            .bind(&currency)
+            .execute(db)
+            .await
+            .unwrap();
+
+        let (status, created) = call(
+            addr,
+            with_user(
+                request(
+                    "POST",
+                    "/api/v1/holdings/acme/crm/leads",
+                    &maker,
+                    "crm-fixture-a",
+                    Some("crmj6-create-1"),
+                    Some(LEAD),
+                ),
+                "fixture-a",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let lead = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["data"]["version"], 1);
+        let account: String = sqlx::query_scalar(
+            "SELECT account_id FROM crm_leads WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+
+        cprep566_reviewer(db).await;
+        cprep566_assign(db, "crm-j6-manager", "custom_crm_manager", now, expires).await;
+        let link_finance = format!(
+            "{{\"action\":\"link-finance\",\"accountId\":\"{account}\",\"customerId\":\"crmj6-customer\",\"expectedVersion\":1,\"evidence\":\"Independent customer review\"}}"
+        );
+        let (status, linked) = call(
+            addr,
+            with_user(
+                request(
+                    "POST",
+                    "/api/v1/holdings/acme/crm/identity/changes",
+                    &reviewer,
+                    "crm-j6-manager",
+                    Some("crmj6-link-1"),
+                    Some(&link_finance),
+                ),
+                "fixture-b",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{linked}");
+        assert_eq!(receipt(&linked)["id"], account.as_str());
+        assert_eq!(receipt(&linked)["version"], 2);
+
+        let qualify = r#"{"action":"qualify","expectedVersion":1,"customerId":"crmj6-customer","expectedValue":"1000.00","closeDate":"2026-12-20","reason":"Reviewed customer confirmed"}"#;
+        let qualify_path = format!("/api/v1/holdings/acme/crm/leads/{lead}/qualification/changes");
+        let (status, qualified) = call(
+            addr,
+            with_user(request("POST", &qualify_path, &maker, "crm-fixture-a", Some("crmj6-qualify-1"), Some(qualify)), "fixture-a"),
+        )
+        .await;
+        assert_eq!(status, 200, "{qualified}");
+        assert_eq!(qualified["data"]["id"], lead.as_str());
+        assert_eq!(qualified["data"]["version"], 2);
+        let opportunity = qualified["data"]["opportunityId"].as_str().unwrap().to_owned();
+        assert_eq!(opportunity, "opportunity-crmj6-qualify-1");
+        assert_eq!(counts(db, &lead, "crmj6-qualify-1").await, (1, 1, 1, 1));
+        let (status, replayed) = call(
+            addr,
+            with_user(request("POST", &qualify_path, &maker, "crm-fixture-a", Some("crmj6-qualify-1"), Some(qualify)), "fixture-a"),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["opportunityId"], opportunity.as_str());
+        assert_eq!(counts(db, &lead, "crmj6-qualify-1").await, (1, 1, 1, 1));
+        let stored: (String, i64, String, i64, i64, String) = sqlx::query_as(
+            "SELECT l.status,l.version,o.stage,o.version,o.expected_minor,o.currency FROM crm_leads l JOIN crm_opportunities o ON o.lead_id=l.id WHERE l.id=$1 AND o.id=$2 AND l.company_id='company'",
+        )
+        .bind(&lead)
+        .bind(&opportunity)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            ("qualified".to_owned(), 2, "discovery".to_owned(), 1, 100000, currency.clone())
+        );
+        let qualify_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_case_events WHERE lead_id=$1 AND action='qualify'",
+        )
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(qualify_events, 2);
+
+        let activity_create = format!(
+            "{{\"leadId\":\"{lead}\",\"expectedVersion\":2,\"activityType\":\"call\",\"subject\":\"Customer follow-up call\",\"details\":\"Confirm requirements and next step\",\"ownerId\":\"fixture-a\",\"dueDate\":\"2026-12-20\"}}"
+        );
+        let (status, activity) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/activities",
+                &maker,
+                "crm-fixture-a",
+                Some("crmj6-activity-1"),
+                Some(&activity_create),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{activity}");
+        let activity_id = receipt(&activity)["id"].as_str().unwrap().to_owned();
+        assert!(!activity_id.is_empty(), "{activity}");
+        assert_eq!(receipt(&activity)["version"], 1);
+        let (stored_activity, stored_owner): (String, String) = sqlx::query_as(
+            "SELECT status,owner_id FROM crm_lead_activities WHERE id=$1 AND lead_id=$2 AND company_id='company'",
+        )
+        .bind(&activity_id)
+        .bind(&lead)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            (stored_activity, stored_owner),
+            ("open".to_owned(), "fixture-a".to_owned())
+        );
+
+        let complete = r#"{"action":"complete","expectedVersion":1,"reason":"Customer confirmed requirements"}"#;
+        let activity_path = format!("/api/v1/holdings/acme/crm/activities/{activity_id}/changes");
+        let (status, completed) = call(
+            addr,
+            request("POST", &activity_path, &maker, "crm-fixture-a", Some("crmj6-activity-complete-1"), Some(complete)),
+        )
+        .await;
+        assert_eq!(status, 200, "{completed}");
+        assert_eq!(receipt(&completed)["id"], activity_id.as_str());
+        assert_eq!(receipt(&completed)["version"], 2);
+        assert_eq!(receipt(&completed)["status"], "completed");
+        let (status, replayed_activity) = call(
+            addr,
+            request("POST", &activity_path, &maker, "crm-fixture-a", Some("crmj6-activity-complete-1"), Some(complete)),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_activity}");
+        let (act_status, outcome, act_version, events): (String, Option<String>, i64, i64) = sqlx::query_as(
+            "SELECT a.status,a.outcome,a.version,(SELECT count(*) FROM crm_lead_activity_events e WHERE e.activity_id=a.id AND e.action='complete') FROM crm_lead_activities a WHERE a.id=$1 AND a.company_id='company'",
+        )
+        .bind(&activity_id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(act_status, "completed");
+        assert_eq!(outcome.as_deref(), Some("Customer confirmed requirements"));
+        assert_eq!((act_version, events), (2, 1));
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id='crmj6-activity-complete-1'")
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(receipts, 1);
+
+        sqlx::query("INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,currency,order_date,due_date,state,subtotal_minor,tax_minor,source_id,version,created_by,created_at,updated_at) VALUES('crmj6-quote','company','branch-1',NULL,'quote','Q-J6','crmj6-customer',$1,'2026-12-01','2026-12-20','confirmed',100000,0,NULL,1,'fixture-a',1,1)")
+            .bind(&currency)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,currency,order_date,due_date,state,subtotal_minor,tax_minor,source_id,version,created_by,created_at,updated_at) VALUES('crmj6-sale','company','branch-1',NULL,'sales','S-J6','crmj6-customer',$1,'2026-12-01','2026-12-20','confirmed',100000,0,'crmj6-quote',1,'fixture-a',1,1)")
+            .bind(&currency)
+            .execute(db)
+            .await
+            .unwrap();
+
+        let opportunity_path = format!("/api/v1/holdings/acme/crm/leads/{lead}/opportunity/changes");
+        let win = r#"{"action":"win","expectedVersion":1,"leadVersion":2,"salesId":"crmj6-sale","salesVersion":1,"reason":"Confirmed source sales order wins"}"#;
+        let (status, early_win) = call(
+            addr,
+            request("POST", &opportunity_path, &maker, "crm-fixture-a", Some("crmj6-win-early-1"), Some(win)),
+        )
+        .await;
+        assert_eq!(status, 409, "{early_win}");
+        assert_eq!(early_win["error"]["code"], "CRM_QUOTATION_REQUIRED");
+        assert_eq!(counts(db, &lead, "crmj6-win-early-1").await, (1, 0, 0, 0));
+
+        let link_quote = r#"{"action":"link-quote","expectedVersion":1,"leadVersion":2,"quoteId":"crmj6-quote","quoteVersion":1,"reason":"Approved quotation linked"}"#;
+        let (status, linked_quote) = call(
+            addr,
+            request("POST", &opportunity_path, &maker, "crm-fixture-a", Some("crmj6-linkquote-1"), Some(link_quote)),
+        )
+        .await;
+        assert_eq!(status, 200, "{linked_quote}");
+        assert_eq!(receipt(&linked_quote)["id"], lead.as_str());
+        assert_eq!(receipt(&linked_quote)["version"], 2);
+        assert_eq!(receipt(&linked_quote)["leadVersion"], 3);
+        assert_eq!(receipt(&linked_quote)["stage"], "proposal");
+        assert_eq!(counts(db, &lead, "crmj6-linkquote-1").await, (1, 1, 1, 1));
+
+        sqlx::query("UPDATE commerce_orders SET state='converted' WHERE id='crmj6-quote' AND company_id='company'")
+            .execute(db)
+            .await
+            .unwrap();
+        let win = r#"{"action":"win","expectedVersion":2,"leadVersion":3,"salesId":"crmj6-sale","salesVersion":1,"reason":"Confirmed source sales order wins"}"#;
+        let (status, won) = call(
+            addr,
+            request("POST", &opportunity_path, &maker, "crm-fixture-a", Some("crmj6-win-1"), Some(win)),
+        )
+        .await;
+        assert_eq!(status, 200, "{won}");
+        assert_eq!(receipt(&won)["id"], lead.as_str());
+        assert_eq!(receipt(&won)["version"], 3);
+        assert_eq!(receipt(&won)["leadVersion"], 4);
+        assert_eq!(receipt(&won)["stage"], "won");
+        assert_eq!(counts(db, &lead, "crmj6-win-1").await, (1, 1, 1, 1));
+        let (status, replayed_win) = call(
+            addr,
+            request("POST", &opportunity_path, &maker, "crm-fixture-a", Some("crmj6-win-1"), Some(win)),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_win}");
+        assert_eq!(receipt(&replayed_win)["stage"], "won");
+        assert_eq!(counts(db, &lead, "crmj6-win-1").await, (1, 1, 1, 1));
+        assert_eq!(counts(other_db, &lead, "crmj6-win-1").await, (0, 0, 0, 0));
+
+        let (lead_status, lead_version, stage, opp_version, sales_id, win_source, expected): (
+            String,
+            i64,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            i64,
+        ) = sqlx::query_as(
+            "SELECT l.status,l.version,o.stage,o.version,o.sales_id,o.win_source,o.expected_minor FROM crm_leads l JOIN crm_opportunities o ON o.lead_id=l.id WHERE l.id=$1 AND o.id=$2 AND l.company_id='company'",
+        )
+        .bind(&lead)
+        .bind(&opportunity)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(lead_status, "qualified");
+        assert_eq!(lead_version, 4);
+        assert_eq!(stage, "won");
+        assert_eq!(opp_version, 3);
+        assert_eq!(sales_id.as_deref(), Some("crmj6-sale"));
+        assert_eq!(win_source.as_deref(), Some("sales"));
+        assert_eq!(expected, 100000);
+        let win_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_case_events WHERE lead_id=$1 AND opportunity_id=$2 AND action='win'",
+        )
+        .bind(&lead)
+        .bind(&opportunity)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(win_events, 1);
+
+        let (status, detail) = call(
+            addr,
+            request("GET", &format!("/api/v1/holdings/acme/crm/leads/{lead}"), &maker, "crm-fixture-a", None, None),
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["row"]["id"], lead.as_str());
     }
     review::account::with_system(|system| async move {
         let p = review::setup_with_finance(system, false).await;
