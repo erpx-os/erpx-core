@@ -1,7 +1,8 @@
 import { createServer, request, type IncomingMessage } from "node:http";
-import type { AddressInfo } from "node:net";
+import { readFileSync } from "node:fs";
+import { connect, type AddressInfo } from "node:net";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { isShellBundlePath, proxyShellBundle, respondToShellBundleMethod } from "../../../scripts/local/native-api-proxy";
+import { isPmsRecordShellPath, isShellBundlePath, pmsRecordPathSlug, proxyShellBundle, respondToShellBundleMethod } from "../../../scripts/local/native-api-proxy";
 
 describe("shell bundle path matcher", () => {
   it("matches dom and blitz indexes and assets with queries", () => {
@@ -14,6 +15,175 @@ describe("shell bundle path matcher", () => {
     for (const url of ["/domx", "/domx/y", "/blitzx/", "/api/dom/", "/support/local", "/DOM/", "/Blitz/", "//dom/", "/dom%2f..", "/", "/api/health"]) {
       expect(isShellBundlePath(url), url).toBe(false);
     }
+  });
+});
+
+describe("pms record shell path matcher", () => {
+  it("permits every registered PMS record kind in the plain housekeeping shape", () => {
+    for (const kind of ["pms_record", "pms_entry", "pms_hotel_sources", "pms_hotel_record"]) {
+      const url = `/front/acme/co1/pms/housekeeping/records/${kind}/t1/overview`;
+      expect(isPmsRecordShellPath(url, "acme"), url).toBe(true);
+      expect(isShellBundlePath(url), url).toBe(false);
+    }
+  });
+
+  it("permits holding and department housekeeping record shapes and queries", () => {
+    for (const url of [
+      "/front/acme/co1/pms/holding/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/departments/dp1/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/departments/dp1/housekeeping/records/pms_entry/e1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview?tab=overview",
+    ]) {
+      expect(isPmsRecordShellPath(url, "acme"), url).toBe(true);
+    }
+  });
+
+  it("permits 100 character segments and plain punctuation in company and id", () => {
+    const id100 = "a".repeat(100);
+    const co100 = "c".repeat(100);
+    const dp100 = "d".repeat(100);
+    for (const url of [
+      `/front/acme/co1/pms/housekeeping/records/pms_record/${id100}/overview`,
+      `/front/acme/${co100}/pms/housekeeping/records/pms_record/t1/overview`,
+      `/front/acme/co1/pms/departments/${dp100}/housekeeping/records/pms_record/t1/overview`,
+      "/front/acme/co-1_2/pms/housekeeping/records/pms_record/t-1_2.3/overview",
+    ]) {
+      expect(isPmsRecordShellPath(url, "acme"), url).toBe(true);
+    }
+  });
+
+  it("counts Unicode code points, not UTF-16 units or bytes, toward the 100 limit", () => {
+    const astral100 = "\u{1f600}".repeat(100);
+    const astral101 = "\u{1f600}".repeat(101);
+    const bmp100 = "\u00e9".repeat(100);
+    expect(isPmsRecordShellPath(`/front/acme/co1/pms/housekeeping/records/pms_record/${astral100}/overview`, "acme")).toBe(true);
+    expect(isPmsRecordShellPath(`/front/acme/${astral100}/pms/housekeeping/records/pms_record/t1/overview`, "acme")).toBe(true);
+    expect(isPmsRecordShellPath(`/front/acme/co1/pms/housekeeping/records/pms_record/${bmp100}/overview`, "acme")).toBe(true);
+    expect(isPmsRecordShellPath(`/front/acme/co1/pms/housekeeping/records/pms_record/${astral101}/overview`, "acme"), "101 astral").toBe(false);
+    expect(isPmsRecordShellPath(`/front/acme/co1/pms/housekeeping/records/pms_record/${"e\u0301".repeat(51)}/overview`, "acme"), "102 combining").toBe(false);
+    expect(isPmsRecordShellPath(`/front/acme/co1/pms/housekeeping/records/pms_record/${"e\u0301".repeat(50)}/overview`, "acme"), "100 combining").toBe(true);
+  });
+
+  it("rejects every record link when the holding slug gate is disabled", () => {
+    const url = "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview";
+    for (const slug of [null, undefined, ""] as const) {
+      expect(isPmsRecordShellPath(url, slug), String(slug)).toBe(false);
+    }
+  });
+
+  it("rejects wrong scope, app, kind, section and shape", () => {
+    for (const url of [
+      "/front/other/co1/pms/housekeeping/records/pms_record/t1/overview",
+      "/front/ACME/co1/pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pos/housekeeping/records/pms_record/t1/overview",
+      "/holdings/acme/co1/pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/rooms/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_unknown/t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/PMS_RECORD/t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/details",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/Overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview/",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview/extra",
+      "/front/acme/co1/pms/housekeeping/pms_record/t1/overview",
+      "/front/acme/co1/pms/housekeeping/record/pms_record/t1/overview",
+      "/front/acme/co1/pms/holding/housekeeping/records/pms_record/t1/details",
+      "/front/other/co1/pms/holding/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/departments/dp1/housekeeping/records/pms_record/t1/details",
+      "/front/other/co1/pms/departments/dp1/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/departments/dp1/holding/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/holding/holding/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/housekeeping/extra/records/pms_record/t1/overview",
+      "/front/acme",
+      "/front/acme/co1/pms",
+      "/front/acme/co1/pms/housekeeping",
+      "/",
+    ]) {
+      expect(isPmsRecordShellPath(url, "acme"), url).toBe(false);
+    }
+  });
+
+  it("rejects wrong case in every literal segment, matching the Rust route", () => {
+    for (const url of [
+      "/FRONT/acme/co1/pms/housekeeping/records/pms_record/t1/overview",
+      "/Front/acme/co1/pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/PMS/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/Housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/housekeeping/RECORDS/pms_record/t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/OVERVIEW",
+      "/front/acme/co1/pms/Holding/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/Departments/dp1/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/departments/dp1/Housekeeping/records/pms_record/t1/overview",
+      "/front/\u00c4cme/co1/pms/housekeeping/records/pms_record/t1/overview",
+    ]) {
+      expect(isPmsRecordShellPath(url, "acme"), url).toBe(false);
+    }
+  });
+
+  it("rejects malformed company, department and id segments", () => {
+    for (const url of [
+      "/front/acme//pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co%2f1/pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/../pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/./pms/housekeeping/records/pms_record/t1/overview",
+      `/front/acme/${"c".repeat(101)}/pms/housekeeping/records/pms_record/t1/overview`,
+      "/front/acme/co1/pms/departments//housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/departments/%2e%2e/housekeeping/records/pms_record/t1/overview",
+      `/front/acme/co1/pms/departments/${"d".repeat(101)}/housekeeping/records/pms_record/t1/overview`,
+      "/front/acme/co1/pms/housekeeping/records/pms_record//overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/%2e%2e/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/a%2f1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/%74%31/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/../overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/./overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/ t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1 /overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t 1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t\t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/a\\b/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t\x7f1/overview",
+      `/front/acme/co1/pms/housekeeping/records/pms_record/${"a".repeat(101)}/overview`,
+    ]) {
+      expect(isPmsRecordShellPath(url, "acme"), url).toBe(false);
+    }
+  });
+
+  it("rejects Unicode whitespace and C1 controls anywhere in a segment, like Rust", () => {
+    for (const bad of ["\u00a0", "\u2003", "\u3000", "\u2028", "\u202f", "\u0085", "\u0080", "\u009f", "\u001f"]) {
+      const url = `/front/acme/co1/pms/housekeeping/records/pms_record/t${bad}1/overview`;
+      expect(isPmsRecordShellPath(url, "acme"), JSON.stringify(bad)).toBe(false);
+      const companyUrl = `/front/acme/t${bad}1/pms/housekeeping/records/pms_record/t1/overview`;
+      expect(isPmsRecordShellPath(companyUrl, "acme"), JSON.stringify(bad)).toBe(false);
+    }
+    expect(isPmsRecordShellPath("/front/acme/co1/pms/housekeeping/records/pms_record/\u200et1/overview", "acme"), "leading LRM trimmed by Rust").toBe(false);
+    expect(isPmsRecordShellPath("/front/acme/co1/pms/housekeeping/records/pms_record/t1\u200f/overview", "acme"), "trailing RLM trimmed by Rust").toBe(false);
+    expect(isPmsRecordShellPath("/front/acme/co1/pms/housekeeping/records/pms_record/t\u200e1/overview", "acme"), "interior LRM is not whitespace").toBe(true);
+  });
+
+  it("extracts the path slug for the gateway host guard without applying it", () => {
+    expect(pmsRecordPathSlug("/front/northstar/co1/pms/housekeeping/records/pms_record/t1/overview")).toBe("northstar");
+    expect(pmsRecordPathSlug("/front/ACME/co1/pms/departments/dp1/housekeeping/records/pms_entry/e1/overview?x=1")).toBe("ACME");
+    for (const url of [
+      "/front/acme/co%2f1/pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/details",
+      "/front/acme/co1/pms/housekeeping/records/pms_unknown/t1/overview",
+      `/front/acme/co1/pms/housekeeping/records/pms_record/${"a".repeat(101)}/overview`,
+      "/dom/",
+      "/",
+    ]) {
+      expect(pmsRecordPathSlug(url), url).toBeNull();
+    }
+  });
+
+  it("routes PMS record links through the shell bundle branch in the workspace gateway", () => {
+    const source = readFileSync(new URL("../../../scripts/local/workspace-gateway-runtime.ts", import.meta.url), "utf8");
+    expect(source).toContain("isPmsRecordShellPath, isShellBundlePath");
+    expect(source).toContain("isPmsRecordShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug)");
+    expect(source).toContain("pmsRecordPathSlug");
+    expect(source).toContain("holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== pmsRecordSlug");
+    expect(source).toContain("hostHeaderCount !== 1");
+    expect(source.indexOf("holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== pmsRecordSlug"))
+      .toBeLessThan(source.indexOf("proxyShellBundle({ base: nativeBase"));
   });
 });
 
@@ -37,7 +207,7 @@ describe("shell bundle method gate", () => {
   });
 });
 
-type Seen = { method?: string; url?: string; host?: string | string[]; cookie?: string | string[]; forged?: string | string[] };
+type Seen = { method?: string; url?: string; host?: string | string[]; cookie?: string | string[]; forged?: string | string[]; forwardedHost?: string | string[] };
 
 const seen: Seen = {};
 const upstream = createServer((req, res) => {
@@ -46,6 +216,7 @@ const upstream = createServer((req, res) => {
   seen.host = req.headers.host;
   seen.cookie = req.headers.cookie;
   seen.forged = req.headers["x-erpx-forged"];
+  seen.forwardedHost = req.headers["x-forwarded-host"];
   res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "X-Upstream": "pda" });
   res.end("<html>dom</html>");
 });
@@ -53,10 +224,19 @@ const upstreamBase = await new Promise<URL>((resolve) => {
   upstream.listen(0, "127.0.0.1", () => resolve(new URL(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`)));
 });
 
+const HOLDING_SLUGS: Record<string, string> = {
+  "acme.jesadakorn.com": "acme",
+  "northstar.jesadakorn.com": "northstar",
+};
+
 function gatewayWith(base: URL) {
   return createServer((req: IncomingMessage, res) => {
     void (async () => {
-      if (!isShellBundlePath(req.url ?? "/")) { res.writeHead(404); res.end(); return; }
+      const pmsSlug = pmsRecordPathSlug(req.url ?? "/");
+      const hostSlug = HOLDING_SLUGS[req.headers.host ?? ""];
+      const hostCount = req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === "host").length;
+      if (pmsSlug !== null && (hostCount !== 1 || hostSlug !== pmsSlug)) { res.writeHead(404); res.end(); return; }
+      if (!isShellBundlePath(req.url ?? "/") && !isPmsRecordShellPath(req.url ?? "/", hostSlug)) { res.writeHead(404); res.end(); return; }
       if (respondToShellBundleMethod(res, req.method)) return;
       await proxyShellBundle({ base, req, res, url: req.url ?? "/" });
     })();
@@ -68,9 +248,9 @@ const gatewayPort = await new Promise<number>((resolve) => {
   gateway.listen(0, "127.0.0.1", () => resolve((gateway.address() as AddressInfo).port));
 });
 
-function callGateway(path: string, method = "GET") {
+function callGateway(path: string, method = "GET", host: string | null = "acme.jesadakorn.com", extraHeaders: Record<string, string> = {}) {
   return new Promise<{ status: number; headers: IncomingMessage["headers"]; body: string }>((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port: gatewayPort, path, method, headers: { host: "acme.jesadakorn.com", cookie: "session=synthetic-test", "x-erpx-forged": "1" } }, (res) => {
+    const req = request({ host: "127.0.0.1", port: gatewayPort, path, method, setHost: host !== null, headers: { ...(host === null ? {} : { host }), cookie: "session=synthetic-test", "x-erpx-forged": "1", ...extraHeaders } }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.once("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
@@ -140,5 +320,150 @@ describe("shell bundle proxy", () => {
     } finally {
       await new Promise<void>((resolve) => dead.close(() => resolve()));
     }
+  });
+
+  it("proxies a permitted PMS record deep link preserving host, path, query and cookie", async () => {
+    seen.method = undefined;
+    seen.url = undefined;
+    const url = "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview?tab=overview";
+    const res = await callGateway(url);
+    expect(res.status).toBe(200);
+    expect(res.body).toBe("<html>dom</html>");
+    expect(seen).toMatchObject({ method: "GET", url, host: "acme.jesadakorn.com", cookie: "session=synthetic-test" });
+    expect(seen.forged).toBeUndefined();
+  });
+
+  it("proxies department record links and HEAD without a body", async () => {
+    const url = "/front/acme/co1/pms/departments/dp1/housekeeping/records/pms_record/t1/overview";
+    const get = await callGateway(url);
+    expect(get.status).toBe(200);
+    expect(seen.url).toBe(url);
+    const head = await callGateway(url, "HEAD");
+    expect(head.status).toBe(200);
+    expect(head.body).toBe("");
+    expect(seen.method).toBe("HEAD");
+    expect(seen.url).toBe(url);
+  });
+
+  it("gates POST on a PMS record deep link before any upstream call", async () => {
+    seen.method = undefined;
+    const res = await callGateway("/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview", "POST");
+    expect(res.status).toBe(405);
+    expect(res.headers.allow).toBe("GET, HEAD");
+    expect(seen.method).toBeUndefined();
+  });
+
+  it("does not proxy disabled or malformed PMS record deep links", async () => {
+    for (const url of [
+      "/front/other/co1/pms/housekeeping/records/pms_record/t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_unknown/t1/overview",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/t1/details",
+      "/front/acme/co1/pms/housekeeping/records/pms_record/%2e%2e/overview",
+      "/front/acme/co%2f1/pms/housekeeping/records/pms_record/t1/overview",
+    ]) {
+      seen.method = undefined;
+      seen.url = undefined;
+      const res = await callGateway(url);
+      expect(res.status, url).toBe(404);
+      expect(seen.method, url).toBeUndefined();
+      expect(seen.url, url).toBeUndefined();
+    }
+  });
+
+  it("proxies a northstar record link only on the northstar host", async () => {
+    seen.method = undefined;
+    seen.url = undefined;
+    const url = "/front/northstar/co1/pms/housekeeping/records/pms_record/t1/overview";
+    const res = await callGateway(url, "GET", "northstar.jesadakorn.com");
+    expect(res.status).toBe(200);
+    expect(seen).toMatchObject({ method: "GET", url, host: "northstar.jesadakorn.com" });
+  });
+
+  it("fails closed on cross-holding mismatched hosts for GET, HEAD and POST", async () => {
+    const cases = [
+      { host: "northstar.jesadakorn.com", url: "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview" },
+      { host: "acme.jesadakorn.com", url: "/front/northstar/co1/pms/housekeeping/records/pms_record/t1/overview" },
+      { host: "acme.jesadakorn.com", url: "/front/northstar/co1/pms/departments/dp1/housekeeping/records/pms_entry/e1/overview" },
+    ];
+    for (const method of ["GET", "HEAD", "POST"]) {
+      for (const { host, url } of cases) {
+        seen.method = undefined;
+        seen.url = undefined;
+        const res = await callGateway(url, method, host);
+        expect(res.status, `${method} ${host} ${url}`).toBe(404);
+        expect(seen.method, `${method} ${host} ${url}`).toBeUndefined();
+        expect(seen.url, `${method} ${host} ${url}`).toBeUndefined();
+      }
+    }
+  });
+
+  it("fails closed on invalid, inexact or loopback hosts for a PMS record link", async () => {
+    const url = "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview";
+    for (const host of [
+      "unknown.example.test",
+      "ACME.jesadakorn.com",
+      "acme.jesadakorn.com:443",
+      "acme.jesadakorn.com.",
+      "acme.jesadakorn.com.evil.test",
+      `127.0.0.1:${gatewayPort}`,
+      `localhost:${gatewayPort}`,
+    ]) {
+      seen.method = undefined;
+      seen.url = undefined;
+      const res = await callGateway(url, "GET", host);
+      expect(res.status, host).toBe(404);
+      expect(seen.method, host).toBeUndefined();
+      expect(seen.url, host).toBeUndefined();
+    }
+    seen.method = undefined;
+    const post = await callGateway(url, "POST", "unknown.example.test");
+    expect(post.status).toBe(404);
+    expect(seen.method).toBeUndefined();
+  });
+
+  it("fails closed without a Host header and with duplicate Host headers", async () => {
+    const url = "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview";
+    seen.method = undefined;
+    seen.url = undefined;
+    const missing = await callGateway(url, "GET", null);
+    expect([400, 404]).toContain(missing.status);
+    expect(seen.method).toBeUndefined();
+    expect(seen.url).toBeUndefined();
+
+    const raw = await new Promise<string>((resolve) => {
+      const chunks: Buffer[] = [];
+      const socket = connect(gatewayPort, "127.0.0.1", () => {
+        socket.write(`GET ${url} HTTP/1.1\r\nHost: acme.jesadakorn.com\r\nHost: northstar.jesadakorn.com\r\nConnection: close\r\n\r\n`);
+      });
+      let settled = false;
+      const finish = () => {
+        if (!settled) { settled = true; resolve(Buffer.concat(chunks).toString("utf8")); }
+      };
+      socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+      socket.once("error", finish);
+      socket.once("end", finish);
+      socket.once("close", finish);
+      socket.setTimeout(5000, () => socket.destroy());
+    });
+    expect(seen.method).toBeUndefined();
+    expect(seen.url).toBeUndefined();
+    expect(raw.split("\r\n")[0]).toMatch(/HTTP\/1\.1 (400|404)/);
+  });
+
+  it("ignores and strips spoofed forwarded-host headers, trusting only the real Host", async () => {
+    const url = "/front/acme/co1/pms/housekeeping/records/pms_record/t1/overview";
+    seen.method = undefined;
+    seen.url = undefined;
+    seen.forwardedHost = undefined;
+    const spoofedMismatch = await callGateway(url, "GET", "northstar.jesadakorn.com", { "x-forwarded-host": "acme.jesadakorn.com" });
+    expect(spoofedMismatch.status).toBe(404);
+    expect(seen.method).toBeUndefined();
+    expect(seen.forwardedHost).toBeUndefined();
+
+    const ok = await callGateway(url, "GET", "acme.jesadakorn.com", { "x-forwarded-host": "northstar.jesadakorn.com" });
+    expect(ok.status).toBe(200);
+    expect(seen).toMatchObject({ method: "GET", url, host: "acme.jesadakorn.com" });
+    expect(seen.forwardedHost).toBeUndefined();
+    expect(seen.forged).toBeUndefined();
   });
 });

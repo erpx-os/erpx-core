@@ -27,6 +27,36 @@ export function isShellBundlePath(url: string): boolean {
   return path === "/dom" || path === "/blitz" || path.startsWith("/dom/") || path.startsWith("/blitz/");
 }
 
+const PMS_RECORD_KINDS = new Set(["pms_record", "pms_entry", "pms_hotel_sources", "pms_hotel_record"]);
+const PMS_SEGMENT_FORBIDDEN = /[\p{Cc}\p{White_Space}]/u;
+const PMS_SEGMENT_EDGE = /[\p{White_Space}\u200e\u200f]/u;
+function pmsRecordSegment(segment: string | undefined): boolean {
+  if (!segment || segment === "." || segment === "..") return false;
+  const chars = [...segment];
+  return chars.length <= 100
+    && !PMS_SEGMENT_FORBIDDEN.test(segment)
+    && !PMS_SEGMENT_EDGE.test(chars[0]!)
+    && !PMS_SEGMENT_EDGE.test(chars[chars.length - 1]!)
+    && !segment.includes("/")
+    && !segment.includes("\\")
+    && !segment.includes("%");
+}
+export function pmsRecordPathSlug(url: string): string | null {
+  const parts = url.split("?", 1)[0]!.split("/").slice(1);
+  if (parts[0] !== "front" || !pmsRecordSegment(parts[1]) || !pmsRecordSegment(parts[2]) || parts[3] !== "pms") return null;
+  const rest = parts.slice(4);
+  let tail: string[];
+  if (rest[0] === "housekeeping") tail = rest;
+  else if (rest[0] === "holding" && rest[1] === "housekeeping") tail = rest.slice(1);
+  else if (rest[0] === "departments" && rest[2] === "housekeeping" && pmsRecordSegment(rest[1])) tail = rest.slice(2);
+  else return null;
+  return tail.length === 5 && tail[1] === "records" && PMS_RECORD_KINDS.has(tail[2]!)
+    && pmsRecordSegment(tail[3]) && tail[4] === "overview" ? parts[1]! : null;
+}
+export function isPmsRecordShellPath(url: string, holdingSlug: string | null | undefined): boolean {
+  return !!holdingSlug && pmsRecordPathSlug(url) === holdingSlug;
+}
+
 export function respondToShellBundleMethod(res: ServerResponse, method: string | undefined): boolean {
   if (method === "GET" || method === "HEAD") return false;
   res.writeHead(405, { Allow: "GET, HEAD", "Cache-Control": "private, no-store" });
