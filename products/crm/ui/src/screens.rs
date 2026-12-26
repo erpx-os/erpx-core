@@ -32,6 +32,12 @@ use crate::port::{
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
 
+#[cfg(feature = "blitz")]
+const CSS: &str = concat!(
+    include_str!("crm.css"),
+    ".crm-root a:focus,.crm-root button:focus,.crm-root input:focus,.crm-root select:focus,.crm-root textarea:focus,.crm-root summary:focus{outline:2px solid var(--ui-brand,#2f69f5);outline-offset:2px}.crm-root .crm-scrim:focus{outline-offset:-2px}"
+);
+#[cfg(not(feature = "blitz"))]
 const CSS: &str = include_str!("crm.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
@@ -8048,6 +8054,7 @@ fn BranchField(
     let field = {
         let mut open = use_signal(|| false);
         let mut hi = use_signal(|| 0usize);
+        let mut mount = use_signal(|| None::<std::rc::Rc<dioxus::html::MountedData>>);
         let count = branches.len() + 1;
         let value_now = value.read().clone();
         let hi_now = (*hi.read()).min(count - 1);
@@ -8080,11 +8087,19 @@ fn BranchField(
                     aria_expanded: if shown_open { "true" } else { "false" },
                     aria_controls: "crm-lead-branch-list",
                     aria_activedescendant: pick_descendant(shown_open, hi_now),
+                    onmounted: move |evt| {
+                        mount.set(Some(evt.data()));
+                    },
                     onclick: move |_| {
                         if !disabled {
                             let now = *open.read();
                             if !now {
                                 hi.set(pick_index(&click_branches, click_value.trim()));
+                                if let Some(data) = (*mount.read()).clone() {
+                                    spawn(async move {
+                                        let _ = data.set_focus(true).await;
+                                    });
+                                }
                             }
                             open.set(!now);
                         }
@@ -13667,5 +13682,20 @@ mod tests {
         assert_eq!(pick_class(2, 2, 1), "crm-picker-opt crm-picker-opt-on");
         assert_eq!(pick_class(0, 2, 1), "crm-picker-opt");
         assert_eq!(pick_class(0, 0, 0), "crm-picker-opt crm-picker-opt-on crm-picker-opt-sel");
+    }
+
+    #[test]
+    fn branch_trigger_takes_focus_on_activation() {
+        let src = include_str!("screens.rs");
+        let start = src.find("fn BranchField").expect("BranchField");
+        let rest = &src[start..];
+        let end = rest
+            .find("#[cfg(not(feature = \"blitz\"))]")
+            .expect("blitz branch end");
+        let field = &rest[..end];
+        assert!(field.contains("onmounted"));
+        assert!(field.contains("set_focus(true)"));
+        #[cfg(feature = "blitz")]
+        assert!(super::CSS.contains(".crm-root button:focus,.crm-root input:focus"));
     }
 }

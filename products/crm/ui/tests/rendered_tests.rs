@@ -887,6 +887,18 @@ impl Live {
         );
     }
 
+    fn key(&mut self, html_id: &str, key: dioxus::html::NamedKey, code: dioxus::html::Code) {
+        let id = self.tree.field_id(html_id);
+        self.dispatch(
+            "keydown",
+            id,
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(KeyData {
+                key: dioxus::html::Key::Named(key),
+                code,
+            }))) as Rc<dyn Any>,
+        );
+    }
+
     fn showing(&self, needle: &str) -> bool {
         self.tree.text_of(0).contains(needle)
     }
@@ -1605,6 +1617,41 @@ fn lead_capture_renders_branch_and_campaign_options() {
         let rendered = render(capture_root, props(Fake::sample(), ""));
         assert_has(&rendered, "Bangkok");
         assert_has(&rendered, "EAST-EXPO · Spring expo");
+    }
+}
+
+#[test]
+fn lead_capture_branch_picker_keyboard_selects_after_open() {
+    #[cfg(feature = "blitz")]
+    {
+        let fake = capture_fake(
+            "kb",
+            "bkk",
+            "Bangkok",
+            Arc::new(ChangeGate::new(true)),
+        );
+        let calls = fake.create_log.clone();
+        let mut live = Live::start_capture_swap(fake);
+        live.open_branch();
+        assert!(live.showing("Bangkok"));
+        live.key(
+            "crm-lead-branch",
+            dioxus::html::NamedKey::ArrowDown,
+            dioxus::html::Code::ArrowDown,
+        );
+        live.enter("crm-lead-branch");
+        assert!(live.showing("Bangkok"));
+        live.fill("crm-lead-title", "Expo inquiry");
+        live.fill("crm-lead-contact", "Niran");
+        live.fill("crm-lead-detail", "Interested in expansion");
+        live.fill("crm-lead-source", "Trade expo");
+        live.fill("crm-lead-brief", "Needs two rooms");
+        live.fill("crm-lead-due", "2027-01-15");
+        live.click("Capture lead");
+        let created = calls.lock().expect("create log").clone();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].branch_id, "bkk");
+        assert!(live.showing("Lead captured"));
     }
 }
 
