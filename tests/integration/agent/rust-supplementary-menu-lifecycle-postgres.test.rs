@@ -662,7 +662,7 @@ fn supplementary_menu_stale_approval_cannot_publish_binding_escalation() {
             assert_eq!(stored.fields[1].extension_field, "shift.hours");
 
             let mut escalated = draft_two(3, &["managers"]);
-            escalated["fields"][1]["extension_field"] = json!("shift.other_hours");
+            escalated["fields"][1]["extensionField"] = json!("shift.other_hours");
             let (status, body) = publish_change(
                 &router,
                 &escalated,
@@ -747,7 +747,7 @@ fn supplementary_menu_approval_race_only_exact_pending_revision_publishes() {
 
             let mut escalated = draft_two(3, &["managers"]);
             escalated["title"] = json!("Shift notes");
-            escalated["fields"][1]["extension_field"] = json!("shift.other_hours");
+            escalated["fields"][1]["extensionField"] = json!("shift.other_hours");
             let (status, body) = publish_change_as(
                 &router,
                 &escalated,
