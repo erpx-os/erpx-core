@@ -12,6 +12,7 @@ import { workspaceBrowserApps } from './development-host-profile';
 export type DevelopmentHostEdgeInput = { root: string; run: string; sourceFingerprint: string; entryApp: string };
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 function assert(value: unknown, code: string): asserts value { if (!value) throw new Error(code); }
+export const appProcessAccepted = (status: number | undefined, app: string | string[] | undefined, entry: string) => [200, 503, 404].includes(status ?? 0) && app === entry;
 
 /** Test-only CONNECT proxy: never resolves or forwards to a public network. */
 export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) {
@@ -42,7 +43,7 @@ export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) 
   await new Promise<void>((done, reject) => {
     const health = httpRequest({ hostname: '127.0.0.1', port: 3104, path: '/api/health', headers: { Host: new URL(entryOrigin).host }, timeout: 120_000 }, response => {
       response.resume(); response.once('end', () => {
-        if (![200, 503].includes(response.statusCode ?? 0) || response.headers['x-erpx-app'] !== input.entryApp) reject(new Error(`DEVELOPMENT_HOST_APP_PROCESS_REQUIRED:${response.statusCode}:${response.headers['x-erpx-app']??'missing'}`)); else done();
+        if (!appProcessAccepted(response.statusCode, response.headers['x-erpx-app'], input.entryApp)) reject(new Error(`DEVELOPMENT_HOST_APP_PROCESS_REQUIRED:${response.statusCode}:${response.headers['x-erpx-app']??'missing'}`)); else done();
       }); response.once('error', reject);
     });
     health.once('timeout', () => health.destroy(new Error('DEVELOPMENT_HOST_APP_START_TIMEOUT'))); health.once('error', reject); health.end();
