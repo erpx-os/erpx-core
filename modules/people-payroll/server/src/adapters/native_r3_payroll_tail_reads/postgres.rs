@@ -492,7 +492,7 @@ impl PayrollTailRead for PgPayrollTailRead {
 /// `?` renumbered to `$n`).
 pub const SQL_CREATE_THAI_PROFILE: &str = r#"INSERT INTO hr_thai_payroll_profiles(id,company_id,engagement_id,tax_year,effective_from,effective_to,annual_deductions_minor,scheduled_pays,social_security_eligible,social_security_exemption_evidence,opening_through_date,opening_taxable_minor,opening_irregular_minor,opening_withheld_minor,prior_income_complete,evidence_ref,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) ON CONFLICT (id) DO NOTHING"#;
 /// `payroll_statutory_profile_decide` verbatim (collaboration owner registry).
-pub const SQL_DECIDE_THAI_PROFILE: &str = r#"UPDATE hr_thai_payroll_profiles SET status=$1,approved_by=CASE WHEN $2='approved' THEN $3 ELSE approved_by END,version=version+1,updated_at=$4 WHERE id=$5"#;
+pub const SQL_DECIDE_THAI_PROFILE: &str = r#"UPDATE hr_thai_payroll_profiles SET status=$1,approved_by=CASE WHEN $2='approved' THEN $3 ELSE approved_by END,version=version+1,updated_at=$4 WHERE id=$5 AND version=$6 AND status=$7"#;
 /// `pp_guard_thai_engagement_version` condition verbatim (owner guard registry).
 pub const SQL_THAI_ENGAGEMENT_GUARD: &str = "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND company_id=? AND version=? AND currency='THB' AND worker_type='employee')";
 /// `pp_guard_thai_profile_version` condition verbatim (owner guard registry).
@@ -845,19 +845,28 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
         user_id: &'a str,
         now: i64,
         profile_id: &'a str,
+        expected_status: &'a str,
+        expected_version: i64,
+        fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()> {
         Box::pin(async move {
             self.in_transaction()?;
-            sqlx::query(AssertSqlSafe(SQL_DECIDE_THAI_PROFILE))
+            let updated = sqlx::query(AssertSqlSafe(SQL_DECIDE_THAI_PROFILE))
                 .bind(status)
                 .bind(status)
                 .bind(user_id)
                 .bind(now)
                 .bind(profile_id)
+                .bind(expected_version)
+                .bind(expected_status)
                 .execute(&mut *self.connection)
                 .await
                 .map_err(|_| unavailable())?;
-            Ok(())
+            if updated.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(fail)
+            }
         })
     }
 
@@ -1054,7 +1063,7 @@ mod tests {
         assert!(SQL_CREATE_THAI_PROFILE.ends_with(" ON CONFLICT (id) DO NOTHING"));
         assert!(!SQL_CREATE_THAI_PROFILE.contains('?'));
         assert!(SQL_DECIDE_THAI_PROFILE.contains("CASE WHEN $2='approved' THEN $3 ELSE approved_by END"));
-        assert!(SQL_DECIDE_THAI_PROFILE.ends_with("WHERE id=$5"));
+        assert!(SQL_DECIDE_THAI_PROFILE.ends_with("WHERE id=$5 AND version=$6 AND status=$7"));
         assert!(SQL_THAI_DECISION_EVIDENCE.starts_with("INSERT INTO decision_evidence(id,command_id,record_id,action,actor_id,assignment_id,reviewed_version,input_digest,created_at)"));
     }
 }

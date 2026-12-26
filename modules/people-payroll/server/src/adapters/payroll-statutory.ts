@@ -48,7 +48,7 @@ function application(provided?: SqlDatabase) {
         lockProfile(value: string) { return nativePpLock(PP_LOCK_ADVISORY, [value]); },
         guardProfileVersion(key: string, value: "profile", id: string, companyId: string, status: "draft" | "approved", version: number, userId: string) { return nativePpGuard(PP_GUARD_THAI_PROFILE_VERSION, key, value, [id, companyId, status, version, id, companyId, version, userId]); },
         guardNonOverlappingApproval(key: string, value: "overlap", engagement_id: string, companyId: string, tax_year: number, effective_to: string, effective_from: string, profileId: string) { return nativePpGuard(PP_GUARD_THAI_PROFILE_OVERLAP, key, value, [engagement_id, companyId, tax_year, effective_to, effective_from, profileId]); },
-        decideProfile(status: "approved" | "superseded", status2: "approved" | "superseded", userId: string, now: number, id: string, companyId: string) { return payrollStatutory(database).decideProfile({ status, status2, userId, now, id, companyId }); },
+        decideProfile(status: "approved" | "superseded", status2: "approved" | "superseded", userId: string, now: number, id: string, companyId: string, version: number, prestateStatus: "draft" | "approved") { return payrollStatutory(database).decideProfile({ status, status2, userId, now, id, companyId, version, prestateStatus }); },
         ...payrollStatutoryDecisionEffects(()=>database),
         profiles(companyId: string, value: string | null, value2: string | null) { return thaiProfilesOptional(database, companyId, value, value2); },
         employees(companyId: string) { return thaiStatutoryEmployees(database, companyId); },

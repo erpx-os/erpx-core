@@ -120,4 +120,24 @@ describe("decideThaiPayrollProfile already-decided handling", () => {
         await expect(createPayrollStatutoryApplication(fake).decideThaiPayrollProfile(reviewer, "thai-payroll-profile-command-key-1", decision, "decide-key-1")).rejects.toMatchObject({ code: "PAYROLL_PROFILE_CHANGED" });
         expect(fake.commands.commit).not.toHaveBeenCalled();
     });
+
+    it("returns the committed decision when a concurrent commit wins and this commit loses", async () => {
+        const fake = ports(existing);
+        vi.mocked(fake.repository.profile)
+            .mockResolvedValueOnce(existing)
+            .mockResolvedValueOnce({ ...existing, status: "approved", version: 2, approved_by: "reviewer-1" });
+        vi.mocked(fake.commands.commit).mockRejectedValueOnce(new Error("40001"));
+        const result = await createPayrollStatutoryApplication(fake).decideThaiPayrollProfile(reviewer, "thai-payroll-profile-command-key-1", decision, "decide-key-2");
+        expect(result).toEqual({ id: "thai-payroll-profile-command-key-1", status: "approved", version: 2 });
+        expect(fake.repository.decideProfile).toHaveBeenCalledWith("approved", "approved", "reviewer-1", 42, "thai-payroll-profile-command-key-1", "co-1", 1, "draft");
+    });
+
+    it("rethrows the commit failure when the winning decision belongs to another reviewer", async () => {
+        const fake = ports(existing);
+        vi.mocked(fake.repository.profile)
+            .mockResolvedValueOnce(existing)
+            .mockResolvedValueOnce({ ...existing, status: "approved", version: 2, approved_by: "other-reviewer" });
+        vi.mocked(fake.commands.commit).mockRejectedValueOnce(new Error("40001"));
+        await expect(createPayrollStatutoryApplication(fake).decideThaiPayrollProfile(reviewer, "thai-payroll-profile-command-key-1", decision, "decide-key-3")).rejects.toThrow("40001");
+    });
 });

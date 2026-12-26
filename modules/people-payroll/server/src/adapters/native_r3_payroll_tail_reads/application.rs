@@ -266,6 +266,9 @@ pub trait ThaiProfileWriteStore: Send {
         user_id: &'a str,
         now: i64,
         profile_id: &'a str,
+        expected_status: &'a str,
+        expected_version: i64,
+        fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()>;
 
     /// Workflow `decision_evidence` insert (`wf_native_payroll_statutory_decision_effects_17`).
@@ -544,7 +547,7 @@ pub async fn create_thai_profile<S: ThaiProfileWriteStore>(
 /// `decideThaiPayrollProfile`: authorize `people.compensation.approve`,
 /// company scope, replay, read profile (404), version/status (409),
 /// self-review (409), advisory lock, version guard, overlap guard on
-/// approve, decide update, decision evidence, finish.
+/// approve, decide update, finish, decision evidence.
 #[allow(clippy::too_many_arguments)]
 pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
     store: &mut S,
@@ -637,25 +640,12 @@ pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
                 &row.effective_to,
                 &row.effective_from,
                 profile_id,
-                changed,
+                changed.clone(),
             )
             .await?;
     }
     store
-        .decide_profile(status, &actor.user_id, now, profile_id)
-        .await?;
-    store
-        .insert_decision_evidence(
-            evidence_id,
-            key,
-            profile_id,
-            &operation,
-            &actor.user_id,
-            &actor.assignment_id,
-            row.version,
-            &digest,
-            now,
-        )
+        .decide_profile(status, &actor.user_id, now, profile_id, &row.status, row.version, changed)
         .await?;
     store
         .finish(&finish_request(
@@ -670,6 +660,19 @@ pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
                 now,
             },
         ))
+        .await?;
+    store
+        .insert_decision_evidence(
+            evidence_id,
+            key,
+            profile_id,
+            &operation,
+            &actor.user_id,
+            &actor.assignment_id,
+            row.version,
+            &digest,
+            now,
+        )
         .await?;
     Ok(result_value)
 }
@@ -824,6 +827,9 @@ mod tests {
             user_id: &'a str,
             now: i64,
             profile_id: &'a str,
+            _expected_status: &'a str,
+            _expected_version: i64,
+            _fail: BusinessError,
         ) -> ThaiWriteFuture<'a, ()> {
             self.calls.push("decide".into());
             self.decided = Some((status.into(), user_id.into(), now, profile_id.into()));
@@ -1087,7 +1093,7 @@ mod tests {
         assert_eq!(result["version"], json!(2));
         assert_eq!(
             store.calls,
-            vec!["current", "read", "lock", "guard_version", "guard_overlap", "decide", "evidence", "finish"]
+            vec!["current", "read", "lock", "guard_version", "guard_overlap", "decide", "finish", "evidence"]
         );
         let evidence = store.evidence.as_ref().unwrap();
         assert_eq!(evidence.3, "people.thai-profile.approve");

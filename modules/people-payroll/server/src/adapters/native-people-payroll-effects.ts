@@ -7,9 +7,15 @@ import type { CommandActor } from '@erpx/workflow-server/public/commands-contrac
 export async function runPpEffects(database: SqlDatabase, actor: Pick<CommandActor, 'companyId'> & Partial<Pick<CommandActor, 'userId' | 'assignmentId'>>, effects: readonly unknown[], key?: string): Promise<SqlResult[]> {
   const results: SqlResult[] = [];
   const pending: SqlStatement[] = [];
+  const rebind = (statement: SqlStatement): SqlStatement => {
+    const candidate = statement as SqlStatement & { database?: unknown; sql?: unknown; args?: unknown };
+    if (candidate.database !== undefined && candidate.database !== database && typeof candidate.sql === 'string' && Array.isArray(candidate.args))
+      return database.prepare(candidate.sql).bind(...candidate.args);
+    return statement;
+  };
   const flush = async () => {
     if (!pending.length) return;
-    const batch = pending.splice(0);
+    const batch = pending.splice(0).map(rebind);
     results.push(...await database.batch(batch));
   };
   for (const item of effects) {
