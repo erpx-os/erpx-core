@@ -71,6 +71,9 @@ impl AssetActor {
     pub fn can_read_finance(&self) -> bool {
         self.has("finance.read")
     }
+    pub fn can_read_maintenance(&self) -> bool {
+        self.modules.iter().any(|value| value == "maintenance")
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -611,6 +614,11 @@ pub async fn asset_detail<R: AssetRepository>(
         Some(finance_id) if actor.can_read_finance() => repository.finance(finance_id).await?,
         _ => None,
     };
+    let maintenance = if actor.can_read_maintenance() {
+        repository.maintenance(id).await?
+    } else {
+        Vec::new()
+    };
     Ok(AssetDetail {
         items: data.items,
         people: data.people,
@@ -622,7 +630,7 @@ pub async fn asset_detail<R: AssetRepository>(
         asset,
         finance,
         history: repository.history(id).await?,
-        maintenance: repository.maintenance(id).await?,
+        maintenance,
     })
 }
 
@@ -963,9 +971,22 @@ mod tests {
 
         fn maintenance<'a>(
             &'a mut self,
-            _id: &'a str,
+            id: &'a str,
         ) -> AssetFuture<'a, Vec<MaintenanceReference>, Self::Error> {
-            Box::pin(async move { Ok(Vec::new()) })
+            let rows = if id == "asset-with-maintenance" {
+                vec![MaintenanceReference {
+                    id: "work-1".into(),
+                    title: "Maintenance Title".into(),
+                    status: "open".into(),
+                    priority: "normal".into(),
+                    owner_id: "user-1".into(),
+                    scheduled_at: None,
+                    version: 1,
+                }]
+            } else {
+                Vec::new()
+            };
+            Box::pin(async move { Ok(rows) })
         }
 
         fn finance<'a>(
@@ -1073,6 +1094,40 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "ASSETS_ACCESS_CHANGED");
         assert_eq!(repo.asset_calls, 0);
+    }
+
+    #[tokio::test]
+    async fn detail_projects_maintenance_only_for_maintenance_module() {
+        let mut allowed = actor(vec!["records.read".into()]);
+        allowed.modules.push("maintenance".into());
+        let mut repo = Repo {
+            by_id: Some(asset("asset-with-maintenance")),
+            window: Vec::new(),
+            nodes: Vec::new(),
+            asset_calls: 0,
+        };
+        let detail = asset_detail(&allowed, &mut repo, "asset-with-maintenance")
+            .await
+            .unwrap();
+        assert_eq!(detail.asset.code, "A-1");
+        assert_eq!(detail.maintenance.len(), 1);
+        assert_eq!(detail.maintenance[0].title, "Maintenance Title");
+
+        let mut denied_repo = Repo {
+            by_id: Some(asset("asset-with-maintenance")),
+            window: Vec::new(),
+            nodes: Vec::new(),
+            asset_calls: 0,
+        };
+        let denied = asset_detail(
+            &actor(vec!["records.read".into()]),
+            &mut denied_repo,
+            "asset-with-maintenance",
+        )
+        .await
+        .unwrap();
+        assert_eq!(denied.asset.code, "A-1");
+        assert!(denied.maintenance.is_empty());
     }
 
     fn variant(id: &str, category: &str, status: &str) -> Asset {

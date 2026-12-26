@@ -9881,6 +9881,813 @@ mod record_rendered {
         assert_eq!(sent["cost"], "1250.50");
         assert_eq!(sent["acquiredDate"], "2026-01-15");
     }
+
+    const SIGNED_HEAD: usize = 64 * 1024;
+    const SIGNED_BODY: usize = 16 * 1024 * 1024;
+
+    struct SignedActor {
+        cookie: String,
+        assignment: String,
+        revision: u64,
+        version: u64,
+    }
+
+    struct SignedSeed {
+        asset_id: String,
+        asset_code: String,
+        asset_name: String,
+        work_id: String,
+        work_title: String,
+        plan_id: String,
+        plan_title: String,
+        finance_id: String,
+        finance_number: String,
+        finance_name: String,
+        purchase_code: String,
+        purchase_name: String,
+        purchase_key: String,
+        branch_id: String,
+    }
+
+    impl SignedSeed {
+        fn tokens(&self) -> Vec<&str> {
+            vec![
+                &self.asset_id,
+                &self.asset_code,
+                &self.asset_name,
+                &self.work_id,
+                &self.work_title,
+                &self.plan_id,
+                &self.plan_title,
+                &self.finance_id,
+                &self.finance_number,
+                &self.finance_name,
+                &self.purchase_code,
+                &self.purchase_name,
+                &self.purchase_key,
+            ]
+        }
+    }
+
+    struct SignedLease {
+        authority: String,
+        connect: std::net::IpAddr,
+        port: u16,
+        host: String,
+        company: String,
+        purchase: String,
+        mode: String,
+        seed: SignedSeed,
+        positive: SignedActor,
+        no_records: SignedActor,
+        no_maintenance: SignedActor,
+        purchase_actor: SignedActor,
+    }
+
+    fn signed_text(value: &str, max: usize) -> bool {
+        !value.is_empty()
+            && value.len() <= max
+            && value.trim() == value
+            && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+    }
+
+    fn signed_field<'a>(
+        object: &'a serde_json::Map<String, serde_json::Value>,
+        key: &str,
+    ) -> &'a str {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("ASSETS_SIGNED_DENIAL_LEASE_FIELD: {key}"))
+    }
+
+    fn signed_num(digits: &str) -> u16 {
+        assert!(
+            !digits.is_empty() && digits.len() <= 5 && digits.bytes().all(|byte| byte.is_ascii_digit()),
+            "ASSETS_SIGNED_DENIAL_PORT"
+        );
+        let port: u16 = digits
+            .parse()
+            .unwrap_or_else(|_| panic!("ASSETS_SIGNED_DENIAL_PORT"));
+        assert!(port != 0, "ASSETS_SIGNED_DENIAL_PORT");
+        port
+    }
+
+    fn signed_actor(
+        object: &serde_json::Map<String, serde_json::Value>,
+        key: &str,
+    ) -> SignedActor {
+        let actor = object
+            .get(key)
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or_else(|| panic!("ASSETS_SIGNED_DENIAL_LEASE_ACTOR: {key}"));
+        let cookie = signed_field(actor, "cookie").to_owned();
+        let assignment = signed_field(actor, "assignment").to_owned();
+        let revision: u64 = signed_field(actor, "revision")
+            .parse()
+            .unwrap_or_else(|_| panic!("ASSETS_SIGNED_DENIAL_LEASE_REVISION: {key}"));
+        let version: u64 = signed_field(actor, "assignment_version")
+            .parse()
+            .unwrap_or_else(|_| panic!("ASSETS_SIGNED_DENIAL_LEASE_VERSION: {key}"));
+        assert!(
+            signed_text(&cookie, 8192) && signed_text(&assignment, 256) && version > 0,
+            "ASSETS_SIGNED_DENIAL_LEASE_ACTOR_INVALID: {key}"
+        );
+        SignedActor {
+            cookie,
+            assignment,
+            revision,
+            version,
+        }
+    }
+
+    fn signed_lease() -> SignedLease {
+        let path = std::env::var("ERPX_ASSETS_LIVE_LEASE_FILE").unwrap_or_default();
+        assert!(!path.is_empty(), "ASSETS_SIGNED_DENIAL_LEASE_FILE_REQUIRED");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("ASSETS_SIGNED_DENIAL_LEASE_UNREADABLE"));
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|_| panic!("ASSETS_SIGNED_DENIAL_LEASE_JSON"));
+        let object = value
+            .as_object()
+            .unwrap_or_else(|| panic!("ASSETS_SIGNED_DENIAL_LEASE_OBJECT"));
+        let base = signed_field(object, "base_url");
+        let rest = base
+            .strip_prefix("http://")
+            .unwrap_or_else(|| panic!("ASSETS_SIGNED_DENIAL_BASE_LOOPBACK"));
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        assert!(
+            !authority.is_empty()
+                && !authority.contains('/')
+                && !authority.contains('@')
+                && !authority.contains('?')
+                && !authority.contains('#')
+                && !authority.contains('\\'),
+            "ASSETS_SIGNED_DENIAL_BASE_LOOPBACK"
+        );
+        let (connect, port) = match authority.rsplit_once(':') {
+            Some(("127.0.0.1", digits)) | Some(("localhost", digits)) => {
+                (std::net::IpAddr::from([127, 0, 0, 1]), signed_num(digits))
+            }
+            _ => panic!("ASSETS_SIGNED_DENIAL_BASE_LOOPBACK"),
+        };
+        assert_eq!(signed_field(object, "slug"), "acme", "ASSETS_SIGNED_DENIAL_SLUG");
+        let host = signed_field(object, "host").to_owned();
+        assert!(
+            signed_text(&host, 253) && !host.contains('/'),
+            "ASSETS_SIGNED_DENIAL_HOST"
+        );
+        let company = signed_field(object, "company_id").to_owned();
+        assert!(signed_text(&company, 256), "ASSETS_SIGNED_DENIAL_COMPANY");
+        let purchase = signed_field(object, "purchase_state").to_owned();
+        assert!(
+            purchase == "active" || purchase == "inactive",
+            "ASSETS_SIGNED_DENIAL_PURCHASE_STATE"
+        );
+        let mode = signed_field(object, "package_mode").to_owned();
+        assert!(
+            mode == "enforced" || mode == "shadow" || mode == "disabled",
+            "ASSETS_SIGNED_DENIAL_PACKAGE_MODE"
+        );
+        let seed_object = object
+            .get("seed")
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or_else(|| panic!("ASSETS_SIGNED_DENIAL_SEED"));
+        let seed = SignedSeed {
+            asset_id: signed_field(seed_object, "asset_id").to_owned(),
+            asset_code: signed_field(seed_object, "asset_code").to_owned(),
+            asset_name: signed_field(seed_object, "asset_name").to_owned(),
+            work_id: signed_field(seed_object, "work_id").to_owned(),
+            work_title: signed_field(seed_object, "work_title").to_owned(),
+            plan_id: signed_field(seed_object, "plan_id").to_owned(),
+            plan_title: signed_field(seed_object, "plan_title").to_owned(),
+            finance_id: signed_field(seed_object, "finance_id").to_owned(),
+            finance_number: signed_field(seed_object, "finance_number").to_owned(),
+            finance_name: signed_field(seed_object, "finance_name").to_owned(),
+            purchase_code: signed_field(seed_object, "purchase_code").to_owned(),
+            purchase_name: signed_field(seed_object, "purchase_name").to_owned(),
+            purchase_key: signed_field(seed_object, "purchase_key").to_owned(),
+            branch_id: signed_field(seed_object, "branch_id").to_owned(),
+        };
+        let mut all: Vec<&str> = seed.tokens();
+        all.push(&seed.branch_id);
+        let mut distinct = all.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert!(
+            distinct.len() == all.len() && all.iter().all(|token| signed_text(token, 256)),
+            "ASSETS_SIGNED_DENIAL_SEED_TOKENS"
+        );
+        let positive = signed_actor(object, "positive");
+        let no_records = signed_actor(object, "no_records_read");
+        let no_maintenance = signed_actor(object, "no_maintenance");
+        let purchase_actor = signed_actor(object, "purchase_required");
+        let actors = [&positive, &no_records, &no_maintenance, &purchase_actor];
+        let mut assignments: Vec<&str> =
+            actors.iter().map(|actor| actor.assignment.as_str()).collect();
+        assignments.sort();
+        assignments.dedup();
+        let mut cookies: Vec<&str> =
+            actors.iter().map(|actor| actor.cookie.as_str()).collect();
+        cookies.sort();
+        cookies.dedup();
+        assert!(
+            assignments.len() == 4 && cookies.len() == 4,
+            "ASSETS_SIGNED_DENIAL_ACTORS_NOT_DISTINCT"
+        );
+        SignedLease {
+            authority: authority.to_owned(),
+            connect,
+            port,
+            host,
+            company,
+            purchase,
+            mode,
+            seed,
+            positive,
+            no_records,
+            no_maintenance,
+            purchase_actor,
+        }
+    }
+
+    type SignedSeen = Arc<Mutex<Vec<(String, String, u16, String)>>>;
+
+    struct SignedTransport {
+        authority: String,
+        connect: std::net::IpAddr,
+        port: u16,
+        host: String,
+        seen: SignedSeen,
+    }
+
+    struct SignedReader {
+        stream: std::net::TcpStream,
+        buffer: Vec<u8>,
+        offset: usize,
+    }
+
+    fn signed_find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack.windows(needle.len()).position(|window| window == needle)
+    }
+
+    impl SignedReader {
+        fn fill(&mut self) -> Result<bool, String> {
+            use std::io::Read;
+            if self.offset > 0 {
+                self.buffer.drain(..self.offset);
+                self.offset = 0;
+            }
+            let mut chunk = [0u8; 8192];
+            let read = self
+                .stream
+                .read(&mut chunk)
+                .map_err(|error| error.to_string())?;
+            if read == 0 {
+                return Ok(false);
+            }
+            self.buffer.extend_from_slice(&chunk[..read]);
+            Ok(true)
+        }
+
+        fn head(&mut self) -> Result<(u16, Vec<(String, String)>), String> {
+            loop {
+                if let Some(end) = signed_find(&self.buffer[self.offset..], b"\r\n\r\n") {
+                    let head_end = self.offset + end;
+                    let text = String::from_utf8(self.buffer[self.offset..head_end].to_vec())
+                        .map_err(|error| error.to_string())?;
+                    self.offset = head_end + 4;
+                    let mut lines = text.split("\r\n");
+                    let status_line = lines
+                        .next()
+                        .ok_or_else(|| "ASSETS_SIGNED_DENIAL_HTTP".to_owned())?;
+                    let status: u16 = status_line
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|token| token.parse().ok())
+                        .ok_or_else(|| "ASSETS_SIGNED_DENIAL_HTTP_STATUS".to_owned())?;
+                    let mut headers = Vec::new();
+                    for line in lines {
+                        if let Some((name, value)) = line.split_once(':') {
+                            headers.push((
+                                name.trim().to_ascii_lowercase(),
+                                value.trim().to_owned(),
+                            ));
+                        }
+                    }
+                    return Ok((status, headers));
+                }
+                if self.buffer.len() - self.offset > SIGNED_HEAD {
+                    return Err("ASSETS_SIGNED_DENIAL_HTTP_HEAD".to_owned());
+                }
+                if !self.fill()? {
+                    return Err("ASSETS_SIGNED_DENIAL_HTTP".to_owned());
+                }
+            }
+        }
+
+        fn exact(&mut self, count: usize, out: &mut Vec<u8>) -> Result<(), String> {
+            let mut remaining = count;
+            while remaining > 0 {
+                let available = self.buffer.len() - self.offset;
+                if available == 0 {
+                    if !self.fill()? {
+                        return Err("ASSETS_SIGNED_DENIAL_HTTP_BODY".to_owned());
+                    }
+                    continue;
+                }
+                let take = available.min(remaining);
+                out.extend_from_slice(&self.buffer[self.offset..self.offset + take]);
+                self.offset += take;
+                remaining -= take;
+            }
+            Ok(())
+        }
+
+        fn line(&mut self) -> Result<String, String> {
+            loop {
+                if let Some(end) = signed_find(&self.buffer[self.offset..], b"\n") {
+                    let stop = self.offset + end + 1;
+                    let text = String::from_utf8(self.buffer[self.offset..stop].to_vec())
+                        .map_err(|error| error.to_string())?;
+                    self.offset = stop;
+                    return Ok(text.trim_end_matches(['\r', '\n']).to_owned());
+                }
+                if self.buffer.len() - self.offset > SIGNED_HEAD {
+                    return Err("ASSETS_SIGNED_DENIAL_HTTP_LINE".to_owned());
+                }
+                if !self.fill()? {
+                    return Err("ASSETS_SIGNED_DENIAL_HTTP_BODY".to_owned());
+                }
+            }
+        }
+    }
+
+    impl SignedReader {
+        fn body(&mut self, headers: &[(String, String)]) -> Result<Vec<u8>, String> {
+            let chunked = headers.iter().any(|(name, value)| {
+                name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked")
+            });
+            if chunked {
+                return self.chunked_body();
+            }
+            if let Some((_, value)) = headers.iter().find(|(name, _)| name == "content-length") {
+                let count: usize = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| "ASSETS_SIGNED_DENIAL_HTTP_LENGTH".to_owned())?;
+                if count > SIGNED_BODY {
+                    return Err("ASSETS_SIGNED_DENIAL_HTTP_BODY_SIZE".to_owned());
+                }
+                let mut out = Vec::with_capacity(count);
+                self.exact(count, &mut out)?;
+                return Ok(out);
+            }
+            let mut out = Vec::new();
+            loop {
+                let available = self.buffer.len() - self.offset;
+                if available > 0 {
+                    if out.len() + available > SIGNED_BODY {
+                        return Err("ASSETS_SIGNED_DENIAL_HTTP_BODY_SIZE".to_owned());
+                    }
+                    out.extend_from_slice(&self.buffer[self.offset..]);
+                    self.offset = self.buffer.len();
+                }
+                if !self.fill()? {
+                    return Ok(out);
+                }
+            }
+        }
+
+        fn chunked_body(&mut self) -> Result<Vec<u8>, String> {
+            let mut out = Vec::new();
+            loop {
+                let size_line = self.line()?;
+                let size_text = size_line.split(';').next().unwrap_or_default().trim();
+                let size = usize::from_str_radix(size_text, 16)
+                    .map_err(|_| "ASSETS_SIGNED_DENIAL_HTTP_CHUNK".to_owned())?;
+                if size == 0 {
+                    loop {
+                        if self.line()?.is_empty() {
+                            return Ok(out);
+                        }
+                    }
+                }
+                if out.len() + size > SIGNED_BODY {
+                    return Err("ASSETS_SIGNED_DENIAL_HTTP_BODY_SIZE".to_owned());
+                }
+                self.exact(size, &mut out)?;
+                let ending = self.line()?;
+                if !ending.is_empty() {
+                    return Err("ASSETS_SIGNED_DENIAL_HTTP_CHUNK".to_owned());
+                }
+            }
+        }
+    }
+
+    impl SignedTransport {
+        fn call(
+            &self,
+            method: &str,
+            url: &str,
+            headers: &[(String, String)],
+            body: Option<&str>,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            use std::io::Write;
+            let rest = url
+                .strip_prefix("http://")
+                .ok_or_else(|| "ASSETS_SIGNED_DENIAL_URL".to_owned())?;
+            let (authority, path) = match rest.find('/') {
+                Some(index) => (&rest[..index], &rest[index..]),
+                None => (rest, "/"),
+            };
+            if authority != self.authority
+                || url.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+                || path.contains('#')
+                || path.contains('\\')
+            {
+                return Err("ASSETS_SIGNED_DENIAL_URL".to_owned());
+            }
+            let address = std::net::SocketAddr::new(self.connect, self.port);
+            let mut stream = std::net::TcpStream::connect_timeout(
+                &address,
+                std::time::Duration::from_secs(10),
+            )
+            .map_err(|error| error.to_string())?;
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(120)))
+                .map_err(|error| error.to_string())?;
+            stream
+                .set_write_timeout(Some(std::time::Duration::from_secs(120)))
+                .map_err(|error| error.to_string())?;
+            let mut request: Vec<u8> =
+                format!("{method} {path} HTTP/1.1\r\nhost: {}\r\n", self.host).into_bytes();
+            for (name, value) in headers {
+                if name.eq_ignore_ascii_case("host")
+                    || name.eq_ignore_ascii_case("content-length")
+                    || name.eq_ignore_ascii_case("connection")
+                    || name.eq_ignore_ascii_case("transfer-encoding")
+                {
+                    continue;
+                }
+                if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+                    return Err("ASSETS_SIGNED_DENIAL_HEADER".to_owned());
+                }
+                request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+            }
+            request.extend_from_slice(b"connection: close\r\n");
+            if let Some(body) = body {
+                request.extend_from_slice(format!("content-length: {}\r\n", body.len()).as_bytes());
+            }
+            request.extend_from_slice(b"\r\n");
+            if let Some(body) = body {
+                request.extend_from_slice(body.as_bytes());
+            }
+            stream
+                .write_all(&request)
+                .map_err(|error| error.to_string())?;
+            let mut reader = SignedReader {
+                stream,
+                buffer: Vec::new(),
+                offset: 0,
+            };
+            let (status, response_headers) = reader.head()?;
+            let bytes = reader.body(&response_headers)?;
+            let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+            self.seen.lock().expect("signed seen lock").push((
+                method.to_owned(),
+                url.to_owned(),
+                status,
+                text.clone(),
+            ));
+            Ok(erpx_client::TransportResponse { status, body: text })
+        }
+    }
+
+    impl erpx_client::Transport for SignedTransport {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.call("GET", url, headers, None)
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.call("POST", url, headers, Some(body))
+        }
+
+        fn patch(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.call("PATCH", url, headers, Some(body))
+        }
+    }
+
+    fn signed_port(
+        lease: &SignedLease,
+        actor: &SignedActor,
+    ) -> (SignedSeen, Arc<dyn AssetsPort>) {
+        let seen: SignedSeen = Arc::new(Mutex::new(Vec::new()));
+        let transport = SignedTransport {
+            authority: lease.authority.clone(),
+            connect: lease.connect,
+            port: lease.port,
+            host: lease.host.clone(),
+            seen: seen.clone(),
+        };
+        let context = erpx_client::Context::new(
+            lease.company.clone(),
+            actor.assignment.clone(),
+            actor.revision,
+            actor.version,
+            None,
+            None,
+        )
+        .expect("ASSETS_SIGNED_DENIAL_CONTEXT");
+        let port: Arc<dyn AssetsPort> = Arc::new(
+            erpx_assets_product_ui::port::HttpAssetsPort::new(
+                format!("http://{}", lease.authority),
+                "acme",
+                vec![
+                    ("host".to_owned(), lease.host.clone()),
+                    ("cookie".to_owned(), actor.cookie.clone()),
+                    (
+                        "x-erpx-maintenance-presentation".to_owned(),
+                        "owned".to_owned(),
+                    ),
+                ],
+                transport,
+            )
+            .with_context(context),
+        );
+        (seen, port)
+    }
+
+    fn signed_take(seen: &SignedSeen) -> Vec<(String, String, u16, String)> {
+        let mut taken = seen.lock().expect("signed seen lock");
+        std::mem::take(&mut *taken)
+    }
+
+    fn signed_check(entry: &(String, String, u16, String), key: &str, tokens: &[&str]) {
+        let (want_status, want_body) = live(key);
+        assert_eq!(
+            entry.2, want_status,
+            "ASSETS_SIGNED_DENIAL_WIRE_STATUS: {key}"
+        );
+        let got: serde_json::Value = serde_json::from_str(&entry.3)
+            .unwrap_or_else(|_| panic!("ASSETS_SIGNED_DENIAL_WIRE_JSON: {key}"));
+        let want: serde_json::Value =
+            serde_json::from_str(&want_body).expect("live-denied scenario body must parse");
+        assert_eq!(got, want, "ASSETS_SIGNED_DENIAL_WIRE_BODY: {key}");
+        for token in tokens {
+            assert!(
+                !entry.3.contains(token),
+                "ASSETS_SIGNED_DENIAL_WIRE_LEAK: {key}"
+            );
+        }
+    }
+
+    fn signed_expect(seen: &SignedSeen, fragments: &[(&str, &str)], tokens: &[&str]) {
+        let entries = signed_take(seen);
+        assert!(!entries.is_empty(), "ASSETS_SIGNED_DENIAL_WIRE_EMPTY");
+        for entry in &entries {
+            let key = fragments
+                .iter()
+                .find(|(fragment, _)| entry.1.contains(fragment))
+                .map(|(_, key)| *key)
+                .unwrap_or_else(|| {
+                    panic!("ASSETS_SIGNED_DENIAL_WIRE_URL: {} {}", entry.0, entry.1)
+                });
+            signed_check(entry, key, tokens);
+        }
+    }
+
+    fn signed_expect_one(seen: &SignedSeen, fragment: &str, key: &str, tokens: &[&str]) {
+        let entries = signed_take(seen);
+        let hits: Vec<&(String, String, u16, String)> = entries
+            .iter()
+            .filter(|entry| entry.1.contains(fragment))
+            .collect();
+        assert!(
+            !hits.is_empty(),
+            "ASSETS_SIGNED_DENIAL_WIRE_EMPTY: {fragment}"
+        );
+        for entry in hits {
+            signed_check(entry, key, tokens);
+        }
+    }
+
+    fn signed_no_leak(rendered: &Rendered, tokens: &[&str]) {
+        for token in tokens {
+            assert!(!rendered.has(token), "ASSETS_SIGNED_DENIAL_RENDER_LEAK");
+        }
+    }
+
+    fn signed_positive(lease: &SignedLease, port: &Arc<dyn AssetsPort>) {
+        let seed = &lease.seed;
+        let asset = render(asset_record_root, props(port.clone(), &seed.asset_id));
+        assert!(
+            asset.has(&seed.asset_code) && asset.has(&seed.asset_name),
+            "ASSETS_SIGNED_DENIAL_POSITIVE_ASSET: {:?}",
+            asset.texts
+        );
+        let work = render(work_record_root, props(port.clone(), &seed.work_id));
+        assert!(
+            work.has(&seed.work_title),
+            "ASSETS_SIGNED_DENIAL_POSITIVE_WORK: {:?}",
+            work.texts
+        );
+        let plan = render(plan_record_root, props(port.clone(), &seed.plan_id));
+        assert!(
+            plan.has(&seed.plan_title),
+            "ASSETS_SIGNED_DENIAL_POSITIVE_PLAN: {:?}",
+            plan.texts
+        );
+        let detail = run(port.get_asset_detail(&seed.asset_id))
+            .expect("ASSETS_SIGNED_DENIAL_POSITIVE_DETAIL")
+            .expect("ASSETS_SIGNED_DENIAL_POSITIVE_DETAIL_SOME");
+        assert_eq!(detail.asset.code, seed.asset_code);
+        assert!(
+            detail
+                .maintenance
+                .iter()
+                .any(|row| row.id == seed.work_id),
+            "ASSETS_SIGNED_DENIAL_POSITIVE_MAINTENANCE: {}",
+            detail.maintenance.len()
+        );
+    }
+
+    fn signed_denied_render(lease: &SignedLease, port: &Arc<dyn AssetsPort>) {
+        let seed = &lease.seed;
+        let tokens = seed.tokens();
+        for rendered in [
+            render(asset_record_root, props(port.clone(), &seed.asset_id)),
+            render(work_record_root, props(port.clone(), &seed.work_id)),
+            render(plan_record_root, props(port.clone(), &seed.plan_id)),
+        ] {
+            assert!(
+                rendered.has(RECORD_UNAVAILABLE_TEXT),
+                "ASSETS_SIGNED_DENIAL_RENDER: {:?}",
+                rendered.texts
+            );
+            signed_no_leak(&rendered, &tokens);
+        }
+        assert_eq!(
+            run(port.get_asset_detail(&seed.asset_id))
+                .expect_err("ASSETS_SIGNED_DENIAL_ASSET_ERR"),
+            AssetsError::Forbidden
+        );
+        assert_eq!(
+            run(port.get_work_detail(&seed.work_id))
+                .expect_err("ASSETS_SIGNED_DENIAL_WORK_ERR"),
+            AssetsError::Forbidden
+        );
+        assert_eq!(
+            run(port.get_plan_detail(&seed.plan_id))
+                .expect_err("ASSETS_SIGNED_DENIAL_PLAN_ERR"),
+            AssetsError::Forbidden
+        );
+    }
+
+    #[test]
+    #[ignore = "requires leased PostgreSQL Assets server through ERPX_ASSETS_LIVE_LEASE_FILE with purchase_state active"]
+    fn signed_denial_roles_live_pg_renders_without_data() {
+        let lease = signed_lease();
+        assert_eq!(
+            lease.purchase, "active",
+            "ASSETS_SIGNED_DENIAL_PHASE_ACTIVE_REQUIRED"
+        );
+        let tokens = lease.seed.tokens();
+        let (_, positive) = signed_port(&lease, &lease.positive);
+        signed_positive(&lease, &positive);
+        let (seen, port) = signed_port(&lease, &lease.no_records);
+        signed_denied_render(&lease, &port);
+        signed_expect(
+            &seen,
+            &[
+                ("/maintenance", "no_records_read_maintenance"),
+                ("/assets", "no_records_read_assets"),
+            ],
+            &tokens,
+        );
+        signed_positive(&lease, &positive);
+        let (seen, port) = signed_port(&lease, &lease.no_maintenance);
+        let asset = render(asset_record_root, props(port.clone(), &lease.seed.asset_id));
+        assert!(
+            asset.has(&lease.seed.asset_code) && asset.has(&lease.seed.asset_name),
+            "ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_ASSET: {:?}",
+            asset.texts
+        );
+        assert!(
+            !asset.has(&lease.seed.work_title) && !asset.has(&lease.seed.plan_title),
+            "ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_ASSET_LEAK: {:?}",
+            asset.texts
+        );
+        let detail = run(port.get_asset_detail(&lease.seed.asset_id))
+            .expect("ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_DETAIL")
+            .expect("ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_DETAIL_SOME");
+        assert_eq!(detail.asset.code, lease.seed.asset_code);
+        assert!(
+            detail.maintenance.is_empty(),
+            "ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_PROJECTION: {}",
+            detail.maintenance.len()
+        );
+        let work = render(work_record_root, props(port.clone(), &lease.seed.work_id));
+        assert!(
+            work.has(RECORD_UNAVAILABLE_TEXT),
+            "ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_WORK: {:?}",
+            work.texts
+        );
+        signed_no_leak(&work, &tokens);
+        let plan = render(plan_record_root, props(port.clone(), &lease.seed.plan_id));
+        assert!(
+            plan.has(RECORD_UNAVAILABLE_TEXT),
+            "ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_PLAN: {:?}",
+            plan.texts
+        );
+        signed_no_leak(&plan, &tokens);
+        assert_eq!(
+            run(port.get_work_detail(&lease.seed.work_id))
+                .expect_err("ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_WORK_ERR"),
+            AssetsError::Forbidden
+        );
+        assert_eq!(
+            run(port.get_plan_detail(&lease.seed.plan_id))
+                .expect_err("ASSETS_SIGNED_DENIAL_NO_MAINTENANCE_PLAN_ERR"),
+            AssetsError::Forbidden
+        );
+        signed_expect_one(&seen, "/maintenance", "no_maintenance_maintenance", &tokens);
+        signed_positive(&lease, &positive);
+        let (_, purchase_port) = signed_port(&lease, &lease.purchase_actor);
+        signed_positive(&lease, &purchase_port);
+        eprintln!("ASSETS_SIGNED_DENIAL_ROLES_OBSERVED");
+    }
+
+    #[test]
+    #[ignore = "requires leased PostgreSQL Assets server through ERPX_ASSETS_LIVE_LEASE_FILE with purchase_state inactive and package_mode enforced"]
+    fn signed_purchase_required_live_pg_enforced_denies_without_data() {
+        let lease = signed_lease();
+        assert_eq!(
+            lease.purchase, "inactive",
+            "ASSETS_SIGNED_DENIAL_PHASE_INACTIVE_REQUIRED"
+        );
+        assert_eq!(
+            lease.mode, "enforced",
+            "ASSETS_SIGNED_DENIAL_MODE_ENFORCED_REQUIRED"
+        );
+        let tokens = lease.seed.tokens();
+        let (seen, port) = signed_port(&lease, &lease.purchase_actor);
+        signed_denied_render(&lease, &port);
+        signed_expect(
+            &seen,
+            &[
+                ("/maintenance", "purchase_required_enforced_maintenance"),
+                ("/assets", "purchase_required_enforced_assets"),
+            ],
+            &tokens,
+        );
+        let request = CreateRequest {
+            branch_id: lease.seed.branch_id.clone(),
+            department_id: None,
+            code: lease.seed.purchase_code.clone(),
+            name: lease.seed.purchase_name.clone(),
+            category: "machinery".to_owned(),
+            currency: "THB".to_owned(),
+            cost: "1250.50".to_owned(),
+            acquired_date: "2026-01-15".to_owned(),
+            warranty_end: None,
+            finance_asset_id: None,
+            finance_asset_version: None,
+            idempotency_key: lease.seed.purchase_key.clone(),
+        };
+        assert_eq!(
+            run(port.create_asset(&request))
+                .expect_err("ASSETS_SIGNED_DENIAL_CREATE_ERR"),
+            AssetsError::Forbidden
+        );
+        let entries = signed_take(&seen);
+        assert_eq!(
+            entries.len(),
+            1,
+            "ASSETS_SIGNED_DENIAL_CREATE_COUNT: {entries:?}"
+        );
+        assert_eq!(entries[0].0, "POST", "ASSETS_SIGNED_DENIAL_CREATE_METHOD");
+        signed_check(
+            &entries[0],
+            "purchase_required_enforced_create",
+            &tokens,
+        );
+        eprintln!("ASSETS_SIGNED_DENIAL_PURCHASE_ENFORCED_OBSERVED");
+    }
 }
 
 #[test]

@@ -4293,3 +4293,408 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
     })
     .await;
 }
+
+mod s2_lease {
+    use super::*;
+    use erpx_identity_access_server::public::PasswordHashing;
+    use std::path::{Path, PathBuf};
+
+    const FULL: [&str; 7] = [
+        "finance.read",
+        "finance.write",
+        "records.read",
+        "records.write",
+        "module.assets.read",
+        "module.finance.read",
+        "module.maintenance.read",
+    ];
+    const NO_RECORDS: [&str; 6] = [
+        "finance.read",
+        "finance.write",
+        "records.write",
+        "module.assets.read",
+        "module.finance.read",
+        "module.maintenance.read",
+    ];
+    const NO_MAINT: [&str; 6] = [
+        "finance.read",
+        "finance.write",
+        "records.read",
+        "records.write",
+        "module.assets.read",
+        "module.finance.read",
+    ];
+    const ALL_MODS: &str = "[\"finance\",\"assets\",\"maintenance\"]";
+    const FIN_ASSET_MODS: &str = "[\"finance\",\"assets\"]";
+
+    struct Spec {
+        key: &'static str,
+        user: &'static str,
+        email: &'static str,
+        assignment: &'static str,
+        role_id: &'static str,
+        role_name: &'static str,
+        perms: &'static [&'static str],
+        modules: &'static str,
+        version: i64,
+        existing: bool,
+    }
+
+    const SPECS: [Spec; 4] = [
+        Spec {
+            key: "positive",
+            user: "fixture-a",
+            email: "a@example.test",
+            assignment: "finance-fixture-a",
+            role_id: "custom_assets_s2_positive",
+            role_name: "Assets S2 positive",
+            perms: &FULL,
+            modules: ALL_MODS,
+            version: 4,
+            existing: true,
+        },
+        Spec {
+            key: "no_records_read",
+            user: "fixture-b",
+            email: "b@example.test",
+            assignment: "finance-fixture-b",
+            role_id: "custom_assets_s2_no_records",
+            role_name: "Assets S2 no records read",
+            perms: &NO_RECORDS,
+            modules: ALL_MODS,
+            version: 3,
+            existing: true,
+        },
+        Spec {
+            key: "no_maintenance",
+            user: "fixture-c",
+            email: "c@example.test",
+            assignment: "assets-s2-fixture-c",
+            role_id: "custom_assets_s2_no_maintenance",
+            role_name: "Assets S2 no maintenance",
+            perms: &NO_MAINT,
+            modules: FIN_ASSET_MODS,
+            version: 3,
+            existing: false,
+        },
+        Spec {
+            key: "purchase_required",
+            user: "fixture-d",
+            email: "d@example.test",
+            assignment: "assets-s2-fixture-d",
+            role_id: "custom_assets_s2_purchase",
+            role_name: "Assets S2 purchase required",
+            perms: &FULL,
+            modules: ALL_MODS,
+            version: 3,
+            existing: false,
+        },
+    ];
+
+    struct Actor {
+        key: &'static str,
+        assignment: String,
+        version: i64,
+        token: String,
+    }
+
+    fn lease_hdrs(token: &str, assignment: &str, version: i64, key: Option<&str>, maint: bool) -> Vec<(String, String)> {
+        let mut headers = vec![
+            ("origin".to_owned(), "https://acme.example.test".to_owned()),
+            ("cookie".to_owned(), format!("__Host-erpx-product={token}")),
+            ("x-erpx-context-company".to_owned(), "company".to_owned()),
+            ("x-erpx-context-assignment".to_owned(), assignment.to_owned()),
+            ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+            ("x-erpx-context-assignment-version".to_owned(), version.to_string()),
+        ];
+        if maint {
+            headers.push(("x-erpx-maintenance-presentation".to_owned(), "owned".to_owned()));
+        }
+        if let Some(key) = key {
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        }
+        headers
+    }
+
+    async fn grant_states(pool: &sqlx::PgPool) -> (String, String) {
+        let mut out = Vec::new();
+        for package in ["assets", "assets-preventive"] {
+            let state: Option<String> = sqlx::query_scalar("SELECT state FROM company_package_grants WHERE company_id='company' AND package_id=$1").bind(package).fetch_optional(pool).await.unwrap();
+            out.push(state.unwrap_or_else(|| "absent".to_owned()));
+        }
+        (out[0].clone(), out[1].clone())
+    }
+
+    async fn assert_no_history_rights(pool: &sqlx::PgPool) {
+        let count: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM company_package_history_rights WHERE company_id='company'").fetch_one(pool).await.unwrap();
+        assert_eq!(count, 0, "ASSETS_S2_HISTORY_RIGHTS_PRESENT");
+    }
+
+    async fn seed_purchase(pool: &sqlx::PgPool, run: &str, now: i64) {
+        let starts = now - 1000;
+        let ends = now + 315576000000;
+        let mut tx = pool.begin().await.unwrap();
+        for package in ["assets", "assets-preventive"] {
+            let before: Option<serde_json::Value> = sqlx::query_scalar("SELECT jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence) FROM company_package_grants WHERE company_id='company' AND package_id=$1").bind(package).fetch_optional(&mut *tx).await.unwrap();
+            let Some(before) = before else {
+                sqlx::query("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) VALUES('company',$1,1,'active',$2,$3,1,'Deny matrix purchase fixture','synthetic evidence',0)").bind(package).bind(starts).bind(ends).execute(&mut *tx).await.unwrap();
+                let event = if package == "assets" { format!("deny-grant-{run}") } else { format!("deny-grant-{run}-{package}") };
+                sqlx::query("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT $1,company_id,package_id,'fixture-a','deny-matrix-fixture',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id=$2 ON CONFLICT(id) DO NOTHING").bind(event).bind(package).execute(&mut *tx).await.unwrap();
+                continue;
+            };
+            let active = before["state"] == "active" && before["packageVersion"].as_i64() == Some(1) && before["startsAt"].as_i64() == Some(starts) && before["endsAt"].as_i64() == Some(ends) && before["reason"] == "Deny matrix purchase fixture" && before["evidence"] == "synthetic evidence";
+            if active {
+                continue;
+            }
+            let version = before["version"].as_i64().unwrap_or(1) + 1;
+            sqlx::query("UPDATE company_package_grants SET state='active',starts_at=$2,ends_at=$3,version=version+1,reason='Deny matrix purchase fixture',evidence='synthetic evidence',updated_at=0 WHERE company_id='company' AND package_id=$1").bind(package).bind(starts).bind(ends).execute(&mut *tx).await.unwrap();
+            sqlx::query("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT $1,company_id,package_id,'fixture-a','deny-matrix-fixture',$2,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id=$3").bind(format!("deny-grant-{run}-{package}-v{version}")).bind(before).bind(package).execute(&mut *tx).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    async fn inactivate_purchase(pool: &sqlx::PgPool, run: &str, tag: &str) {
+        let mut tx = pool.begin().await.unwrap();
+        for package in ["assets", "assets-preventive"] {
+            let before: Option<serde_json::Value> = sqlx::query_scalar("SELECT jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence) FROM company_package_grants WHERE company_id='company' AND package_id=$1").bind(package).fetch_optional(&mut *tx).await.unwrap();
+            let Some(before) = before else { continue };
+            if before["state"] == "inactive" {
+                continue;
+            }
+            let version = before["version"].as_i64().unwrap_or(1) + 1;
+            sqlx::query("UPDATE company_package_grants SET state='inactive',version=version+1,updated_at=0 WHERE company_id='company' AND package_id=$1").bind(package).execute(&mut *tx).await.unwrap();
+            sqlx::query("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT $1,company_id,package_id,'fixture-a','deny-matrix-fixture',$2,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id=$3").bind(format!("deny-{tag}-{run}-{package}-v{version}")).bind(before).bind(package).execute(&mut *tx).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    async fn provision_users(p: &review::Prepared) {
+        let passwords = erpx_identity_access_server::public::Argon2Passwords::new(2).unwrap();
+        let hash = passwords.hash(erpx_identity_access_server::public::Password::new_credential(review::account::fixture::PASSWORD.into()).unwrap()).await.unwrap();
+        let now = review::account::fixture::account::NOW;
+        for spec in SPECS.iter().filter(|spec| !spec.existing) {
+            let existing: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM \"user\" WHERE id=$1").bind(spec.user).fetch_one(p.system.control.raw()).await.unwrap();
+            assert_eq!(existing, 0, "ASSETS_S2_USER_PREEXISTS");
+            sqlx::query("INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") VALUES($1,$1,$2,1,$3,$3)").bind(spec.user).bind(spec.email).bind(now).execute(p.system.control.raw()).await.unwrap();
+            sqlx::query("INSERT INTO account(id,\"accountId\",\"providerId\",issuer,\"userId\",password,\"createdAt\",\"updatedAt\") VALUES($1,$1,'credential','local:credential',$1,$2,$3,$3)").bind(spec.user).bind(hash.as_str()).bind(now).execute(p.system.control.raw()).await.unwrap();
+        }
+    }
+
+    async fn bind_actor(p: &review::Prepared, spec: &Spec, session_id: &str, expires_at: i64, now: i64) {
+        let pool = p.system.holdings[0].raw();
+        sqlx::query("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*',$1,$2,false,1,'active')").bind(spec.role_id).bind(spec.role_name).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*',$1,1,$2::jsonb,'[]','[\"holding\",\"branch\"]','fixture',0)").bind(spec.role_id).bind(serde_json::to_string(&spec.perms).unwrap()).execute(pool).await.unwrap();
+        if spec.existing {
+            let updated = sqlx::query("UPDATE assignments SET role=$1,modules_json=$2::jsonb,version=$3,valid_until=$4 WHERE id=$5").bind(spec.role_id).bind(spec.modules).bind(spec.version).bind(expires_at).bind(spec.assignment).execute(pool).await.unwrap();
+            assert_eq!(updated.rows_affected(), 1, "ASSETS_S2_ASSIGNMENT_UPDATE");
+            let updated = sqlx::query("UPDATE active_work_contexts SET assignment_version=$1,expires_at=$2,updated_at=$3 WHERE session_id=$4 AND user_id=$5 AND company_id='company' AND revision=7").bind(spec.version).bind(expires_at).bind(now).bind(session_id).bind(spec.user).execute(pool).await.unwrap();
+            assert_eq!(updated.rows_affected(), 1, "ASSETS_S2_CONTEXT_UPDATE");
+        } else {
+            sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES($1,$2,$3,$4::jsonb,'company',$5,$6,$7,'holding')").bind(spec.assignment).bind(spec.user).bind(spec.role_id).bind(spec.modules).bind(now - 1000).bind(expires_at).bind(spec.version).execute(pool).await.unwrap();
+            sqlx::query("INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) VALUES($1,$2,'company',$3,$4,7,$5,$6)").bind(session_id).bind(spec.user).bind(spec.assignment).bind(spec.version).bind(expires_at).bind(now).execute(pool).await.unwrap();
+            let person = format!("person-{}", spec.user);
+            let engagement = format!("engagement-{}", spec.user);
+            sqlx::query("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES($1,$2,'company',$3,'TH','active',1,'fixture-a',0,0)").bind(&person).bind(spec.user).bind(spec.role_name).execute(pool).await.unwrap();
+            sqlx::query("INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,version,created_by,created_at,updated_at) VALUES($1,$2,'company','employee','salaried','active','2020-01-01','Asset custodian','THB',1,'fixture-a',0,0)").bind(&engagement).bind(&person).execute(pool).await.unwrap();
+        }
+        let stored_perms: String = sqlx::query_scalar("SELECT permissions_json::text FROM iam_role_revisions WHERE company_id='*' AND role_id=$1 AND revision=1").bind(spec.role_id).fetch_one(pool).await.unwrap();
+        let stored: Vec<String> = serde_json::from_str(&stored_perms).unwrap();
+        let want: Vec<String> = spec.perms.iter().map(|perm| perm.to_string()).collect();
+        assert!(stored.len() == want.len() && want.iter().all(|perm| stored.contains(perm)), "ASSETS_S2_ROLE_PERMS_DRIFT");
+        let stored_modules: String = sqlx::query_scalar("SELECT modules_json::text FROM assignments WHERE id=$1").bind(spec.assignment).fetch_one(pool).await.unwrap();
+        let stored_mods: Vec<String> = serde_json::from_str(&stored_modules).unwrap();
+        let want_mods: Vec<String> = serde_json::from_str::<serde_json::Value>(spec.modules).unwrap().as_array().unwrap().iter().map(|value| value.as_str().unwrap().to_owned()).collect();
+        assert!(stored_mods.len() == want_mods.len() && want_mods.iter().all(|module| stored_mods.contains(module)), "ASSETS_S2_MODULES_DRIFT");
+        let context: (i64, i64) = sqlx::query_as("SELECT revision,assignment_version FROM active_work_contexts WHERE session_id=$1 AND user_id=$2").bind(session_id).bind(spec.user).fetch_one(pool).await.unwrap();
+        assert_eq!(context, (7, spec.version), "ASSETS_S2_CONTEXT_DRIFT");
+    }
+
+    async fn actor_for(p: &review::Prepared, spec: &Spec, now: i64) -> Actor {
+        let pool = p.system.holdings[0].raw();
+        let (token, session_id, expires_at) = if spec.existing {
+            let sessions: Vec<(String, i64)> = sqlx::query_as("SELECT session_id,expires_at FROM active_work_contexts WHERE user_id=$1 AND company_id='company' AND assignment_id=$2").bind(spec.user).bind(spec.assignment).fetch_all(pool).await.unwrap();
+            assert_eq!(sessions.len(), 1, "ASSETS_S2_SETUP_CONTEXT_MISSING");
+            let raw = if spec.key == "positive" { p.maker_token.expose().to_owned() } else { p.reviewer_token.expose().to_owned() };
+            (raw, sessions[0].0.clone(), sessions[0].1)
+        } else {
+            let central = review::account::login(&p.system, spec.email, None).await;
+            let child = review::account::child(&p.system, &central, review::account::ACME).await;
+            (child.token.expose().to_owned(), child.result.session_id, child.result.expires_at)
+        };
+        assert!(expires_at - now > 600_000, "ASSETS_S2_SESSION_EXPIRY_TOO_NEAR");
+        bind_actor(p, spec, &session_id, expires_at, now).await;
+        Actor { key: spec.key, assignment: spec.assignment.to_owned(), version: spec.version, token }
+    }
+
+    fn write_lease(path: &Path, value: &serde_json::Value) {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = path.with_extension("tmp");
+        let text = serde_json::to_string_pretty(value).unwrap() + "\n";
+        std::fs::write(&tmp, text).expect("ASSETS_S2_LEASE_WRITE");
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).expect("ASSETS_S2_LEASE_MODE");
+        std::fs::rename(&tmp, path).expect("ASSETS_S2_LEASE_RENAME");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("ASSETS_S2_LEASE_MODE");
+    }
+
+    fn nanos() -> String {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|due| due.as_nanos().to_string()).unwrap_or_else(|_| "0".to_owned())
+    }
+
+    #[tokio::test]
+    #[ignore = "S2 lease host: requires ERPX_TEST_ADMIN_URL, ERPX_ASSETS_LIVE_LEASE_FILE, enforced package mode on local"]
+    async fn assets_s2_lease_host() {
+        assert_eq!(std::env::var("ERPX_ASSETS_PACKAGE_ENFORCEMENT").as_deref(), Ok("enforced"), "ASSETS_S2_MODE_ENFORCED_REQUIRED");
+        assert_eq!(std::env::var("ERPX_ENVIRONMENT").as_deref(), Ok("local"), "ASSETS_S2_ENV_LOCAL_REQUIRED");
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            panic!("ASSETS_S2_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+        }
+        let lease_path = PathBuf::from(std::env::var("ERPX_ASSETS_LIVE_LEASE_FILE").unwrap_or_default());
+        assert!(lease_path.is_absolute() && lease_path.file_name().is_some_and(|name| name == "lease.json"), "ASSETS_S2_LEASE_PATH");
+        let lease_dir = lease_path.parent().unwrap().to_path_buf();
+        assert!(lease_dir.is_dir(), "ASSETS_S2_LEASE_DIR");
+        review::account::with_system(|system| async move {
+            let p = review::setup_with_finance(system, false).await;
+            let pool: sqlx::PgPool = p.system.holdings[0].raw().clone();
+            let now = p.system.scenario.clock.now().get();
+            provision_users(&p).await;
+            let mut actors = Vec::new();
+            for spec in &SPECS {
+                actors.push(actor_for(&p, spec, now).await);
+            }
+            let mut tokens: Vec<&str> = actors.iter().map(|actor| actor.token.as_str()).collect();
+            tokens.sort();
+            tokens.dedup();
+            assert_eq!(tokens.len(), 4, "ASSETS_S2_ACTOR_TOKENS_NOT_DISTINCT");
+            let run = nanos();
+            super::seed(&p, &run).await;
+            seed_purchase(&pool, &run, now).await;
+            assert_eq!(grant_states(&pool).await, ("active".to_owned(), "active".to_owned()), "ASSETS_S2_GRANTS_NOT_ACTIVE");
+            assert_no_history_rights(&pool).await;
+            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+            let shutdown_tx = Arc::new(std::sync::Mutex::new(Some(shutdown_tx)));
+            let app = super::router(&p).merge(super::deny_maintenance_router(&p));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let port = addr.port();
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).with_graceful_shutdown(async move { let _ = shutdown_rx.await; }).await;
+            });
+            let positive = &actors[0];
+            let code = format!("DENY-{run}");
+            let finance_id = format!("finance-live-{run}");
+            let mut ch = lease_hdrs(&positive.token, &positive.assignment, positive.version, Some(&format!("deny-create-{run}")), false);
+            ch.push(("content-type".to_owned(), "application/json".to_owned()));
+            let (status, created) = super::call(addr, "POST", "/api/v1/holdings/acme/assets", ch, Some(serde_json::json!({"branchId": "branch", "departmentId": "department", "code": code, "name": "Denied Matrix Asset", "category": "equipment", "currency": "THB", "costMinor": 1000, "acquiredDate": "2026-01-15", "financeAssetId": finance_id, "financeAssetVersion": 1}).to_string())).await;
+            assert_eq!(status, 200, "ASSETS_S2_ASSET_CREATE");
+            let op_id = created["data"]["id"].as_str().expect("ASSETS_S2_ASSET_ID").to_owned();
+            let work_id = format!("deny-work-{run}");
+            let plan_id = format!("deny-plan-{run}");
+            sqlx::query("INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at,version) VALUES($1,'company','branch',$2,'Denied Matrix Work','normal','open','fixture-a','fixture-a',0,0,1)").bind(&work_id).bind(&op_id).execute(&pool).await.unwrap();
+            let due = now + 2592000000;
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("INSERT INTO maintenance_preventive_plans(id,company_id,branch_id,department_id,asset_id,title,priority,owner_id,interval_days,time_zone,first_due_local,next_due_local,next_due_at,lead_days,created_by,edited_by,created_at,updated_at) VALUES($1,'company','branch',NULL,$2,'Denied Matrix Plan','normal','fixture-a',30,'Asia/Bangkok','2026-11-10T09:00','2026-11-10T09:00',$3,7,'fixture-a','fixture-a',0,0)").bind(&plan_id).bind(&op_id).bind(due).execute(&mut *tx).await.unwrap();
+            sqlx::query("INSERT INTO maintenance_preventive_events(id,plan_id,version,action,actor_id,reason,snapshot_json,created_at) SELECT $1,id,version,'create','fixture-a','Deny matrix fixture',to_jsonb(p),0 FROM maintenance_preventive_plans p WHERE id=$2").bind(format!("deny-plan-event-{run}")).bind(&plan_id).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+            for (path, maint) in [("/api/v1/holdings/acme/assets".to_owned(), false), (format!("/api/v1/holdings/acme/assets?id={op_id}"), false), ("/api/v1/holdings/acme/maintenance".to_owned(), true), (format!("/api/v1/holdings/acme/maintenance?id={work_id}"), true), ("/api/v1/holdings/acme/maintenance/plans".to_owned(), true), (format!("/api/v1/holdings/acme/maintenance/plans?id={plan_id}"), true)] {
+                let (status, _) = super::call(addr, "GET", &path, lease_hdrs(&positive.token, &positive.assignment, positive.version, None, maint), None).await;
+                assert_eq!(status, 200, "ASSETS_S2_POSITIVE_READ");
+            }
+            let actor_json = |actor: &Actor| serde_json::json!({"cookie": format!("__Host-erpx-product={}", actor.token), "assignment": actor.assignment, "revision": "7", "assignment_version": actor.version.to_string()});
+            let lease = Arc::new(std::sync::Mutex::new(serde_json::json!({
+                "base_url": format!("http://127.0.0.1:{port}"),
+                "host": "acme.example.test",
+                "slug": "acme",
+                "company_id": "company",
+                "branch": "branch",
+                "purchase_state": "active",
+                "package_mode": "enforced",
+                "seed": {
+                    "asset_id": op_id, "asset_code": code, "asset_name": "Denied Matrix Asset",
+                    "work_id": work_id, "work_title": "Denied Matrix Work",
+                    "plan_id": plan_id, "plan_title": "Denied Matrix Plan",
+                    "finance_id": finance_id, "finance_number": format!("FA-LIVE-{run}"), "finance_name": "Live Finance Asset",
+                    "purchase_code": format!("PUR-{run}"), "purchase_name": "Denied Purchase Asset", "purchase_key": format!("deny-purchase-create-{run}"),
+                    "branch_id": "branch"
+                },
+                "positive": actor_json(&actors[0]),
+                "no_records_read": actor_json(&actors[1]),
+                "no_maintenance": actor_json(&actors[2]),
+                "purchase_required": actor_json(&actors[3])
+            })));
+            write_lease(&lease_path, &lease.lock().unwrap());
+            eprintln!("ASSETS_S2_LEASE_READY port={port}");
+            let watch_pool = pool.clone();
+            let watch_lease = lease.clone();
+            let watch_path = lease_path.clone();
+            let watch_dir = lease_dir.clone();
+            let watch_run = run.clone();
+            let watch_clock = p.system.scenario.clock.clone();
+            let watch_shutdown = shutdown_tx.clone();
+            let fail_dir = lease_dir.clone();
+            let mut watcher = tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    for (signal, phase) in [("inactivate.signal", "inactive"), ("activate.signal", "active")] {
+                        let path = watch_dir.join(signal);
+                        if path.exists() {
+                            let consumed = watch_dir.join(format!("consumed-{signal}-{}", nanos()));
+                            let _ = std::fs::rename(&path, &consumed);
+                            if phase == "inactive" {
+                                inactivate_purchase(&watch_pool, &watch_run, "s2-clear").await;
+                            } else {
+                                seed_purchase(&watch_pool, &watch_run, watch_clock.now().get()).await;
+                            }
+                            assert_no_history_rights(&watch_pool).await;
+                            let want = if phase == "inactive" { ("inactive".to_owned(), "inactive".to_owned()) } else { ("active".to_owned(), "active".to_owned()) };
+                            assert_eq!(grant_states(&watch_pool).await, want, "ASSETS_S2_PHASE_GRANTS");
+                            {
+                                let mut value = watch_lease.lock().unwrap();
+                                value["purchase_state"] = serde_json::Value::String(phase.to_owned());
+                                write_lease(&watch_path, &value);
+                            }
+                            if phase == "inactive" {
+                                eprintln!("ASSETS_S2_PURCHASE_INACTIVE");
+                            } else {
+                                eprintln!("ASSETS_S2_PURCHASE_ACTIVE");
+                            }
+                        }
+                    }
+                    if watch_dir.join("stop.signal").exists() {
+                        if let Some(sender) = watch_shutdown.lock().unwrap().take() {
+                            let _ = sender.send(());
+                        }
+                        break;
+                    }
+                }
+            });
+            let mut server = server;
+            let stopped_clean;
+            tokio::select! {
+                _ = &mut server => {
+                    stopped_clean = true;
+                }
+                result = &mut watcher => {
+                    if result.is_ok() {
+                        stopped_clean = true;
+                        let _ = server.await;
+                    } else {
+                        stopped_clean = false;
+                        let _ = std::fs::write(fail_dir.join("phase-failed.txt"), format!("ASSETS_S2_PHASE_FAILED {result:?}\n"));
+                        if let Some(sender) = shutdown_tx.lock().unwrap().take() {
+                            let _ = sender.send(());
+                        }
+                        let _ = server.await;
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&lease_path);
+            if stopped_clean {
+                eprintln!("ASSETS_S2_LEASE_STOPPED");
+            } else {
+                eprintln!("ASSETS_S2_PHASE_FAILED restart-required");
+            }
+        })
+        .await;
+    }
+
+}

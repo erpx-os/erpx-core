@@ -299,7 +299,7 @@ fn full_asset_actor(company: &str, branch: Option<&str>, department: Option<&str
             "finance.read",
             "finance.write",
         ],
-        &["assets"],
+        &["assets", "maintenance"],
     )
 }
 
@@ -471,6 +471,25 @@ fn assets_detail_read_allowed_denied_missing_and_reread() {
             assert_eq!(detail.maintenance[0].id, "work-a");
             assert_eq!(detail.maintenance[0].title, "Synthetic work");
             assert_eq!(detail.maintenance[0].status, "scheduled");
+            let assets_only = asset_actor(
+                "user-1",
+                "company",
+                None,
+                None,
+                &[
+                    "records.read",
+                    "records.write",
+                    "records.review",
+                    "finance.read",
+                    "finance.write",
+                ],
+                &["assets"],
+            );
+            let blind = assets_detail(&pool, assets_only, "asset-a").await.unwrap();
+            assert_eq!(blind.asset.id, "asset-a");
+            assert_eq!(blind.history.len(), 1);
+            assert_eq!(blind.history[0].action, "register");
+            assert!(blind.maintenance.is_empty());
             let fin_detail = assets_detail(&pool, actor.clone(), "asset-fin")
                 .await
                 .unwrap();

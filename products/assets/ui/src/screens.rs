@@ -274,6 +274,14 @@ pub fn selected_plan_detail<'a>(
     selected_detail(picked, detail, |view| view.plan.id.as_str())
 }
 
+fn record_heading(label: &str, id: &str, ok: bool) -> String {
+    if ok {
+        format!("{label} {id}")
+    } else {
+        label.to_owned()
+    }
+}
+
 pub const PLAN_OVERLAY_CSS: &str = ".ast-plan-scrim{position:fixed;inset:0;z-index:40;border:0;padding:0;background:rgba(10,16,24,.45);cursor:pointer}.ast-plan-overlay{position:fixed;top:0;right:0;bottom:0;z-index:41;width:min(560px,100vw);overflow-y:auto;box-sizing:border-box;margin:0;border-radius:0}@media (prefers-reduced-motion:reduce){.ast-plan-scrim,.ast-plan-overlay{transition:none!important;animation:none!important}}";
 
 pub fn plan_overlay_id(want: &Option<String>, open: &Option<String>) -> Option<String> {
@@ -6468,6 +6476,11 @@ fn GeneratedWork(
         .collect();
     let want_work = picked.read().clone();
     let got_work = work.read();
+    let heading = record_heading(
+        "Work",
+        want_work.as_deref().unwrap_or_default(),
+        selected_work_detail(&want_work, (*got_work).as_ref()).is_some(),
+    );
     rsx! {
         div { class: "ast-assign", aria_label: "Generated work record",
             h3 { class: "ast-h3", "Open generated work" }
@@ -6487,9 +6500,9 @@ fn GeneratedWork(
                     }
                 }
             }
-            if let Some(work_id) = &want_work {
+            if let Some(_work_id) = &want_work {
                 div { class: "ast-detail-head",
-                    h3 { class: "ast-h3", "Work {work_id}" }
+                    h3 { class: "ast-h3", "{heading}" }
                     button {
                         class: "ast-btn ast-btn-ghost ast-clear",
                         onclick: move |_| request_work.call(None),
@@ -6667,6 +6680,11 @@ fn MaintenanceWork(
         .collect();
     let want_work = picked.read().clone();
     let got_work = work.read();
+    let heading = record_heading(
+        "Work",
+        want_work.as_deref().unwrap_or_default(),
+        selected_work_detail(&want_work, (*got_work).as_ref()).is_some(),
+    );
     rsx! {
         div { class: "ast-assign", aria_label: "Maintenance work record",
             h3 { class: "ast-h3", "Open maintenance work" }
@@ -6686,9 +6704,9 @@ fn MaintenanceWork(
                     }
                 }
             }
-            if let Some(work_id) = &want_work {
+            if let Some(_work_id) = &want_work {
                 div { class: "ast-detail-head",
-                    h3 { class: "ast-h3", "Work {work_id}" }
+                    h3 { class: "ast-h3", "{heading}" }
                     button {
                         class: "ast-btn ast-btn-ghost ast-clear",
                         onclick: move |_| request_work.call(None),
@@ -10465,6 +10483,11 @@ fn FinancialListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
         &kept_pick(&picked.read().clone(), &rows, ready),
         (*got_record).as_ref(),
     );
+    let heading = record_heading(
+        "Financial asset",
+        want.as_deref().unwrap_or_default(),
+        selected_financial_detail(&want, (*got_record).as_ref()).is_some(),
+    );
     let mut scope_denied = use_signal(|| false);
     use_effect(move || {
         let raw = picked.read().clone();
@@ -10629,10 +10652,10 @@ fn FinancialListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
             if *scope_denied.read() {
                 {record_unavailable_block()}
             }
-            if let Some(id) = &want {
+            if let Some(_id) = &want {
                 section { class: "ast-card", aria_label: "Financial asset record",
                     div { class: "ast-detail-head",
-                        h2 { class: "ast-h2", "Financial asset {id}" }
+                        h2 { class: "ast-h2", "{heading}" }
                         button {
                             class: "ast-btn ast-btn-ghost ast-clear",
                             onclick: move |_| picked.set(None),
@@ -10726,12 +10749,17 @@ fn FinancialRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: Stri
         p.restart();
     });
     let detail_port = port.clone();
+    let heading = record_heading(
+        "Financial asset",
+        &id,
+        selected_financial_detail(&Some(id.clone()), (*got).as_ref()).is_some(),
+    );
     rsx! {
         div { class: "ast-root",
             style { "{CSS}" }
             {head("Financial asset", &holding_slug)}
             section { class: "ast-card", aria_label: "Financial asset record",
-                h2 { class: "ast-h2", "Financial asset {id}" }
+                h2 { class: "ast-h2", "{heading}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => {
@@ -11354,6 +11382,11 @@ fn AssetListBody(
         ),
         (*got_record).as_ref(),
     );
+    let heading = record_heading(
+        "Asset",
+        want.as_deref().unwrap_or_default(),
+        selected_asset_detail(&want, (*got_record).as_ref()).is_some(),
+    );
     let mut scope_denied = use_signal(|| false);
     use_effect(move || {
         let raw = picked.read().clone();
@@ -11619,10 +11652,10 @@ fn AssetListBody(
             if *scope_denied.read() {
                 {record_unavailable_block()}
             }
-            if let Some(id) = &want {
+            if let Some(_id) = &want {
                 section { class: "ast-card", aria_label: "Asset record",
                     div { class: "ast-detail-head",
-                        h2 { class: "ast-h2", "Asset {id}" }
+                        h2 { class: "ast-h2", "{heading}" }
                         button {
                             class: "ast-btn ast-btn-ghost ast-clear",
                             onclick: move |_| request_close.call(None),
@@ -11809,12 +11842,17 @@ fn AssetRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
         let mut r = record;
         r.restart();
     });
+    let heading = record_heading(
+        "Asset",
+        &id,
+        selected_asset_detail(&Some(id.clone()), (*got).as_ref()).is_some(),
+    );
     rsx! {
         div { class: "ast-root",
             style { "{CSS}" }
             {head("Asset", &holding_slug)}
             section { class: "ast-card", aria_label: "Asset record",
-                h2 { class: "ast-h2", "Asset {id}" }
+                h2 { class: "ast-h2", "{heading}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => {
@@ -12045,6 +12083,11 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Ele
         .collect();
     let want_work = picked_work.read().clone();
     let got_work = work_record.read();
+    let heading = record_heading(
+        "Downtime work",
+        want_work.as_deref().unwrap_or_default(),
+        selected_work_detail(&want_work, (*got_work).as_ref()).is_some(),
+    );
     let retry_work = Callback::new(move |_: ()| {
         let mut r = work_record;
         r.restart();
@@ -12130,9 +12173,9 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Ele
                         }
                     }
                 }
-                if let Some(work_id) = &want_work {
+                if let Some(_work_id) = &want_work {
                     div { class: "ast-detail-head",
-                        h3 { class: "ast-h3", "Downtime work {work_id}" }
+                        h3 { class: "ast-h3", "{heading}" }
                         button {
                             class: "ast-btn ast-btn-ghost ast-clear",
                             onclick: move |_| picked_work.set(None),
@@ -12295,6 +12338,11 @@ fn WorkListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
             detail_confirms,
         ),
         (*got_record).as_ref(),
+    );
+    let heading = record_heading(
+        "Work",
+        want.as_deref().unwrap_or_default(),
+        selected_work_detail(&want, (*got_record).as_ref()).is_some(),
     );
     let mut scope_denied = use_signal(|| false);
     use_effect(move || {
@@ -12496,10 +12544,10 @@ fn WorkListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
             if *scope_denied.read() {
                 {record_unavailable_block()}
             }
-            if let Some(id) = &want {
+            if let Some(_id) = &want {
                 section { class: "ast-card", aria_label: "Work record",
                     div { class: "ast-detail-head",
-                        h2 { class: "ast-h2", "Work {id}" }
+                        h2 { class: "ast-h2", "{heading}" }
                         button {
                             class: "ast-btn ast-btn-ghost ast-clear",
                             onclick: move |_| request_switch.call(None),
@@ -12628,12 +12676,17 @@ fn WorkRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
         let mut r = record;
         r.restart();
     });
+    let heading = record_heading(
+        "Work",
+        &id,
+        selected_work_detail(&Some(id.clone()), (*got).as_ref()).is_some(),
+    );
     rsx! {
         div { class: "ast-root",
             style { "{CSS}" }
             {head("Work", &holding_slug)}
             section { class: "ast-card", aria_label: "Work record",
-                h2 { class: "ast-h2", "Work {id}" }
+                h2 { class: "ast-h2", "{heading}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => {
@@ -12833,6 +12886,11 @@ fn PlanListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     });
     let pending_now = pending_close.read().clone();
     let overlay_id = plan_overlay_id(&want, &open.read().clone());
+    let heading = record_heading(
+        "Plan",
+        overlay_id.as_deref().unwrap_or_default(),
+        selected_plan_detail(&overlay_id, (*got_record).as_ref()).is_some(),
+    );
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -12994,7 +13052,7 @@ fn PlanListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
             if *scope_denied.read() {
                 {record_unavailable_block()}
             }
-            if let Some(id) = &overlay_id {
+            if let Some(_id) = &overlay_id {
                 button {
                     class: "ast-plan-scrim",
                     type: "button",
@@ -13014,7 +13072,7 @@ fn PlanListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     },
                     style { "{PLAN_OVERLAY_CSS}" }
                     div { class: "ast-detail-head",
-                        h2 { class: "ast-h2", "Plan {id}" }
+                        h2 { class: "ast-h2", "{heading}" }
                         button {
                             class: "ast-btn ast-btn-ghost ast-clear",
                             type: "button",
@@ -13144,12 +13202,17 @@ fn PlanRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
         let mut r = record;
         r.restart();
     });
+    let heading = record_heading(
+        "Plan",
+        &id,
+        selected_plan_detail(&Some(id.clone()), (*got).as_ref()).is_some(),
+    );
     rsx! {
         div { class: "ast-root",
             style { "{CSS}" }
             {head("Preventive plan", &holding_slug)}
             section { class: "ast-card", aria_label: "Preventive plan record",
-                h2 { class: "ast-h2", "Plan {id}" }
+                h2 { class: "ast-h2", "{heading}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => {

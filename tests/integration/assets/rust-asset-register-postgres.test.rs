@@ -118,7 +118,7 @@ fn actor(user: &str, company: &str, branch: Option<&str>, department: Option<&st
             "finance.write".into(),
             "records.review".into(),
         ],
-        modules: vec!["assets".into()],
+        modules: vec!["assets".into(), "maintenance".into()],
     }
 }
 
@@ -259,6 +259,18 @@ async fn workspace_detail_history_and_maintenance_are_company_and_scope_bounded(
         assert_eq!(detail.maintenance.len(), 1);
         assert_eq!(detail.maintenance[0].id, "work-a");
         assert!(detail.finance.is_none());
+        let mut assets_only = actor("user-1", "company", None, None);
+        assets_only.modules.retain(|value| value != "maintenance");
+        let blind = asset_detail(
+            &assets_only,
+            &mut PgAssetRegister::new(&mut read, assets_only.clone()),
+            "asset-a",
+        )
+        .await
+        .unwrap();
+        assert_eq!(blind.asset.id, "asset-a");
+        assert_eq!(blind.history.len(), 1);
+        assert!(blind.maintenance.is_empty());
         assert!(matches!(
             asset_detail(
                 &actor("user-1", "company", None, None),
