@@ -424,6 +424,18 @@ it('preserves the runtime fingerprint across release snapshot copies',async()=>{
  }
 });
 
+it('builds the release from the canonical launcher app directory, not the snapshot root',()=>{
+ const root=join(import.meta.dirname,'../../..'),text=readFileSync(join(root,'scripts/local/build-release.ts'),'utf8');
+ expect(text).toContain("appDefinition('apps').directory");
+ expect(text).toContain("'build',join(work,appDirectory),'--webpack'");
+ expect(text).not.toMatch(/'build','--webpack'/);
+ expect(text).toContain("ERPX_BUILD_DIR:'.build'");
+ expect(text).toContain("ERPX_APP_ID:'apps'");
+ expect(text).toContain('ERPX_REPOSITORY_ROOT:work');
+ expect(text).toContain("'RELEASE_STANDALONE_ARTIFACT_REQUIRED'");
+ expect(text).toContain("join(release,appDirectory,'.build/static')");
+ expect(text).toContain("+appDirectory+\"/server.js'");
+});
 import { recoverGatewayApps, inspectProcessIdentity, assertRetiredLeasePortsAvailable, linuxInitStartTime, type GatewayProcessLease, type ProcessIdentity } from '../../../scripts/local/app-process-leases';
 describe('development process ownership',()=>{
  const root='/owned/erpx',identity:ProcessIdentity={cwd:root,started:'Thu Oct 22 17:00:00 2026',command:`node ${root}/node_modules/next/dist/bin/next dev ${root}/apps/finance --port 3204 --hostname 127.0.0.1 --webpack`};
