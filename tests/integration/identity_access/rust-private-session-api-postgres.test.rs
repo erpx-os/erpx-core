@@ -291,6 +291,179 @@ fn write_anchor_file(path: &std::path::Path, contents: &str, message: &'static s
     file.write_all(contents.as_bytes())
         .unwrap_or_else(|_| panic!("{}", message));
 }
+#[cfg(feature = "existing-business")]
+pub const ADMISSION_CASE_ENV: &str = "ERPX_PRIVATE_SESSION_ADMISSION_CASE";
+#[cfg(feature = "existing-business")]
+pub const ADMISSION_MANIFEST_ENV: &str = "ERPX_PRIVATE_SESSION_ADMISSION_MANIFEST";
+#[cfg(feature = "existing-business")]
+fn admission_files() -> (String, String, String, String, String) {
+    use erpx_catalog::{
+        Manifest, Migration, ProductId, RingSeal, SealPort, Surface, TrustSnapshot, TrustedEntry,
+        Version, WorkflowRef, sign,
+    };
+    use erpx_platform_composition::workflow_install::{MandatoryWorkflowAdmission, load_trust};
+    use erpx_platform_shared_server::public::CompanyId;
+    let key = RingSeal.generate().unwrap();
+    let signed = |companies: Vec<String>| {
+        let mut manifest = Manifest {
+            schema: 1,
+            product_id: ProductId::new("finance").unwrap(),
+            owner: "finance-team".into(),
+            publisher: "ERPX".into(),
+            version: Version::new(1, 0, 0),
+            digest: "a".repeat(64),
+            signature: None,
+            provides_api_major: 3,
+            requires_api_major_min: 2,
+            surfaces: vec![Surface::Standalone],
+            permissions: Vec::new(),
+            routes: vec!["/finance".into()],
+            entrypoint: "/finance".into(),
+            depends_on: Vec::new(),
+            companies,
+            migration: Migration {
+                id: "m1".into(),
+                reversible: true,
+            },
+            default_workflow: Some(WorkflowRef::new("approve", 3).unwrap()),
+        };
+        manifest.signature = Some(sign(key.pkcs8(), &manifest).unwrap());
+        manifest
+    };
+    let valid = signed(vec!["company".into()]);
+    let foreign = signed(vec!["foreign-company".into()]);
+    let entry = TrustedEntry::new(
+        valid.publisher.clone(),
+        valid.owner.clone(),
+        valid.product_id.clone(),
+        &hex::encode(key.public_key()),
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let snapshot = TrustSnapshot::new(vec![entry], now, 86_400);
+    let dir = anchor_dir();
+    let valid_file = dir.join("admission-manifest.json");
+    let foreign_file = dir.join("admission-foreign-manifest.json");
+    let bogus_file = dir.join("admission-bogus-manifest.json");
+    let trust_file = dir.join("admission-trust.json");
+    write_anchor_file(
+        &valid_file,
+        &serde_json::to_string(&valid).unwrap(),
+        "site-a admission manifest unwritable",
+    );
+    write_anchor_file(
+        &foreign_file,
+        &serde_json::to_string(&foreign).unwrap(),
+        "site-a admission manifest unwritable",
+    );
+    write_anchor_file(
+        &bogus_file,
+        "not-json",
+        "site-a admission manifest unwritable",
+    );
+    let trust_json = serde_json::json!({
+        "issued_at_unix": snapshot.issued_at_unix,
+        "max_age_secs": snapshot.max_age_secs,
+        "entries": snapshot.entries.iter().map(|entry| serde_json::json!({
+            "publisher": entry.publisher,
+            "owner": entry.owner,
+            "product_id": entry.product_id.as_str(),
+            "public_key_hex": hex::encode(entry.public_key),
+        })).collect::<Vec<_>>(),
+    });
+    write_anchor_file(
+        &trust_file,
+        &serde_json::to_string(&trust_json).unwrap(),
+        "site-a admission trust unwritable",
+    );
+    let file_trust = load_trust(&trust_file).unwrap_or_else(|error| {
+        panic!("site-a admission trust unwritable: {}", error.code)
+    });
+    let raw = std::fs::read_to_string(&valid_file)
+        .unwrap_or_else(|_| panic!("site-a admission manifest unwritable"));
+    let verified = Manifest::from_json(&raw)
+        .unwrap_or_else(|_| panic!("site-a admission manifest unwritable"));
+    MandatoryWorkflowAdmission::from_verified_manifest(
+        &file_trust,
+        &verified,
+        &CompanyId::new("company").unwrap(),
+    )
+    .unwrap_or_else(|error| {
+        panic!(
+            "site-a admission ephemeral pair rejected for company company: {}",
+            error.code
+        )
+    });
+    (
+        dir.display().to_string(),
+        valid_file.display().to_string(),
+        foreign_file.display().to_string(),
+        bogus_file.display().to_string(),
+        trust_file.display().to_string(),
+    )
+}
+#[cfg(feature = "existing-business")]
+fn ensure_admission_case(test: &str) -> bool {
+    if std::env::var(ADMISSION_CASE_ENV).is_ok() {
+        assert!(
+            std::env::var("ERPX_TEST_ADMIN_URL").is_ok_and(|value| !value.is_empty()),
+            "site-a admission child requires ERPX_TEST_ADMIN_URL"
+        );
+        return false;
+    }
+    let (dir, valid, foreign, bogus, trust) = admission_files();
+    let absent_manifest = format!("{dir}/absent-manifest.json");
+    let absent_trust = format!("{dir}/absent-trust.json");
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    for (case, manifest, case_trust) in [
+        ("trust-absent", valid.as_str(), None),
+        ("trust-empty", valid.as_str(), Some("")),
+        ("trust-invalid", valid.as_str(), Some(absent_trust.as_str())),
+        ("manifest-absent", absent_manifest.as_str(), Some(trust.as_str())),
+        ("manifest-invalid", bogus.as_str(), Some(trust.as_str())),
+        ("admission-invalid", foreign.as_str(), Some(trust.as_str())),
+        ("positive", valid.as_str(), Some(trust.as_str())),
+    ] {
+        let mut child = std::process::Command::new(
+            std::env::current_exe().expect("site-a admission test binary path"),
+        );
+        child.env_clear();
+        for name in ["PATH", "HOME", "TMPDIR", "ERPX_TEST_ADMIN_URL", "ERPX_TEST_PG_BIN"] {
+            if let Some(value) = std::env::var_os(name) {
+                child.env(name, value);
+            }
+        }
+        child
+            .env(ADMISSION_CASE_ENV, case)
+            .env(ADMISSION_MANIFEST_ENV, manifest);
+        if let Some(value) = case_trust {
+            child.env(trust_env, value);
+        }
+        let output = child
+            .args([test, "--exact"])
+            .output()
+            .expect("site-a admission child run");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "site-a admission child {case} failed ({}):\n{stdout}\n{stderr}",
+            output.status
+        );
+        assert!(
+            stdout.contains(&format!("test {test} ... ok")),
+            "site-a admission child {case} did not execute:\n{stdout}\n{stderr}"
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "site-a admission child {case} did not execute:\n{stdout}\n{stderr}"
+        );
+    }
+    true
+}
 
 async fn check_and_close(runtime: DevelopmentApiRuntime, checks: impl Future<Output = ()>) {
     let result = {
@@ -1028,6 +1201,69 @@ async fn manual_journal_create_is_opt_in_retained_and_postable() {
         assert_eq!(runtime.router().oneshot(request("new-after-withdrawal",&payload,"7")).await.unwrap().status(),StatusCode::FORBIDDEN);
         runtime.close().await;
     }).await;
+}
+
+#[tokio::test]
+async fn finance_admission_assembly_refuses_bad_trust_manifest_and_company() {
+    if ensure_admission_case("finance_admission_assembly_refuses_bad_trust_manifest_and_company") { return; }
+    let case = std::env::var(ADMISSION_CASE_ENV).expect("site-a admission case env");
+    let manifest = std::env::var(ADMISSION_MANIFEST_ENV).expect("site-a admission manifest env");
+    assert!(
+        std::path::Path::new(&manifest).is_absolute(),
+        "site-a admission manifest path must be absolute: {manifest}"
+    );
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    if case != "trust-absent" && case != "trust-empty" {
+        assert!(
+            std::env::var(trust_env).is_ok_and(|value| !value.is_empty()),
+            "site-a admission child {case} requires trust env path"
+        );
+    }
+    let expected: Option<&'static str> = match case.as_str() {
+        "trust-absent" => {
+            assert!(
+                std::env::var(trust_env).is_err(),
+                "trust-absent child must not carry trust env"
+            );
+            Some("PRIVATE_API_FINANCE_WORKFLOW_TRUST_REQUIRED")
+        }
+        "trust-empty" => {
+            assert_eq!(std::env::var(trust_env).as_deref(), Ok(""));
+            Some("PRIVATE_API_FINANCE_WORKFLOW_TRUST_REQUIRED")
+        }
+        "trust-invalid" => Some("PRIVATE_API_FINANCE_WORKFLOW_TRUST_INVALID"),
+        "manifest-absent" | "manifest-invalid" => {
+            Some("PRIVATE_API_FINANCE_WORKFLOW_MANIFEST_INVALID")
+        }
+        "admission-invalid" => Some("PRIVATE_API_FINANCE_WORKFLOW_ADMISSION_INVALID"),
+        "positive" => None,
+        other => panic!("unknown site-a admission case {other}"),
+    };
+    account::with_system(move |system| async move {
+        let mut doc = fixture::document(&system.control, &system.holdings).await;
+        doc["financeJournalReads"] = serde_json::json!([{ "holdingId": "h001", "companyId": "company" }]);
+        doc["financeJournalPosts"] = serde_json::json!(["h001"]);
+        doc["financeJournalCreates"] = serde_json::json!(["h001"]);
+        doc["financeJournalEdits"] = serde_json::json!(["h001"]);
+        doc["financeJournalReversals"] = serde_json::json!(["h001"]);
+        doc["financeWorkflowManifest"] = manifest.into();
+        let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
+        let assembled = assemble_development_api(
+            config,
+            system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await;
+        match expected {
+            Some(code) => assert_eq!(assembled.map(|_| ()), Err(code), "site-a admission case {case}"),
+            None => {
+                let runtime = assembled
+                    .unwrap_or_else(|code| panic!("site-a positive admission assembly refused: {code}"));
+                runtime.close().await;
+            }
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

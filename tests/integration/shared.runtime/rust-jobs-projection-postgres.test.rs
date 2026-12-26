@@ -428,3 +428,155 @@ async fn task_start_without_selection_never_receipts_then_pinned_selection_proje
     })
     .await;
 }
+
+/// Post-claim rollback on the work branch: the supervisor claims the receipt
+/// before `project_message` refreshes owner facts, so a state-less
+/// `leave.submit` with no `leave_requests` row fails only after the claim.
+/// The error branch must roll the unit back instead of acking: a committed
+/// claim would leave a receipt behind and a silent ack would complete the
+/// event. The `last_error` code proves the failure is post-claim — every
+/// pre-claim exit (payload parse, admission, subject validation) reports a
+/// different code, and an event the predicate never claimed would keep
+/// `attempts=0` with no `last_error`. Once the owner row exists, the retry
+/// after backoff reclaims the event and projects it exactly once — the
+/// rollback left no receipt behind to replay-block or duplicate it.
+#[tokio::test]
+async fn leave_without_owner_source_rolls_back_claim_then_retry_projects() {
+    fixture::with_database(2, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read, None).await;
+            sqlx::query(
+                "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,\
+                 aggregate_version,payload_json,created_at,attempts,next_attempt_at) \
+                 VALUES('leave-rollback','command-leave-rollback','leave.submit','synthetic','leave-1',1,$1,10,0,0)",
+            )
+            .bind(r#"{"id":"leave-1","version":1,"companyId":"fresh-company"}"#)
+            .execute(write.raw())
+            .await
+            .unwrap();
+
+            let report = run_workflow_projection_once(vec![holding.clone()], Arc::new(FixedClock(NOW)))
+                .await
+                .unwrap();
+            assert_eq!(report.completed, 0);
+            assert_eq!(report.retried, 1);
+            assert_eq!(report.rejected, 0);
+
+            let unclaimed: (Option<i64>, i64, Option<String>) = sqlx::query_as(
+                "SELECT processed_at,attempts,last_error FROM outbox_events WHERE id='leave-rollback'",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                unclaimed,
+                (None, 1, Some("PROJECTION_SOURCE_UNAVAILABLE".to_owned())),
+                "post-claim owner failure retries without completing the event"
+            );
+
+            let receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM projection_receipts WHERE event_id='leave-rollback'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(receipts, 0, "the claimed receipt is rolled back, not acked");
+
+            let work: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM work_items WHERE source_type='leave_request' AND source_id='leave-1'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(work, 0, "a missing owner source never projects a work item");
+
+            let checkpoints: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM projection_checkpoints WHERE last_event_id='leave-rollback'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(checkpoints, 0, "a rolled-back claim never advances a checkpoint");
+
+            sqlx::query(
+                "INSERT INTO employees(id,user_id,company_id,branch_id,display_name,status,created_at,department_id) VALUES\
+                 ('leave-employee','leave-user','fresh-company','fresh-branch','Leave Employee','active',0,'fresh-department')",
+            )
+            .execute(write.raw())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO leave_requests(id,number,employee_id,company_id,branch_id,start_date,days,state,version,created_by,created_at,updated_at,department_id) VALUES\
+                 ('leave-1','LV-1','leave-employee','fresh-company','fresh-branch','2026-02-02',1,'pending_approval',3,'creator',0,0,'fresh-department')",
+            )
+            .execute(write.raw())
+            .await
+            .unwrap();
+
+            let report =
+                run_workflow_projection_once(vec![holding], Arc::new(FixedClock(NOW + 60_000)))
+                    .await
+                    .unwrap();
+            assert_eq!(report.completed, 1);
+            assert_eq!(report.retried, 0);
+            assert_eq!(report.rejected, 0);
+
+            let processed: Option<i64> =
+                sqlx::query_scalar("SELECT processed_at FROM outbox_events WHERE id='leave-rollback'")
+                    .fetch_one(write.raw())
+                    .await
+                    .unwrap();
+            assert!(
+                processed.is_some_and(|value| value >= NOW + 60_000),
+                "retry recovery completes the event"
+            );
+
+            let receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM projection_receipts WHERE event_id='leave-rollback'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(receipts, 1, "retry recovery writes the receipt exactly once");
+
+            let receipt: (String, i64) = sqlx::query_as(
+                "SELECT aggregate_id,aggregate_version FROM projection_receipts \
+                 WHERE event_id='leave-rollback'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(receipt, ("leave-1".to_owned(), 1));
+
+            let work: (i64, String, String, String, String, Option<String>) = sqlx::query_as(
+                "SELECT source_version,title,subtitle,queue,company_id,branch_id FROM work_items \
+                 WHERE source_type='leave_request' AND source_id='leave-1'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                work,
+                (
+                    3,
+                    "Leave request".to_owned(),
+                    "pending_approval".to_owned(),
+                    "todo".to_owned(),
+                    "fresh-company".to_owned(),
+                    Some("fresh-branch".to_owned()),
+                ),
+                "retry recovery projects the refreshed owner facts"
+            );
+
+            let checkpoint: String = sqlx::query_scalar(
+                "SELECT last_event_id FROM projection_checkpoints WHERE projector='work-items:fresh-company'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(checkpoint, "leave-rollback");
+        })
+        .await;
+    })
+    .await;
+}
