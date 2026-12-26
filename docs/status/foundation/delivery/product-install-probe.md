@@ -344,3 +344,121 @@ private hosts, customer data, or raw logs are included.
   deployment, or board-closure claim. Follow the sanitized
   attestation limits in the lead's control note for the 669f33a9c2
   rollback work.
+
+### Working-tree digest evidence (cea822666c..0cdd32b443, before 56a86748a3)
+
+Appended correction only; all previous evidence above is preserved
+unchanged. No Cargo, database, service, or test command was
+invoked and no Git or GitHub mutation was made to record this
+correction; read-only inspection of `56a86748a3` was used only to
+state its `integrity_digest` scope. Only this granted file was
+written. No secrets, private hosts, customer data, or raw logs are
+included.
+
+- Working-tree range: `cea822666c..0cdd32b443` was the committed
+  range the working tree was over for the earlier measurement
+  below. It is not a clean-tree, integrated-commit, or tested-SHA
+  claim for that measurement.
+- Timing attribution: the 209.24s figure is a working-tree
+  measurement taken before `56a86748a3`. It is not attributable to
+  any committed SHA — not to `cea822666c`, `0cdd32b443`,
+  `56a86748a3`, or HEAD.
+- Earlier tests, recorded separately: `bool_flat_cases` 1 passed,
+  0 failed; `product_install_via_probe` passed 1/1 in 209.24s (see
+  timing attribution above). These earlier tests are not a
+  fingerprint-bound run of `56a86748a3` and do not by themselves
+  prove the `integrity_digest` behaviour defined in that commit.
+- Earlier-test scope: all 18 canonical products — `apps`, `pos`,
+  `pms`, `finance`, `people`, `crm`, `sales`, `supply`, `assets`,
+  `projects`, `recruit`,
+  `learn`, `support`, `service`, `legal`, `manufacturing`,
+  `customer`, `it` — via the Python harness on a private disposable
+  PostgreSQL 18 cluster (TCP disabled, Unix socket only). No shared
+  cluster, service, or database was contacted.
+- Per-product data invariants (each of the 18, inside its own
+  `erpx_probe_<product>_<token>` database): canonical roots derived
+  with `canonical_product_modules`; host registry at schema version 3
+  seeded with every canonical root module for the product at version
+  1.0.0 before positive install; negative install against the absent
+  registry fails with `PRODUCT_INSTALL_REGISTRY_DENIED` creating no
+  registry, scope, or pending file; positive install as the product
+  app role yields `installed`, replay of the identical signed install
+  yields `already_default`, with exactly one readable default-workflow
+  selection (`approve` version 3) and matching receipt, registry
+  scope, and absent pending files each time; install addressed as the
+  migration role fails with
+  `PRODUCT_INSTALL_DATABASE_IDENTITY_MISMATCH` leaving the selection
+  unchanged and no pending file.
+- Per-product metadata invariants: fresh signing key per product;
+  signed fixture at manifest version 1.0.0, publisher `ERPX`, package
+  digest bound to the fixture command ID; trust document with the
+  public key; receipt and registry scope asserted against that
+  command ID and digest; per-product app role
+  `erpx_probe_<product>_app` (LOGIN), NOLOGIN baseline roles
+  `erpx_probe_app`/`erpx_probe_jobs`, and migration role
+  `erpx_probe_migration` (LOGIN, CREATEDB, non-superuser) provisioned
+  only inside the disposable cluster.
+- `integrity_digest` scope in `56a86748a3` (code-defined scope,
+  not an observed result of the earlier tests above): for every
+  non-system table (`pg_tables` where schemaname is not
+  `pg_catalog` or `information_schema`), it records the table's
+  row count and a data hash — `md5` over the ordered per-row
+  `md5(t::text)` values — and returns the table count, the total
+  row count, and an `md5` digest over all digest lines. In that
+  commit the code inserts a sentinel selection row before taking
+  the pre-dump digest, asserts the digest is non-vacuous
+  (tables > 0, rows >= 2), and asserts the restored digest and the
+  post-restore source digest both match the pre-dump tuple.
+- Selected metadata only, in the same `integrity_digest`: column
+  definitions (`information_schema.columns`), table constraints,
+  key-column usage, constraint-column usage, check-constraint
+  definitions (`pg_get_constraintdef`), index definitions
+  (`pg_indexes`.indexdef), and sequence metadata plus sequence
+  state (`last_value`/`is_called`), all excluding `pg_catalog`
+  and `information_schema`. Anything outside those queries —
+  for example ACLs/grants/default privileges, views, triggers,
+  routines, comments, policies, and extension state — is not part
+  of the digest itself. Selection rows and the `pg_extension`
+  list remain separate asserts in that commit, and the
+  untrusted-extension guard remains a separate per-product guard
+  on the non-superuser path. So even under `56a86748a3` the claim
+  is all non-system tables' row counts and data hashes plus the
+  selected metadata above — not full schema/data/ACL byte
+  identity.
+- Source invariants: the Rust test owns database creation,
+  migrations, the signed fixture, and all assertions; the Python
+  harness owns only the disposable cluster lifecycle and never
+  compiles; the outer Cargo probe requires all probe variables unset
+  and asserts exactly one `product install probe: PASS` line and the
+  18-product run line. Library rollback persists 1.0.0 while scope
+  intentionally remains 2.0.0 (only a full product-install rollback
+  writes scope); that asymmetry is preserved, not hidden, and blocks
+  any full-rollback-consistency claim from this evidence.
+- Cleanup: per-database lease `erpx-product-probe:<token>` re-read
+  with owner `erpx_probe_migration` asserted before each
+  `DROP DATABASE` (SQLSTATE `55006` retried 30 times at 100 ms);
+  retained pools closed and fixture directories removed even on
+  panic; harness stops the cluster with `pg_ctl -m fast -w stop`,
+  confirms pid/socket removal, and removes only the validated
+  disposable directory. Post-run verification for this digest: no
+  `/tmp/erpx-nt-*` cluster directory (hence no
+  `/tmp/erpx-nt-*/.s.PGSQL.55482` socket) and no
+  `erpx-product-probe-*` fixture directory under the run `temp_dir()`
+  remained.
+- Exclusions and limits: disposable-fixture evidence only. It does
+  not prove restore fidelity for pre-existing real product data on a
+  clean target (for `56a86748a3`, see the selected-metadata limit
+  above), superuser-migration behaviour, or cross-role cluster
+  identity beyond the first product. Per-product success lines are
+  captured by the outer harness and inferred from the passing outer
+  assertions, not directly observed in the Cargo log.
+- Open rerun: a fingerprint-bound rerun — source/binary
+  fingerprints bound to `56a86748a3` or to a clean integrated tree
+  containing it — remains open and was not performed for this
+  correction. No test action was taken here.
+- Credit: no release, acceptance, deployment, migration-acceptance,
+  CI-gate, board-closure, or `56a86748a3` `integrity_digest` pass
+  credit is claimed by this section. The earlier tests remain
+  working-tree evidence over `cea822666c..0cdd32b443` (209.24s
+  unattributed to any committed SHA, per above), pending that
+  fingerprint-bound rerun.
