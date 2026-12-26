@@ -423,13 +423,17 @@ async fn exec_kind(c: &mut PgConnection, kind: &str, values: Vec<Value>) -> Resu
     Ok(result.rows_affected())
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 /// Execute a registered guard condition verbatim on the locked unit.
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -526,6 +530,19 @@ struct ReceiptCommit<'a, T> {
     result: &'a T,
 }
 
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
 /// Write the single workflow receipt for a multi-step commit through
 /// the ledger-only `finance_command_receipt` kind.
 async fn commit_receipt<T>(
@@ -541,6 +558,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -551,17 +571,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -793,6 +803,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -3525,5 +3538,32 @@ mod tests {
         assert!(csv.starts_with("adapter,form,month,certificate,"));
         assert!(csv.contains("\"WHT-2026-000001\""));
         assert!(csv.contains("\"1000.00\",\"30.00\""));
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.withholding.prepare",
+            "assessment-1",
+            1,
+            "fixture-a",
+            123,
+            "withholding-key-0001",
+        );
+        let sql = crate::adapters::finance_owner_write::statement_sql(
+            "finance_command_receipt",
+            values.len(),
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_withholding_assessments WHERE id=? AND company_id=? AND status='draft' AND version=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_withholding_assessments WHERE id=$1 AND company_id=$2 AND status='draft' AND version=$3))"
+        );
     }
 }

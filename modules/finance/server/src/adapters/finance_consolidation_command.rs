@@ -711,6 +711,10 @@ async fn exec_step(c: &mut PgConnection, kind: &str, values: Vec<Value>) -> Resu
     Ok(())
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 /// Execute a registered guard condition verbatim: the TS commit batch
 /// asserts it via `command_assertions`; a failed race assertion surfaces
 /// fail-closed here (unreachable after the application rechecks on the
@@ -720,18 +724,13 @@ async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<b
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let query = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds);
     let row = query.fetch_one(&mut *c).await.map_err(|_| unavailable())?;
     let value: Option<bool> = row.try_get::<bool, usize>(0).ok();
     Ok(value.unwrap_or(false))
 }
 
-/// Write the single workflow receipt for a multi-step commit through the
-/// ledger-only `finance_command_receipt` kind. The retained TS transport
-/// binds eight values to the nine-placeholder sequencing statement; the
-/// ninth bind is empty here because the ledger identity always comes
-/// from the envelope, never from the statement values.
 struct ReceiptCommit<'a, T> {
     actor: &'a ConsolidationCommandActor,
     key: &'a CommandKey,
@@ -741,6 +740,19 @@ struct ReceiptCommit<'a, T> {
     version: i64,
     request_hash: &'a str,
     result: &'a T,
+}
+
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
 }
 
 async fn commit_receipt<T>(c: &mut PgConnection, commit: ReceiptCommit<'_, T>) -> Result<T, Error>
@@ -760,6 +772,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -770,17 +785,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -2080,5 +2085,44 @@ mod tests {
             ]
         );
         assert!(stored_rates("{\"companies\":[]}").is_err());
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.consolidation.run.create",
+            "run-1",
+            1,
+            "fixture-a",
+            123,
+            "consolidation-key-0001",
+        );
+        let sql = statement_sql("finance_command_receipt", values.len()).unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("NOT EXISTS(SELECT 1 FROM finance_consolidation_eliminations WHERE run_id=? AND source_transaction_id=?)"),
+            "SELECT (NOT EXISTS(SELECT 1 FROM finance_consolidation_eliminations WHERE run_id=$1 AND source_transaction_id=$2))"
+        );
+    }
+
+    #[test]
+    fn registered_consolidation_guards_wrap_as_select() {
+        for kind in [
+            FINANCE_GUARD_CONSOLIDATION_ELIMINATION_SOURCE_UNIQUE,
+            FINANCE_GUARD_CONSOLIDATION_JOURNAL_NOT_REVERSED,
+            FINANCE_GUARD_CONSOLIDATION_JOURNAL_LINE_UNIQUE,
+        ] {
+            let guard = guard_statement(kind).unwrap();
+            let sql = guard_sql(guard.condition);
+            assert_eq!(sql, format!("SELECT ({})", postgres_sql(guard.condition)), "{kind}");
+            assert!(sql.starts_with("SELECT (") && sql.ends_with(')'), "{kind}: {sql}");
+            assert_eq!(sql.matches('$').count(), guard.bind_count, "{kind}: {sql}");
+            assert!(!sql.contains('?'), "{kind}: {sql}");
+        }
     }
 }

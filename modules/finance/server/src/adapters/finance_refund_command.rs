@@ -1131,12 +1131,22 @@ async fn commerce_json_rows(
         .collect()
 }
 
+fn guard_sql(condition: &str) -> String {
+    let sql = postgres_sql(condition);
+    let trimmed = sql.trim_start();
+    if trimmed.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("select")) {
+        sql
+    } else {
+        format!("SELECT ({})", sql)
+    }
+}
+
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -1153,7 +1163,7 @@ async fn commerce_guard_ok(
     if plan.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(plan.sql);
+    let sql = guard_sql(plan.sql);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -1247,6 +1257,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -1274,9 +1287,19 @@ struct RefundReceipt<'a, T> {
     result: &'a T,
 }
 
-/// Write the single workflow receipt for a multi-step commit through the
-/// ledger-only `finance_command_receipt` kind (ninth bind empty; ledger
-/// identity comes from the envelope).
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &RefundCommandActor,
@@ -1297,6 +1320,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -1307,17 +1333,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -3595,5 +3611,62 @@ mod tests {
                 vec!["d".to_owned(), "e\nf".to_owned()]
             ]
         );
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.refund.confirm",
+            "instruction-1",
+            2,
+            "fixture-a",
+            123,
+            "refund-key-0001",
+        );
+        let sql = crate::adapters::finance_owner_write::statement_sql(
+            "finance_command_receipt",
+            values.len(),
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=? AND company_id=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=$1 AND company_id=$2))"
+        );
+        assert_eq!(
+            guard_sql("(SELECT image FROM t WHERE company_id=?)=?"),
+            "SELECT ((SELECT image FROM t WHERE company_id=$1)=$2)"
+        );
+        assert_eq!(
+            guard_sql("SELECT EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=?)"),
+            "SELECT EXISTS(SELECT 1 FROM finance_refund_obligations WHERE id=$1)"
+        );
+    }
+
+    #[test]
+    fn commit_and_receipt_bind_authenticated_actor() {
+        let source = include_str!("finance_refund_command.rs");
+        let needle = ".set_actor(&actor.user_id, &actor.assignment_id)";
+        let commit = source
+            .split("async fn commit<T>(")
+            .nth(1)
+            .unwrap()
+            .split("struct RefundReceipt")
+            .next()
+            .unwrap();
+        assert!(commit.contains(needle));
+        let receipt = source
+            .split("async fn commit_receipt<T>(")
+            .nth(1)
+            .unwrap()
+            .split("struct FixedClock")
+            .next()
+            .unwrap();
+        assert!(receipt.contains(needle));
     }
 }
