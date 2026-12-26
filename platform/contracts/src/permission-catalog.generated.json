@@ -3536,6 +3536,21 @@
     "namespace": "customer"
   },
   {
+    "id": "agent.menu.organization_approve",
+    "label": "Approve agent menu organization changes",
+    "module": "agent",
+    "roles": [],
+    "conditions": [
+      "Independent approver distinct from author"
+    ],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer",
+    "permittedScopes": [
+      "holding"
+    ]
+  },
+  {
     "id": "catalogue.read",
     "label": "View catalogue",
     "module": "catalogue",
