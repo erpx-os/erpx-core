@@ -880,6 +880,11 @@ fn HomeComments(port: AppsPortRef, holding_slug: String, post_id: String) -> Ele
     PostComments(port.0, holding_slug, post_id, "home")
 }
 
+#[component]
+fn HomePostActions(port: AppsPortRef, holding_slug: String, post: Post) -> Element {
+    PostActions(port.0, holding_slug, post)
+}
+
 #[allow(non_snake_case)]
 pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut want_posts = use_signal(|| 1usize);
@@ -1132,7 +1137,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             View::Fail(error) => fail_block(error, retry_post_record),
             View::Ready(Some(post)) => rsx! {
                 { post_detail(post) }
-                { PostActions(port.clone(), holding_slug.clone(), post.clone()) }
+                HomePostActions { port: AppsPortRef(port.clone()), holding_slug: holding_slug.clone(), post: post.clone() }
             },
             View::Ready(None) => not_found("Post not found"),
         },
@@ -4646,9 +4651,28 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let choices_waiting = (*got_choices).is_none();
+    let fresh_choices: Option<(Vec<MenuChoice>, Option<String>)> =
+        match (*got_choices).as_ref() {
+            Some((stamp, Ok(page))) if stamp.as_str() == current_stamp.as_str() => Some((
+                page.items
+                    .iter()
+                    .map(|summary| menu_choice(summary, stamp))
+                    .collect(),
+                page.next_cursor.clone(),
+            )),
+            _ => None,
+        };
     let stored_found = found.read().clone();
-    let found_now = scoped_choices(&stored_found, &current_stamp);
-    let found_next_now = found_next.read().clone();
+    let found_now = match &fresh_choices {
+        Some((list, _)) => list.clone(),
+        None if choice_cleared(choice_error.as_ref()) => Vec::new(),
+        None => scoped_choices(&stored_found, &current_stamp),
+    };
+    let found_next_now = match &fresh_choices {
+        Some((_, next)) => next.clone(),
+        None if choice_cleared(choice_error.as_ref()) => None,
+        None => found_next.read().clone(),
+    };
     let found_hits_now = choice_hits(&found_now, &menu_query_now);
     let found_catalog_now: Vec<(MenuChoice, String)> = found_hits_now
         .iter()
@@ -4718,21 +4742,27 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let mut next = choices;
         next.restart();
     });
-    let more_choices = Callback::new(move |_: ()| {
-        if found_next.read().is_none() {
-            return;
-        }
-        let want = *want_pages.read() + 1;
-        want_pages.set(want);
-        let mut next = choices;
-        next.restart();
-    });
+    let more_choices = {
+        let next_now = found_next_now.clone();
+        Callback::new(move |_: ()| {
+            if next_now.is_none() && found_next.read().is_none() {
+                return;
+            }
+            let want = *want_pages.read() + 1;
+            want_pages.set(want);
+            let mut next = choices;
+            next.restart();
+        })
+    };
     let open_choice = {
         let open_menu = open_menu.clone();
+        let effective_found = found_now.clone();
         Callback::new(move |id: String| {
             let stamp = wanted_stamp.read().clone();
             let stored = found.read().clone();
-            if !choice_in_scope(&stored, &stamp, &id) {
+            if !choice_in_scope(&effective_found, &stamp, &id)
+                && !choice_in_scope(&stored, &stamp, &id)
+            {
                 return;
             }
             menu_ref.set(id.clone());

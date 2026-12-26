@@ -902,6 +902,11 @@ pub fn CalendarViewAt(milestones: Vec<Milestone>, offset_min: i32) -> Element {
     }
 }
 
+#[component]
+fn CalendarAt(milestones: Vec<Milestone>, offset_min: i32) -> Element {
+    CalendarViewAt(milestones, offset_min)
+}
+
 #[allow(non_snake_case)]
 pub fn Calendar(port: Arc<dyn AppsPort>, holding_slug: String, offset_min: i32) -> Element {
     let stamp_now = format!("{}\u{1f}{}", holding_slug, port.scope_stamp());
@@ -974,7 +979,9 @@ pub fn Calendar(port: Arc<dyn AppsPort>, holding_slug: String, offset_min: i32) 
         _ => None,
     };
     if let Some(loaded) = fresh {
-        return CalendarViewAt(loaded.milestones, offset_min);
+        return rsx! {
+            CalendarAt { milestones: loaded.milestones, offset_min }
+        };
     }
     match fail {
         Some(error) => {
