@@ -49755,4 +49755,78 @@ mod holding_company_tests {
             .count();
         assert_eq!(matched, 0);
     }
+
+    fn assembled_configuration(
+        finance_companies: &[&str],
+        operations_companies: &[&str],
+    ) -> DevelopmentApiConfiguration {
+        let database = |name: &str| {
+            serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true})
+        };
+        let reads = |companies: &[&str]| {
+            companies
+                .iter()
+                .map(|company| serde_json::json!({"holdingId": "h001", "companyId": company}))
+                .collect::<Vec<_>>()
+        };
+        let document = serde_json::json!({
+            "version":1,"mode":"development","transport":"direct-loopback",
+            "listen":"127.0.0.1:43117","accountHost":"account.example.test",
+            "requireEmailVerification":true,"passwordWorkers":1,
+            "maximumRequests":8,"requestTimeoutMs":5000,
+            "control":database("erpx_dev_control"),
+            "holdings":[
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}
+            ],
+            "financeJournalReads": reads(finance_companies),
+            "posCompanies": [],
+            "crmCompanies": [],
+            "operationsCompanies": reads(operations_companies)
+        });
+        DevelopmentApiConfiguration::parse(&document.to_string()).unwrap()
+    }
+
+    #[test]
+    fn assembled_finance_primary_outside_operations_is_rejected_by_holding_gate() {
+        let holding = HoldingId::new("h001").unwrap();
+        let outside = assembled_configuration(&["zzz-co"], &["aaa-co", "bbb-co"]);
+        assert_eq!(
+            outside.finance_journal_reads[&holding],
+            company_set(&["zzz-co"])
+        );
+        assert_eq!(
+            outside.holding_companies(&holding),
+            company_set(&["aaa-co", "bbb-co"])
+        );
+        assert_eq!(
+            outside.holding_company(&holding),
+            Some("zzz-co".to_owned())
+        );
+        assert!(!outside
+            .is_holding_company(&holding, &CompanyId::new("aaa-co").unwrap()));
+        assert!(!outside
+            .is_holding_company(&holding, &CompanyId::new("bbb-co").unwrap()));
+        let matched = outside
+            .holding_companies(&holding)
+            .iter()
+            .filter(|company| outside.is_holding_company(&holding, company))
+            .count();
+        assert_eq!(matched, 0);
+        let within = assembled_configuration(&["zzz-co"], &["aaa-co", "zzz-co"]);
+        assert_eq!(
+            within.holding_companies(&holding),
+            company_set(&["aaa-co", "zzz-co"])
+        );
+        assert_eq!(within.holding_company(&holding), Some("zzz-co".to_owned()));
+        assert!(within.is_holding_company(&holding, &CompanyId::new("zzz-co").unwrap()));
+        assert!(!within
+            .is_holding_company(&holding, &CompanyId::new("aaa-co").unwrap()));
+        let matched = within
+            .holding_companies(&holding)
+            .iter()
+            .filter(|company| within.is_holding_company(&holding, company))
+            .count();
+        assert_eq!(matched, 1);
+    }
 }
