@@ -3449,6 +3449,40 @@ fn menu_form_unknown_submit_then_unauthorized_retry_keeps_single_key() {
     );
 }
 
+#[test]
+fn menu_form_conflict_submit_keeps_draft_until_explicit_reload() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let mut fake = Fake::sample();
+    fake.submit_keys = Arc::clone(&keys);
+    fake.submit_seq = Arc::new(Mutex::new(VecDeque::from(vec![
+        AppsError::Conflict("menu-version-moved-409".to_owned()),
+    ])));
+    let mut live = Live::start(fake);
+    live.click_button("Shift record");
+    live.type_in("menu-field-note", "conflict-draft-409");
+    live.click_button("Submit form");
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(live.showing("menu-version-moved-409"));
+    assert!(live.showing("This form changed since it was loaded"));
+    assert!(live.showing("Your entries above are kept until you reload"));
+    assert!(!live.showing("Result unknown"));
+    assert!(!live.showing("Try again"));
+    assert!(!live.showing("Submitted against"));
+    assert_eq!(
+        live.field_value("menu-field-note").as_deref(),
+        Some("conflict-draft-409")
+    );
+    assert!(!live.button_disabled("Reload published form"));
+    live.click_button("Reload published form");
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(!live.showing("menu-version-moved-409"));
+    assert!(!live.showing("This form changed since it was loaded"));
+    assert!(!live.showing("Reload published form"));
+    assert!(!live.showing("Submitted against"));
+    assert_eq!(live.field_value("menu-field-note").as_deref(), Some(""));
+    assert!(live.showing("Shift record"));
+}
+
 fn switchable_list_fake(old_error: Option<AppsError>) -> Fake {
     let mut fake = Fake::sample();
     fake.alt_posts = vec![Post {
