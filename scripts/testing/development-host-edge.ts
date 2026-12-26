@@ -6,13 +6,65 @@ import { execFileSync } from 'node:child_process';
 import { chmod, lstat, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { hasPortListener } from '../local/port-listeners';
-import { appDefinition } from '@erpx/platform-contracts/apps';
-import { workspaceBrowserApps } from './development-host-profile';
+import { inspectProcessIdentity, type ProcessIdentity } from '../local/app-process-leases';
+import { appDefinition, appDirectory } from '@erpx/platform-contracts/apps';
+import { developmentHostHoldingOrigin, workspaceBrowserApps } from './development-host-profile';
 
-export type DevelopmentHostEdgeInput = { root: string; run: string; sourceFingerprint: string; entryApp: string };
+export type DevelopmentHostEdgeInput = { root: string; run: string; sourceFingerprint: string; entryApp: string; holdingOrigin?: string };
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 function assert(value: unknown, code: string): asserts value { if (!value) throw new Error(code); }
 export const appProcessAccepted = (status: number | undefined, app: string | string[] | undefined, entry: string) => [200, 503, 404].includes(status ?? 0) && app === entry;
+export const edgeLeasedOrigins = (origins: readonly string[], holdingOrigin?: string) => {
+  const origin = developmentHostHoldingOrigin(holdingOrigin);
+  return origin && !origins.includes(origin) ? [...origins, origin] : [...origins];
+};
+export const probeTarget = (entryApp: string, entryHost: string, authority: unknown, appPort: unknown) => {
+  const gateway = { port: 3104, host: entryHost, path: '/api/health' };
+  if (authority === undefined) return gateway;
+  assert(Array.isArray(authority) && authority.length > 0 && authority.every(value => typeof value === 'string'), 'DEVELOPMENT_HOST_NATIVE_AUTHORITY_REQUIRED');
+  let hosts: string[] | undefined;
+  try { hosts = authority.map(value => { const url = new URL(value); if (url.origin !== value) throw new Error('DEVELOPMENT_HOST_NATIVE_AUTHORITY_REQUIRED'); return url.host; }); } catch { hosts = undefined; }
+  assert(hosts, 'DEVELOPMENT_HOST_NATIVE_AUTHORITY_REQUIRED');
+  if (entryApp === 'compat' || hosts.includes(entryHost)) return gateway;
+  assert(Number.isInteger(appPort) && (appPort as number) >= 3250 && (appPort as number) <= 3299, 'DEVELOPMENT_HOST_APP_PORT_REQUIRED');
+  return { port: appPort as number, host: `127.0.0.1:${appPort}`, path: '/api/health' };
+};
+export const provisionTriggerRequests = (entryApp: string, entryHost: string, holdingOrigin?: string) => {
+  if (entryApp === 'compat') return [];
+  const requests: { host: string; path: string }[] = [];
+  const origin = developmentHostHoldingOrigin(holdingOrigin);
+  if (origin) requests.push({ host: new URL(origin).host, path: `/launch?app=${encodeURIComponent(entryApp)}` });
+  requests.push({ host: entryHost, path: '/' });
+  return requests;
+};
+export const leasedAppProcess = (lease: unknown, root: string, gatewayPid: unknown, entryApp: string, port: number) => {
+  const record = lease as { version?: unknown; gatewayPid?: unknown; root?: unknown; apps?: unknown } | null;
+  assert(record && typeof record === 'object' && (record.version === 2 || record.version === 3) && record.gatewayPid === gatewayPid && record.root === root && Array.isArray(record.apps), 'DEVELOPMENT_HOST_APP_LEASE_CHANGED');
+  const matches = (record.apps as { id?: unknown }[]).filter(app => app?.id === entryApp);
+  assert(matches.length === 1, 'DEVELOPMENT_HOST_APP_NOT_LEASED');
+  const app = matches[0] as { pid?: unknown; port?: unknown; identity?: { command?: unknown; cwd?: unknown; started?: unknown } };
+  assert(Number.isSafeInteger(app.pid) && (app.pid as number) > 1 && app.port === port && port >= 3250 && port <= 3299, 'DEVELOPMENT_HOST_APP_LEASE_CHANGED');
+  assert(app.identity && app.identity.cwd === root && typeof app.identity.command === 'string' && app.identity.command.includes('/next/dist/bin/next dev ') && app.identity.command.includes(`${root}/${appDirectory(entryApp)} `) && app.identity.command.includes(`--port ${port} `) && typeof app.identity.started === 'string' && app.identity.started.length > 0, 'DEVELOPMENT_HOST_APP_LEASE_CHANGED');
+  return app as { pid: number; port: number; identity: ProcessIdentity };
+};
+export const leasedListenerAccepted = (listeners: readonly number[], pid: number) => listeners.length === 1 && listeners[0] === pid;
+export const ownedListenerAccepted = (listeners: readonly number[], leased: { pid: number; identity: ProcessIdentity }, listener: (ProcessIdentity & { parent: number }) | null) => listeners.length === 1 && !!listener && listener.parent === leased.pid && listener.cwd === leased.identity.cwd && /^next-server(?:\s|$)/.test(listener.command.trim());
+export const leasedIdentityAccepted = (leased: ProcessIdentity, live: ProcessIdentity | null) => !!live && live.command === leased.command && live.cwd === leased.cwd && live.started === leased.started;
+export const isRetryableProbeError = (error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = error instanceof Error ? error.message : '';
+  return ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'DEVELOPMENT_HOST_APP_NOT_LEASED', 'DEVELOPMENT_HOST_APP_LEASE_CHANGED', 'DEVELOPMENT_HOST_APP_LISTENER_REQUIRED', 'DEVELOPMENT_HOST_APP_IDENTITY_CHANGED'].includes(String(code ?? '')) || ['DEVELOPMENT_HOST_APP_START_TIMEOUT', 'DEVELOPMENT_HOST_APP_NOT_LEASED', 'DEVELOPMENT_HOST_APP_LEASE_CHANGED', 'DEVELOPMENT_HOST_APP_LISTENER_REQUIRED', 'DEVELOPMENT_HOST_APP_IDENTITY_CHANGED'].includes(message);
+};
+export async function probeUntilReady(attempt: (remainingMs: number) => Promise<void>, deadlineMs = 120_000, intervalMs = 250) {
+  const deadline = Date.now() + deadlineMs;
+  for (;;) {
+    try { await attempt(Math.max(0, deadline - Date.now())); return; }
+    catch (error) {
+      if (!isRetryableProbeError(error) || Date.now() >= deadline) throw error;
+      await new Promise(done => setTimeout(done, Math.min(intervalMs, Math.max(0, deadline - Date.now()))));
+    }
+  }
+}
 
 /** Test-only CONNECT proxy: never resolves or forwards to a public network. */
 export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) {
@@ -37,16 +89,74 @@ export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) 
   const origins = apps[0] === 'compat' ? ['https://console-dev-erpx.jesadakorn.com'] : apps.map(id => appDefinition(id).origin);
   assert(apps.includes(input.entryApp), 'DEVELOPMENT_HOST_ENTRY_APP_REQUIRED');
   assert(JSON.stringify([...runtime.origins].sort()) === JSON.stringify([...origins].sort()), 'DEVELOPMENT_HOST_ORIGIN_REGISTER_CHANGED');
-  const hosts = origins.map(origin => new URL(origin).host);
+  const holdingOrigin = developmentHostHoldingOrigin(input.holdingOrigin);
+  assert(Boolean(state.workspaceDom) === Boolean(holdingOrigin), 'DEVELOPMENT_HOST_HOLDING_ORIGIN_REQUIRED');
+  if (holdingOrigin) assert(Array.isArray(state.nativeAccount?.authority) && state.nativeAccount.authority.includes(holdingOrigin), 'DEVELOPMENT_HOST_HOLDING_ORIGIN_REQUIRED');
+  const leasedOrigins = edgeLeasedOrigins(origins, holdingOrigin);
+  const hosts = leasedOrigins.map(origin => new URL(origin).host);
   // Pinned Node owns HTTP probes; Bun's current native client cannot run them.
   const entryOrigin = input.entryApp === 'compat' ? origins[0] : appDefinition(input.entryApp).origin;
-  await new Promise<void>((done, reject) => {
-    const health = httpRequest({ hostname: '127.0.0.1', port: 3104, path: '/api/health', headers: { Host: new URL(entryOrigin).host }, timeout: 120_000 }, response => {
-      response.resume(); response.once('end', () => {
-        if (!appProcessAccepted(response.statusCode, response.headers['x-erpx-app'], input.entryApp)) reject(new Error(`DEVELOPMENT_HOST_APP_PROCESS_REQUIRED:${response.statusCode}:${response.headers['x-erpx-app']??'missing'}`)); else done();
-      }); response.once('error', reject);
+  const entryHost = new URL(entryOrigin).host;
+  const authority = state.nativeAccount?.authority;
+  const probe = probeTarget(input.entryApp, entryHost, authority, runtime.appPorts?.[input.entryApp]);
+  const direct = probe.port !== 3104;
+  const registered = authority !== undefined && input.entryApp !== 'compat';
+  const registeredPort = runtime.appPorts?.[input.entryApp];
+  if (direct || registered) assert(runtime.leasePath === join(sourceRoot, '.scratch/dev/apps/leases.json'), 'DEVELOPMENT_HOST_APP_LEASE_PATH_REQUIRED');
+  if (registered) assert(Number.isInteger(registeredPort) && registeredPort >= 3250 && registeredPort <= 3299, 'DEVELOPMENT_HOST_APP_PORT_REQUIRED');
+  const probeRequest = (target: { port: number; host: string; path: string }, timeoutMs: number) => new Promise<{ status: number | undefined; app: string | string[] | undefined }>((done, reject) => {
+    const health = httpRequest({ hostname: '127.0.0.1', port: target.port, path: target.path, headers: { Host: target.host }, timeout: Math.max(1, timeoutMs) }, response => {
+      response.resume(); response.once('end', () => done({ status: response.statusCode, app: response.headers['x-erpx-app'] })); response.once('error', reject);
     });
     health.once('timeout', () => health.destroy(new Error('DEVELOPMENT_HOST_APP_START_TIMEOUT'))); health.once('error', reject); health.end();
+  });
+  const liveIdentity = (pid: number) => inspectProcessIdentity(pid, () => {
+    const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const started = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const parent = Number(execFileSync('ps', ['-p', String(pid), '-o', 'ppid='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+    const cwd = execFileSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').find(line => line.startsWith('n'))?.slice(1);
+    if (!command || !started || !cwd || !Number.isSafeInteger(parent) || parent < 1) throw new Error('PROCESS_IDENTITY_UNAVAILABLE');
+    return { command, cwd, started, parent } as ProcessIdentity & { parent: number };
+  }, processId => { process.kill(processId, 0); }) as (ProcessIdentity & { parent: number }) | null;
+  const assertOwnedListener = (port: number, leased: { pid: number; identity: ProcessIdentity }) => {
+    const pids = listenerPids(port);
+    if (leasedListenerAccepted(pids, leased.pid)) return;
+    let live: (ProcessIdentity & { parent: number }) | null = null;
+    if (pids.length === 1) { try { live = liveIdentity(pids[0]); } catch { live = null; } }
+    assert(ownedListenerAccepted(pids, leased, live), 'DEVELOPMENT_HOST_APP_LISTENER_REQUIRED');
+  };
+  const listenerPids = (port: number) => {
+    try { const output = execFileSync('lsof', ['-nP', `-tiTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).trim(); return output ? output.split(/\s+/).map(Number) : []; }
+    catch { return []; }
+  };
+  await probeUntilReady(async remainingMs => {
+    if (!registered) {
+      const gatewayResponse = await probeRequest({ port: 3104, host: entryHost, path: '/api/health' }, remainingMs);
+      if (appProcessAccepted(gatewayResponse.status, gatewayResponse.app, input.entryApp)) return;
+      if (!direct) throw new Error(`DEVELOPMENT_HOST_APP_PROCESS_REQUIRED:${gatewayResponse.status}:${gatewayResponse.app ?? 'missing'}`);
+      let gatewayLease: unknown;
+      try { gatewayLease = JSON.parse(await readFile(runtime.leasePath, 'utf8')); } catch { throw new Error('DEVELOPMENT_HOST_APP_LEASE_CHANGED'); }
+      const leased = leasedAppProcess(gatewayLease, sourceRoot, runtime.pid, input.entryApp, probe.port);
+      assertOwnedListener(probe.port, leased);
+      assert(leasedIdentityAccepted(leased.identity, liveIdentity(leased.pid)), 'DEVELOPMENT_HOST_APP_IDENTITY_CHANGED');
+      const directResponse = await probeRequest(probe, Math.min(10_000, remainingMs));
+      if (!appProcessAccepted(directResponse.status, directResponse.app, input.entryApp)) throw new Error(`DEVELOPMENT_HOST_APP_PROCESS_REQUIRED:${directResponse.status}:${directResponse.app ?? 'missing'}`);
+      return;
+    }
+    let gatewayLease: unknown;
+    try { gatewayLease = JSON.parse(await readFile(runtime.leasePath, 'utf8')); } catch { gatewayLease = undefined; }
+    let leased: ReturnType<typeof leasedAppProcess>;
+    try { leased = leasedAppProcess(gatewayLease, sourceRoot, runtime.pid, input.entryApp, registeredPort); }
+    catch (error) {
+      for (const trigger of provisionTriggerRequests(input.entryApp, entryHost, holdingOrigin)) {
+        try { await probeRequest({ port: 3104, host: trigger.host, path: trigger.path }, Math.min(120_000, remainingMs)); } catch { }
+      }
+      throw error;
+    }
+    assertOwnedListener(registeredPort, leased);
+    assert(leasedIdentityAccepted(leased.identity, liveIdentity(leased.pid)), 'DEVELOPMENT_HOST_APP_IDENTITY_CHANGED');
+    const directResponse = await probeRequest({ port: registeredPort, host: `127.0.0.1:${registeredPort}`, path: '/api/health' }, Math.min(10_000, remainingMs));
+    if (!appProcessAccepted(directResponse.status, directResponse.app, input.entryApp)) throw new Error(`DEVELOPMENT_HOST_APP_PROCESS_REQUIRED:${directResponse.status}:${directResponse.app ?? 'missing'}`);
   });
   assert(!hasPortListener(3102), 'DEVELOPMENT_HOST_PROXY_PORT_OCCUPIED');
   const leasePath = join(directory, 'workspace-edge.json');
@@ -71,11 +181,11 @@ export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) 
       const url = new URL(req.url ?? '/', `https://${host}`);
       assert(hosts.includes(host) && url.host === host && !url.username && !url.password && req.socket.remoteAddress === '127.0.0.1', 'HOST_OUTSIDE_DEVELOPMENT_PROFILE');
       assert(!Object.keys(req.headers).some(name => name === 'forwarded' || name.startsWith('x-forwarded-')), 'CALLER_FORWARDING_REFUSED');
-      assert(req.headers.origin === undefined || origins.includes(String(req.headers.origin)), 'ORIGIN_OUTSIDE_DEVELOPMENT_PROFILE');
+      assert(req.headers.origin === undefined || leasedOrigins.includes(String(req.headers.origin)), 'ORIGIN_OUTSIDE_DEVELOPMENT_PROFILE');
       const headers = { ...req.headers, host, 'x-forwarded-host': host, 'x-forwarded-proto': 'https', 'x-forwarded-port': '443' }; delete headers['proxy-authorization'];
       const upstream = httpRequest({ host: '127.0.0.1', port: 3104, method: req.method, path: url.pathname + url.search, headers }, response => {
         for (const location of Array.isArray(response.headers.location) ? response.headers.location : response.headers.location ? [response.headers.location] : []) {
-          if (!origins.includes(new URL(location, url).origin)) { refused('REDIRECT_OUTSIDE_DEVELOPMENT_PROFILE', req.method ?? '', req.url ?? ''); response.destroy(); res.writeHead(502); res.end(); return; }
+          if (!leasedOrigins.includes(new URL(location, url).origin)) { refused('REDIRECT_OUTSIDE_DEVELOPMENT_PROFILE', req.method ?? '', req.url ?? ''); response.destroy(); res.writeHead(502); res.end(); return; }
         }
         res.writeHead(response.statusCode ?? 502, response.headers); response.pipe(res); response.once('error', () => res.destroy());
       });
@@ -85,7 +195,7 @@ export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) 
   });
   tls.on('upgrade', (req, downstream, head) => {
     const host = String(req.headers.host ?? '');
-    if (!hosts.includes(host) || req.socket.remoteAddress !== '127.0.0.1' || Object.keys(req.headers).some(name => name === 'forwarded' || name.startsWith('x-forwarded-')) || req.headers.origin && !origins.includes(String(req.headers.origin))) { refused('WEBSOCKET_TARGET_REFUSED', req.method ?? '', req.url ?? ''); downstream.destroy(); return; }
+    if (!hosts.includes(host) || req.socket.remoteAddress !== '127.0.0.1' || Object.keys(req.headers).some(name => name === 'forwarded' || name.startsWith('x-forwarded-')) || req.headers.origin && !leasedOrigins.includes(String(req.headers.origin))) { refused('WEBSOCKET_TARGET_REFUSED', req.method ?? '', req.url ?? ''); downstream.destroy(); return; }
     const headers = { ...req.headers, host, 'x-forwarded-host': host, 'x-forwarded-proto': 'https', 'x-forwarded-port': '443' };
     const upstream = httpRequest({ host: '127.0.0.1', port: 3104, method: req.method, path: req.url, headers });
     upstream.once('upgrade', (response, socket, upstreamHead) => {
@@ -105,7 +215,7 @@ export async function startDevelopmentHostEdge(input: DevelopmentHostEdgeInput) 
   await new Promise<void>((done, reject) => { proxy.once('error', reject); proxy.listen(3102, '127.0.0.1', () => done()); });
   const address = proxy.address() as AddressInfo;
   assert(address.address === '127.0.0.1' && address.port === 3102, 'DEVELOPMENT_HOST_ACTUAL_PROXY_REQUIRED');
-  const lease = { schema: 'erpx-development-host-edge/v1', acceptance: false, run: input.run, pid: process.pid, port: 3102, upstream: 3104, origins, apps, fixtureProfile:state.workspaceFixtureProfile, consoleRetired:Boolean(state.workspaceConsoleRetired), spki, certificate: { path: certificatePath, sha256: hash(certificateBytes) }, runtime: { path: join(directory, 'workspace-runtime.json'), sha256: hash(runtimeBytes) }, sourceFingerprint: input.sourceFingerprint };
+  const lease = { schema: 'erpx-development-host-edge/v1', acceptance: false, run: input.run, pid: process.pid, port: 3102, upstream: 3104, origins: leasedOrigins, ...(holdingOrigin ? { holdingOrigin } : {}), apps, fixtureProfile:state.workspaceFixtureProfile, consoleRetired:Boolean(state.workspaceConsoleRetired), spki, certificate: { path: certificatePath, sha256: hash(certificateBytes) }, runtime: { path: join(directory, 'workspace-runtime.json'), sha256: hash(runtimeBytes) }, sourceFingerprint: input.sourceFingerprint };
   try { await writeFile(leasePath, JSON.stringify(lease, null, 2) + '\n', { mode: 0o600 }); } catch (error) { for (const socket of sockets) socket.destroy(); await new Promise<void>(done => proxy.close(() => done())); throw error; }
   let closing: Promise<void> | undefined;
   return { leasePath, lease, refusals, close() { return closing ??= (async () => { for (const socket of sockets) socket.destroy(); await new Promise<void>(done => proxy.close(() => done())); await writeFile(join(directory, 'workspace-edge-result.json'), JSON.stringify({ acceptance: false, refusals, closed: true }, null, 2) + '\n', { mode: 0o600 }); })(); } };
