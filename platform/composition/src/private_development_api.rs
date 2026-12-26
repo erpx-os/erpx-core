@@ -13831,6 +13831,11 @@ fn organization_nodes_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTre
     (!companies.is_empty()).then_some(companies)
 }
 
+#[cfg(feature = "existing-business")]
+fn learning_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTreeSet<CompanyId>> {
+    (!companies.is_empty()).then_some(companies)
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -18250,6 +18255,29 @@ async fn assemble_checked(
                     )),
                 });
             }
+            #[cfg(feature = "existing-business")]
+            if let Some(authorized) = learning_companies(companies) {
+                learning_targets.push(
+                    erpx_learning_server::public::learning_http::LearningHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::learning::LearningBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(crate::learning::LearningService::new(
+                                authorizer.clone(),
+                                crate::learning::LearningConfiguration::with_companies(
+                                    holding.registration.holding_id.clone(),
+                                    authorized.clone(),
+                                    matches!(config.profile, Profile::Development | Profile::Test),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                            )),
+                        )),
+                    },
+                );
+            }
             for company in companies {
                 if !config
                     .finance_journal_reads
@@ -19822,27 +19850,6 @@ async fn assemble_checked(
                         },
                     );
                 }
-                #[cfg(feature = "existing-business")]
-                learning_targets.push(
-                    erpx_learning_server::public::learning_http::LearningHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::learning::LearningBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::learning::LearningService::new(
-                                authorizer.clone(),
-                                crate::learning::LearningConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                    matches!(config.profile, Profile::Development | Profile::Test),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
-                        )),
-                    },
-                );
                 executive_generation_targets.push(
                     crate::executive_generation::ExecutiveGenerationTarget {
                         host: holding.host.clone(),
@@ -49657,6 +49664,40 @@ mod organization_nodes_companies_tests {
     #[test]
     fn organization_nodes_companies_rejects_empty_set() {
         assert_eq!(organization_nodes_companies(&BTreeSet::new()), None);
+    }
+}
+#[cfg(all(test, feature = "existing-business"))]
+mod learning_companies_tests {
+    use super::*;
+
+    #[test]
+    fn learning_companies_accepts_every_authorized_company_per_holding() {
+        let many: BTreeSet<CompanyId> = (0..257)
+            .map(|i| CompanyId::new(format!("local-co-{i}")).unwrap())
+            .collect();
+        let accepted = learning_companies(&many).unwrap();
+        assert_eq!(accepted.len(), 257);
+        assert!(accepted.contains(&CompanyId::new("local-co-0").unwrap()));
+        assert!(accepted.contains(&CompanyId::new("local-co-256").unwrap()));
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = crate::learning::LearningConfiguration::with_companies(
+            holding.clone(),
+            accepted.clone(),
+            true,
+        );
+        assert_eq!(configuration.companies().len(), 257);
+        assert_eq!(configuration.company(), None);
+        assert!(configuration.allows(&holding, &CompanyId::new("local-co-256").unwrap()));
+        assert!(!configuration.allows(&holding, &CompanyId::new("local-co-257").unwrap()));
+        assert!(!configuration.allows(
+            &HoldingId::new("h002").unwrap(),
+            &CompanyId::new("local-co-0").unwrap()
+        ));
+    }
+
+    #[test]
+    fn learning_companies_rejects_empty_set() {
+        assert_eq!(learning_companies(&BTreeSet::new()), None);
     }
 }
 #[cfg(test)]

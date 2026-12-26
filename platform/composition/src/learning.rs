@@ -39,6 +39,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -82,7 +83,7 @@ impl HoldingWorkSourcePreparation for LearningSources {
 #[derive(Clone)]
 pub struct LearningConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    companies: Arc<BTreeSet<CompanyId>>,
     executive_reads: bool,
 }
 
@@ -90,13 +91,60 @@ impl LearningConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId, executive_reads: bool) -> Self {
         Self {
             holding,
-            company,
+            companies: Arc::new(BTreeSet::from([company])),
             executive_reads,
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(
+        holding: HoldingId,
+        companies: BTreeSet<CompanyId>,
+        executive_reads: bool,
+    ) -> Self {
+        Self {
+            holding,
+            companies: Arc::new(companies),
+            executive_reads,
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding && self.companies.contains(company)
+    }
+
+    pub(crate) fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
+        if let Ok(request) = captured.resolve_rendered_read() {
+            return if self.companies.contains(&request.company_id) {
+                Ok(request)
+            } else {
+                Err(scope())
+            };
+        }
+        let Some(company) = self.company() else {
+            return Err(scope());
+        };
+        CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company.clone())
     }
 }
 
@@ -193,7 +241,11 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn configuration(&self) -> &LearningConfiguration {
+        &self.configuration
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
     }
 
@@ -213,10 +265,10 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !configuration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -252,22 +304,21 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                 Ok(mode) => mode,
                 Err(error) => return Err(error.into()),
             };
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer.execute_with_sources_deferred(
             host, proof, self.input(input), Self::access(), LearningSources,
             move |connection, current| {
-                let holding = holding.clone();
-                let company = company.clone();
+                let configuration = configuration.clone();
                 let source = source.clone();
                 let now = clock.now();
                 Box::pin(async move {
                     let selected = current.selection();
                     let workspace = selected.workspace();
-                    if current.holding_id() != &holding || workspace.company_id != company {
+                    if !configuration.allows(current.holding_id(), &workspace.company_id) {
                         return Err(scope().into());
                     }
+                    let company = workspace.company_id.clone();
                     current.require_permission("records.read")?;
                     if package_mode == PackageEnforcementMode::Enforced {
                         let mut capabilities = vec!["learn.assignments".to_owned()];
@@ -328,8 +379,7 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -339,13 +389,13 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                 Self::access(),
                 LearningSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let now = clock.now();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -373,8 +423,7 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -384,14 +433,14 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                 Self::access(),
                 LearningSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let assignment_id = assignment_id.clone();
                     let now = clock.now();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -420,8 +469,7 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -431,14 +479,14 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                 Self::access(),
                 LearningSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let course_id = course_id.clone();
                     let now = clock.now();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -467,8 +515,7 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -478,14 +525,14 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                 Self::access(),
                 LearningSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let query = query.clone();
                     let now = clock.now();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -514,13 +561,12 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
-        let expected = company.clone();
+        let input_configuration = configuration.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !input_configuration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -539,14 +585,14 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                 },
                 LearningSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -680,13 +726,12 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
-        let expected = company.clone();
+        let input_configuration = configuration.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !input_configuration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -700,15 +745,15 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                 Self::access(),
                 LearningSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let command_input = command_input.clone();
                     let idempotency_key = idempotency_key.clone();
                     let now = clock.now();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -777,11 +822,14 @@ impl<C: Clock + Send + Sync + 'static> LearningBackend<C> {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
         let selection = if complete {
             captured.resolve()?
         } else {
-            captured.resolve_read(self.service.company().clone())?
+            self.service
+                .configuration()
+                .resolve_read(headers, branch, department)?
         };
         Ok((inbound.into_proof(), selection))
     }
@@ -948,4 +996,111 @@ impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C
 #[allow(dead_code)]
 fn _router(targets: Vec<LearningHttpTarget>) -> Result<axum::Router, BusinessError> {
     learning_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    fn many(count: usize) -> BTreeSet<CompanyId> {
+        (0..count)
+            .map(|i| company(&format!("local-co-{i}")))
+            .collect()
+    }
+
+    fn selected_headers(company: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "1"),
+        ] {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                value.parse::<HeaderValue>().unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn allows_selected_company_in_same_holding_only() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let configuration =
+            LearningConfiguration::with_companies(holding.clone(), many(257), true);
+        assert!(configuration.allows(&holding, &company("local-co-0")));
+        assert!(configuration.allows(&holding, &company("local-co-256")));
+        assert!(!configuration.allows(&holding, &company("local-co-257")));
+        assert!(!configuration.allows(&other, &company("local-co-0")));
+        let empty = LearningConfiguration::with_companies(holding.clone(), BTreeSet::new(), true);
+        assert!(!empty.allows(&holding, &company("local-co-0")));
+        assert_eq!(configuration.company(), None);
+        let sole = LearningConfiguration::new(holding.clone(), company("local-co-0"), true);
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+    }
+
+    #[test]
+    fn resolve_read_uses_selected_actor_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = LearningConfiguration::with_companies(holding, many(257), true);
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_read(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = LearningConfiguration::with_companies(holding, many(257), true);
+        let headers = selected_headers("local-co-999");
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "LEARNING_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn resolve_read_without_selection_fails_closed_on_multiple_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = LearningConfiguration::with_companies(holding, many(2), true);
+        let error = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "LEARNING_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn resolve_read_without_selection_uses_sole_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = LearningConfiguration::new(holding, company("local-co-0"), true);
+        let request = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-0");
+        assert!(request.expected.is_none());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_partial_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = LearningConfiguration::new(holding, company("local-co-0"), true);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            "local-co-0".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
 }
