@@ -363,6 +363,37 @@ async fn apps_live_post_comment_reaction_round_trip_and_denied_writes() {
         assert_eq!(replayed_edit["data"]["id"], post_id, "{replayed_edit}");
         assert_eq!(replayed_edit["data"]["version"], 2, "{replayed_edit}");
 
+        let session_id: String = sqlx::query_scalar(
+            "SELECT session_id FROM active_work_contexts WHERE user_id='fixture-a' AND company_id='company'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let control = p.system.control.raw();
+        let session_before: String =
+            sqlx::query_scalar("SELECT \"expiresAt\" FROM session WHERE id=$1")
+                .bind(&session_id)
+                .fetch_one(control)
+                .await
+                .unwrap();
+        let effects_before: (i64, i64, i64, Option<i64>, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id='apps-live-post-edit-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='apps-live-post-edit-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='apps-live-post-edit-1'),\
+             (SELECT assignment_version FROM active_work_contexts WHERE session_id=$1),\
+             (SELECT revision FROM active_work_contexts WHERE session_id=$1),\
+             (SELECT expires_at FROM active_work_contexts WHERE session_id=$1),\
+             (SELECT updated_at FROM active_work_contexts WHERE session_id=$1)",
+        )
+        .bind(&session_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (effects_before.0, effects_before.1, effects_before.2),
+            (1, 1, 1)
+        );
+
         let mut sh = hdrs(
             &maker,
             "finance-fixture-a",
@@ -398,6 +429,37 @@ async fn apps_live_post_comment_reaction_round_trip_and_denied_writes() {
         .await
         .unwrap();
         assert_eq!(post_edit_row, ("Live post edited".into(), 2, 1));
+
+        let effects_after: (i64, i64, i64, Option<i64>, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id='apps-live-post-edit-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='apps-live-post-edit-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='apps-live-post-edit-1'),\
+             (SELECT assignment_version FROM active_work_contexts WHERE session_id=$1),\
+             (SELECT revision FROM active_work_contexts WHERE session_id=$1),\
+             (SELECT expires_at FROM active_work_contexts WHERE session_id=$1),\
+             (SELECT updated_at FROM active_work_contexts WHERE session_id=$1)",
+        )
+        .bind(&session_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(effects_after, effects_before);
+        let stale_effects: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id='apps-live-post-stale-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='apps-live-post-stale-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='apps-live-post-stale-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_effects, (0, 0, 0));
+        let session_after: String =
+            sqlx::query_scalar("SELECT \"expiresAt\" FROM session WHERE id=$1")
+                .bind(&session_id)
+                .fetch_one(control)
+                .await
+                .unwrap();
+        assert_eq!(session_after, session_before);
 
         let mut ch = hdrs(
             &reviewer,

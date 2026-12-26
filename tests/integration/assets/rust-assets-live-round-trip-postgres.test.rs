@@ -772,6 +772,81 @@ async fn assets_live_register_place_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 200, "{eur_detail}");
         assert_eq!(eur_detail["data"]["asset"]["code"], eur_code.as_str(), "{eur_detail}");
+        let thb_seed: (String, String, String, i64, bool) = sqlx::query_as(
+            "SELECT currency,effective_date::text,confirmed_by,confirmed_at,currency_per_usd=2 FROM company_fx_rates \
+             WHERE id='rate' AND company_id='company'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            thb_seed,
+            ("THB".into(), "2026-01-01".into(), "fixture-a".into(), 1, true)
+        );
+        let thb_code = format!("THB-CONFIRM-{run}");
+        let thb_create_key = format!("assets-live-thb-create-{run}");
+        let mut thb_headers = hdrs(&p, "6", Some(&thb_create_key));
+        thb_headers.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, thb_created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            thb_headers,
+            Some(
+                serde_json::json!({
+                    "branchId": "branch",
+                    "departmentId": "department",
+                    "code": thb_code,
+                    "name": "THB Confirmation Asset",
+                    "category": "equipment",
+                    "currency": "THB",
+                    "costMinor": 1000,
+                    "acquiredDate": "2026-01-15"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{thb_created}");
+        let thb_id = thb_created["data"]["id"]
+            .as_str()
+            .expect("thb asset id")
+            .to_owned();
+        assert_eq!(thb_id, format!("asset-{thb_create_key}"), "{thb_created}");
+        assert_eq!(thb_created["data"]["version"], 1, "{thb_created}");
+        let thb_snapshot: (String, String, Option<String>, bool, String, i32, String) = sqlx::query_as(
+            "SELECT amount_units::text,usd_units::text,fx_rate_id,used_latest_fallback,currency,currency_scale::int,transaction_date::text FROM money_transaction_snapshots \
+             WHERE source_type='operational_asset' AND source_id=$1 AND amount_kind='acquisition_cost'",
+        )
+        .bind(&thb_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            thb_snapshot,
+            (
+                "1000".into(),
+                "500".into(),
+                Some("rate".into()),
+                false,
+                "THB".into(),
+                2,
+                "2026-01-15".into()
+            )
+        );
+        let (status, thb_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={thb_id}"),
+            hdrs(&p, "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{thb_detail}");
+        assert_eq!(thb_detail["data"]["asset"]["code"], thb_code.as_str(), "{thb_detail}");
     })
     .await;
 }
