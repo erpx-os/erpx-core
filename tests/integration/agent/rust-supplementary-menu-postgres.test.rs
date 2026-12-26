@@ -3592,3 +3592,187 @@ fn version_only_bump_without_pending_rejected_owner_migration_commits_both_rows(
         })
     });
 }
+
+#[test]
+fn narrowed_menu_rollback_denial_leaves_published_pointer_unchanged() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::SentForReview,
+                    Some("author-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    false,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    true,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+
+            let gate = publish(
+                &pool,
+                input(
+                    draft("Shift notes", 2, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+
+            let before = reread_published(&pool).await.unwrap();
+            assert_eq!(before.version, 2);
+            assert_eq!(before.title, "Shift notes");
+            assert!(before.fields[0].audience.is_empty());
+            let pointer_sql = "SELECT version,definition_json,created_at,updated_at \
+                               FROM public.supplementary_menu_published \
+                               WHERE company_id=$1 AND menu_id=$2";
+            let before_row = sqlx::query(pointer_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            let before_pointer = (
+                before_row.get::<i64, _>("version"),
+                before_row.get::<Value, _>("definition_json"),
+                before_row.get::<i64, _>("created_at"),
+                before_row.get::<i64, _>("updated_at"),
+            );
+            let before_count = assessment_count(&pool, MENU).await;
+
+            let narrowed_rollback = json!({
+                "id": MENU,
+                "companyId": COMPANY,
+                "title": "Shift record",
+                "version": 1,
+                "state": "draft",
+                "storage": {"collection": "ext_shift_records"},
+                "fields": [{
+                    "name": "note", "label": "Note", "kind": "text", "required": true,
+                    "extensionField": "shift.note", "audience": ["managers"]
+                }]
+            });
+            let gate = publish(
+                &pool,
+                input(
+                    narrowed_rollback,
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    2,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::ApprovalRouteNotSatisfied);
+            assert_eq!(gate.assessment.published_version, 2);
+            assert_eq!(gate.assessment.draft_version, 1);
+            assert_eq!(gate.version_in_use, 2);
+            assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Unknown);
+            assert!(
+                gate.assessment
+                    .impact
+                    .contains(MenuImpactReason::AudienceNarrowed)
+            );
+            assert!(
+                gate.assessment
+                    .impact
+                    .contains(MenuImpactReason::VersionNotAdvancing)
+            );
+            assert!(
+                !gate
+                    .assessment
+                    .impact
+                    .contains(MenuImpactReason::AudienceWidened)
+            );
+            assert!(gate.assessment.routes.iter().any(|route| {
+                route.kind.as_str() == "organization"
+                    && route
+                        .reasons
+                        .contains(&MenuImpactReason::AudienceNarrowed)
+            }));
+            assert!(gate.assessment.routes.iter().any(|route| {
+                route.kind.as_str() == "organization"
+                    && route
+                        .reasons
+                        .contains(&MenuImpactReason::VersionNotAdvancing)
+            }));
+
+            assert_eq!(reread_published(&pool).await.unwrap(), before);
+            let after_row = sqlx::query(pointer_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(
+                (
+                    after_row.get::<i64, _>("version"),
+                    after_row.get::<Value, _>("definition_json"),
+                    after_row.get::<i64, _>("created_at"),
+                    after_row.get::<i64, _>("updated_at"),
+                ),
+                before_pointer
+            );
+            assert!(reread_pending(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, before_count + 1);
+            let row = sqlx::query(
+                "SELECT reason_codes,impact_level,published_version,draft_version,version_in_use,decision \
+                 FROM supplementary_menu_assessments WHERE company_id=$1 AND menu_id=$2 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            let reason_codes = row.get::<String, _>("reason_codes");
+            assert!(reason_codes.contains("audience-narrowed"), "{reason_codes}");
+            assert!(
+                reason_codes.contains("version-not-advancing"),
+                "{reason_codes}"
+            );
+            assert_eq!(row.get::<String, _>("impact_level"), "unknown");
+            assert_eq!(row.get::<i64, _>("published_version"), 2);
+            assert_eq!(row.get::<i64, _>("draft_version"), 1);
+            assert_eq!(row.get::<i64, _>("version_in_use"), 2);
+            assert_eq!(row.get::<String, _>("decision"), "publish-approved");
+            assert!(stored_via_ports(&pool, MENU, 100).await.iter().any(|stored| {
+                stored.outcome == MenuPublishOutcome::Denied
+                    && stored.reason == MenuPublishGateReason::ApprovalRouteNotSatisfied
+                    && stored.assessment.draft_version == 1
+                    && stored
+                        .assessment
+                        .impact
+                        .contains(MenuImpactReason::AudienceNarrowed)
+            }));
+        })
+    });
+}
