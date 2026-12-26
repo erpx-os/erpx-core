@@ -20,6 +20,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runtimeSourceFingerprint } from "./source-fingerprint";
+import { selectedHoldingIds } from "./reconcile-holdings-selector";
 
 type ReconciliationResult={holdingId:string;scanned:number;backfill:Awaited<ReturnType<typeof backfillLegacyAttachments>>;specialized:Awaited<ReturnType<typeof backfillSpecializedAttachments>>;reconciliation:Awaited<ReturnType<typeof reconcileAttachmentStorage>>};
 const apply=process.argv.includes("--apply"),verifyChecksums=process.argv.includes("--checksum"),final=process.argv.includes("--final"),scan=process.argv.includes("--scan"),env=getRuntime(),results:ReconciliationResult[]=[];
@@ -50,14 +51,6 @@ function billingEvidencePorts(runtimeEnv: Parameters<typeof billingEvidenceStore
 }
 function recordBillingEvidenceReconciliation(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],input:ReconciliationInput){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).recordBillingEvidenceReconciliation(input);}
 function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEvidenceStore>[0],options:{verifyChecksums?:boolean}={}){return createBillingEvidence(billingEvidencePorts(runtimeEnv)).reconcileBillingEvidenceStorage(options);}
-function selectedHoldingIds(slots:Array<{id:string}>,argv:string[]){
-  const option=argv.find(value=>value.startsWith("--holdings="));
-  if(option===undefined)return slots.map(slot=>slot.id);
-  const ids=option.slice("--holdings=".length).split(",").map(value=>value.trim()).filter(Boolean);
-  if(!ids.length||new Set(ids).size!==ids.length)throw new Error("RECONCILIATION_HOLDINGS_INVALID");
-  for(const id of ids)if(!slots.some(slot=>slot.id===id))throw new Error(`RECONCILIATION_HOLDING_UNKNOWN:${id}`);
-  return ids;
-}
 function holdingSlugFor(holdingId:string,filesConfig:string|undefined,registeredSlug:string|undefined){
   let slugs:string[]=[];
   try{
@@ -76,7 +69,7 @@ try{
   if(final&&attachmentsV2Enabled())throw new Error("FINAL_RECONCILIATION_REQUIRES_GATE_DISABLED");
   if(final&&(!apply||!verifyChecksums||!attachmentUploadsFrozen()))throw new Error("FINAL_RECONCILIATION_REQUIRES_APPLY_CHECKSUM_AND_UPLOAD_FREEZE");
   if(scan&&(!apply||!attachmentUploadsFrozen()))throw new Error("OFFLINE_SCAN_REQUIRES_APPLY_AND_UPLOAD_FREEZE");
-  const slots=resourceSlots(env),selectedIds=selectedHoldingIds(slots,process.argv),selectedSlots=slots.filter(slot=>selectedIds.includes(slot.id));
+  const slots=resourceSlots(env),selectedIds=selectedHoldingIds(slots,process.argv.slice(2)),selectedSlots=slots.filter(slot=>selectedIds.includes(slot.id));
   for(const slot of selectedSlots){
     const {write,files}=registeredResources(env,slot.id),slug=holdingSlugFor(slot.id,process.env.ERPX_NATIVE_FILES_CONFIG,activeHoldingHosts().find(host=>host.holdingId===slot.id)?.holdingSlug);
     if(!slug)throw new Error(`HOLDING_SLUG_UNRESOLVED:${slot.id}`);

@@ -38,6 +38,7 @@ import {workspaceBrowserApps,workspaceBrowserBundler} from '../testing/developme
 import {linkBrowserWorkspaceModules} from '../testing/browser-workspace-modules';
 import {clonedFixtureMetadata,isolatedAiCredentialEnvironment,isClonedFixtureDocument,isCaseExecutionEvidence,moduleBrowserReleaseVerificationCompanyIds} from '../testing/browser-fixture-metadata';
 import {browserChildEnvironment} from '../testing/runner-environment';
+import {ephemeralFilesActor,validatedOfflineFilesConfig} from './offline-files-config';
 import {cloneSchemaTemplate,ensureSchemaTemplate,postgresFixtureFingerprint,type DatabaseSlot,type Template} from '../../tests/support/postgres-templates';
 const root=resolve(import.meta.dir,'../..'),parent=join(root,'.runtime/browser'),port=Number(process.env.ERPX_BROWSER_SIMULATION_PORT??'3102');
 if(![3102,3104].includes(port))throw new Error('UNSUPPORTED_BROWSER_SIMULATION_PORT');
@@ -138,43 +139,6 @@ const safeEnv=(secret:string)=>({
   ...(process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG?{ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG:process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG}:{}),
  }:{}),
 });
-const ephemeralFilesActor={systemUserId:'system:attachment-reconciliation',systemAssignmentId:'system:attachment-reconciliation'};
-const validFilesActorId=(value:unknown):value is string=>typeof value==='string'&&value.length>0&&value.length<=200&&!/[\s\x00-\x1f]/.test(value);
-function validatedOfflineFilesConfig(source:string|undefined,enrolled:Record<string,string[]>,options:{allowEphemeralStub?:boolean}={}){
- const allowEphemeralStub=options.allowEphemeralStub===true;
- let parsed:{holdings?:unknown};
- try{parsed=JSON.parse(source??'') as {holdings?:unknown};}catch{throw new Error('OFFLINE_FILES_CONFIG_REQUIRED');}
- if(!parsed||typeof parsed!=='object'||!Array.isArray(parsed.holdings))throw new Error('OFFLINE_FILES_CONFIG_REQUIRED');
- const ambient=new Map<string,{entry:Record<string,unknown>;signature:string}>();
- for(const entry of parsed.holdings as Array<Record<string,unknown>>){
-  if(!entry||typeof entry!=='object'||typeof entry.holdingId!=='string'||!entry.holdingId)continue;
-  const stripped:Record<string,unknown>={};
-  for(const key of Object.keys(entry).sort())if(key!=='companyId')stripped[key]=entry[key];
-  const signature=JSON.stringify(stripped),known=ambient.get(entry.holdingId);
-  if(known&&known.signature!==signature&&entry.holdingId in enrolled)throw new Error(`OFFLINE_FILES_CONFIG_DUPLICATE_HOLDING:${entry.holdingId}`);
-  if(!known)ambient.set(entry.holdingId,{entry,signature});
- }
- const seen=new Set<string>(),holdings:Array<Record<string,unknown>>=[];
- for(const [holdingId,list] of Object.entries(enrolled)){
-  const companyIds=[...new Set(list.filter((companyId):companyId is string=>typeof companyId==='string'&&Boolean(companyId)))];
-  if(!companyIds.length)throw new Error(`OFFLINE_FILES_ENROLLMENT_EMPTY:${holdingId}`);
-  const known=ambient.get(holdingId);
-  if(!known)throw new Error(`OFFLINE_FILES_CONFIG_HOLDING_MISSING:${holdingId}`);
-  const {systemUserId,systemAssignmentId}=known.entry;
-  const pairPresent=systemUserId!==undefined||systemAssignmentId!==undefined;
-  if(pairPresent&&(!validFilesActorId(systemUserId)||!validFilesActorId(systemAssignmentId)))throw new Error(`OFFLINE_FILES_SYSTEM_PAIR_INVALID:${holdingId}`);
-  if(pairPresent&&systemUserId===ephemeralFilesActor.systemUserId&&systemAssignmentId===ephemeralFilesActor.systemAssignmentId&&!allowEphemeralStub)throw new Error(`OFFLINE_FILES_SYSTEM_PAIR_STUB_REJECTED:${holdingId}`);
-  if(!pairPresent&&!allowEphemeralStub)throw new Error(`OFFLINE_FILES_SYSTEM_PAIR_MISSING:${holdingId}`);
-  const pair=pairPresent?{systemUserId,systemAssignmentId}:ephemeralFilesActor;
-  for(const companyId of companyIds){
-   const key=`${holdingId}\0${companyId}`;
-   if(seen.has(key))continue;
-   seen.add(key);holdings.push({...known.entry,companyId,systemUserId:pair.systemUserId,systemAssignmentId:pair.systemAssignmentId});
-  }
- }
- if(!holdings.length)throw new Error('OFFLINE_FILES_ENROLLMENT_EMPTY');
- return JSON.stringify({...parsed,holdings});
-}
 async function assertAdmin(admin:Pool){const role=(await admin.query('SELECT current_user name,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user')).rows[0];if(role.name!=='erpx_test_admin'||role.rolsuper||!role.rolcreatedb||role.rolcreaterole)throw new Error('UNSAFE_TEST_DATABASE_ROLE');const forbidden=await admin.query("SELECT datname FROM pg_database WHERE (datname LIKE 'epsx\\_%' ESCAPE '\\' OR datname IN ('n8n','plf_webapp_dev')) AND has_database_privilege(current_user,datname,'CONNECT')");if(forbidden.rowCount)throw new Error('TEST_ADMIN_CAN_CONNECT_TO_OTHER_PROJECT');}
 async function writePrivate(path:string,value:unknown){await writeFile(path,JSON.stringify(value,null,2)+'\n',{mode:0o600});await chmod(path,0o600);}
 function assertCohortManifest(value:{version:number;databases:Record<string,string>;slots:Array<{id:string;write:string;read:string;files:string;internal?:boolean}>}){
@@ -333,7 +297,7 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  ERPX_NATIVE_INVENTORY_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
  ERPX_NATIVE_INVENTORY_COUNT_COMMAND_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
  ERPX_NATIVE_COLLABORATION_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
- ERPX_NATIVE_FILES_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows.map(row=>({...row,...ephemeralFilesActor}))}),
+ ERPX_NATIVE_FILES_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanyRows.map(row=>({...row,...ephemeralFilesActor})),...seedCompanies.map(companyId=>({...seedLead,companyId,...ephemeralFilesActor})),{...seedRows[2]!,companyId:'browser-erpx-realm',...ephemeralFilesActor}]}),
  ERPX_NATIVE_OPERATIONS_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[{...seedLead,companyId:'acme-co'}]}),
  ERPX_NATIVE_OPERATIONS_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
  ERPX_NATIVE_OPERATIONS_LANE28_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:[...seedCompanies.map(companyId=>({...seedLead,companyId})),...seedCompanyRows]}),
