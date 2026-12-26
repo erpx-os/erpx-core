@@ -9498,6 +9498,23 @@ fn gate_inside_boundary(
     router.layer(middleware::from_fn_with_state(state, boundary))
 }
 
+fn pure_control_plane_read_plan(request: &Request) -> bool {
+    *request.method() == axum::http::Method::POST
+        && request.uri().query().is_none()
+        && request.uri().authority().is_none()
+        && request.uri().scheme().is_none()
+        && matches!(
+            request.uri().path().split('/').collect::<Vec<_>>().as_slice(),
+            ["", "api", "v1", "holdings", slug, "runtime", "control-plane-read-port"]
+                if !slug.is_empty()
+                    && slug.len() <= 128
+                    && slug.bytes().all(|b| b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || b == b'-'
+                        || b == b'_')
+        )
+}
+
 async fn local_schema_gate(
     State(source): State<Arc<dyn HealthSource>>,
     request: Request,
@@ -9506,7 +9523,7 @@ async fn local_schema_gate(
     let write = !matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
-    );
+    ) && !pure_control_plane_read_plan(&request);
     if write && !source.client_schema().await.ready {
         return private(rejected(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -48960,6 +48977,114 @@ mod local_schema_gate_tests {
         (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    const PLANNER: &str = "/api/v1/holdings/acme/runtime/control-plane-read-port";
+
+    fn planner_router(
+        schema: ClientSchema,
+        probes: Arc<AtomicUsize>,
+        calls: Arc<AtomicUsize>,
+    ) -> Router {
+        let source = fixed(schema, probes, Duration::ZERO);
+        Router::new()
+            .route(
+                "/api/v1/holdings/{holding_slug}/runtime/control-plane-read-port",
+                axum::routing::post(counted),
+            )
+            .route("/command", axum::routing::get(counted).post(counted))
+            .with_state(calls)
+            .layer(middleware::from_fn_with_state(source, local_schema_gate))
+    }
+
+    fn planner_inside_router(
+        probes: Arc<AtomicUsize>,
+        calls: Arc<AtomicUsize>,
+        permits: usize,
+    ) -> Router {
+        let base = Router::new()
+            .route(
+                "/api/v1/holdings/{holding_slug}/runtime/control-plane-read-port",
+                axum::routing::post(counted),
+            )
+            .route("/command", axum::routing::get(counted).post(counted))
+            .with_state(calls);
+        gate_inside_boundary(
+            base,
+            test_boundary(permits, Duration::from_secs(5)),
+            Some(fixed(
+                ClientSchema::unready(),
+                probes,
+                Duration::ZERO,
+            )),
+        )
+    }
+
+    async fn send_to(
+        router: &Router,
+        method: &str,
+        uri: &str,
+        host: Option<&str>,
+    ) -> (StatusCode, String) {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(host) = host {
+            builder = builder.header(axum::http::header::HOST, host);
+        }
+        let response = router
+            .clone()
+            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[test]
+    fn pure_planner_classifies_exact_post_only() {
+        let request = |method: &str, uri: &str| {
+            axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        assert!(pure_control_plane_read_plan(&request("POST", PLANNER)));
+        for (method, uri) in [
+            ("GET", PLANNER),
+            ("PUT", PLANNER),
+            ("PATCH", PLANNER),
+            ("DELETE", PLANNER),
+            ("HEAD", PLANNER),
+            ("OPTIONS", PLANNER),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-port/"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-port/extra"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-portx"),
+            ("POST", "/api/v1/holdings//runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/%61cme/runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme%2fruntime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme%2Fruntime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/runtime%2fcontrol-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read%2dport"),
+            ("POST", "/api/v1/holdings/ACME/runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/a.cme/runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/control-plane-read-port"),
+            ("POST", "//api/v1/holdings/acme/runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-port?kind=x"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-port?"),
+            ("POST", "/command"),
+        ] {
+            assert!(
+                !pure_control_plane_read_plan(&request(method, uri)),
+                "{method} {uri}"
+            );
+        }
+        assert!(!pure_control_plane_read_plan(&request(
+            "POST",
+            "http://acme.example.test/api/v1/holdings/acme/runtime/control-plane-read-port"
+        )));
+    }
+
     #[tokio::test]
     async fn mismatched_schema_refuses_command_before_handler() {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -49143,6 +49268,91 @@ mod local_schema_gate_tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(probes.load(Ordering::SeqCst), 1);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn unready_schema_admits_exact_planner_without_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = planner_router(
+            ClientSchema::unready(),
+            probes.clone(),
+            calls.clone(),
+        );
+        let (status, _) = send_to(&router, "POST", PLANNER, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn unready_schema_refuses_planner_variants_methods_and_command() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = planner_router(
+            ClientSchema::unready(),
+            probes.clone(),
+            calls.clone(),
+        );
+        let mut denied = 0usize;
+        for (method, uri) in [
+            ("PUT", PLANNER),
+            ("PATCH", PLANNER),
+            ("DELETE", PLANNER),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-port/"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-port/extra"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-portx"),
+            ("POST", "/api/v1/holdings//runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/%61cme/runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme%2fruntime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/runtime%2fcontrol-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read%2dport"),
+            ("POST", "/api/v1/holdings/ACME/runtime/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/control-plane-read-port"),
+            ("POST", "/api/v1/holdings/acme/runtime/control-plane-read-port?kind=x"),
+            ("POST", "/command"),
+        ] {
+            let (status, body) = send_to(&router, method, uri, None).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {uri}");
+            assert!(body.contains("PRIVATE_API_SCHEMA_MISMATCH"), "{body}");
+            denied += 1;
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), denied);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unready_schema_admits_exact_planner_inside_boundary() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = planner_inside_router(probes.clone(), calls.clone(), 4);
+        let (status, _) = send_to(&router, "POST", PLANNER, Some("acme.example.test")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn unknown_host_denies_exact_planner_before_schema_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = planner_inside_router(probes.clone(), calls.clone(), 4);
+        let (status, _) = send_to(&router, "POST", PLANNER, Some("unknown.example.test")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn busy_boundary_denies_exact_planner_before_schema_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let router = planner_inside_router(probes.clone(), calls.clone(), 0);
+        let (status, body) = send_to(&router, "POST", PLANNER, Some("acme.example.test")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("PRIVATE_API_BUSY"), "{body}");
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
