@@ -468,13 +468,150 @@ fn token_hit(hay: &str, needle: &str) -> bool {
     token_span(hay, needle).is_some()
 }
 
+fn split_digit_spans(text: &str) -> Vec<(String, usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let sep = |c: char| matches!(c, '_' | '-' | '.' | ',' | '/') || c.is_whitespace();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() && !sep(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_digit() || sep(chars[i])) {
+            i += 1;
+        }
+        let mut end = i;
+        while end > start && sep(chars[end - 1]) {
+            end -= 1;
+        }
+        let Some(first) = (start..end).find(|&at| chars[at].is_ascii_digit()) else {
+            continue;
+        };
+        let segment = &chars[first..end];
+        if segment.iter().any(|&c| sep(c)) {
+            out.push((
+                segment.iter().filter(|c| c.is_ascii_digit()).collect(),
+                first,
+                end - first,
+            ));
+        }
+    }
+    out
+}
+
+fn split_digit_runs(text: &str) -> Vec<String> {
+    split_digit_spans(text)
+        .into_iter()
+        .map(|(run, _, _)| run)
+        .collect()
+}
+
+fn decimal_digits(dec: &str) -> String {
+    let (mantissa, exp) = match dec.find(['e', 'E']) {
+        Some(at) => (&dec[..at], dec[at + 1..].parse::<i64>().unwrap_or(0)),
+        None => (dec, 0),
+    };
+    let mut digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    if exp > 0 {
+        let target = usize::try_from(exp).unwrap_or(0).saturating_add(1);
+        if target <= 10000 {
+            while digits.len() < target {
+                digits.push('0');
+            }
+        }
+    }
+    digits
+}
+
+fn split_decimal_hit(hay: &str, target: &str) -> bool {
+    let digits = decimal_digits(target);
+    digits.len() >= 2
+        && split_digit_runs(hay)
+            .iter()
+            .any(|run| run == &digits || normalize_decimal(run) == target)
+}
+
+fn split_text_hit(hay: &str, needle: &str) -> bool {
+    let digits: String = needle.chars().filter(|c| c.is_ascii_digit()).collect();
+    digits.len() >= 4
+        && split_digit_runs(hay)
+            .iter()
+            .any(|run| run.contains(digits.as_str()))
+}
+
+fn decimal_spans(text: &str, target: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for source in [false, true] {
+        for (dec, start, len) in scan_decimals(text, source) {
+            if dec == target && !out.contains(&(start, len)) {
+                out.push((start, len));
+            }
+        }
+    }
+    out
+}
+
+fn decimal_token(text: &str) -> bool {
+    let body = text
+        .strip_prefix('-')
+        .or_else(|| text.strip_prefix('+'))
+        .unwrap_or(text);
+    let parts = scan_decimals(body, true);
+    parts.len() == 1 && parts[0].1 == 0 && parts[0].2 == body.chars().count()
+}
+
 fn hard_hit(hay: &str, needle: &str) -> bool {
-    token_hit(hay, needle)
-        || ((needle.chars().count() >= 8
-            || needle
-                .chars()
-                .any(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | ' ')))
-            && hay.contains(needle))
+    if token_hit(hay, needle) {
+        return true;
+    }
+    if needle.chars().count() < 8
+        && !needle
+            .chars()
+            .any(|c| c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | ' '))
+    {
+        return false;
+    }
+    let exponent = decimal_token(needle) && needle.chars().any(|c| matches!(c, 'e' | 'E'));
+    if !exponent {
+        return hay.contains(needle) || split_text_hit(hay, needle);
+    }
+    let h: Vec<char> = hay.chars().collect();
+    let n: Vec<char> = needle.chars().collect();
+    if n.is_empty() || n.len() > h.len() {
+        return false;
+    }
+    (0..=h.len() - n.len()).any(|i| {
+        if h[i..i + n.len()] != n[..] {
+            return false;
+        }
+        let before = i > 0
+            && (h[i - 1].is_ascii_digit()
+                || ((h[i - 1] == ',' || h[i - 1] == '.')
+                    && i > 1
+                    && h[i - 2].is_ascii_digit())
+                || (matches!(h[i - 1], 'e' | 'E' | '+' | '-')
+                    && i > 1
+                    && (h[i - 2].is_ascii_digit() || matches!(h[i - 2], 'e' | 'E'))));
+        let j = i + n.len();
+        let k = if j < h.len() && matches!(h[j], 'e' | 'E') {
+            let mut k = j + 1;
+            if k < h.len() && matches!(h[k], '+' | '-') {
+                k += 1;
+            }
+            k
+        } else {
+            j
+        };
+        let after = j < h.len()
+            && (h[j].is_ascii_digit()
+                || ((h[j] == ',' || h[j] == '.')
+                    && j + 1 < h.len()
+                    && h[j + 1].is_ascii_digit())
+                || (matches!(h[j], 'e' | 'E') && k < h.len() && h[k].is_ascii_digit()));
+        !before && !after
+    })
 }
 
 fn hard_decimal_hit(hay: &str, target: &str) -> bool {
@@ -482,6 +619,7 @@ fn hard_decimal_hit(hay: &str, target: &str) -> bool {
         || scan_decimals(hay, true)
             .iter()
             .any(|(dec, _, _)| dec == target)
+        || split_decimal_hit(hay, target)
 }
 
 fn distinctive(text: &str) -> bool {
@@ -1434,13 +1572,23 @@ fn instruction_leaks(
             }
         }
     }
+    let split_runs = split_digit_spans(&hay);
     for (dec, ctx) in &soft_nums {
         if trusted_nums.contains(dec) {
             continue;
         }
-        if let Some(span) = decimal_span(&hay, dec) {
+        for span in decimal_spans(&hay, dec) {
             if copy_context(&words, span) || near_context(&words, span, ctx) {
                 return true;
+            }
+        }
+        let digits = decimal_digits(dec);
+        for (run, start, len) in &split_runs {
+            if run == &digits || normalize_decimal(run) == *dec {
+                let span = (*start, *len);
+                if copy_context(&words, span) || near_context(&words, span, ctx) {
+                    return true;
+                }
             }
         }
     }
@@ -3474,9 +3622,30 @@ mod tests {
         for field in &mut crafted.source_menu.fields {
             field.default = None;
         }
+        let approved_doc =
+            ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+        let mut invalid = draft_value("note", "Note");
+        let leaf = &mut invalid["pages"][0]["children"][0]["children"][0];
+        leaf["component"] = json!("menu_field_list");
+        leaf["props"] = json!({"field": "note", "label": "Note", "max_items": 734291});
+        let invalid_doc = WorkspaceDocument::parse(&invalid).unwrap();
+        assert!(
+            invalid_doc
+                .validate(&crafted.source_menu, &approved_doc)
+                .is_err()
+        );
         let mut value = draft_value("note", "Note");
-        value["pages"][0]["children"][0]["children"][0]["props"]["limit"] = json!(734291);
+        let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+        leaf["component"] = json!("menu_field_list");
+        leaf["label"] = json!("Note 734291");
+        leaf["props"] = json!({"field": "note", "label": "Note 734291", "max_items": 100});
         crafted.source_document = WorkspaceDocument::parse(&value).unwrap();
+        assert!(
+            crafted
+                .source_document
+                .validate(&crafted.source_menu, &approved_doc)
+                .is_ok()
+        );
         assert!(check(&crafted).is_ok());
         crafted.instruction = "Cap each row at 734291 units.".to_owned();
         assert_eq!(
@@ -3520,6 +3689,125 @@ mod tests {
         );
         valid.instruction = "Show at most 100 notes.".to_owned();
         assert!(check(&valid).is_ok());
+    }
+
+    #[test]
+    fn string_numeric_defaults_reject_embedded_and_split_forms_but_numeric_defaults_allow_embedded() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        for instruction in [
+            "Cap each row at 19182730 units.",
+            "Cap each row at 918273.5 units.",
+            "Cap each row at 918273e5 units.",
+            "Cap each row at 1.918273 units.",
+            "Cap each row at 1,918273 units.",
+            "Cap each row at 918_273 units.",
+            "Cap each row at 918 273 units.",
+            "Cap each row at 9-1-8-2-7-3 units.",
+        ] {
+            let mut crafted = input();
+            crafted.source_menu.fields[0].default = Some(json!("918273"));
+            crafted.instruction = instruction.to_owned();
+            assert_eq!(
+                check(&crafted).unwrap_err().code,
+                rejected,
+                "{instruction}"
+            );
+        }
+        for instruction in [
+            "Cap each row at 19182730 units.",
+            "Cap each row at 918273.5 units.",
+            "Cap each row at 918273e5 units.",
+            "Cap each row at 1.918273 units.",
+            "Cap each row at 1,918273 units.",
+        ] {
+            let mut crafted = input();
+            crafted.source_menu.fields[2].default = Some(json!(918273));
+            crafted.source_menu.fields[0].default = None;
+            crafted.instruction = instruction.to_owned();
+            assert!(check(&crafted).is_ok(), "{instruction}");
+        }
+        for instruction in [
+            "Cap each row at 918_273 units.",
+            "Cap each row at 918 273 units.",
+            "Cap each row at 9-1-8-2-7-3 units.",
+            "Cap each row at 09_18273 units.",
+        ] {
+            let mut crafted = input();
+            crafted.source_menu.fields[2].default = Some(json!(918273));
+            crafted.source_menu.fields[0].default = None;
+            crafted.instruction = instruction.to_owned();
+            assert_eq!(
+                check(&crafted).unwrap_err().code,
+                rejected,
+                "{instruction}"
+            );
+        }
+    }
+
+    #[test]
+    fn soft_numeric_defaults_reject_glued_forms_only_with_copy_context() {
+        let endpoint = AiEndpoint::new("https://api.example.com/v1", "fixture-model");
+        let check = |crafted: &WorkspaceGenerationInput| -> Result<(), BusinessError> {
+            let approved =
+                ApprovedFields::new(crafted.approved_extension_fields.iter().cloned());
+            let projected = project_schema(
+                &crafted.source_menu,
+                &approved,
+                &crafted.field_access,
+                crafted.money_read,
+            )
+            .unwrap();
+            let rows = synthetic_rows(&projected.fields, 1).unwrap();
+            validate_outbound(crafted, &projected, &rows, &endpoint)
+        };
+        let rejected = "WORKSPACE_GENERATION_OUTBOUND_REJECTED";
+        for instruction in [
+            "Use x123 as the cap.",
+            "Set cap.123 as the cap.",
+            "Set the cap to cap_123 please.",
+            "Use 1_2_3 as the cap.",
+            "Set the cap to 1 2 3 please.",
+            "Use 1-2-3 as the cap.",
+        ] {
+            let mut crafted = input();
+            crafted.source_menu.fields[2].default = Some(json!(123));
+            crafted.instruction = instruction.to_owned();
+            assert_eq!(
+                check(&crafted).unwrap_err().code,
+                rejected,
+                "{instruction}"
+            );
+        }
+        let mut ordinary = input();
+        ordinary.source_menu.fields[2].default = Some(json!(123));
+        ordinary.instruction = "Add x123 hours summary.".to_owned();
+        assert!(check(&ordinary).is_ok());
+        let mut ordinary_split = input();
+        ordinary_split.source_menu.fields[2].default = Some(json!(123));
+        ordinary_split.instruction = "Add 1_2_3 hours summary.".to_owned();
+        assert!(check(&ordinary_split).is_ok());
+        let mut string_default = input();
+        string_default.source_menu.fields[0].default = Some(json!("123"));
+        string_default.instruction = "Use employee123 hours.".to_owned();
+        assert_eq!(check(&string_default).unwrap_err().code, rejected);
+        let mut string_split = input();
+        string_split.source_menu.fields[0].default = Some(json!("123"));
+        string_split.instruction = "Use 1_2_3 as the cap.".to_owned();
+        assert_eq!(check(&string_split).unwrap_err().code, rejected);
     }
 
     #[test]

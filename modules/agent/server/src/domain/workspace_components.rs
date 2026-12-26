@@ -2085,30 +2085,70 @@ mod tests {
         .unwrap();
         let validated = parsed.validate_typed().unwrap();
         assert_eq!(
-            validated.properties.get("label"),
-            Some(&WidgetPropertyValue::Clear)
+            validated.properties,
+            BTreeMap::from([("label".to_owned(), WidgetPropertyValue::Clear)])
         );
         assert_eq!(WidgetPropertyValue::Clear.as_json(), Value::Null);
         let omitted = instance("menu_form", json!({}));
-        assert_eq!(omitted.validate_typed().unwrap().properties.get("label"), None);
-        assert_ne!(parsed.content_hash(), omitted.content_hash());
+        assert_eq!(omitted.validate_typed().unwrap().properties, BTreeMap::new());
         let valued = instance("menu_form", json!({"label": "Shift"}));
+        assert_eq!(
+            valued.validate_typed().unwrap().properties,
+            BTreeMap::from([(
+                "label".to_owned(),
+                WidgetPropertyValue::Text("Shift".to_owned())
+            )])
+        );
+        assert_ne!(parsed.content_hash(), omitted.content_hash());
         assert_ne!(parsed.content_hash(), valued.content_hash());
-        for (widget, properties) in [
-            ("menu_field_value", json!({"field": "note", "label": null, "show_empty": null})),
-            ("menu_field_list", json!({"field": "note", "max_items": null})),
-            ("menu_link", json!({"label": "Open", "url": "/menus", "target": null})),
-            ("menu_status", json!({"field": "reviewed", "true_label": null, "false_label": null})),
+        for (widget, properties, expected) in [
+            (
+                "menu_field_value",
+                json!({"field": "note", "label": null, "show_empty": null}),
+                BTreeMap::from([
+                    (
+                        "field".to_owned(),
+                        WidgetPropertyValue::Field("note".to_owned())
+                    ),
+                    ("label".to_owned(), WidgetPropertyValue::Clear),
+                    ("show_empty".to_owned(), WidgetPropertyValue::Clear),
+                ]),
+            ),
+            (
+                "menu_field_list",
+                json!({"field": "note", "max_items": null}),
+                BTreeMap::from([
+                    (
+                        "field".to_owned(),
+                        WidgetPropertyValue::Field("note".to_owned())
+                    ),
+                    ("max_items".to_owned(), WidgetPropertyValue::Clear),
+                ]),
+            ),
+            (
+                "menu_link",
+                json!({"label": "Open", "url": "/menus", "target": null}),
+                BTreeMap::from([
+                    ("label".to_owned(), WidgetPropertyValue::Text("Open".to_owned())),
+                    ("url".to_owned(), WidgetPropertyValue::Url("/menus".to_owned())),
+                    ("target".to_owned(), WidgetPropertyValue::Clear),
+                ]),
+            ),
+            (
+                "menu_status",
+                json!({"field": "reviewed", "true_label": null, "false_label": null}),
+                BTreeMap::from([
+                    (
+                        "field".to_owned(),
+                        WidgetPropertyValue::Field("reviewed".to_owned())
+                    ),
+                    ("true_label".to_owned(), WidgetPropertyValue::Clear),
+                    ("false_label".to_owned(), WidgetPropertyValue::Clear),
+                ]),
+            ),
         ] {
             let validated = instance(widget, properties).validate_typed().unwrap();
-            assert!(
-                validated
-                    .properties
-                    .values()
-                    .filter(|value| !matches!(value, WidgetPropertyValue::Field(_)))
-                    .all(|value| *value == WidgetPropertyValue::Clear),
-                "{widget}"
-            );
+            assert_eq!(validated.properties, expected, "{widget}");
         }
         instance("menu_field_value", json!({"field": "note", "label": null}))
             .validate_for_menu(&menu())
