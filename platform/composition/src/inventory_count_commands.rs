@@ -15,7 +15,8 @@ use crate::service_initial_physical_stock_update::{
 };
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageDecisionCode, PackageEnforcementMode,
-    PgCompanyPurchaseReader, PurchaseRequest, PurchaseWitness, current_package_catalogue,
+    PgCompanyPurchaseReader, PurchaseInspection, PurchaseRequest, PurchaseWitness,
+    current_package_catalogue,
     lock_commercial_authority_sources,
 };
 use erpx_files_server::public::business_evidence::{
@@ -96,6 +97,29 @@ fn independent_settler_required() -> Error {
         "The Count requester, hold creator and inspector cannot settle this Count.",
     )
     .into()
+}
+
+fn require_quality_purchase<'a>(
+    inspection: &'a PurchaseInspection,
+    enforced: bool,
+) -> Result<&'a PurchaseWitness, Error> {
+    if enforced {
+        if let Some(denied) = inspection
+            .access
+            .iter()
+            .find(|access| !access.decision.allowed)
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                denied.decision.code.as_code(),
+                "The Company purchase does not permit this capability purpose.",
+            )
+            .into());
+        }
+        Ok(&inspection.witness)
+    } else {
+        Ok(inspection.require_allowed()?)
+    }
 }
 
 #[derive(Clone)]
@@ -886,13 +910,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
         disposition: CommandDisposition,
     ) -> Result<(), Error> {
         self.current.require_permission(self.permission)?;
-        if !self.initial
-            && self.transition
-            && matches!(
-                self.request.operation.as_str(),
-                "inventory.count.post" | "inventory.count.reject"
-            )
-        {
+        let quality_linked = if !self.initial && self.transition {
             let held: Option<Option<String>> = sqlx::query_scalar(
                 "SELECT quality_hold_id FROM inventory_counts WHERE id=$1 AND company_id=$2",
             )
@@ -900,9 +918,17 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
             .bind(actor.company_id.as_str())
             .fetch_optional(&mut *c)
             .await?;
-            if matches!(held, Some(Some(_))) {
-                self.current.require_permission("quality.release")?;
-            }
+            matches!(held, Some(Some(_)))
+        } else {
+            false
+        };
+        if quality_linked
+            && matches!(
+                self.request.operation.as_str(),
+                "inventory.count.post" | "inventory.count.reject"
+            )
+        {
+            self.current.require_permission("quality.release")?;
         }
         if &command_actor(self.current)? != actor {
             return Err(changed().into());
@@ -919,6 +945,11 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                 CapabilityPurpose::NewWork
             }
             CommandDisposition::Execute => CapabilityPurpose::SettleExisting,
+        };
+        let effective_mode = if quality_linked {
+            PackageEnforcementMode::Enforced
+        } else {
+            self.mode
         };
         if let Some(saved) = &self.purchase {
             {
@@ -937,15 +968,14 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                     {
                         return Err(changed().into());
                     }
-                    reader
-                        .revalidate(substitute, now)
-                        .await?
-                        .require_allowed()?;
+                    let substitute_checked = reader.revalidate(substitute, now).await?;
+                    require_quality_purchase(&substitute_checked, quality_linked)?;
                 } else {
-                    supply.require_allowed()?;
+                    require_quality_purchase(&supply, quality_linked)?;
                 }
                 if let Some(finance) = &saved.finance {
-                    reader.revalidate(finance, now).await?.require_allowed()?;
+                    let finance_checked = reader.revalidate(finance, now).await?;
+                    require_quality_purchase(&finance_checked, quality_linked)?;
                 }
             }
             if let Some((_, source)) = &saved.substitute {
@@ -990,7 +1020,7 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                     &PurchaseRequest {
                         capabilities: vec![COUNT_CAPABILITY.into()],
                         purpose,
-                        mode: self.mode,
+                        mode: effective_mode,
                     },
                     now,
                 )
@@ -1009,17 +1039,17 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                                 "inventory.stock-core".into(),
                             ],
                             purpose,
-                            mode: self.mode,
+                            mode: effective_mode,
                         },
                         now,
                     )
                     .await?;
                 Some((
-                    allowed.require_allowed()?.clone(),
+                    require_quality_purchase(&allowed, quality_linked)?.clone(),
                     candidate.expect("checked"),
                 ))
             } else {
-                supply.require_allowed()?;
+                require_quality_purchase(&supply, quality_linked)?;
                 None
             };
             let finance = if self.request.operation == "inventory.count.post" {
@@ -1033,12 +1063,12 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
                         &PurchaseRequest {
                             capabilities: vec![capability.into()],
                             purpose,
-                            mode: self.mode,
+                            mode: effective_mode,
                         },
                         now,
                     )
                     .await?;
-                Some(allowed.require_allowed()?.clone())
+                Some(require_quality_purchase(&allowed, quality_linked)?.clone())
             } else {
                 None
             };
