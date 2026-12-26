@@ -6,7 +6,6 @@
   "exports": {
     "./public/native-assets": "./src/public/native-assets.ts",
     "./adapters/server/native-assets": "./src/adapters/server/native-assets.ts",
-    "./adapters/server/native-assets-owned": "./src/adapters/server/native-assets-owned.ts",
     "./adapters/server/native-assets-page": "./src/adapters/server/native-assets-page.ts",
     "./adapters/server/native-maintenance": "./src/adapters/server/native-maintenance.ts",
     "./adapters/server/native-maintenance-owned": "./src/adapters/server/native-maintenance-owned.ts",
