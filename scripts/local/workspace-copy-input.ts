@@ -1,6 +1,6 @@
 import { constants, existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, readdir, readlink, symlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { relative, resolve, sep } from 'node:path';
 const privateDirectories = new Set(['.next', '.build', '.cache', '.turbo', '.scratch', '.runtime', '.git']);
 /** Source snapshots never inherit local configuration, state or generated output. */
@@ -29,6 +29,7 @@ export async function copyWorkspaceSnapshot(source:string,target:string,filter:(
  const copied=await Promise.allSettled(Array.from({length:Math.min(32,files.length)},async()=>{
   for(let index=next++;index<files.length;index=next++){
    const file=files[index];
+   await mkdir(dirname(file.target),{recursive:true});
    if(file.link)await symlink(await readlink(file.source),file.target);
    else await copyFile(file.source,file.target,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
   }
